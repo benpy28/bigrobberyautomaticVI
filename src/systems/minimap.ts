@@ -4,6 +4,7 @@
  * live blips: police with vision cones, the helicopter spotlight, witnesses,
  * the search area, shops and your last car.
  */
+import { metroStations } from '../world/metro';
 import { GANGS, turfOf } from '../world/gangs';
 import type { Simulation } from '../game/simulation';
 import { DISTRICTS } from '../world/city';
@@ -60,6 +61,18 @@ export class Minimap {
       g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
     }
     g.globalAlpha = 1;
+    // Metro stations.
+    for (const st of metroStations(c)) {
+      g.fillStyle = '#18f0ff';
+      g.beginPath();
+      g.arc(X(st.x), Z(st.z), 5, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#0b0618';
+      g.font = 'bold 7px sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('M', X(st.x), Z(st.z) + 0.5);
+    }
     g.fillStyle = '#4a4458';
     for (const bd of c.buildings) g.fillRect(X(bd.box.minX), Z(bd.box.maxZ), (bd.box.maxX - bd.box.minX) * SCALE, (bd.box.maxZ - bd.box.minZ) * SCALE);
     // Doors as bright notches.

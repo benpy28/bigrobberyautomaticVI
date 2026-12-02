@@ -4,6 +4,7 @@
  * walls and furnished interiors, road markings, traffic lights, lamps, palms,
  * beach and an animated ocean.
  */
+import { metroStations } from '../world/metro';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
@@ -268,6 +269,37 @@ export function buildCity(city: City): CityView {
     }
     g.position.set(e.x, e.y0, e.z);
     g.rotation.y = e.facing;
+    group.add(g);
+  }
+
+  // ---- Metro entrances: a stairwell with railings and a lit sign.
+  for (const st of metroStations(city)) {
+    const gy = city.groundHeight(st.x, st.z);
+    const g = new THREE.Group();
+    const rail = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.5, metalness: 0.6 });
+    const hole = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x05050a, roughness: 1 }));
+    hole.scale.set(1.8, 0.05, 3);
+    hole.position.y = 0.03;
+    g.add(hole);
+    for (const sx of [-1, 1]) {
+      const r = new THREE.Mesh(BOX, rail);
+      r.scale.set(0.08, 1, 3);
+      r.position.set(sx * 0.95, 0.5, 0);
+      g.add(r);
+    }
+    const back = new THREE.Mesh(BOX, rail);
+    back.scale.set(1.9, 1, 0.08);
+    back.position.set(0, 0.5, -1.5);
+    g.add(back);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: textTexture('M ' + st.name.toUpperCase(), '#18f0ff'), toneMapped: false, side: THREE.DoubleSide }));
+    sign.scale.set(2.6, 0.65, 1);
+    sign.position.set(0, 2.4, -1.5);
+    g.add(sign);
+    const post = new THREE.Mesh(BOX, rail);
+    post.scale.set(0.08, 2.1, 0.08);
+    post.position.set(0, 1.05, -1.5);
+    g.add(post);
+    g.position.set(st.x, gy, st.z);
     group.add(g);
   }
 

@@ -430,7 +430,7 @@ export class GameRenderer {
     pr.begin();
     const p = sim.player;
     const w = WEAPONS[p.weapon];
-    if (sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) {
+    if ((sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) && !sim.metro) {
       let pose: Pose = 'walk';
       if (sim.death?.kind === 'flatlined' || p.down > 0) pose = 'dead';
       else if (sim.death?.kind === 'cuffed') pose = 'cower';

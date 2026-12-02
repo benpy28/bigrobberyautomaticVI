@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
@@ -192,6 +193,7 @@ export class Simulation {
     this.turf = turfOf(this.city);
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
+    this.metroStations = metroStations(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
@@ -383,7 +385,7 @@ export class Simulation {
   }
 
   private cameraSees(c: Camera): boolean {
-    if (!c.alive) return false;
+    if (!c.alive || this.metro) return false;
     if (!inViewCone(c.x, c.z, c.heading, c.fov, c.range, this.px, this.pz)) return false;
     return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
   }
@@ -394,7 +396,7 @@ export class Simulation {
   }
 
   private civSees(p: PedState, ignoreCone: boolean): number {
-    if (!p.alive || p.role !== 'civ') return -1;
+    if (!p.alive || p.role !== 'civ' || this.metro) return -1;
     const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / visibility(this.weather);
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
@@ -405,6 +407,11 @@ export class Simulation {
   private computePoliceSight(): boolean {
     let any = false;
     this.copsSeeing.clear();
+    if (this.metro) {
+      for (const u of this.police.values()) u.seesPlayer = false;
+      if (this.heli) this.heli.seesPlayer = false;
+      return false;
+    }
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
       u.seesPlayer = !!v && this.policeCarSees(u, v);
@@ -609,11 +616,16 @@ export class Simulation {
         interact = false;
       } else if (interact && !this.gunDrawn()) {
         const t = this.transitNear();
+        const st = this.metroNear();
         if (t) {
           this.board(t);
           interact = false;
+        } else if (st && !this.metro) {
+          this.takeMetro(st);
+          interact = false;
         }
       }
+      if (this.metro) interact = false;
     }
     if (this.riding) candidates.length = 0;
     const events = stepMode(this.mode, dt, interact, p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
@@ -651,6 +663,10 @@ export class Simulation {
     const v = this.vehicleById(this.mode.vehicleId);
     switch (this.mode.mode) {
       case 'onFoot': {
+        if (this.metro) {
+          this.stepMetro(dt);
+          break;
+        }
         if (this.climbing) {
           this.stepClimb(dt);
           regen(p, dt);
@@ -1915,6 +1931,60 @@ export class Simulation {
 
   private recogniseCd = 0;
 
+  // ------------------------------------------------------------ the underground
+
+  readonly metroStations: MetroStation[];
+  /** Riding the metro: where to, and seconds left underground. */
+  metro: { from: number; to: number; t: number } | null = null;
+
+  /** Metro entrance at your feet. */
+  metroNear(): MetroStation | null {
+    if (this.mode.mode !== 'onFoot' || this.riding || this.climbing) return null;
+    return this.metroStations.find((s) => dist(s.x, s.z, this.px, this.pz) < 2.2) ?? null;
+  }
+
+  nextStation(s: MetroStation): MetroStation {
+    return this.metroStations[(s.id + 1) % this.metroStations.length];
+  }
+
+  private takeMetro(s: MetroStation): void {
+    if (this.cash < METRO_FARE) {
+      this.notify(`The fare is $${METRO_FARE}`);
+      return;
+    }
+    this.addCash(-METRO_FARE, 'Metro fare');
+    const to = this.nextStation(s);
+    this.metro = { from: s.id, to: to.id, t: METRO_DWELL + dist(s.x, s.z, to.x, to.z) / METRO_SPEED };
+    // Seen going down? They'll search here and send a car to the next station.
+    if (this.liveFix && this.wanted.stars > 0) {
+      this.knownX = s.x;
+      this.knownZ = s.z;
+      this.liveFix = false;
+      this.spawnPoliceUnit({ x: to.x, z: to.z });
+      this.notify('Police saw you go underground.');
+    }
+  }
+
+  private stepMetro(dt: number): void {
+    const m = this.metro!;
+    const p = this.player;
+    m.t -= dt;
+    // Underground: you're not on the street map.
+    const from = this.metroStations[m.from];
+    p.x = from.x;
+    p.z = from.z;
+    p.vx = p.vz = 0;
+    if (m.t <= 0) {
+      const to = this.metroStations[m.to];
+      p.x = to.x;
+      p.z = to.z;
+      p.y = this.city.groundHeight(to.x, to.z);
+      p.onGround = true;
+      this.metro = null;
+      this.notify(`${to.name} station`);
+    }
+  }
+
   // ------------------------------------------------------------ rooftops
 
   readonly fireEscapes: FireEscape[];
@@ -2033,6 +2103,7 @@ export class Simulation {
     const rv = this.riding ? this.vehicleById(this.riding.vehicleId) : null;
     this.riding = null;
     this.climbing = null;
+    this.metro = null;
     if (!rv) return;
     // Step off onto the kerb side.
     const r = right(rv.heading);
