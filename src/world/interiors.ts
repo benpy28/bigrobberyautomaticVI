@@ -95,8 +95,15 @@ export function localBox(f: Frame, u: number, d: number, hu: number, hd: number)
 }
 
 /** Shell solids: 4 walls (front split around the door), lintel, upper-floor core. */
-export function shellSolids(box: AABB, side: Side, height: number, color: number, building: number): Solid[] {
-  const s = (b: AABB, minY: number, maxY: number, kind: SolidKind): Solid => ({ box: b, minY, maxY, kind, building, color, glow: 0, collide: true });
+/**
+ * Shell solids, anchored to the terrain: floor at `base` (street level at the
+ * door), walls reaching down to `groundMin` so a sloping hill never shows a gap.
+ */
+export function shellSolids(box: AABB, side: Side, height: number, color: number, building: number, base = 0, groundMin = 0): Solid[] {
+  const lo = Math.min(base, groundMin) - 1;
+  const s = (b: AABB, minY: number, maxY: number, kind: SolidKind): Solid => ({
+    box: b, minY: minY === 0 ? lo : base + minY, maxY: base + maxY, kind, building, color, glow: 0, collide: true,
+  });
   const out: Solid[] = [];
   const T = WALL;
   const walls: Record<Side, AABB> = {
@@ -146,7 +153,7 @@ export interface FurnishResult {
  * Populate a building interior. Furniture never blocks the doorway corridor
  * (|u| < 1.2 for the first 2.5 m) so you can always walk in.
  */
-export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number): FurnishResult {
+export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0): FurnishResult {
   const solids: Solid[] = [];
   const W = f.width;
   const D = f.depth;
@@ -156,7 +163,7 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
     hd = Math.min(hd, D / 2 - 0.05);
     u = Math.max(-W / 2 + hu + 0.02, Math.min(W / 2 - hu - 0.02, u));
     d = Math.max(hd + 0.02, Math.min(D - hd - 0.02, d));
-    solids.push({ box: localBox(f, u, d, hu, hd), minY: y0, maxY: y1, kind: 'furniture', building, color, glow, collide });
+    solids.push({ box: localBox(f, u, d, hu, hd), minY: base + y0, maxY: base + y1, kind: 'furniture', building, color, glow, collide });
   };
   const back = D - 0.6;
   const counterD = Math.min(D * 0.55, D - 2.4);
@@ -281,6 +288,7 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
 export function defaultInterior(district: string, rngPick: number): InteriorKind {
   switch (district) {
     case 'downtown': return rngPick < 0.75 ? 'office' : 'boutique';
+    case 'lantern': return rngPick < 0.45 ? 'diner' : rngPick < 0.8 ? 'boutique' : 'apartment';
     case 'harbor': return 'warehouse';
     case 'heights': return rngPick < 0.85 ? 'apartment' : 'diner';
     case 'strip': return rngPick < 0.4 ? 'club' : rngPick < 0.75 ? 'diner' : 'boutique';

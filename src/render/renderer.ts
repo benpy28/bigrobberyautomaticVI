@@ -289,7 +289,11 @@ export class GameRenderer {
         this.scene.add(m.root);
       }
       m.root.position.set(v.x, v.y, v.z);
+      // Sit on the hill: pitch with the slope ahead, roll with the slope across.
+      m.root.rotation.order = 'YXZ';
       m.root.rotation.y = v.heading;
+      m.root.rotation.x = -Math.atan(v.slopeF);
+      m.root.rotation.z = -Math.atan(v.slopeR);
       m.body.rotation.x = v.pitch;
       m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
       for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;

@@ -15,8 +15,12 @@ import { StaticGrid } from './spatial';
 import { WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
+import { terrainGradient, terrainHeight } from './terrain';
 
-export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral';
+export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern';
+
+/** Building silhouettes the renderer knows how to dress. */
+export type BuildingStyle = 'tower' | 'victorian' | 'pagoda' | 'warehouse' | 'mural' | 'waterfront' | 'pyramid';
 
 export interface District {
   id: DistrictId;
@@ -29,53 +33,71 @@ export interface District {
   maxHeight: number;
   /** Colour used on the minimap and ground tint. */
   mapColor: number;
+  style: BuildingStyle;
 }
 
+/** A coastal hill city in the spirit of San Francisco (names are original). */
 export const DISTRICTS: Record<DistrictId, District> = {
   strip: {
     id: 'strip',
-    name: 'Neon Strip',
-    palette: [0xf7a8c4, 0x7fe0d3, 0xfff1c9, 0xc9a7f5, 0xffc59e, 0xffffff],
-    neon: [0xff2fa8, 0x18f0ff, 0xb44dff],
-    minHeight: 10,
-    maxHeight: 34,
-    mapColor: 0xff5fb8,
+    name: 'The Wharf',
+    palette: [0xf2efe6, 0x9fd3c7, 0xc0392b, 0xe8d5b5, 0x6c8ea4, 0xffffff],
+    neon: [0xff3040, 0x18e0ff, 0xffd166],
+    minHeight: 8,
+    maxHeight: 22,
+    mapColor: 0x2fb6c9,
+    style: 'waterfront',
   },
   downtown: {
     id: 'downtown',
-    name: 'Downtown',
-    palette: [0x3a5a8c, 0x4c6fa8, 0x2c3e66, 0x5e7fb8, 0x8fa8d6, 0x24324f],
-    neon: [0x37b6ff, 0xff4fd8, 0xfff04f],
-    minHeight: 32,
-    maxHeight: 110,
+    name: 'Financial District',
+    palette: [0x56657a, 0x8b96a6, 0x3d4a5c, 0xb8c2cc, 0x6f7f95, 0x2c3644],
+    neon: [0x37b6ff, 0xffffff],
+    minHeight: 34,
+    maxHeight: 120,
     mapColor: 0x5a8cff,
+    style: 'tower',
   },
   heights: {
     id: 'heights',
-    name: 'Palm Heights',
-    palette: [0xf4e3c1, 0xe8c9a0, 0xffd6d6, 0xd4f0e0, 0xf9f0dc],
+    name: 'Nob Heights',
+    // Painted-lady Victorians.
+    palette: [0xf6c6d0, 0xb5d8eb, 0xf9e79f, 0xc3e6cb, 0xe2c6f5, 0xffd8b1, 0xa8dadc],
     neon: [0xffb347],
-    minHeight: 5,
-    maxHeight: 12,
-    mapColor: 0x7ed957,
+    minHeight: 8,
+    maxHeight: 13,
+    mapColor: 0x9ad36a,
+    style: 'victorian',
   },
   harbor: {
     id: 'harbor',
-    name: 'Harbor Yards',
+    name: 'Dogpatch Yards',
     palette: [0x8a7f74, 0x6f7b85, 0xa3533f, 0x5f6b5a, 0x9c8b6e],
     neon: [0xffa200],
     minHeight: 7,
     maxHeight: 18,
     mapColor: 0xffa23a,
+    style: 'warehouse',
   },
   coral: {
     id: 'coral',
-    name: 'Coral Gardens',
-    palette: [0xffb3a7, 0xffe08a, 0x9be7c4, 0xa7c7ff, 0xf6a6ff, 0xfafafa],
+    name: 'Mission Flats',
+    palette: [0xf4a261, 0xe9c46a, 0x2a9d8f, 0xe76f51, 0xf2cc8f, 0x81b29a],
     neon: [0xff3860, 0x2ef2a0],
-    minHeight: 8,
-    maxHeight: 24,
+    minHeight: 7,
+    maxHeight: 18,
     mapColor: 0xff7a6b,
+    style: 'mural',
+  },
+  lantern: {
+    id: 'lantern',
+    name: 'Lantern Row',
+    palette: [0xb22222, 0xd4a017, 0x2e7d32, 0xf5e6c8, 0x8b1e1e],
+    neon: [0xff2020, 0xffd700],
+    minHeight: 9,
+    maxHeight: 22,
+    mapColor: 0xe63946,
+    style: 'pagoda',
   },
 };
 
@@ -106,6 +128,11 @@ export interface Building {
   cameraMounts: { x: number; z: number }[];
   /** Random value used to pick interior type deterministically. */
   pick: number;
+  /** Floor height: the street level at the front door. */
+  base: number;
+  /** Lowest natural ground under the footprint (walls reach down to it). */
+  groundMin: number;
+  style: BuildingStyle;
 }
 
 export interface Ramp {
@@ -170,6 +197,8 @@ export class City {
   /** Driveable bounds (walls around the city, ocean on the east). */
   readonly bounds: AABB;
   readonly beach: AABB;
+  /** Where the land meets the bay (x). */
+  readonly shoreX: number;
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
   readonly solids: Solid[] = [];
   readonly grid: StaticGrid<Solid>;
@@ -197,7 +226,14 @@ export class City {
       minZ: firstZ.c - firstZ.width / 2,
       maxZ: lastZ.c + lastZ.width / 2,
     };
+    this.shoreX = this.beach.minX + 6;
     this.generateBlocks(rng);
+    this.buildings.forEach((b, i) => {
+      const k = this.blockKeyAt((b.box.minX + b.box.maxX) / 2, (b.box.minZ + b.box.maxZ) / 2);
+      let list = this.blockBuildings.get(k);
+      if (!list) this.blockBuildings.set(k, (list = []));
+      list.push(i);
+    });
     this.generateRamps();
     this.generateProps(rng);
     this.buildTrafficGraph(rng);
@@ -205,9 +241,22 @@ export class City {
     const placed = placeLocations(this, seed);
     this.locations = placed.locations;
     this.cameras = placed.cameras;
+    // The pyramid tower: the tallest downtown building gets the landmark spire.
+    const towers = this.buildings.filter((b) => b.district === 'downtown').sort((a, b) => b.height - a.height);
+    if (towers[0]) {
+      towers[0].style = 'pyramid';
+      towers[0].height = Math.max(towers[0].height, 150);
+    }
     this.buildings.forEach((b, i) => {
-      this.solids.push(...shellSolids(b.box, b.door.side, b.height, b.color, i));
-      const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + i * 104729) >>> 0), i);
+      // Floor level = the street at the front door; the hill runs underneath.
+      b.base = this.terrain(b.door.x, b.door.z);
+      b.groundMin = Math.min(
+        b.base,
+        this.terrain(b.box.minX, b.box.minZ), this.terrain(b.box.maxX, b.box.minZ),
+        this.terrain(b.box.minX, b.box.maxZ), this.terrain(b.box.maxX, b.box.maxZ),
+      );
+      this.solids.push(...shellSolids(b.box, b.door.side, b.height, b.color, i, b.base, b.groundMin));
+      const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + i * 104729) >>> 0), i, b.base);
       this.solids.push(...res.solids);
       b.clerk = res.clerk;
       b.marker = res.marker;
@@ -225,9 +274,21 @@ export class City {
         const mount = b.cameraMounts[cam.mount];
         cam.x = mount.x;
         cam.z = mount.z;
-        cam.y = 3.7;
+        cam.y = b.base + 3.7;
         cam.heading = Math.atan2(l.x - cam.x, l.z - cam.z);
       }
+    }
+    // The tall end of each kicker ramp is a solid face: drive into it the wrong way and you crash.
+    for (const r of this.ramps) {
+      const b = r.box;
+      const t = 0.4;
+      const face: AABB =
+        r.dir === 'x+' ? { minX: b.maxX - t, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ }
+        : r.dir === 'x-' ? { minX: b.minX, maxX: b.minX + t, minZ: b.minZ, maxZ: b.maxZ }
+        : r.dir === 'z+' ? { minX: b.minX, maxX: b.maxX, minZ: b.maxZ - t, maxZ: b.maxZ }
+        : { minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.minZ + t };
+      const g = this.terrain((face.minX + face.maxX) / 2, (face.minZ + face.maxZ) / 2);
+      this.solids.push({ box: face, minY: g - 0.5, maxY: g + r.height - 0.05, kind: 'wall', building: -1, color: 0xffa200, glow: 0, collide: true });
     }
     this.placeLoot();
     this.placePickups(new Rng(seed ^ 0xf1a9));
@@ -249,7 +310,7 @@ export class City {
         const rich = b.interior === 'office' || b.interior === 'police';
         this.loot.push({ id: this.loot.length, kind: 'safe', x: p.x, z: p.z, building: i, min: rich ? 600 : 200, max: rich ? 3200 : 1400, time: 5, cooldown: 0, progress: 0 });
         this.solids.push({
-          box: { minX: p.x - 0.35, maxX: p.x + 0.35, minZ: p.z - 0.35, maxZ: p.z + 0.35 }, minY: 0, maxY: 0.9, kind: 'furniture', building: i,
+          box: { minX: p.x - 0.35, maxX: p.x + 0.35, minZ: p.z - 0.35, maxZ: p.z + 0.35 }, minY: b.base, maxY: b.base + 0.9, kind: 'furniture', building: i,
           color: 0x4b5563, glow: 0, collide: false,
         });
       }
@@ -299,7 +360,8 @@ export class City {
   districtFor(bx: number, bz: number): DistrictId {
     if (bx >= BLOCKS - 2) return 'strip';
     if (bz <= 1) return 'harbor';
-    if (bx >= 2 && bx <= 5 && bz >= 3 && bz <= 5) return 'downtown';
+    if (bx >= 3 && bx <= 5 && bz >= 3 && bz <= 5) return 'downtown';
+    if (bx === 2 && bz >= 3 && bz <= 5) return 'lantern';
     if (bz >= 6) return 'heights';
     return 'coral';
   }
@@ -333,11 +395,12 @@ export class City {
       minZ: block.minZ + SIDEWALK,
       maxZ: block.maxZ - SIDEWALK,
     };
-    const nx = districtId === 'harbor' ? 1 : rng.int(1, 2);
-    const nz = districtId === 'heights' ? 3 : districtId === 'harbor' ? rng.int(1, 2) : rng.int(1, 3);
+    const nx = districtId === 'harbor' ? 1 : districtId === 'heights' ? 2 : rng.int(1, 2);
+    // Row houses: many narrow lots shoulder to shoulder.
+    const nz = districtId === 'heights' ? 5 : districtId === 'harbor' ? rng.int(1, 2) : rng.int(1, 3);
     // An alley splits the block in two with ~45% probability.
     const alley = nx === 2 && rng.chance(0.45) ? 6 : 0;
-    const gap = districtId === 'heights' ? 4 : 1.5;
+    const gap = districtId === 'heights' ? 0.6 : 1.5;
     const w = inner.maxX - inner.minX;
     const h = inner.maxZ - inner.minZ;
     const cellW = (w - (nx - 1) * Math.max(alley, gap)) / nx;
@@ -346,7 +409,7 @@ export class City {
       for (let j = 0; j < nz; j++) {
         const x0 = inner.minX + i * (cellW + Math.max(alley, gap));
         const z0 = inner.minZ + j * (cellH + gap);
-        const setback = districtId === 'heights' ? rng.range(1, 3) : rng.range(0, 1.2);
+        const setback = districtId === 'heights' ? rng.range(0.2, 0.6) : rng.range(0, 1.2);
         const box: AABB = { minX: x0 + setback, maxX: x0 + cellW - setback, minZ: z0 + setback, maxZ: z0 + cellH - setback };
         let height = rng.range(d.minHeight, d.maxHeight);
         if (districtId === 'downtown' && rng.chance(0.25)) height *= 1.4;
@@ -368,6 +431,9 @@ export class City {
           marker: { x: door.x, z: door.z },
           cameraMounts: [],
           pick,
+          base: 0,
+          groundMin: 0,
+          style: d.style,
         });
       }
     }
@@ -481,13 +547,26 @@ export class City {
     }
   }
 
-  /** Ground height including ramps and the curb (sidewalks are slightly raised). */
+  /** Natural terrain height (hills), without buildings or ramps. */
+  terrain(x: number, z: number): number {
+    return terrainHeight(x, z, this.shoreX);
+  }
+
+  /** Terrain slope at (x,z). */
+  gradient(x: number, z: number): { gx: number; gz: number } {
+    return terrainGradient(x, z, this.shoreX);
+  }
+
+  /** Walkable / drivable ground height: building floors, ramps on the hills, else terrain. */
   groundHeight(x: number, z: number): number {
+    const b = this.buildingAt(x, z);
+    if (b >= 0) return this.buildings[b].base;
+    const t = this.terrain(x, z);
     for (const r of this.ramps) {
       if (!pointInAABB(x, z, r.box)) continue;
-      return r.height * rampProgress(r, x, z);
+      return t + r.height * rampProgress(r, x, z);
     }
-    return 0;
+    return t;
   }
 
   /** Is the point on a road surface (not sidewalk / block / beach)? */
@@ -541,13 +620,25 @@ export class City {
     });
   }
 
-  /** Building whose interior contains the point, or -1. */
+  /** Building whose interior contains the point, or -1. Uses a per-block index (fast). */
   buildingAt(x: number, z: number): number {
-    for (let i = 0; i < this.buildings.length; i++) {
+    const list = this.blockBuildings.get(this.blockKeyAt(x, z));
+    if (!list) return -1;
+    for (const i of list) {
       const b = this.buildings[i].box;
       if (x > b.minX + WALL && x < b.maxX - WALL && z > b.minZ + WALL && z < b.maxZ - WALL) return i;
     }
     return -1;
+  }
+
+  private blockBuildings = new Map<number, number[]>();
+
+  private blockKeyAt(x: number, z: number): number {
+    let bx = -1;
+    let bz = -1;
+    for (let i = 0; i < BLOCKS; i++) if (x > this.roadsX[i].c && x < this.roadsX[i + 1].c) bx = i;
+    for (let j = 0; j < BLOCKS; j++) if (z > this.roadsZ[j].c && z < this.roadsZ[j + 1].c) bz = j;
+    return bx < 0 || bz < 0 ? -1 : bx * 64 + bz;
   }
 
   /** Clamp a position inside the world bounds. Returns the clamped value and whether it was clamped. */

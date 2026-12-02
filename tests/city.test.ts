@@ -22,7 +22,7 @@ describe('procedural city', () => {
 
   it('has every district and a beach', () => {
     const ds = new Set(city.blocks.map((b) => b.district));
-    expect([...ds].sort()).toEqual(['coral', 'downtown', 'harbor', 'heights', 'strip']);
+    expect([...ds].sort()).toEqual(['coral', 'downtown', 'harbor', 'heights', 'lantern', 'strip']);
     expect(city.beach.maxX).toBeGreaterThan(city.beach.minX);
   });
 

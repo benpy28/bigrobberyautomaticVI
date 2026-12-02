@@ -64,7 +64,8 @@ export class SearchCoordinator {
         for (let z = b.box.minZ + 4; z < b.box.maxZ - 3; z += 9) {
           if (city.buildingAt(x, z) >= 0) continue;
           let blocked = false;
-          city.forEachSolidNear(x, z, 1.2, 0.2, 1.8, () => (blocked = true));
+          const gy = city.groundHeight(x, z);
+          city.forEachSolidNear(x, z, 1.2, gy + 0.2, gy + 1.8, () => (blocked = true));
           if (!blocked && !city.isOnRoad(x, z)) this.footSpots.push({ key: `f${Math.round(x)},${Math.round(z)}`, kind: 'foot', x, z });
         }
       }

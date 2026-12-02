@@ -20,7 +20,7 @@
  */
 import { clamp, dist, forward, right } from '../core/math';
 import { brakeDecel, forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
-import { avoidWalls, corridorClear, driveRoute, footWaypoint, planRoute, Route } from './navigation';
+import { avoidWalls, corridorClear, crestSpeed, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
 import { integrate, PedState } from './peds';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
@@ -197,7 +197,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       else if (d < 25) spd = Math.min(top, intel.playerSpeed + 3); // shadow the car, don't ram it
       // Never arrive faster than we can stop (unless it's a car we're ramming).
       if (player.onFoot || intel.playerSpeed < 4) spd = Math.min(spd, Math.sqrt(2 * brakeDecel(v.spec) * 0.7 * Math.max(0, d - 6)));
-      act.input = steerTowards(v, tx, tz, spd);
+      act.input = steerTowards(v, tx, tz, Math.min(spd, crestSpeed(city, v)));
       avoidWalls(city, v, act.input);
       if (forwardSpeed(v) > spd + 3) act.input.throttle = -1;
       u.route = null;
@@ -214,9 +214,9 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   }
 
   // Stuck against something: reverse out the other way and re-plan.
-  if (act.input.throttle > 0.3 && Math.abs(forwardSpeed(v)) < 1.2) u.stuck += dt;
+  if (act.input.throttle > 0.5 && Math.abs(forwardSpeed(v)) < 2.5) u.stuck += dt;
   else u.stuck = Math.max(0, u.stuck - dt * 2);
-  if (u.stuck > 0.9 || (v.impact > 6 && forwardSpeed(v) < 3)) {
+  if (u.stuck > 1.6 || (v.impact > 6 && forwardSpeed(v) < 3)) {
     u.stuck = 0;
     u.reverse = 1.2;
     u.reverseSteer = -Math.sign(act.input.steer || 1);
@@ -259,6 +259,14 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
       p.navT = 0.4;
     }
     const wp = { x: p.navX, z: p.navZ };
+    // Blocked by furniture or a car: side-step around it.
+    if (Math.hypot(p.vx, p.vz) < 0.6 && d > keep + 1) {
+      const side = p.id % 2 ? 1 : -1;
+      const ax = wp.x - p.x;
+      const az = wp.z - p.z;
+      wp.x += -az * side * 1.2;
+      wp.z += ax * side * 1.2;
+    }
     const wd = dist(p.x, p.z, wp.x, wp.z) || 1;
     const s = d > 14 ? 6.0 : 4.2;
     tvx = ((wp.x - p.x) / wd) * s;

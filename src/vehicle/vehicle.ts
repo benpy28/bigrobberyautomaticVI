@@ -92,6 +92,9 @@ export interface VehicleState {
   wheelspin: boolean;
   /** Seconds left of a car alarm going off. */
   alarm: number;
+  /** Ground slope under the car: rise per metre ahead / to the right (for physics and body tilt). */
+  slopeF: number;
+  slopeR: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -101,7 +104,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     vx: 0, vz: 0, yawRate: 0, steer: 0, throttle: 0, health: spec.maxHealth, nitro: 1,
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
-    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0,
+    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0,
   };
 }
 
@@ -219,6 +222,16 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   v.nitro = boost ? Math.max(0, v.nitro - dt * 0.25) : Math.min(1, v.nitro + dt * 0.05);
   v.shift = Math.max(0, v.shift - dt);
 
+  if (city && !v.airborne) {
+    const g = city.gradient(v.x, v.z);
+    const f = forward(v.heading);
+    const r = right(v.heading);
+    v.slopeF = g.gx * f.x + g.gz * f.z;
+    v.slopeR = g.gx * r.x + g.gz * r.z;
+  } else if (!city) {
+    v.slopeF = 0;
+    v.slopeR = 0;
+  }
   if (!v.airborne) {
     const h = dt / SUBSTEPS;
     for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost);
@@ -371,9 +384,13 @@ function tyreStep(v: VehicleState, h: number, boost: boolean): void {
   const sd = Math.sin(delta);
   const Fx = FxF * cd - FyF * sd + FxR + Fres;
   const Fy = FxF * sd + FyF * cd + FyR;
-  const axl = Fx / m;
+  // Gravity along the hill: climbing slows you, descending speeds you up.
+  const gF = -GRAVITY * v.slopeF / Math.sqrt(1 + v.slopeF * v.slopeF);
+  const gL = GRAVITY * v.slopeR / Math.sqrt(1 + v.slopeR * v.slopeR); // rises to the right pushes you left
+  const parked = v.handbrake && Math.abs(vF) <= 0.3;
+  const axl = Fx / m + (parked ? 0 : gF);
   vF += (axl + w * vL) * h;
-  vL += (Fy / m - w * vF) * h;
+  vL += (Fy / m + (lowSpeed ? 0 : gL) - w * vF) * h;
   if (!lowSpeed) w += ((a * (FyF * cd + FxF * sd) - b * FyR) / yawInertia(s)) * h;
   // Light yaw damping (tyre self-aligning, suspension).
   w *= Math.exp(-0.4 * h);
@@ -395,8 +412,14 @@ function tyreStep(v: VehicleState, h: number, boost: boolean): void {
 function vertical(v: VehicleState, dt: number, city: City): void {
   const g = city.groundHeight(v.x, v.z);
   if (!v.airborne) {
-    if (g >= v.y - 0.35) {
-      v.vy = (g - v.y) / dt;
+    // Stay planted only if gravity can pull the car down as fast as the road falls away
+    // (crest a steep hill fast enough and you fly).
+    const follow = (g - v.y) / dt;
+    if (g - v.y > 1.5 || follow >= v.vy - AIR_GRAVITY * dt * 1.15 || g >= v.y - 0.05) {
+      // Upward speed from the ground can't exceed what driving up a steep slope gives
+      // (a car bumping onto a ramp edge from the side must not be catapulted).
+      const maxUp = speed(v) * 0.45 + 1;
+      v.vy = clamp(follow, -40, maxUp);
       v.y = g;
     } else {
       v.airborne = true;
@@ -484,7 +507,7 @@ function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz: numbe
   v.vz += (j / m) * nz;
   v.yawRate += (j * k) / I;
   // Scraping along the wall bleeds speed.
-  const fr = Math.min(1, 0.06 + (-vn / 40));
+  const fr = Math.min(1, -vn / 30);
   v.vx *= 1 - fr * 0.35;
   v.vz *= 1 - fr * 0.35;
   const impact = -vn;
@@ -611,11 +634,13 @@ export function steerTowards(v: VehicleState, tx: number, tz: number, targetSpee
   const delta = Math.atan((s.wheelBase * yawWant) / sp);
   const effMax = s.steerMax / (1 + (sp * sp) / 700);
   const slideAngle = Math.atan2(-v.slip, sp); // velocity direction relative to the nose (left positive)
-  const steer = clamp(-(delta + slideAngle * 0.8) / effMax, -1, 1);
+  // Hold a little steering into a cross-slope (gravity pushes the car downhill sideways).
+  const slopeHold = (v.slopeR / Math.sqrt(1 + v.slopeR * v.slopeR)) / 3.5;
+  const steer = clamp(-(delta + slideAngle * 0.8) / effMax + slopeHold / effMax, -1, 1);
   const cornerSlow = 1 - Math.min(0.6, Math.abs(err) * 0.5);
   const want = targetSpeed * cornerSlow;
   let throttle = clamp((want - vf) * 0.5, -1, 1);
   // Feel a slide: lift off and let the tyres bite again.
-  if (Math.abs(v.slip) > 2) throttle = Math.min(throttle, Math.abs(v.slip) > 4 ? -0.3 : 0);
+  if (Math.abs(v.slip) > 1.2) throttle = Math.min(throttle, Math.abs(v.slip) > 3.5 ? -0.3 : 0.15);
   return { throttle, steer, handbrake: false, boost: false };
 }

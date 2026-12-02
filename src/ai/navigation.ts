@@ -191,7 +191,8 @@ export function laneFor(city: City, ax: number, az: number, bx: number, bz: numb
   const c = alongZ ? (ax + bx) / 2 : (az + bz) / 2;
   let best = roads[0];
   for (const r of roads) if (Math.abs(r.c - c) < Math.abs(best.c - c)) best = r;
-  return Math.abs(best.c - c) < best.width ? best.lane : fallback;
+  // On avenues keep to the outer lane, well clear of the centre-line jump ramps.
+  return Math.abs(best.c - c) < best.width ? (best.avenue ? best.width / 2 - 3.5 : best.lane) : fallback;
 }
 
 /** Speed (m/s) at which a car can take a turn of `angle` radians at an intersection. */
@@ -230,22 +231,29 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
     else break;
   }
   const vf = forwardSpeed(v);
-  const look = 6 + Math.max(0, vf) * 0.45;
-  // Walk the polyline from the car to find the carrot.
-  let px = v.x;
-  let pz = v.z;
+  const look = 9 + Math.max(0, vf) * 0.45;
+  // Pure pursuit: project the car onto the current segment, then walk `look`
+  // metres along the path from there to find the carrot.
+  const segA = route.idx === 0 ? route.start : pts[route.idx - 1];
+  const segB = pts[route.idx];
+  const sdx = segB.x - segA.x;
+  const sdz = segB.z - segA.z;
+  const sl2 = sdx * sdx + sdz * sdz;
+  const tProj = sl2 > 1e-6 ? clamp(((v.x - segA.x) * sdx + (v.z - segA.z) * sdz) / sl2, 0, 1) : 1;
+  let px = segA.x + sdx * tProj;
+  let pz = segA.z + sdz * tProj;
   let remaining = look;
-  let cx = pts[route.idx].x;
-  let cz = pts[route.idx].z;
-  let segH = Math.atan2(cx - px, cz - pz);
+  let cx = segB.x;
+  let cz = segB.z;
+  let segH = Math.atan2(sdx, sdz);
   for (let i = route.idx; i < pts.length; i++) {
     const q = pts[i];
     const seg = dist(px, pz, q.x, q.z);
+    if (seg > 1e-6) segH = Math.atan2(q.x - px, q.z - pz);
     if (seg >= remaining || i === pts.length - 1) {
       const t = seg > 1e-6 ? Math.min(1, remaining / seg) : 1;
       cx = px + (q.x - px) * t;
       cz = pz + (q.z - pz) * t;
-      segH = Math.atan2(q.x - px, q.z - pz);
       break;
     }
     remaining -= seg;
@@ -280,7 +288,9 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
   // Lane discipline on the roads (clear of the centre-line ramps); centre on the final approach.
   const segFrom = route.idx === 0 ? route.start : pts[route.idx - 1];
   const roadLane = laneFor(opt.city, segFrom.x, segFrom.z, pts[route.idx].x, pts[route.idx].z, route.lane);
-  let lane = route.idx >= pts.length - 1 ? 0 : roadLane;
+  // No lane offset on the final approach or while swinging through a junction.
+  const nearCorner = dist(v.x, v.z, pts[route.idx].x, pts[route.idx].z) < 12;
+  let lane = route.idx >= pts.length - 1 || nearCorner ? 0 : roadLane;
   const scan = 12 + Math.max(0, vf) * 0.8;
   for (const o of opt.others) {
     if (o === v) continue;
@@ -300,12 +310,13 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
     }
   }
 
+  target = Math.min(target, crestSpeed(opt.city, v));
   const lr = right(segH);
   const aimX = cx + lr.x * lane;
   const aimZ = cz + lr.z * lane;
   // Three-point turn with hysteresis when the route points behind us.
   const err = wrapAngle(Math.atan2(aimX - v.x, aimZ - v.z) - v.heading);
-  if (!route.kturn && Math.abs(err) > 1.75 && vf < 6) {
+  if (!route.kturn && Math.abs(err) > 1.75 && vf < 6 && dist(v.x, v.z, aimX, aimZ) > 5) {
     route.kturn = 1;
     route.kturnT = 0;
   }
@@ -314,10 +325,13 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
     if (Math.abs(err) < 0.8) route.kturn = 0;
     else {
       const room = v.spec.length / 2 + 1.4 + (vf * vf) / (2 * brakeDecel(v.spec) * 0.8);
-      const behindWall = clearance(opt.city, v, v.heading + Math.PI) < room;
-      const aheadWall = clearance(opt.city, v, v.heading) < room;
-      if (route.kturn === 1 && (route.kturnT > 2.2 || behindWall)) (route.kturn = 2), (route.kturnT = 0);
-      else if (route.kturn === 2 && (route.kturnT > 1.6 || aheadWall)) (route.kturn = 1), (route.kturnT = 0);
+      const backRoom = clearance(opt.city, v, v.heading + Math.PI);
+      const frontRoom = clearance(opt.city, v, v.heading);
+      // Each phase runs at least half a second (no frame-by-frame flip-flopping); switch when
+      // that end is about to touch, but only if the other way has more room.
+      const minDone = route.kturnT > 0.5;
+      if (route.kturn === 1 && (route.kturnT > 2.2 || (minDone && backRoom < room && frontRoom > backRoom))) (route.kturn = 2), (route.kturnT = 0);
+      else if (route.kturn === 2 && (route.kturnT > 1.6 || (minDone && frontRoom < room && backRoom > frontRoom))) (route.kturn = 1), (route.kturnT = 0);
       const lock = err > 0 ? 1 : -1;
       // Reversing with right lock swings the nose left, and vice versa.
       // Gentle: creep at walking pace in both directions.
@@ -388,11 +402,31 @@ export function avoidWalls(city: City, v: VehicleState, input: VehicleInput): vo
   const rightD = probe(-0.45);
   const stop = (vf * vf) / (2 * brakeDecel(v.spec) * 0.85) + v.spec.length / 2 + 2;
   if (mid < stop) input.throttle = Math.min(input.throttle, -1);
-  // Steer away from whichever side is closer (positive steer = right).
-  if (Math.min(left, rightD) < reach * 0.6) {
-    const push = clamp((reach * 0.6 - Math.min(left, rightD)) / (reach * 0.6), 0, 1);
+  // Steer away from a wall closing in beside the path (positive steer = right). A wall
+  // running parallel to the road at a safe distance is ignored: judge by sideways gap.
+  const sideGap = Math.min(left, rightD) * Math.sin(0.45);
+  const tight = v.spec.width / 2 + 1.2;
+  if (sideGap < tight && Math.min(left, rightD) < reach * 0.6) {
+    const push = clamp((tight - sideGap) / tight, 0, 1);
     input.steer = clamp(input.steer + (left < rightD ? push : -push) * 0.8, -1, 1);
   }
+}
+
+/**
+ * Highest speed at which the car stays on the ground over the crest ahead.
+ * A convex road profile with radius R throws you off above sqrt(g * R).
+ */
+export function crestSpeed(city: City, v: VehicleState): number {
+  const f = forward(v.heading);
+  let limit = Infinity;
+  for (const L of [8, 14, 22]) {
+    const h0 = city.groundHeight(v.x, v.z);
+    const h1 = city.groundHeight(v.x + f.x * L, v.z + f.z * L);
+    const h2 = city.groundHeight(v.x + f.x * L * 2, v.z + f.z * L * 2);
+    const curv = (h2 - 2 * h1 + h0) / (L * L);
+    if (curv < -1e-4) limit = Math.min(limit, Math.sqrt((9.81 / -curv) * 0.8));
+  }
+  return Math.max(10, limit);
 }
 
 /** Point just outside a building's door (or inside, if `inside`). */
@@ -418,9 +452,10 @@ export function footWaypoint(city: City, ax: number, az: number, bx: number, bz:
     return dist(ax, az, inner.x, inner.z) > 1.2 && !city.lineOfSight(ax, az, outer.x, outer.z) ? inner : outer;
   }
   if (bb >= 0 && ba !== bb) {
-    // Enter the target's building.
+    // Enter the target's building (once at the door, keep going in - no dithering in the doorway).
     const outer = doorPoint(city, bb, false);
-    if (dist(ax, az, outer.x, outer.z) > 1.5) {
+    const d = city.buildings[bb].door;
+    if (dist(ax, az, d.x, d.z) > 2.2 && dist(ax, az, outer.x, outer.z) > 1.5) {
       if (city.lineOfSight(ax, az, outer.x, outer.z)) return outer;
       return sidewalkStep(city, ax, az, outer.x, outer.z);
     }

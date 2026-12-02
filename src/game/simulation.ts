@@ -323,7 +323,7 @@ export class Simulation {
     const d = dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
     if (d > CAR_SIGHT) return false;
     if (d > CLOSE_SENSE && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(v.x, 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private copSees(p: PedState): boolean {
@@ -331,7 +331,7 @@ export class Simulation {
     const d = dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
     if (d > FOOT_SIGHT) return false;
     if (d > CLOSE_SENSE && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(p.x, 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private cameraSees(c: Camera): boolean {
@@ -350,7 +350,7 @@ export class Simulation {
     const d = dist(p.x, p.z, this.px, this.pz) * this.disguiseScale();
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
-    return this.clearShot(p.x, 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
+    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
   }
 
   /** Does any police officer / helicopter see the player right now? */
@@ -640,7 +640,13 @@ export class Simulation {
       const t = rayVsBox3(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, tMax);
       if (t >= 0 && t < tMax) tMax = t;
     });
-    if (s.dy < -1e-3) tMax = Math.min(tMax, (s.oy - 0.02) / -s.dy);
+    // Where does the shot hit the (hilly) ground? March along the ray.
+    for (let t = 1; t < tMax; t += 1.5) {
+      if (s.oy + s.dy * t < this.city.groundHeight(s.ox + s.dx * t, s.oz + s.dz * t)) {
+        tMax = Math.max(0.5, t - 0.75);
+        break;
+      }
+    }
     const h = Math.hypot(s.dx, s.dz) || 1e-6;
     const hx = s.dx / h;
     const hz = s.dz / h;
@@ -885,7 +891,7 @@ export class Simulation {
       const d = dist(p.x, p.z, this.px, this.pz);
       if (d > INTIMIDATE_RANGE) continue;
       if (!inViewCone(this.px, this.pz, input.aimYaw ?? input.cameraYaw, 0.5, INTIMIDATE_RANGE, p.x, p.z)) continue;
-      if (!this.clearShot(this.px, 1.4, this.pz, p.x, 1.4, p.z)) continue;
+      if (!this.clearShot(this.px, this.player.y + 1.4, this.pz, p.x, p.y + 1.4, p.z)) continue;
       this.intimidated.add(p.id);
       if (p.mode === 'call') {
         p.mode = 'cower';
@@ -912,7 +918,7 @@ export class Simulation {
       }
       const act = stepPoliceUnit(u, v, ctx, intel, dt);
       this.inputs.set(id, act.input);
-      if (act.shoot > 0) this.policeShot(v.x, 1.3, v.z, act.shoot);
+      if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot);
       if (act.dismount && !u.crewOut && this.wanted.stars > 0) {
         u.crewOut = true;
         const l = right(v.heading);
@@ -925,7 +931,7 @@ export class Simulation {
     for (const p of this.peds) {
       if (p.role === 'cop') {
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
-        if (act.shoot > 0) this.policeShot(p.x, 1.4, p.z, act.shoot);
+        if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
         if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
@@ -979,7 +985,7 @@ export class Simulation {
         const aAlive = a.alive;
         const bAlive = b.alive;
         const impact = collideVehicles(a, b);
-        if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
+        if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
         if (impact > 0 && pv && (a === pv || b === pv)) {
           const other = a === pv ? b : a;
           this.lastPlayerHit.set(other.id, this.time);
@@ -1385,7 +1391,7 @@ export class Simulation {
       for (const p of this.peds) {
         if (p.role !== 'civ' || p.wallet <= 0 || p.mode === 'fight' || !onTarget(p)) continue;
         const d = dist(p.x, p.z, this.px, this.pz);
-        if (d < bd && this.clearShot(this.px, 1.4, this.pz, p.x, 1.4, p.z)) {
+        if (d < bd && this.clearShot(this.px, this.player.y + 1.4, this.pz, p.x, p.y + 1.4, p.z)) {
           bd = d;
           best = p;
         }
@@ -1602,7 +1608,7 @@ export class Simulation {
       if (p.armed) {
         // Hold position at range and fire.
         p.heading = Math.atan2(tx - p.x, tz - p.z);
-        if (p.attackCd === 0 && d < 35 && this.clearShot(p.x, 1.4, p.z, tx, 1.2, tz)) {
+        if (p.attackCd === 0 && d < 35 && this.clearShot(p.x, p.y + 1.4, p.z, tx, this.city.groundHeight(tx, tz) + 1.2, tz)) {
           p.attackCd = this.rng.range(0.7, 1.4);
           p.muzzle = 0.06;
           const chance = Math.max(0.08, 0.5 - d / 60);
@@ -1630,7 +1636,7 @@ export class Simulation {
     this.counters.copShots++;
     const hit = this.rng.next() < chance;
     const o = hit ? 0 : this.rng.range(-2, 2);
-    this.tracers.push({ ax: from.x, ay: 1.4, az: from.z, bx: to.x + o, by: 1.2, bz: to.z - o, ttl: 0.07, police: false, color: 0xffd08a });
+    this.tracers.push({ ax: from.x, ay: from.y + 1.4, az: from.z, bx: to.x + o, by: to.y + 1.2, bz: to.z - o, ttl: 0.07, police: false, color: 0xffd08a });
     if (hit) hurtPed(to, this.rng.range(20, 40), 0, 0);
     // Gunshots send everyone nearby for cover and bring the police.
     for (const p of this.peds) {
@@ -1649,7 +1655,7 @@ export class Simulation {
     this.counters.copShots++;
     const hit = this.rng.next() < chance;
     const o = hit ? 0 : this.rng.range(-2, 2);
-    this.tracers.push({ ax: x, ay: 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
+    this.tracers.push({ ax: x, ay: this.city.groundHeight(x, z) + 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) {
@@ -1945,7 +1951,7 @@ export class Simulation {
       const d = dist(p.x, p.z, this.px, this.pz);
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
-      if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, 1.5, p.z, this.px, 1.5, this.pz) ? true : false;
+      if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) return p.deadTime < 90 && d < PED_DESPAWN;
       return d < PED_DESPAWN;
     });
