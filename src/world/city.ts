@@ -1,7 +1,7 @@
 /**
  * Procedural coastal city. Fully deterministic from a seed and contains no
  * Three.js code: the renderer reads this data to build meshes, the simulation
- * reads it for collision, line of sight, ramps and waypoint graphs.
+ * reads it for collision, line of sight and waypoint graphs.
  *
  * Layout (top-down, +X east, +Z north):
  *   - A grid of BLOCKS x BLOCKS city blocks separated by roads. Every third road
@@ -10,7 +10,7 @@
  *   - Districts are colour-coded and change building style.
  */
 import { Rng } from '../core/rng';
-import { AABB, clamp, pointInAABB, segmentVsAABB } from '../core/math';
+import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
 import { WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
@@ -135,13 +135,6 @@ export interface Building {
   style: BuildingStyle;
 }
 
-export interface Ramp {
-  box: AABB;
-  /** Direction the ramp rises towards. */
-  dir: 'x+' | 'x-' | 'z+' | 'z-';
-  height: number;
-}
-
 export interface Prop {
   kind: 'lamp' | 'palm' | 'hydrant' | 'bench';
   x: number;
@@ -161,12 +154,6 @@ export interface LootSpot {
   time: number;
   cooldown: number;
   progress: number;
-}
-
-export interface PickupSpawn {
-  kind: 'collectible' | 'health' | 'armor';
-  x: number;
-  z: number;
 }
 
 export interface Block {
@@ -190,7 +177,6 @@ export class City {
   readonly roadsZ: Road[] = []; // run east-west, positioned along Z
   readonly blocks: Block[] = [];
   readonly buildings: Building[] = [];
-  readonly ramps: Ramp[] = [];
   readonly props: Prop[] = [];
   readonly traffic = new WaypointGraph();
   readonly peds = new WaypointGraph();
@@ -205,7 +191,6 @@ export class City {
   readonly locations: GameLocation[];
   readonly cameras: Camera[];
   readonly loot: LootSpot[] = [];
-  readonly pickupSpawns: PickupSpawn[] = [];
   /** Per-intersection light phase offset (seconds). */
   readonly lightOffset: number[] = [];
   /** traffic node id for intersection (i,j). */
@@ -234,7 +219,6 @@ export class City {
       if (!list) this.blockBuildings.set(k, (list = []));
       list.push(i);
     });
-    this.generateRamps();
     this.generateProps(rng);
     this.buildTrafficGraph(rng);
     this.buildPedGraph();
@@ -278,20 +262,7 @@ export class City {
         cam.heading = Math.atan2(l.x - cam.x, l.z - cam.z);
       }
     }
-    // The tall end of each kicker ramp is a solid face: drive into it the wrong way and you crash.
-    for (const r of this.ramps) {
-      const b = r.box;
-      const t = 0.4;
-      const face: AABB =
-        r.dir === 'x+' ? { minX: b.maxX - t, maxX: b.maxX, minZ: b.minZ, maxZ: b.maxZ }
-        : r.dir === 'x-' ? { minX: b.minX, maxX: b.minX + t, minZ: b.minZ, maxZ: b.maxZ }
-        : r.dir === 'z+' ? { minX: b.minX, maxX: b.maxX, minZ: b.maxZ - t, maxZ: b.maxZ }
-        : { minX: b.minX, maxX: b.maxX, minZ: b.minZ, maxZ: b.minZ + t };
-      const g = this.terrain((face.minX + face.maxX) / 2, (face.minZ + face.maxZ) / 2);
-      this.solids.push({ box: face, minY: g - 0.5, maxY: g + r.height - 0.05, kind: 'wall', building: -1, color: 0xffa200, glow: 0, collide: true });
-    }
     this.placeLoot();
-    this.placePickups(new Rng(seed ^ 0xf1a9));
     this.grid = new StaticGrid(this.solids, 24);
   }
 
@@ -315,30 +286,6 @@ export class City {
         });
       }
     });
-  }
-
-  private placePickups(rng: Rng): void {
-    // Hidden neon flamingo collectibles: alleys, parks, the beach and inside random buildings.
-    const spots: { x: number; z: number }[] = [];
-    for (const b of this.blocks) {
-      if (b.park) spots.push({ x: rng.range(b.box.minX + 6, b.box.maxX - 6), z: rng.range(b.box.minZ + 6, b.box.maxZ - 6) });
-    }
-    for (let i = 0; i < 6; i++) spots.push({ x: rng.range(this.beach.minX + 5, this.beach.maxX - 5), z: rng.range(this.beach.minZ + 10, this.beach.maxZ - 10) });
-    const interiors = this.buildings.filter(() => rng.chance(0.08));
-    for (const b of interiors) {
-      const f = b.frame;
-      spots.push({ x: f.ox + f.ix * f.depth * 0.5 + f.ux * f.width * 0.3, z: f.oz + f.iz * f.depth * 0.5 + f.uz * f.width * 0.3 });
-    }
-    // Alleys: the gap between paired lots.
-    for (const r of this.ramps) spots.push({ x: (r.box.minX + r.box.maxX) / 2 + 9, z: (r.box.minZ + r.box.maxZ) / 2 + 9 });
-    while (spots.length > 30) spots.splice(rng.int(0, spots.length - 1), 1);
-    for (const p of spots) this.pickupSpawns.push({ kind: 'collectible', ...p });
-    for (const b of this.blocks.filter((q) => q.park)) {
-      this.pickupSpawns.push({ kind: 'health', x: (b.box.minX + b.box.maxX) / 2 + 3, z: (b.box.minZ + b.box.maxZ) / 2 });
-    }
-    for (const b of this.blocks.filter((q) => q.district === 'harbor').slice(0, 4)) {
-      this.pickupSpawns.push({ kind: 'armor', x: b.box.minX + 2.5, z: (b.box.minZ + b.box.maxZ) / 2 });
-    }
   }
 
   private layoutRoads(): void {
@@ -439,31 +386,6 @@ export class City {
     }
   }
 
-  private generateRamps(): void {
-    // Kicker ramps on the centre line of avenues, mid-block, alternating direction.
-    const L = 16;
-    const W = 6;
-    const H = 2.6;
-    let flip = false;
-    for (const ax of this.roadsX.filter((r) => r.avenue)) {
-      for (let bz = 1; bz < BLOCKS; bz += 3) {
-        const zc = (this.roadsZ[bz].c + this.roadsZ[bz + 1].c) / 2;
-        this.ramps.push({ box: { minX: ax.c - W / 2, maxX: ax.c + W / 2, minZ: zc - L / 2, maxZ: zc + L / 2 }, dir: flip ? 'z-' : 'z+', height: H });
-        flip = !flip;
-      }
-    }
-    for (const az of this.roadsZ.filter((r) => r.avenue)) {
-      for (let bx = 2; bx < BLOCKS; bx += 3) {
-        const xc = (this.roadsX[bx].c + this.roadsX[bx + 1].c) / 2;
-        this.ramps.push({ box: { minX: xc - L / 2, maxX: xc + L / 2, minZ: az.c - W / 2, maxZ: az.c + W / 2 }, dir: flip ? 'x-' : 'x+', height: H });
-        flip = !flip;
-      }
-    }
-    // Big beach jump.
-    const bzc = (this.beach.minZ + this.beach.maxZ) / 2;
-    this.ramps.push({ box: { minX: this.beach.minX + 8, maxX: this.beach.minX + 30, minZ: bzc - 5, maxZ: bzc + 5 }, dir: 'x+', height: 4.5 });
-  }
-
   private generateProps(rng: Rng): void {
     for (const b of this.blocks) {
       const { box } = b;
@@ -547,7 +469,7 @@ export class City {
     }
   }
 
-  /** Natural terrain height (hills), without buildings or ramps. */
+  /** Natural terrain height (hills), without buildings. */
   terrain(x: number, z: number): number {
     return terrainHeight(x, z, this.shoreX);
   }
@@ -557,16 +479,11 @@ export class City {
     return terrainGradient(x, z, this.shoreX);
   }
 
-  /** Walkable / drivable ground height: building floors, ramps on the hills, else terrain. */
+  /** Walkable / drivable ground height: building floors, else terrain. */
   groundHeight(x: number, z: number): number {
     const b = this.buildingAt(x, z);
     if (b >= 0) return this.buildings[b].base;
-    const t = this.terrain(x, z);
-    for (const r of this.ramps) {
-      if (!pointInAABB(x, z, r.box)) continue;
-      return t + r.height * rampProgress(r, x, z);
-    }
-    return t;
+    return this.terrain(x, z);
   }
 
   /** Is the point on a road surface (not sidewalk / block / beach)? */
@@ -667,20 +584,6 @@ export function lightStateAt(t: number, axis: 'x' | 'z'): LightState {
   if (local < GREEN) return 'green';
   if (local < GREEN + AMBER) return 'amber';
   return 'red';
-}
-
-export function rampProgress(r: Ramp, x: number, z: number): number {
-  const b = r.box;
-  switch (r.dir) {
-    case 'x+':
-      return (x - b.minX) / (b.maxX - b.minX);
-    case 'x-':
-      return (b.maxX - x) / (b.maxX - b.minX);
-    case 'z+':
-      return (z - b.minZ) / (b.maxZ - b.minZ);
-    case 'z-':
-      return (b.maxZ - z) / (b.maxZ - b.minZ);
-  }
 }
 
 /** The side of a lot that is closest to its block edge (i.e. faces a street). */

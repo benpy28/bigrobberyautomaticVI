@@ -2,15 +2,15 @@
  * Static city geometry, almost entirely instanced so the whole map is a few
  * dozen draw calls: facades with procedural lit windows (shader), hollow
  * walls and furnished interiors, road markings, traffic lights, lamps, palms,
- * ramps, beach and an animated ocean.
+ * beach and an animated ocean.
  */
 import * as THREE from 'three';
-import { City, LIGHT_CYCLE, rampProgress, SIDEWALK } from '../world/city';
+import { City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
 import { buildTerrain } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { forward, right } from '../core/math';
-import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
+import { BOX, CONE, CYL, mat, textTexture } from './materials';
 
 export interface CityView {
   group: THREE.Group;
@@ -135,7 +135,7 @@ export function buildCity(city: City): CityView {
     const x = (s.box.minX + s.box.maxX) / 2;
     const z = (s.box.minZ + s.box.maxZ) / 2;
     const y = (s.minY + s.maxY) / 2;
-    if (s.kind === 'doorway' || s.building < 0) continue; // ramp end faces are drawn by the ramp wedge
+    if (s.kind === 'doorway' || s.building < 0) continue;
     if (s.kind === 'furniture') (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color);
     else {
       facade.add(x, y, z, w, h, d, s.kind === 'core' ? new THREE.Color(s.color).multiplyScalar(0.97).getHex() : s.color);
@@ -344,43 +344,6 @@ export function buildCity(city: City): CityView {
   const poolMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));
 
-  // ---- Ramps (wedges with chevrons).
-  for (const r of city.ramps) {
-    const w = r.box.maxX - r.box.minX;
-    const d = r.box.maxZ - r.box.minZ;
-    const geo = new THREE.BufferGeometry();
-    const corners = [
-      [r.box.minX, r.box.minZ], [r.box.maxX, r.box.minZ], [r.box.maxX, r.box.maxZ], [r.box.minX, r.box.maxZ],
-    ].map(([x, z]) => [x, city.terrain(x, z) + r.height * rampProgress(r, x, z), z]);
-    const pos: number[] = [];
-    const tri = (a: number[], b: number[], c: number[]) => pos.push(...a, ...b, ...c);
-    const g = (i: number) => [corners[i][0], city.terrain(corners[i][0], corners[i][2]) - 0.3, corners[i][2]];
-    const t = (i: number) => corners[i];
-    tri(t(0), t(2), t(1));
-    tri(t(0), t(3), t(2));
-    for (let i = 0; i < 4; i++) {
-      const j = (i + 1) % 4;
-      tri(g(i), g(j), t(j));
-      tri(g(i), t(j), t(i));
-    }
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffa200, roughness: 0.6, side: THREE.DoubleSide }));
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    const along = r.dir === 'x+' || r.dir === 'x-';
-    for (let k = 0; k < 3; k++) {
-      const tt = 0.2 + k * 0.3;
-      const x = along ? (r.dir === 'x+' ? r.box.minX + w * tt : r.box.maxX - w * tt) : (r.box.minX + r.box.maxX) / 2;
-      const z = along ? (r.box.minZ + r.box.maxZ) / 2 : r.dir === 'z+' ? r.box.minZ + d * tt : r.box.maxZ - d * tt;
-      const stripe = new THREE.Mesh(BOX, glow(0x111111));
-      stripe.position.set(x, city.terrain(x, z) + r.height * tt + 0.03, z);
-      stripe.scale.set(along ? 0.5 : w * 0.9, 0.04, along ? d * 0.9 : 0.5);
-      stripe.rotation.set(along ? 0 : (r.dir === 'z+' ? -1 : 1) * Math.atan(r.height / d), 0, along ? (r.dir === 'x+' ? 1 : -1) * Math.atan(r.height / w) : 0);
-      group.add(stripe);
-    }
-  }
 
   // ---- Beach, lifeguard towers, ocean.
   const beach = city.beach;

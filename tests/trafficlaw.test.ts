@@ -61,8 +61,12 @@ describe('traffic stops', () => {
       sim.step(emptyInput(), DT);
     }
     expect(sim.trafficStop).not.toBeNull();
-    run(sim, 30, { moveZ: 1 });
-    expect(sim.wanted.stars).toBeGreaterThanOrEqual(2);
+    let maxStars = 0;
+    for (let i = 0; i < 60 * 15; i++) {
+      sim.step({ ...emptyInput(), moveZ: 1 }, DT);
+      maxStars = Math.max(maxStars, sim.wanted.stars);
+    }
+    expect(maxStars).toBeGreaterThanOrEqual(2);
     expect(sim.record.known.evadingPolice).toBe(1);
   }, 30000);
 

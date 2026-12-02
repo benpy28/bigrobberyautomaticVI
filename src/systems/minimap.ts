@@ -89,7 +89,6 @@ export class Minimap {
     g.lineTo(X(cr.c), Z(b.maxZ));
     g.stroke();
     g.fillStyle = '#ffa200';
-    for (const r of c.ramps) g.fillRect(X(r.box.minX), Z(r.box.maxZ), (r.box.maxX - r.box.minX) * SCALE, (r.box.maxZ - r.box.minZ) * SCALE);
   }
 
   draw(cameraYaw: number): void {

@@ -59,7 +59,7 @@ Optional URL parameters: `?seed=42` (different city), `?time=0.5` (start at noon
 ## What's in it
 
 - **City**: 8×8 block grid with 4-lane avenues, five districts (Neon Strip, Downtown, Palm Heights,
-  Harbor Yards, Coral Gardens), alleys, parks, ramps, a beach with a mega-jump and an animated ocean.
+  Harbor Yards, Coral Gardens), alleys, parks, a beach and an animated ocean.
   Working traffic lights, street lamps, palms, a full day/night cycle with lit windows and neon.
 - **Every building can be walked into**: real walls and doors, furnished interiors (stores, bank vault,
   gun store, showroom, diners, clubs, offices, apartments, warehouses), clerks behind counters.
@@ -69,8 +69,8 @@ Optional URL parameters: `?seed=42` (different city), `?time=0.5` (start at noon
 - **13 weapons**: fists, bat, knife, pistol, hand cannon, SMG, pump shotgun, auto shotgun, assault
   rifle, LMG, sniper (scope), rocket launcher, minigun.
 - **Making money**: rob stores (hold E with a gun out), the bank vault (silent alarm), registers,
-  safes, mugging (just point a gun at someone up close), looting bodies, armored cash vans, stunts
-  (drift, big air, near misses), and 30 hidden neon flamingos. Escaping the police pays nothing.
+  safes, mugging (just point a gun at someone up close), looting bodies, armored cash vans and jobs.
+  Stunts, wrecking cars and escaping the police pay nothing.
 - **Spending it**: convenience stores (protein bars, energy drinks, med kits, disguise kits, lottery
   scratchers, a police scanner, repair and nitro kits, adrenaline), gun stores, two car dealerships.
 - **People act like people**: your gun starts holstered and drawing it in public gets noticed (people

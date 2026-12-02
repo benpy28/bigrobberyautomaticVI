@@ -132,22 +132,6 @@ describe('vehicle physics', () => {
     expect(v.health).toBeLessThan(v.spec.maxHealth);
   });
 
-  it('ramps launch the car into the air', () => {
-    const r = city.ramps.find((q) => q.dir === 'z+')!;
-    const x = (r.box.minX + r.box.maxX) / 2;
-    const v = createVehicle(1, 'sports', x, r.box.minZ - 4, 0);
-    v.vz = 35;
-    let air = false;
-    let maxY = 0;
-    for (let i = 0; i < 120; i++) {
-      stepVehicle(v, gas, DT, city);
-      air ||= v.airborne;
-      maxY = Math.max(maxY, v.y);
-    }
-    expect(air).toBe(true);
-    expect(maxY).toBeGreaterThan(r.height);
-  });
-
   it('vehicle collisions conserve momentum roughly and push cars apart', () => {
     const a = createVehicle(1, 'compact', 0, 0, 0);
     const b = createVehicle(2, 'compact', 0, 3.3, 0);

@@ -33,7 +33,7 @@ const HANDLES = ['@karl.the.fog', '@sourdough_sam', '@hillbomber', '@cablecar_ka
 const CAPTIONS = [
   'the fog really said not today 🌫️', 'third coffee and it is 9am', 'this hill is a leg day fr', 'rate my burrito 1-10',
   'someone parked ON the cable car tracks again', 'sunset from the pier hits different', 'my rent went up again lol',
-  'POV: you tried to parallel park on a 22% grade', 'found a neon flamingo?? anyone know what these are', 'sea lions are LOUD today',
+  'POV: you tried to parallel park on a 22% grade', 'sea lions are LOUD today',
   'tech interview went great (it did not)', 'who keeps smashing car windows on my street', 'night market in lantern row 🏮',
 ];
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
@@ -220,7 +220,7 @@ export class Phone {
         const s = this.sim.stats;
         this.screen.innerHTML = `<div class="ph-title">Stats</div><div class="ph-rows">${[
           ['Cash', `$${this.sim.cash.toLocaleString()}`], ['Robberies', s.robberies], ['People mugged', s.mugged], ['Safes cracked', s.safes],
-          ['Cars jacked', s.carsJacked], ['Kills', s.kills], ['Highest wanted', `${s.maxStars}★`], ['Flamingos', `${s.collectibles}/30`],
+          ['Cars jacked', s.carsJacked], ['Kills', s.kills], ['Highest wanted', `${s.maxStars}★`],
         ].map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('')}</div>`;
         hint.textContent = '⌫ back';
         break;

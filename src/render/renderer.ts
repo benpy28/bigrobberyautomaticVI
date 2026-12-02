@@ -13,7 +13,7 @@ import { PeopleRenderer, Pose } from './people';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { Effects } from './effects';
 import { Sky } from './sky';
-import { BOX, CONE, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
+import { BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
 const SIREN_BLUE = glow(0x2050ff);
@@ -457,26 +457,7 @@ export class GameRenderer {
 
 function makePickup(kind: string): THREE.Object3D {
   const g = new THREE.Group();
-  if (kind === 'collectible') {
-    // Neon flamingo.
-    const pink = glow(0xff5fb8);
-    const body = new THREE.Mesh(SPHERE, pink);
-    body.scale.set(0.35, 0.28, 0.5);
-    g.add(body);
-    const neck = new THREE.Mesh(BOX, pink);
-    neck.scale.set(0.08, 0.6, 0.08);
-    neck.position.set(0, 0.35, 0.35);
-    neck.rotation.x = 0.3;
-    g.add(neck);
-    const head = new THREE.Mesh(SPHERE, pink);
-    head.scale.setScalar(0.13);
-    head.position.set(0, 0.68, 0.45);
-    g.add(head);
-    const leg = new THREE.Mesh(BOX, pink);
-    leg.scale.set(0.04, 0.7, 0.04);
-    leg.position.y = -0.5;
-    g.add(leg);
-  } else if (kind === 'cash') {
+  if (kind === 'cash') {
     for (let i = 0; i < 3; i++) {
       const bill = new THREE.Mesh(BOX, glow(0x5dff8a));
       bill.scale.set(0.6, 0.08, 0.3);
@@ -484,18 +465,6 @@ function makePickup(kind: string): THREE.Object3D {
       bill.rotation.y = i * 0.4;
       g.add(bill);
     }
-  } else if (kind === 'health') {
-    const r = glow(0xff3355);
-    const a = new THREE.Mesh(BOX, r);
-    a.scale.set(0.6, 0.2, 0.2);
-    const b = new THREE.Mesh(BOX, r);
-    b.scale.set(0.2, 0.6, 0.2);
-    g.add(a, b);
-  } else {
-    const s = new THREE.Mesh(CONE, glow(0x37b6ff));
-    s.scale.set(0.35, 0.6, 0.35);
-    s.rotation.x = Math.PI;
-    g.add(s);
   }
   return g;
 }

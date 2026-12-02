@@ -53,17 +53,13 @@ export interface CurbSpot {
 
 /**
  * Parallel-parking spots along the kerbs of the (non-avenue) side streets,
- * mid-block only, clear of ramps, shop fronts and pumps.
+ * mid-block only, clear of shop fronts and pumps.
  */
 export function curbSpots(city: City, avoid: { x: number; z: number }[]): CurbSpot[] {
   const out: CurbSpot[] = [];
   const off = (r: { width: number }) => r.width / 2 - 1.0; // car centre 1 m from the kerb
   const clear = (x: number, z: number) => {
     for (const a of avoid) if (Math.hypot(a.x - x, a.z - z) < 13) return false;
-    for (const r of city.ramps) {
-      const b = r.box;
-      if (x > b.minX - 10 && x < b.maxX + 10 && z > b.minZ - 10 && z < b.maxZ + 10) return false;
-    }
     return x > city.bounds.minX + 5 && x < city.bounds.maxX - 5 && z > city.bounds.minZ + 5 && z < city.bounds.maxZ - 5;
   };
   // N-S streets (along Z).

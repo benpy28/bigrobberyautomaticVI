@@ -191,7 +191,7 @@ export function laneFor(city: City, ax: number, az: number, bx: number, bz: numb
   const c = alongZ ? (ax + bx) / 2 : (az + bz) / 2;
   let best = roads[0];
   for (const r of roads) if (Math.abs(r.c - c) < Math.abs(best.c - c)) best = r;
-  // On avenues keep to the outer lane, well clear of the centre-line jump ramps.
+  // On avenues keep to the outer lane.
   return Math.abs(best.c - c) < best.width ? (best.avenue ? best.width / 2 - 3.5 : best.lane) : fallback;
 }
 
@@ -285,7 +285,7 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
   // Obstacles in our path: slow down, or swing into the oncoming lane to pass.
   const f = forward(v.heading);
   const r = right(v.heading);
-  // Lane discipline on the roads (clear of the centre-line ramps); centre on the final approach.
+  // Lane discipline on the roads; centre on the final approach.
   const segFrom = route.idx === 0 ? route.start : pts[route.idx - 1];
   const roadLane = laneFor(opt.city, segFrom.x, segFrom.z, pts[route.idx].x, pts[route.idx].z, route.lane);
   // No lane offset on the final approach or while swinging through a junction.

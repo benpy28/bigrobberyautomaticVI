@@ -38,8 +38,8 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
   (`onFoot → entering → driving → exiting`), typed event bus.
 - `src/world/`
   - `city.ts` — procedural grid city: roads (every 3rd is a 4-lane avenue), blocks, 5 colour-coded
-    districts, beach/ocean, ramps, props, traffic graph (intersections) + pedestrian graph
-    (sidewalk corners), traffic-light timing, loot spots, pickups. Everything collidable is a `Solid`.
+    districts, beach/ocean, props, traffic graph (intersections) + pedestrian graph
+    (sidewalk corners), traffic-light timing, loot spots. Everything collidable is a `Solid`.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
     furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,
@@ -51,7 +51,7 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
   damage/rate/spread/pellets/explosive/zoom/mobility, buffs (speed/jump/disguise/adrenaline).
 - `src/vehicle/` — `specs.ts` (20 vehicle kinds incl. bike, bus, armored van, 3 police kinds) and
   `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
-  body (slip), handbrake drift, nitro, ramps/airtime, sub-stepped building collision with damage,
+  body (slip), handbrake drift, nitro, crest airtime, sub-stepped building collision with damage,
   vehicle–vehicle impulses (PIT spin), visual pitch/roll.
 - `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
   for sirens), `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
@@ -86,7 +86,8 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 ## Realism rules
 
 - No cash for evading the police. Money comes from robbing, mugging, looting, registers, safes,
-  armored vans, stunts and collectibles.
+  armored vans and jobs. No cash for stunts (drifts, airtime, near misses) or wrecking things, no
+  collectibles, no stunt ramps: keep the world believable.
 - Mugging needs no button: point a gun at a civilian within 6 m for ~1.2 s and they hand over their
   wallet (then usually phone the police).
 - Some civilians are brave and fight back when punched (not when a gun is out).

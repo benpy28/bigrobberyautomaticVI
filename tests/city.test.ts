@@ -9,7 +9,6 @@ describe('procedural city', () => {
     expect(again.buildings).toEqual(city.buildings);
     expect(again.props).toEqual(city.props);
     expect(new City(99).buildings).not.toEqual(city.buildings);
-    expect(city.pickupSpawns.filter((p) => p.kind === 'collectible')).toHaveLength(30);
   });
 
   it('never places a building on a road', () => {

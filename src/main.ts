@@ -92,7 +92,7 @@ const showOverlay = (show: boolean) => {
     const s = sim.stats;
     statsEl.innerHTML =
       sim.time > 1
-        ? `Cash $${sim.cash.toLocaleString()} · Robberies ${s.robberies} · Mugged ${s.mugged} · Safes ${s.safes} · Cars jacked ${s.carsJacked} · Kills ${s.kills} · Max ★${s.maxStars} · Flamingos ${s.collectibles}`
+        ? `Cash $${sim.cash.toLocaleString()} · Robberies ${s.robberies} · Mugged ${s.mugged} · Safes ${s.safes} · Cars jacked ${s.carsJacked} · Kills ${s.kills} · Max ★${s.maxStars}`
         : '';
     playBtn.textContent = sim.time > 1 ? 'RESUME' : 'CLICK TO PLAY';
     save();

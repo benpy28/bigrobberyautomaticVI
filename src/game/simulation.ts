@@ -58,14 +58,13 @@ export interface Stats {
   kills: number;
   carsJacked: number;
   maxStars: number;
-  collectibles: number;
   mugged: number;
   safes: number;
 }
 
 export interface Pickup {
   id: number;
-  kind: 'cash' | 'collectible' | 'health' | 'armor';
+  kind: 'cash';
   x: number;
   z: number;
   amount: number;
@@ -84,7 +83,8 @@ export interface SaveData {
   scanner: boolean;
   record: CrimeRecord;
   stats: Stats;
-  flamingosTaken: number[];
+  /** Old saves only (collectibles were removed). */
+  flamingosTaken?: number[];
   bank?: number;
   homes?: number[];
   clock?: number;
@@ -95,13 +95,11 @@ export interface SaveData {
 /** Length of a full in-game day in real seconds. */
 export const DAY_LENGTH = 16 * 60;
 
-export const COLLECTIBLE_VALUE = 500;
 /** How close you must be to hold someone up, and how long they take to comply. */
 export const MUG_RANGE = 6;
 export const MUG_TIME = 1.2;
 /** How far away people notice a drawn gun. */
 export const BRANDISH_RANGE = 28;
-export const COLLECTIBLE_BONUS = 25000;
 
 export class Simulation {
   readonly bus = new EventBus();
@@ -126,7 +124,7 @@ export class Simulation {
   knownZ = 0;
   liveFix = false;
   cash = 500;
-  stats: Stats = { robberies: 0, kills: 0, carsJacked: 0, maxStars: 0, collectibles: 0, mugged: 0, safes: 0 };
+  stats: Stats = { robberies: 0, kills: 0, carsJacked: 0, maxStars: 0, mugged: 0, safes: 0 };
   /** Permanent criminal record (only a new save clears it). */
   record: CrimeRecord = emptyRecord();
   pickups: Pickup[] = [];
@@ -169,8 +167,6 @@ export class Simulation {
   private roadblockTimer = 10;
   private gunfireTimer = 0;
   private arrestTimer = 0;
-  private drift = { time: 0, points: 0, idle: 0 };
-  private nearMiss = new Map<number, number>();
   private lastPlayerHit = new Map<number, number>();
   private copsSeeing = new Set<number>();
   private cameraHits = new Set<number>();
@@ -217,9 +213,6 @@ export class Simulation {
     }
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
-    this.city.pickupSpawns.forEach((sp, i) => {
-      this.pickups.push({ id: this.nextPickupId++, kind: sp.kind, x: sp.x, z: sp.z, amount: sp.kind === 'collectible' ? COLLECTIBLE_VALUE : sp.kind === 'health' ? 50 : 50, respawn: sp.kind === 'collectible' ? -1 : 60, taken: 0, spawnIndex: i });
-    });
     this.populate(true);
   }
 
@@ -290,7 +283,6 @@ export class Simulation {
     this.vehicles = this.vehicles.filter((v) => v.id !== id);
     this.traffic.delete(id);
     this.police.delete(id);
-    this.nearMiss.delete(id);
     this.lastPlayerHit.delete(id);
   }
 
@@ -535,7 +527,6 @@ export class Simulation {
     this.stepParking(dt);
     this.stepJobs(input, dt);
     this.stepLocations(input, dt);
-    this.stepScoring(dt);
     this.stepPopulation(dt);
     this.stepEffects(dt);
     this.checkDeath(dt);
@@ -761,8 +752,7 @@ export class Simulation {
           this.sparks.push({ x: heli.x, y: heli.y, z: heli.z, t: 0.2, big: false });
           if (heli.health <= 0) {
             heli.alive = false;
-            this.addCash(2500, 'Chopper down');
-            this.crime('policeVehicleDestroyed', heli.x, heli.z);
+              this.crime('policeVehicleDestroyed', heli.x, heli.z);
           }
         });
       }
@@ -823,7 +813,6 @@ export class Simulation {
       if (h.health <= 0) {
         h.alive = false;
         if (byPlayer) {
-          this.addCash(2500, 'Chopper down');
           this.crime('policeVehicleDestroyed', h.x, h.z);
         }
       }
@@ -926,7 +915,6 @@ export class Simulation {
     const pd = dist(this.px, this.pz, v.x, v.z);
     if (pd < 8 && !this.death) this.hurtPlayer((8 - pd) * 14);
     if (byPlayer && v.driver !== 'player') {
-      this.addCash(wasPolice ? 400 : 150, wasPolice ? 'Cop car wrecked' : 'Wrecked');
       this.crime(wasPolice ? 'policeVehicleDestroyed' : 'vehicleDestroyed', v.x, v.z);
     }
     // Armored cash vans burst open.
@@ -1055,8 +1043,6 @@ export class Simulation {
         if (impact > 0 && pv && (a === pv || b === pv)) {
           const other = a === pv ? b : a;
           this.lastPlayerHit.set(other.id, this.time);
-          this.drift.time = 0;
-          this.drift.points = 0;
           if (impact > 5) {
             const t = this.traffic.get(other.id);
             if (t) t.panic = 8;
@@ -1717,7 +1703,6 @@ export class Simulation {
       scanner: this.player.scanner,
       record: JSON.parse(JSON.stringify(this.record)),
       stats: { ...this.stats },
-      flamingosTaken: this.pickups.filter((p) => p.kind === 'collectible' && p.taken > 0).map((p) => p.spawnIndex),
       bank: this.bank,
       homes: [...this.homes],
       clock: this.clock,
@@ -1736,7 +1721,6 @@ export class Simulation {
     this.player.scanner = d.scanner;
     this.record = d.record;
     this.stats = { ...this.stats, ...d.stats };
-    for (const pk of this.pickups) if (pk.kind === 'collectible' && d.flamingosTaken.includes(pk.spawnIndex)) pk.taken = Infinity;
     this.bank = d.bank ?? 0;
     for (const h of d.homes ?? []) this.homes.add(h);
     if (d.clock !== undefined) this.clock = d.clock;
@@ -2375,29 +2359,10 @@ export class Simulation {
         continue;
       }
       if (dist(pk.x, pk.z, this.px, this.pz) > r) continue;
-      if (pk.kind === 'health' && this.player.health >= PLAYER_MAX_HEALTH) continue;
-      if (pk.kind === 'armor' && this.player.armor >= ARMOR_AMOUNT) continue;
-      switch (pk.kind) {
-        case 'cash':
-          this.addCash(pk.amount, 'Picked up cash');
-          break;
-        case 'collectible':
-          this.stats.collectibles++;
-          this.addCash(pk.amount, `Neon Flamingo ${this.stats.collectibles}/${this.city.pickupSpawns.filter((q) => q.kind === 'collectible').length}`);
-          if (this.stats.collectibles === this.city.pickupSpawns.filter((q) => q.kind === 'collectible').length) this.addCash(COLLECTIBLE_BONUS, 'ALL FLAMINGOS FOUND!');
-          break;
-        case 'health':
-          this.player.health = Math.min(PLAYER_MAX_HEALTH, this.player.health + pk.amount);
-          this.notify('+Health');
-          break;
-        case 'armor':
-          this.player.armor = Math.min(ARMOR_AMOUNT, this.player.armor + pk.amount);
-          this.notify('+Armor');
-          break;
-      }
+      this.addCash(pk.amount, 'Picked up cash');
       pk.taken = pk.respawn < 0 ? Infinity : pk.respawn;
     }
-    this.pickups = this.pickups.filter((pk) => pk.taken !== Infinity || pk.kind === 'collectible');
+    this.pickups = this.pickups.filter((pk) => pk.taken !== Infinity);
     // Loot wallets from bodies.
     if (this.mode.mode === 'onFoot') {
       for (const p of this.peds) {
@@ -2483,45 +2448,6 @@ export class Simulation {
         if (last && last.alive) last.nitro = 1;
         break;
       case 'cigars': this.notify('You look incredible'); break;
-    }
-  }
-
-  private stepScoring(dt: number): void {
-    const v = this.playerVehicle;
-    if (!v || !v.alive) {
-      this.drift.time = 0;
-      this.drift.points = 0;
-      return;
-    }
-    const sp = speed(v);
-    // Drift.
-    if (v.skidding && sp > 10 && !v.airborne) {
-      this.drift.time += dt;
-      this.drift.points += sp * dt * 3;
-      this.drift.idle = 0;
-    } else {
-      this.drift.idle += dt;
-      if (this.drift.idle > 0.5) {
-        if (this.drift.time > 1.2) this.addCash(this.drift.points, `Drift ${this.drift.time.toFixed(1)}s`);
-        this.drift.time = 0;
-        this.drift.points = 0;
-      }
-    }
-    // Airtime: paid out on landing.
-    if (!v.airborne && v.airTime > 0.7) {
-      this.addCash(v.airTime * 220, `Big air ${v.airTime.toFixed(1)}s`);
-      v.airTime = 0;
-    } else if (!v.airborne) v.airTime = 0;
-    // Near misses.
-    if (sp > 18) {
-      for (const o of this.vehicles) {
-        if (o === v || !o.alive || o.driver === 'none') continue;
-        const d = dist(o.x, o.z, v.x, v.z);
-        if (d < 4.2 && d > 2.4 && o.impact === 0 && v.impact === 0 && this.time - (this.nearMiss.get(o.id) ?? -99) > 5) {
-          this.nearMiss.set(o.id, this.time);
-          this.addCash(40, 'Near miss');
-        }
-      }
     }
   }
 

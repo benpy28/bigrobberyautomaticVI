@@ -413,7 +413,7 @@ function tyreStep(v: VehicleState, h: number, boost: boolean): void {
   v.skidding = Math.abs(vL) > 2.2 || (v.handbrake && Math.abs(vF) > 4) || (wheelspin && Math.abs(vF) < 15) || (Fbrake > 0 && Math.abs(vF) > 12 && Fbrake > mu * (Nf + Nr) * 0.95);
 }
 
-/** Ground following, ramps, crests (airtime) and hard landings. */
+/** Ground following, crests (airtime) and hard landings. */
 function vertical(v: VehicleState, dt: number, city: City): void {
   const g = city.groundHeight(v.x, v.z);
   if (!v.airborne) {

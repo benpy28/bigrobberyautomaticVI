@@ -46,7 +46,6 @@ export class Hud {
   private buffs: HTMLElement;
   private icons: HTMLElement;
   private iconPool: HTMLElement[] = [];
-  private flamingos: HTMLElement;
   private objective: HTMLElement;
   readonly minimap: Minimap;
   private lastDistrict = '';
@@ -65,7 +64,6 @@ export class Hud {
     const eb = el('div', 'escape', tr);
     this.escapeBar = el('div', 'escape-fill', eb);
     this.detect = el('div', 'detect', tr);
-    this.flamingos = el('div', 'flamingos', tr);
     this.objective = el('div', 'objective', this.root);
 
     const bl = el('div', 'bottom-left', this.root);
@@ -150,8 +148,6 @@ export class Hud {
     if (d.calling) parts.push(`<span class="phone">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
     if (d.cctv) parts.push(`<span class="cctv">● REC CCTV sending footage</span>`);
     this.detect.innerHTML = parts.join('');
-    const totalFl = sim.city.pickupSpawns.filter((q) => q.kind === 'collectible').length;
-    this.flamingos.textContent = sim.stats.collectibles > 0 ? `🦩 ${sim.stats.collectibles}/${totalFl}` : '';
 
     // Health / armor.
     this.health.style.width = `${(p.health / PLAYER_MAX_HEALTH) * 100}%`;
