@@ -10,7 +10,7 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run dev` — dev server (http://localhost:5173)
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
-- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?time=0..1` (time of day, 0.5 = noon)
+- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
 - Browser console: `window.game.sim` / `window.game.view` for debugging
 
 ## Architecture: simulation vs. rendering (the one hard rule)
@@ -125,6 +125,13 @@ only when relevant. Menus, stats, the criminal record, jobs, bank and homes live
 persona, district, time of day and your state (hurt, armed, wanted, notorious). Provoking escalates:
 back off / retort / fists / (if armed) a gun. Officers warn twice then charge disorderly conduct.
 Shown as a single subtitle line. All lines are original; add more freely (keep them in this file).
+
+## Weather, crowds, hours
+
+`src/world/weather.ts` (pure): clear / fog / rain on its own seeded stream. Rain wets the roads (tyre grip
+down to 75%, via `city.grip`); fog and rain cut how far witnesses and police can see. Traffic and crowds
+follow the clock (rush hours busy, 3 a.m. quiet, fewer people out in the rain). Corner stores and the
+hospital never close; diners 6–23, gun stores 9–21, dealerships (and their body shop) 9–19.
 
 ## Daily life
 

@@ -173,6 +173,8 @@ export const BEACH_WIDTH = 55;
 export const CURB_HEIGHT = 0.18;
 
 export class City {
+  /** Tyre grip multiplier from the weather (1 = dry). Set by the simulation each step. */
+  grip = 1;
   readonly roadsX: Road[] = []; // run north-south, positioned along X
   readonly roadsZ: Road[] = []; // run east-west, positioned along Z
   readonly blocks: Block[] = [];

@@ -270,10 +270,13 @@ export class GameRenderer {
     const t = this.timeOfDay;
     const morning = Math.max(0, 1 - Math.abs(t - 0.32) / 0.12);
     const evening = Math.max(0, 1 - Math.abs(t - 0.8) / 0.1) * 0.4;
-    const thick = Math.max(morning, evening);
+    // Weather: fog banks and rain thicken the air and grey the light.
+    const w = sim.weather;
+    const thick = Math.max(morning, evening, w.kind === 'fog' ? w.intensity * 0.95 : 0, w.kind === 'rain' ? w.intensity * 0.55 : 0);
     fog.near = 150 - thick * 125;
     fog.far = 760 - thick * 520;
-    fog.color.lerp(new THREE.Color(0xc9ced6), thick * 0.7);
+    fog.color.lerp(new THREE.Color(w.kind === 'rain' ? 0x7d838c : 0xc9ced6), thick * 0.7);
+    this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
@@ -302,6 +305,47 @@ export class GameRenderer {
       (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
     }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private rain: THREE.LineSegments | null = null;
+
+  /** Rain streaks in a box around the player (purely visual; Math.random is fine here). */
+  private updateRain(dt: number, focus: THREE.Vector3): void {
+    const w = this.sim.weather;
+    const amount = w.kind === 'rain' ? w.intensity : 0;
+    if (!this.rain) {
+      const n = 2200;
+      const pos = new Float32Array(n * 6);
+      for (let i = 0; i < n; i++) {
+        const x = (Math.random() - 0.5) * 70;
+        const y = Math.random() * 40;
+        const z = (Math.random() - 0.5) * 70;
+        pos.set([x, y, z, x + 0.05, y - 0.7, z + 0.05], i * 6);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      this.rain = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xaab4c4, transparent: true, opacity: 0, depthWrite: false }));
+      this.rain.frustumCulled = false;
+      this.scene.add(this.rain);
+    }
+    const r = this.rain;
+    r.visible = amount > 0.02;
+    if (!r.visible) return;
+    (r.material as THREE.LineBasicMaterial).opacity = 0.35 * amount;
+    const pos = r.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const fall = 26 * dt;
+    for (let i = 0; i < arr.length; i += 6) {
+      arr[i + 1] -= fall;
+      arr[i + 4] -= fall;
+      if (arr[i + 4] < -2) {
+        const y = 38 + Math.random() * 4;
+        arr[i + 1] = y;
+        arr[i + 4] = y - 0.7;
+      }
+    }
+    pos.needsUpdate = true;
+    r.position.set(focus.x, focus.y - 4, focus.z);
   }
 
   private drawVehicles(): void {

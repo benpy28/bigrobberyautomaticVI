@@ -111,6 +111,13 @@ document.addEventListener('pointerlockchange', () => {
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
 if (params.has('autoplay')) showOverlay(false);
 if (params.has('time')) sim.clock = Number(params.get('time')) % 1;
+const wq = params.get('weather');
+if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
+  sim.weather.kind = wq;
+  sim.weather.intensity = wq === 'clear' ? 0 : 1;
+  sim.weather.wetness = wq === 'rain' ? 1 : 0;
+  sim.weather.timer = 600;
+}
 sim.bus.on('slept', () => save());
 
 startLoop(stepper, (_alpha, frameDt) => {

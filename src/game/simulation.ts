@@ -20,6 +20,7 @@ import {
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
+import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
@@ -177,6 +178,7 @@ export class Simulation {
   constructor(seed = 1337) {
     this.rng = new Rng(seed);
     this.parkRng = new Rng(seed ^ 0x9a4c);
+    this.weatherRng = new Rng(seed ^ 0x3e77);
     this.city = new City(seed);
     this.locations = this.city.locations;
     this.cameras = this.city.cameras;
@@ -355,7 +357,7 @@ export class Simulation {
 
   private policeCarSees(u: PoliceUnit, v: VehicleState): boolean {
     if (!v.alive || u.crewOut) return false;
-    const d = dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
+    const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather);
     if (d > CAR_SIGHT) return false;
     if (d > CLOSE_SENSE && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
@@ -363,7 +365,7 @@ export class Simulation {
 
   private copSees(p: PedState): boolean {
     if (!p.alive) return false;
-    const d = dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
+    const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather);
     if (d > FOOT_SIGHT) return false;
     if (d > CLOSE_SENSE && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
@@ -382,7 +384,7 @@ export class Simulation {
 
   private civSees(p: PedState, ignoreCone: boolean): number {
     if (!p.alive || p.role !== 'civ') return -1;
-    const d = dist(p.x, p.z, this.px, this.pz) * this.disguiseScale();
+    const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / visibility(this.weather);
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
@@ -540,6 +542,8 @@ export class Simulation {
     this.stepServices(input, dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
+    stepWeather(this.weather, dt, this.weatherRng);
+    this.city.grip = roadGrip(this.weather);
     this.stepFuel(input, dt);
     this.stepParking(dt);
     this.stepJobs(input, dt);
@@ -1352,7 +1356,7 @@ export class Simulation {
   /** Catalogue for the shop the player is standing in (empty if none). */
   shopEntries(): ShopEntry[] {
     const l = this.nearLocation;
-    if (!l || this.mode.mode !== 'onFoot') return [];
+    if (!l || this.mode.mode !== 'onFoot' || !this.isOpen(l.kind)) return [];
     return shopEntries(l.kind, l.name);
   }
 
@@ -1807,14 +1811,14 @@ export class Simulation {
     }
     const v = this.playerVehicle;
     if (this.mode.mode === 'onFoot') {
-      if (this.diners.some((d) => dist(d.x, d.z, this.px, this.pz) < 3 && Math.abs(d.y - this.player.y) < 1.5)) {
+      if (this.isOpen('diner') && this.diners.some((d) => dist(d.x, d.z, this.px, this.pz) < 3 && Math.abs(d.y - this.player.y) < 1.5)) {
         this.nearService = { kind: 'meal', label: 'Hot meal', price: 18, progress: 0 };
       } else {
         const h = this.locations.find((l) => l.kind === 'hospital' && dist(l.x, l.z, this.px, this.pz) < 2.6);
         if (h && this.player.health < PLAYER_MAX_HEALTH) this.nearService = { kind: 'clinic', label: 'See a doctor', price: 150, progress: 0 };
       }
     } else if (v && this.mode.mode === 'driving' && speed(v) < 1) {
-      const shop = this.locations.find((l) => l.kind === 'dealership' && dist(l.building.door.x, l.building.door.z, v.x, v.z) < 14);
+      const shop = this.isOpen('dealership') ? this.locations.find((l) => l.kind === 'dealership' && dist(l.building.door.x, l.building.door.z, v.x, v.z) < 14) : undefined;
       if (shop) this.nearService = { kind: 'respray', label: 'Repair, respray and new plates', price: 400, progress: 0 };
     }
     const s = this.nearService;
@@ -2269,6 +2273,23 @@ export class Simulation {
   /** In a car at a pump (for the HUD prompt). */
   nearPump = false;
   private curb: CurbSpot[] | null = null;
+  /** Weather has its own random stream too. */
+  private readonly weatherRng: Rng;
+  readonly weather: WeatherState = initialWeather();
+
+  /** Hour of the day, 0..24. */
+  get hour(): number {
+    return this.clock * 24;
+  }
+
+  /** Is this place open right now? */
+  isOpen(kind: GameLocation['kind'] | 'diner'): boolean {
+    return isOpen(kind, this.hour);
+  }
+
+  opensAt(kind: GameLocation['kind'] | 'diner'): string {
+    return opensAt(kind);
+  }
   /** Own random stream so kerbside parking doesn't shift the rest of the city. */
   private readonly parkRng: Rng;
   private parkTimer = 0;
@@ -3007,8 +3028,10 @@ export class Simulation {
   /** Keep traffic and pedestrians topped up around the player. */
   populate(initial: boolean): void {
     const nodes = this.city.traffic.nodes;
-    let budget = initial ? TRAFFIC_TARGET : 2;
-    for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < TRAFFIC_TARGET; n++) {
+    const trafficTarget = Math.round(TRAFFIC_TARGET * crowdFactor(this.hour, 'traffic', this.weather));
+    const pedTarget = Math.round(PED_TARGET * crowdFactor(this.hour, 'peds', this.weather));
+    let budget = initial ? trafficTarget : 2;
+    for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < trafficTarget; n++) {
       const a = this.rng.int(0, nodes.length - 1);
       const nb = this.city.traffic.neighbours(a);
       const b = nb[this.rng.int(0, nb.length - 1)];
@@ -3027,8 +3050,8 @@ export class Simulation {
       budget--;
     }
     const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive).length;
-    let pb = initial ? PED_TARGET : 3;
-    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < PED_TARGET; n++) {
+    let pb = initial ? pedTarget : 3;
+    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget; n++) {
       const id = this.rng.int(0, this.city.peds.nodes.length - 1);
       const node = this.city.peds.nodes[id];
       const d = dist(node.x, node.z, this.px, this.pz);

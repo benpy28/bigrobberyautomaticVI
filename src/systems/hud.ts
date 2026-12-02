@@ -252,6 +252,7 @@ export class Hud {
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
     if (sim.mode.mode !== 'onFoot') return '';
     const l = sim.nearLocation;
+    if (l && (l.kind === 'gunstore' || l.kind === 'dealership') && !sim.isOpen(l.kind)) return `${l.name} is closed. Opens at ${sim.opensAt(l.kind)}.`;
     if (sim.robbing) return `Robbing… ${Math.round(sim.robbing.progress * 100)}% — keep holding ${key('E')}`;
     if (l && (l.kind === 'store' || l.kind === 'bank')) {
       if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;

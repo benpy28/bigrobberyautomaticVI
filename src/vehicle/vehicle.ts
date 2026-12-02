@@ -239,7 +239,7 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   }
   if (!v.airborne) {
     const h = dt / SUBSTEPS;
-    for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost);
+    for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost, city ? city.grip : 1);
   } else {
     v.yawRate *= Math.exp(-0.3 * dt);
     v.heading = wrapAngle(v.heading + v.yawRate * dt);
@@ -288,14 +288,14 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
 }
 
 /** One tyre-model integration sub-step. */
-function tyreStep(v: VehicleState, h: number, boost: boolean): void {
+function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): void {
   const s = v.spec;
   const m = s.mass;
   const L = s.wheelBase;
   const a = L * 0.5; // CG to front axle
   const b = L * 0.5; // CG to rear axle
   const cgH = Math.max(0.45, s.height * 0.38);
-  const mu = tireMu(s);
+  const mu = tireMu(s) * grip;
   const f = forward(v.heading);
   const r = right(v.heading);
   let vF = v.vx * f.x + v.vz * f.z;
