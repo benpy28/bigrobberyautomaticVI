@@ -17,7 +17,7 @@
  * at 1-2 stars or shoot at 2+ stars.
  */
 import { clamp, dist, forward, right } from '../core/math';
-import { forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
+import { brakeDecel, forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 import { avoidWalls, corridorClear, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
 import { integrate, PedState } from './peds';
@@ -91,8 +91,8 @@ export interface PoliceAction {
 function navigateTo(u: PoliceUnit, v: VehicleState, ctx: AiContext, tx: number, tz: number, cruise: number, dt: number, overtake: boolean): VehicleInput {
   u.repath -= dt;
   // Re-plan only when the target has moved, or as a slow safety refresh.
-  const slow = forwardSpeed(v) < 12;
-  if (!u.route || (u.repath <= 0 && slow) || dist(tx, tz, u.routeX, u.routeZ) > 30) {
+  const finished = u.route !== null && u.route.idx >= u.route.pts.length - 1 && dist(v.x, v.z, tx, tz) > 25;
+  if (!u.route || finished || dist(tx, tz, u.routeX, u.routeZ) > 30) {
     u.route = planRoute(ctx.city, v, tx, tz, 3.5);
     u.routeX = tx;
     u.routeZ = tz;
@@ -165,7 +165,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       } else if (intel.stars >= 3 && d < 25) spd = Math.max(top, intel.playerSpeed * 1.2);
       else if (d < 25) spd = Math.min(top, intel.playerSpeed + 3); // shadow the car, don't ram it
       // Never arrive faster than we can stop (unless it's a car we're ramming).
-      if (player.onFoot || intel.playerSpeed < 4) spd = Math.min(spd, Math.sqrt(2 * v.spec.brake * 0.5 * Math.max(0, d - 6)));
+      if (player.onFoot || intel.playerSpeed < 4) spd = Math.min(spd, Math.sqrt(2 * brakeDecel(v.spec) * 0.7 * Math.max(0, d - 6)));
       act.input = steerTowards(v, tx, tz, spd);
       avoidWalls(city, v, act.input);
       if (forwardSpeed(v) > spd + 3) act.input.throttle = -1;

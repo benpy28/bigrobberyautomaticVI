@@ -90,18 +90,51 @@ export interface PlayerState {
   buffs: { speed: number; jump: number; disguise: number; damage: number };
   /** Police scanner owned: reveals police vision cones. */
   scanner: boolean;
+  /** Seconds left lying on the ground after being knocked down (no control). */
+  down: number;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
-    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, fireCooldown: 0, aimTimer: 0,
+    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
   };
 }
 
+/** Knock the player over (hit by a car, blast, thrown from a vehicle). */
+export function knockDown(p: PlayerState, vx: number, vz: number, vy: number, seconds: number): void {
+  p.vx = vx;
+  p.vz = vz;
+  p.vy = Math.max(p.vy, vy);
+  p.onGround = false;
+  p.down = Math.max(p.down, seconds);
+  p.aimTimer = 0;
+}
+
 export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, city: City | null): void {
+  if (p.down > 0) {
+    // Tumbling / lying on the ground: physics only, no control.
+    p.down -= dt;
+    const fr = p.onGround ? Math.exp(-4 * dt) : 1;
+    p.vx *= fr;
+    p.vz *= fr;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    const g = city ? city.groundHeight(p.x, p.z) : 0;
+    p.vy -= PLAYER_GRAVITY * dt;
+    p.y += p.vy * dt;
+    if (p.y <= g) {
+      p.y = g;
+      p.vy = 0;
+      p.onGround = true;
+    }
+    if (city) collidePlayer(p, city);
+    tickBuffs(p, dt);
+    p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+    return;
+  }
   const cf = forward(input.cameraYaw);
   const cr = right(input.cameraYaw);
   let mx = cf.x * input.moveZ + cr.x * input.moveX;
@@ -146,6 +179,11 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= g) {
+      // Fall damage for long drops.
+      if (p.vy < -13) {
+        damagePlayer(p, (-p.vy - 13) * 6);
+        if (p.vy < -17) p.down = 1.2;
+      }
       p.y = g;
       p.vy = 0;
       p.onGround = true;

@@ -13,7 +13,7 @@ import { PeopleRenderer, Pose } from './people';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { Effects } from './effects';
 import { Sky } from './sky';
-import { BOX, CONE, CYL, glow, mat, SPHERE } from './materials';
+import { BOX, CONE, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
 const SIREN_BLUE = glow(0x2050ff);
@@ -249,6 +249,7 @@ export class GameRenderer {
     if (p.fireCooldown > this.lastShotCooldown + 0.01 && !WEAPONS[p.weapon].melee) this.recoil += WEAPONS[p.weapon].recoil;
     this.lastShotCooldown = p.fireCooldown;
 
+    this.effects.shake = Math.max(this.effects.shake, sim.effectsShake);
     this.updateCamera(frameDt, aiming);
     const focus = new THREE.Vector3(p.x, 0, p.z);
     this.sky.update(this.timeOfDay, focus, this.scene);
@@ -293,11 +294,12 @@ export class GameRenderer {
       for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;
       for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
       const braking = (v.throttle < -0.1 && forwardSpeed(v) > 0.5) || v.handbrake;
-      for (const b of m.brake) b.material = braking ? BRAKE_ON : BRAKE_OFF;
+      for (const b of m.brake) b.material = v.damage.rear > 0.4 ? LIGHT_DEAD : braking ? BRAKE_ON : BRAKE_OFF;
       const sirenOn = v.siren && v.alive;
       for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
       for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
       if (m.rider) m.rider.visible = v.driver !== 'none';
+      applyDamage(m, v);
       if (!v.alive && !m.burnt) {
         m.burnt = true;
         for (const pm of m.paint) pm.material = BURNT;
@@ -319,14 +321,14 @@ export class GameRenderer {
     const w = WEAPONS[p.weapon];
     if (sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) {
       let pose: Pose = 'walk';
-      if (sim.death?.kind === 'flatlined') pose = 'dead';
+      if (sim.death?.kind === 'flatlined' || p.down > 0) pose = 'dead';
       else if (sim.death?.kind === 'cuffed') pose = 'cower';
       else if (p.punchAnim > 0) pose = 'punch';
       else if (p.aimTimer > 0 && !w.melee) pose = 'aim';
       pr.add({
         x: p.x, y: p.y, z: p.z, heading: p.heading, phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
-        gun: w.id !== 'fists', gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
+        gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
       });
     }
     for (const q of sim.peds) {
@@ -462,4 +464,51 @@ function makePickup(kind: string): THREE.Object3D {
     g.add(s);
   }
   return g;
+}
+
+const CRACKED = new THREE.MeshStandardMaterial({ color: 0x9aa7b8, roughness: 0.6, metalness: 0.2, transparent: true, opacity: 0.85 });
+const LIGHT_DEAD = mat(0x222222);
+
+/**
+ * Crumple the procedural body according to the damage zones: the front or
+ * rear end is pushed in and drops slightly, side hits dent panels inward,
+ * smashed lights go dark and the glass cracks.
+ */
+function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
+  const d = v.damage;
+  const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}`;
+  if (m.body.userData.dmgKey === key) return;
+  m.body.userData.dmgKey = key;
+  const halfL = v.spec.length / 2;
+  const halfW = v.spec.width / 2;
+  for (const child of m.body.children) {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) continue;
+    const base = (mesh.userData.base ??= { p: mesh.position.clone(), s: mesh.scale.clone(), m: mesh.material });
+    const zf = base.p.z / halfL; // -1 rear .. +1 front
+    const xf = base.p.x / halfW;
+    let dz = 0;
+    let dy = 0;
+    let dx = 0;
+    let sz = 1;
+    // Long body panels shorten; parts at the ends get pushed in and sag.
+    if (base.s.z > v.spec.length * 0.6) {
+      sz = 1 - (d.front + d.rear) * 0.09;
+      dz = (d.rear - d.front) * v.spec.length * 0.045;
+    } else {
+      if (zf > 0.3) (dz = -d.front * 0.45 * zf), (dy = -d.front * 0.12);
+      if (zf < -0.3) (dz = d.rear * 0.45 * -zf), (dy = -d.rear * 0.1);
+    }
+    if (xf > 0.5) dx = -d.right * 0.22;
+    if (xf < -0.5) dx = d.left * 0.22;
+    mesh.position.set(base.p.x + dx, base.p.y + dy, base.p.z + dz);
+    mesh.scale.set(base.s.x * (1 - (d.left + d.right) * 0.05), base.s.y, base.s.z * sz);
+    // Lights at a smashed end go dark; glass cracks in a bad crash.
+    const front = base.p.z > halfL * 0.85;
+    const rear = base.p.z < -halfL * 0.85;
+    const isLight = base.m === glow(0xfff6d8) || m.brake.includes(mesh);
+    if (isLight && ((front && d.front > 0.4) || (rear && d.rear > 0.4))) mesh.material = LIGHT_DEAD;
+    else if (base.m === GLASS_MAT && Math.max(d.front, d.rear, d.left, d.right) > 0.5) mesh.material = CRACKED;
+    else if (!m.brake.includes(mesh)) mesh.material = base.m;
+  }
 }

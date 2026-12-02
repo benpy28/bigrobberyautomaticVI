@@ -9,7 +9,7 @@
 import { clamp, dist, forward, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { WALL } from '../world/interiors';
-import { forwardSpeed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
+import { brakeDecel, forwardSpeed, lateralLimit, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 
 /** True if a corridor `halfWidth` wide between two ground points is free of walls. */
 export function corridorClear(city: City, ax: number, az: number, bx: number, bz: number, halfWidth: number): boolean {
@@ -174,6 +174,11 @@ export function planRoute(city: City, v: VehicleState, tx: number, tz: number, l
   const join = Math.min(6, dl * 0.5);
   pts.push({ x: e.x + (dirx / dl) * join, z: e.z + (dirz / dl) * join });
   const path = paths.get(choice.next) ?? g.findPath(choice.next, goal);
+  // Already inside that junction: don't aim back at its centre.
+  if (path.length > 1 && dist(v.x, v.z, g.nodes[path[0]].x, g.nodes[path[0]].z) < 10) {
+    path.shift();
+    pts.length = 0;
+  }
   for (const id of path) pts.push({ x: g.nodes[id].x, z: g.nodes[id].z });
   pts.push({ x: tx, z: tz });
   return { pts, idx: 0, lane, start: { x: e.x, z: e.z } };
@@ -249,8 +254,8 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
   }
 
   // Corner speed: look at the next few turns and brake in time for each.
-  const latLimit = v.spec.grip * 1.6 * 0.75; // keep a safety margin on grip
-  const brake = v.spec.brake * 0.55;
+  const latLimit = lateralLimit(v.spec) * 0.75; // keep a safety margin on grip
+  const brake = brakeDecel(v.spec) * 0.8;
   let target = opt.cruise;
   let along = dist(v.x, v.z, pts[route.idx].x, pts[route.idx].z);
   let prevH = Math.atan2(pts[route.idx].x - v.x, pts[route.idx].z - v.z);
@@ -308,7 +313,7 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
     route.kturnT = (route.kturnT ?? 0) + 1 / 60;
     if (Math.abs(err) < 0.8) route.kturn = 0;
     else {
-      const room = v.spec.length / 2 + 1.4 + (vf * vf) / (2 * v.spec.brake * 0.5);
+      const room = v.spec.length / 2 + 1.4 + (vf * vf) / (2 * brakeDecel(v.spec) * 0.8);
       const behindWall = clearance(opt.city, v, v.heading + Math.PI) < room;
       const aheadWall = clearance(opt.city, v, v.heading) < room;
       if (route.kturn === 1 && (route.kturnT > 2.2 || behindWall)) (route.kturn = 2), (route.kturnT = 0);
@@ -361,7 +366,7 @@ function cityOf(opt: DriveOptions): City {
 export function avoidWalls(city: City, v: VehicleState, input: VehicleInput): void {
   const vf = forwardSpeed(v);
   if (vf < 1.5) return;
-  const reach = 5 + (vf * vf) / (2 * v.spec.brake * 0.6) + v.spec.length / 2;
+  const reach = 5 + (vf * vf) / (2 * brakeDecel(v.spec) * 0.85) + v.spec.length / 2;
   const probe = (a: number) => {
     const h = v.heading + a;
     const dx = Math.sin(h);
@@ -381,7 +386,7 @@ export function avoidWalls(city: City, v: VehicleState, input: VehicleInput): vo
   const mid = probe(0);
   const left = probe(0.45);
   const rightD = probe(-0.45);
-  const stop = (vf * vf) / (2 * v.spec.brake * 0.6) + v.spec.length / 2 + 2;
+  const stop = (vf * vf) / (2 * brakeDecel(v.spec) * 0.85) + v.spec.length / 2 + 2;
   if (mid < stop) input.throttle = Math.min(input.throttle, -1);
   // Steer away from whichever side is closer (positive steer = right).
   if (Math.min(left, rightD) < reach * 0.6) {

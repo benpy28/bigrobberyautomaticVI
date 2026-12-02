@@ -5,14 +5,14 @@
  */
 import { EventBus } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
-import { dist, dist2, forward, rayCircle, rayVsBox3, right } from '../core/math';
+import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City } from '../world/city';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS,
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
@@ -445,6 +445,7 @@ export class Simulation {
     this.stepAi(ctx, dt);
     this.stepVehicles(dt);
     this.stepImpacts(dt);
+    this.stepCrashInjuries();
     this.stepPerception(dt);
     this.stepBrandishing(input, dt);
     this.stepFighters(dt);
@@ -627,14 +628,14 @@ export class Simulation {
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
-      for (const c of collisionCircles(v)) {
-        const t2 = rayCircle(s.ox, s.oz, hx, hz, c.x, c.z, c.r);
-        if (t2 < 0) continue;
-        const t = t2 / h;
-        const y = s.oy + s.dy * t;
-        if (y < v.y || y > v.y + v.spec.height) continue;
-        consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.45 * this.damageMult()));
-      }
+      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + v.spec.height, tMax);
+      if (t < 0) continue;
+      const y = s.oy + s.dy * t;
+      // Above the beltline is glass: the round goes through to whoever is inside.
+      const window = y > v.y + v.spec.height * 0.55 && v.driver !== 'none' && v.spec.body !== 'bike';
+      const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
+      if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
+      else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
     }
     for (const c of this.cameras) {
       if (!c.alive) continue;
@@ -729,7 +730,13 @@ export class Simulation {
       }
     }
     const pd = dist(this.px, this.pz, x, z);
-    if (pd < radius && !this.death) this.hurtPlayer(power * 0.6 * (1 - pd / radius));
+    if (pd < radius && !this.death) {
+      this.hurtPlayer(power * 0.6 * (1 - pd / radius));
+      if (this.mode.mode === 'onFoot') {
+        const k = 1 - pd / radius;
+        knockDown(this.player, ((this.px - x) / (pd || 1)) * 9 * k, ((this.pz - z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
+      }
+    }
   }
 
   private hitPed(p: PedState, amount: number, kx: number, kz: number): void {
@@ -752,6 +759,38 @@ export class Simulation {
         } else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
       } else this.crime('assaultPolice', p.x, p.z);
     }
+  }
+
+  /** A bullet through the window. Killing the driver leaves the car coasting and the body to loot. */
+  private hitOccupant(v: VehicleState, amount: number): void {
+    if (v.driver === 'player' || v.driver === 'none') return;
+    this.sparks.push({ x: v.x, y: v.y + v.spec.height * 0.8, z: v.z, t: 0.12, big: false });
+    this.lastPlayerHit.set(v.id, this.time);
+    const cop = v.driver === 'police';
+    v.occupantHealth -= amount;
+    if (v.occupantHealth > 0) {
+      // Wounded driver floors it / panics.
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 12;
+      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
+      return;
+    }
+    const l = right(v.heading);
+    const body = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), cop ? 'cop' : 'civ');
+    body.alive = false;
+    body.health = 0;
+    body.mode = 'dead';
+    this.traffic.delete(v.id);
+    const u = this.police.get(v.id);
+    if (u) {
+      // The partner bails out and returns fire.
+      this.police.delete(v.id);
+      if (!u.crewOut) this.spawnPed(v.x + l.x * (v.spec.width / 2 + 1), v.z + l.z * (v.spec.width / 2 + 1), 'cop');
+    }
+    v.driver = 'none';
+    v.siren = false;
+    this.stats.kills++;
+    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z);
   }
 
   private hitVehicle(v: VehicleState, amount: number): void {
@@ -942,7 +981,7 @@ export class Simulation {
             this.lastPlayerHit.set(v.id, this.time);
             if (killed) {
               this.stats.kills++;
-              this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
+              this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
             } else this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
           }
           break;
@@ -951,16 +990,75 @@ export class Simulation {
       if (v !== pv && this.playerOnFoot && !this.death && this.mode.mode === 'onFoot') {
         for (const c of collisionCircles(v)) {
           if (dist2(this.px, this.pz, c.x, c.z) > (c.r + 0.45) ** 2) continue;
-          this.hurtPlayer(sp * 2.2);
-          this.player.vx += v.vx * 0.6;
-          this.player.vz += v.vz * 0.6;
-          this.player.vy = Math.min(6, sp * 0.3);
-          this.player.onGround = false;
+          // Getting hit by a car: real speeds hurt a lot, and you go flying.
+          this.hurtPlayer(sp < 4 ? sp * 2 : (sp - 2) * 4.5);
+          knockDown(this.player, v.vx * 0.7, v.vz * 0.7, Math.min(7, sp * 0.35), sp > 6 ? 1.8 : 0.9);
+          if (v.driver === 'npc') {
+            const b = this.traffic.get(v.id);
+            if (b) b.panic = 6;
+          }
           break;
         }
       }
     }
     void dt;
+  }
+
+  /**
+   * Occupants feel crashes. The jolt is the car's change of velocity in the
+   * impact: big ones injure you, a massive frontal hit (or any real hit on a
+   * motorbike) throws you out of the vehicle.
+   */
+  private stepCrashInjuries(): void {
+    for (const v of this.vehicles) {
+      if (v.jolt < 6) continue;
+      if (v === this.playerVehicle && !this.death) {
+        const bike = v.spec.body === 'bike';
+        const hurt = bike ? (v.jolt - 4) * 5 : (v.jolt - 8) * 3.2;
+        if (hurt > 0) this.hurtPlayer(hurt);
+        if (v.jolt > 9) this.effectsShake = Math.max(this.effectsShake, Math.min(1, v.jolt / 25));
+        const eject = bike ? v.jolt > 9 : v.jolt > 24 && v.joltZone === 'front';
+        if (eject) this.ejectPlayer(v);
+      } else if (v.driver === 'npc' || v.driver === 'police') {
+        v.occupantHealth -= Math.max(0, v.jolt - 9) * 4;
+        if (v.occupantHealth <= 0) this.killDriverInCrash(v);
+      }
+    }
+  }
+
+  /** Camera shake request for the renderer (crashes). */
+  effectsShake = 0;
+
+  private ejectPlayer(v: VehicleState): void {
+    const p = this.player;
+    v.driver = 'none';
+    this.mode = initialModeState();
+    const f = forward(v.heading);
+    p.x = v.x + f.x * (v.spec.length / 2 + 0.6);
+    p.z = v.z + f.z * (v.spec.length / 2 + 0.6);
+    p.y = v.y + 1.2;
+    // You keep going at the speed the car was doing before the hit.
+    const before = Math.max(8, v.jolt * 0.8);
+    knockDown(p, f.x * before, f.z * before, 5, 2.5);
+    this.notify(v.spec.body === 'bike' ? 'Thrown off the bike!' : 'Thrown through the windshield!');
+  }
+
+  private killDriverInCrash(v: VehicleState): void {
+    const cop = v.driver === 'police';
+    const l = right(v.heading);
+    const body = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), cop ? 'cop' : 'civ');
+    body.alive = false;
+    body.health = 0;
+    body.mode = 'dead';
+    this.traffic.delete(v.id);
+    this.police.delete(v.id);
+    v.driver = 'none';
+    v.siren = false;
+    // If you caused it, it's on you.
+    if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
+      this.stats.kills++;
+      this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', v.x, v.z);
+    }
   }
 
   private stepPerception(dt: number): void {
@@ -1670,6 +1768,7 @@ export class Simulation {
   }
 
   private stepEffects(dt: number): void {
+    this.effectsShake = Math.max(0, this.effectsShake - dt * 3);
     for (const t of this.tracers) t.ttl -= dt;
     this.tracers = this.tracers.filter((t) => t.ttl > 0);
     for (const e of this.explosions) e.t += dt;
@@ -1758,6 +1857,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   theft: 'theft',
   safeCracking: 'safe cracking',
   brandishing: 'a person with a gun',
+  vehicularManslaughter: 'vehicular manslaughter',
 };
 
 

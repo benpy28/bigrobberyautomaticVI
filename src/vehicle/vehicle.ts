@@ -1,23 +1,47 @@
 /**
- * Arcade vehicle physics. Bicycle-model yaw, exponential lateral grip (low grip
- * while the handbrake is held = drift), throttle/brake/reverse, nitro, ramps
- * and airtime, building collisions with damage, and visual pitch/roll.
+ * Vehicle dynamics: a single-track ("bicycle") model with real tyre physics.
  *
- * Pure TypeScript: no Three.js. Deterministic for a given input sequence.
+ *  - Front and rear axles each produce lateral force from their slip angle
+ *    (linear up to a peak, then saturating at mu * axle load). Load moves
+ *    between the axles under braking/acceleration (weight transfer), so
+ *    lifting off mid-corner tightens the line and braking hard can spin you.
+ *  - Driven axle (FWD / RWD / AWD) with a friction circle: too much throttle
+ *    spins the wheels and eats lateral grip (power oversteer on RWD cars).
+ *  - Engine: power-limited traction with an automatic gearbox (RPM, gear
+ *    changes with a brief torque cut), aerodynamic drag and rolling resistance
+ *    tuned so each car tops out at its listed speed.
+ *  - Brakes limited by tyre grip (ABS); the handbrake locks the rear wheels.
+ *  - Crashes: rigid-body impulses at the contact point (cars spin realistically),
+ *    per-zone damage (front/rear/left/right) that cuts power, pulls the steering
+ *    and breaks lights, plus occupant injuries reported via `crash`.
+ *
+ * Pure TypeScript, deterministic, no Three.js.
  */
 import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
 
-export const GRAVITY = 25; // slightly heavier than real for snappy arcade jumps
+export const GRAVITY = 9.81;
+/** Extra gravity used only for airtime so jumps feel weighty rather than floaty. */
+export const AIR_GRAVITY = 16;
+const SUBSTEPS = 4;
+const ROLLING = 0.015;
 
 export type Driver = 'none' | 'player' | 'npc' | 'police';
+export type Drivetrain = 'fwd' | 'rwd' | 'awd';
 
 export interface VehicleInput {
-  throttle: number; // -1..1 (negative = brake/reverse)
+  throttle: number; // -1..1 (negative = brake, then reverse)
   steer: number; // -1..1 (positive = right)
   handbrake: boolean;
   boost: boolean;
+}
+
+export interface DamageZones {
+  front: number;
+  rear: number;
+  left: number;
+  right: number;
 }
 
 export interface VehicleState {
@@ -43,15 +67,29 @@ export interface VehicleState {
   pitch: number;
   roll: number;
   skidding: boolean;
-  slip: number; // lateral speed (m/s)
+  /** Lateral (sideways) speed, m/s, positive = sliding to the right. */
+  slip: number;
   driver: Driver;
   alive: boolean;
-  /** Set when the vehicle is on fire (health low); explodes when it reaches 0. */
   burning: number;
   siren: boolean;
-  /** Last impact speed this step (for damage/sound/crime detection). */
+  /** Largest impact speed (m/s) this step (crashes, for damage/sound/crime logic). */
   impact: number;
+  /** Change in velocity felt by the occupants this step (m/s), for injuries. */
+  jolt: number;
+  /** Which way the biggest hit came from this step. */
+  joltZone: keyof DamageZones | null;
   wheelSpin: number;
+  occupantHealth: number;
+  damage: DamageZones;
+  gear: number;
+  rpm: number;
+  /** Seconds left of a gear change (no drive). */
+  shift: number;
+  /** Longitudinal acceleration last step (for weight transfer and body pitch). */
+  ax: number;
+  /** Wheels spinning under power this step. */
+  wheelspin: boolean;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -60,11 +98,64 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     id, spec, color: color ?? spec.colors[0], x, z, y: 0, vy: 0, heading,
     vx: 0, vz: 0, yawRate: 0, steer: 0, throttle: 0, health: spec.maxHealth, nitro: 1,
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
-    skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, wheelSpin: 0,
+    skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
+    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false,
   };
 }
 
 export const NO_INPUT: VehicleInput = { throttle: 0, steer: 0, handbrake: false, boost: false };
+
+// ---------------------------------------------------------------- spec helpers
+
+/** Peak tyre friction coefficient. */
+export function tireMu(s: VehicleSpec): number {
+  return clamp(0.55 + s.grip * 0.05, 0.8, 1.25);
+}
+
+/** Maximum sustainable lateral acceleration (m/s^2). */
+export function lateralLimit(s: VehicleSpec): number {
+  return tireMu(s) * GRAVITY;
+}
+
+/** Realistic maximum braking deceleration (m/s^2): brakes are limited by the tyres. */
+export function brakeDecel(s: VehicleSpec): number {
+  return Math.min(s.brake * 0.45, tireMu(s) * GRAVITY);
+}
+
+export function drivetrain(s: VehicleSpec): Drivetrain {
+  switch (s.kind) {
+    case 'compact':
+    case 'hatch':
+    case 'sedan':
+    case 'taxi':
+    case 'van':
+      return 'fwd';
+    case 'supercar':
+    case 'suv':
+    case 'swat':
+    case 'buggy':
+      return 'awd';
+    default:
+      return 'rwd';
+  }
+}
+
+/** Peak tractive acceleration from the engine (m/s^2), before grip limits. */
+function engineAccel(s: VehicleSpec): number {
+  return s.accel * 0.55;
+}
+
+/** Engine power expressed per kg (W/kg): full accel up to ~35% of top speed. */
+function powerPerKg(s: VehicleSpec): number {
+  return engineAccel(s) * s.maxSpeed * 0.35;
+}
+
+/** Drag coefficient (per kg) chosen so drive force equals resistance at top speed. */
+function dragPerKg(s: VehicleSpec): number {
+  return Math.max(1e-5, (powerPerKg(s) / s.maxSpeed - ROLLING * GRAVITY) / (s.maxSpeed * s.maxSpeed));
+}
+
+const GEAR_TOPS = [0, 0.22, 0.38, 0.55, 0.72, 0.87, 1.05];
 
 export function forwardSpeed(v: VehicleState): number {
   const f = forward(v.heading);
@@ -75,101 +166,81 @@ export function speed(v: VehicleState): number {
   return Math.hypot(v.vx, v.vz);
 }
 
-/** Collision circles along the car's long axis (front & back). */
+/** Collision circles along the car's long axis (front, middle, back). */
 export function collisionCircles(v: VehicleState): { x: number; z: number; r: number }[] {
   const f = forward(v.heading);
   const r = v.spec.width / 2 + 0.05;
-  const off = v.spec.length / 2 - r;
-  return [
+  const off = Math.max(0, v.spec.length / 2 - r);
+  const out = [
     { x: v.x + f.x * off, z: v.z + f.z * off, r },
     { x: v.x - f.x * off, z: v.z - f.z * off, r },
   ];
+  if (off > r * 0.8) out.push({ x: v.x, z: v.z, r });
+  return out;
 }
+
+function yawInertia(s: VehicleSpec): number {
+  return (s.mass * (s.length * s.length + s.width * s.width)) / 12;
+}
+
+// ------------------------------------------------------------------ dynamics
 
 export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, city: City | null): void {
   v.impact = 0;
+  v.jolt = 0;
+  v.joltZone = null;
   if (!v.alive) {
-    // Wrecks just coast to a stop.
-    v.vx = damp(v.vx, 0, 2, dt);
-    v.vz = damp(v.vz, 0, 2, dt);
+    // Wrecks just slide to a stop.
+    const k = Math.exp(-2.5 * dt);
+    v.vx *= k;
+    v.vz *= k;
+    v.yawRate *= k;
+    v.heading = wrapAngle(v.heading + v.yawRate * dt);
     v.x += v.vx * dt;
     v.z += v.vz * dt;
-    if (city) resolveWorld(v, city);
+    if (city) {
+      vertical(v, dt, city);
+      resolveWorld(v, city);
+    }
     return;
   }
   const s = v.spec;
-  const fwd = forward(v.heading);
-  const rgt = right(v.heading);
-  let vf = v.vx * fwd.x + v.vz * fwd.z;
-  let vl = v.vx * rgt.x + v.vz * rgt.z;
-  const prevVf = vf;
-  const prevVl = vl;
-
   v.throttle = clamp(input.throttle, -1, 1);
   v.handbrake = input.handbrake;
-  v.steer = moveTowards(v.steer, clamp(input.steer, -1, 1), dt * (Math.abs(input.steer) > 0.01 ? 5 : 7));
+  // Steering rack: quick at parking speeds, slower at speed.
+  const sp0 = speed(v);
+  const rate = 4.5 / (1 + sp0 / 30);
+  v.steer = moveTowards(v.steer, clamp(input.steer, -1, 1), dt * (Math.abs(input.steer) > 0.01 ? rate : rate * 1.5));
 
-  const grounded = !v.airborne;
-  v.boosting = false;
-  if (grounded) {
-    // ---- Longitudinal ----
-    const boost = input.boost && v.nitro > 0.02 && v.throttle > 0.1;
-    const top = s.maxSpeed * (boost ? 1.3 : 1);
-    if (v.throttle > 0.01) {
-      if (vf < -0.5) {
-        vf = moveTowards(vf, 0, s.brake * v.throttle * dt);
-      } else {
-        const falloff = Math.max(0, 1 - Math.max(0, vf) / top);
-        vf += (s.accel * (0.35 + 0.65 * falloff) * v.throttle + (boost ? s.boostAccel : 0)) * dt;
-        if (vf > top) vf = damp(vf, top, 2, dt);
-      }
-    } else if (v.throttle < -0.01) {
-      if (vf > 0.5) {
-        vf = moveTowards(vf, 0, s.brake * -v.throttle * dt);
-      } else {
-        vf = Math.max(-s.reverseMax, vf + s.accel * 0.6 * v.throttle * dt);
-      }
-    }
-    if (boost) {
-      v.boosting = true;
-      v.nitro = Math.max(0, v.nitro - dt * 0.28);
-    } else {
-      v.nitro = Math.min(1, v.nitro + dt * 0.06);
-    }
-    // Rolling resistance + aero drag.
-    vf -= vf * (0.05 + Math.abs(vf) * 0.0012) * dt;
-    if (Math.abs(v.throttle) < 0.01 && Math.abs(vf) < 0.4) vf = 0;
-    if (v.handbrake) vf = moveTowards(vf, 0, 7 * dt);
+  const boost = input.boost && v.nitro > 0.02 && v.throttle > 0.1 && !v.airborne;
+  v.boosting = boost;
+  v.nitro = boost ? Math.max(0, v.nitro - dt * 0.25) : Math.min(1, v.nitro + dt * 0.05);
+  v.shift = Math.max(0, v.shift - dt);
 
-    // ---- Lateral grip / drift ----
-    // Velocity does not rotate with the body; tyres bleed off the sideways part.
-    // Part of what they remove is redirected forward (carving) so grippy
-    // cornering doesn't scrub speed; drifting redirects less and scrubs more.
-    const grip = v.handbrake ? s.driftGrip : s.grip * (Math.abs(vl) > 7 ? 0.55 : 1);
-    const before = vl;
-    vl *= Math.exp(-grip * dt);
-    const removed = Math.abs(before - vl);
-    if (Math.abs(vf) > 0.5) vf += Math.sign(vf) * removed * (v.handbrake ? 0.35 : 0.9);
-
-    // ---- Yaw (bicycle model with speed-sensitive steering) ----
-    const steerAngle = s.steerMax * v.steer / (1 + Math.abs(vf) / 32);
-    let targetYaw = -(vf / s.wheelBase) * Math.tan(steerAngle);
-    // Tyres can only provide so much lateral acceleration: cap yaw rate so
-    // fast cars can't pivot on the spot. The handbrake lifts the cap (drift).
-    const latLimit = s.grip * 1.6 * (v.handbrake ? 2.2 : 1);
-    const yawCap = latLimit / Math.max(4, Math.abs(vf));
-    targetYaw = clamp(targetYaw * (v.handbrake && Math.abs(vf) > 5 ? 1.6 : 1), -yawCap, yawCap);
-    v.yawRate = damp(v.yawRate, targetYaw, v.handbrake ? 5 : 10, dt);
+  if (!v.airborne) {
+    const h = dt / SUBSTEPS;
+    for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost);
   } else {
-    v.yawRate = damp(v.yawRate, 0, 0.8, dt);
+    v.yawRate *= Math.exp(-0.3 * dt);
+    v.heading = wrapAngle(v.heading + v.yawRate * dt);
+    v.wheelspin = false;
   }
 
-  v.vx = fwd.x * vf + rgt.x * vl;
-  v.vz = fwd.z * vf + rgt.z * vl;
-  v.slip = vl;
-  // Rotate the body; the velocity vector stays put and becomes slip next step.
-  v.heading = wrapAngle(v.heading + v.yawRate * dt);
-  v.skidding = grounded && (Math.abs(v.slip) > 3.2 || (v.handbrake && Math.abs(vf) > 6) || (v.throttle > 0.9 && Math.abs(vf) < 6 && v.spec.accel > 14));
+  // Automatic gearbox (for sound / HUD, plus a short torque cut on upshifts).
+  const fs = forwardSpeed(v);
+  const frac = Math.abs(fs) / s.maxSpeed;
+  // Upshift at the top of each gear, downshift only well below it (hysteresis).
+  let gear = Math.max(1, v.gear);
+  while (gear < GEAR_TOPS.length - 1 && frac > GEAR_TOPS[gear]) gear++;
+  while (gear > 1 && frac < GEAR_TOPS[gear - 1] - 0.05) gear--;
+  if (fs < -0.5) gear = -1;
+  if (gear > v.gear && v.gear > 0 && v.throttle > 0.2) v.shift = 0.18;
+  v.gear = gear;
+  const lo = gear > 0 ? GEAR_TOPS[gear - 1] : 0;
+  const hi = gear > 0 ? GEAR_TOPS[gear] : 0.15;
+  const inGear = clamp((frac - lo) / Math.max(0.01, hi - lo), 0, 1);
+  const targetRpm = v.wheelspin ? 6800 : 900 + inGear * 5600 * (gear > 0 ? 1 : 0.5) + (Math.abs(v.throttle) > 0.1 && fs < 1 ? 1500 : 0);
+  v.rpm = damp(v.rpm, targetRpm, 10, dt);
 
   // Move in sub-steps so fast cars can't tunnel through thin walls.
   const travel = Math.hypot(v.vx, v.vz) * dt;
@@ -179,58 +250,191 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
     v.z += (v.vz * dt) / sub;
     if (city && i < sub - 1) resolveWorld(v, city);
   }
-  v.wheelSpin += vf * dt / 0.35;
+  v.wheelSpin += (fs * dt) / 0.35;
 
-  // ---- Vertical / ramps ----
   if (city) {
-    const g = city.groundHeight(v.x, v.z);
-    if (!v.airborne) {
-      if (g >= v.y - 0.35) {
-        v.vy = (g - v.y) / dt;
-        v.y = g;
-      } else {
-        v.airborne = true;
-        v.airTime = 0;
-      }
-    }
-    if (v.airborne) {
-      v.airTime += dt;
-      v.vy -= GRAVITY * dt;
-      v.y += v.vy * dt;
-      if (v.y <= g) {
-        const landing = -v.vy;
-        v.y = g;
-        v.vy = 0;
-        v.airborne = false;
-        if (landing > 14) damage(v, (landing - 14) * 1.5);
-      }
-    }
+    vertical(v, dt, city);
     resolveWorld(v, city);
   }
 
-  // ---- Visual body tilt ----
-  const longAccel = (vf - prevVf) / dt;
-  const latAccel = (v.slip - prevVl) / dt + v.yawRate * vf;
-  v.pitch = damp(v.pitch, clamp(-longAccel * 0.006, -0.09, 0.09) + (v.airborne ? clamp(-v.vy * 0.01, -0.25, 0.25) : 0), 6, dt);
-  v.roll = damp(v.roll, clamp(latAccel * 0.004, -0.1, 0.1), 6, dt);
+  // Visual body tilt from weight transfer and cornering.
+  const latAcc = v.yawRate * fs;
+  v.pitch = damp(v.pitch, clamp(-v.ax * 0.008, -0.08, 0.08) + (v.airborne ? clamp(-v.vy * 0.012, -0.3, 0.3) : 0), 7, dt);
+  v.roll = damp(v.roll, clamp(-latAcc * 0.008, -0.09, 0.09), 7, dt);
 
-  if (v.health <= v.spec.maxHealth * 0.15) v.burning += dt;
-  if (v.burning > 6) destroy(v);
+  // Fire: heavily damaged cars start burning and eventually go up.
+  if (v.health <= s.maxHealth * 0.15) v.burning += dt;
+  if (v.burning > 7) destroy(v);
+}
+
+/** One tyre-model integration sub-step. */
+function tyreStep(v: VehicleState, h: number, boost: boolean): void {
+  const s = v.spec;
+  const m = s.mass;
+  const L = s.wheelBase;
+  const a = L * 0.5; // CG to front axle
+  const b = L * 0.5; // CG to rear axle
+  const cgH = Math.max(0.45, s.height * 0.38);
+  const mu = tireMu(s);
+  const f = forward(v.heading);
+  const r = right(v.heading);
+  let vF = v.vx * f.x + v.vz * f.z;
+  let vL = -(v.vx * r.x + v.vz * r.z); // lateral, positive = left
+  let w = v.yawRate; // positive = turning left
+
+  // Steering: speed-sensitive so keyboard input stays controllable at speed.
+  const spd = Math.hypot(vF, vL);
+  const dmg = v.damage;
+  const pull = (dmg.right - dmg.left) * 0.06; // bent suspension pulls to one side
+  const delta = (-v.steer * s.steerMax) / (1 + (spd * spd) / 700) + pull;
+
+  // Axle loads with longitudinal weight transfer.
+  const transfer = (m * v.ax * cgH) / L;
+  const Nf = Math.max(m * GRAVITY * 0.15, (m * GRAVITY * b) / L - transfer);
+  const Nr = Math.max(m * GRAVITY * 0.15, (m * GRAVITY * a) / L + transfer);
+
+  // ---- Longitudinal forces.
+  const dt = drivetrain(s);
+  const power = 1 - 0.6 * dmg.front; // a smashed front end means a damaged engine
+  let Fdrive = 0;
+  let Fbrake = 0;
+  if (v.throttle > 0.01) {
+    if (vF < -0.4) Fbrake = brakeDecel(s) * m * v.throttle;
+    else if (v.shift <= 0) {
+      // Nitro = more power (it can't add grip, so it shines once you're rolling).
+      const pw = powerPerKg(s) * (boost ? 1 + s.boostAccel / 20 : 1);
+      const tractive = Math.min(engineAccel(s) * (boost ? 1.25 : 1), pw / Math.max(1, Math.abs(vF)));
+      Fdrive = m * tractive * v.throttle * power;
+    }
+  } else if (v.throttle < -0.01) {
+    if (vF > 0.4) Fbrake = brakeDecel(s) * m * -v.throttle;
+    else if (vF > -s.reverseMax) Fdrive = m * engineAccel(s) * 0.45 * v.throttle * power; // reverse gear
+  }
+  // Stability control (modern cars): cut power when the car starts sliding sideways.
+  const hasEsc = s.kind !== 'muscle' && s.kind !== 'bike' && s.kind !== 'lowrider' && s.kind !== 'buggy';
+  if (hasEsc && !v.handbrake && Fdrive > 0 && Math.abs(vF) > 5 && Math.abs(vL) / Math.abs(vF) > 0.1) Fdrive *= 0.25;
+  const drivenN = dt === 'fwd' ? Nf : dt === 'rwd' ? Nr : Nf + Nr;
+  let wheelspin = false;
+  if (Math.abs(Fdrive) > mu * drivenN) {
+    // Modern cars have traction control; muscle cars and bikes let you spin them up.
+    const tc = s.kind !== 'muscle' && s.kind !== 'bike' && s.kind !== 'lowrider';
+    Fdrive = Math.sign(Fdrive) * mu * drivenN * (tc ? 0.97 : 0.85);
+    wheelspin = !tc || Math.abs(vF) < 3;
+  }
+  // Split drive / brake forces per axle.
+  let FxF = dt === 'fwd' ? Fdrive : dt === 'awd' ? Fdrive * 0.4 : 0;
+  let FxR = dt === 'rwd' ? Fdrive : dt === 'awd' ? Fdrive * 0.6 : 0;
+  const dirF = Math.sign(vF) || 1;
+  FxF -= Fbrake * 0.62 * dirF;
+  FxR -= Fbrake * 0.38 * dirF;
+  if (v.handbrake && Math.abs(vF) > 0.3) FxR = -dirF * mu * Nr * 0.75; // locked rear wheels
+  if (v.handbrake && Math.abs(vF) <= 0.3) {
+    vF = 0;
+    FxF = 0;
+    FxR = 0;
+  }
+  FxF = clamp(FxF, -mu * Nf, mu * Nf);
+  FxR = clamp(FxR, -mu * Nr, mu * Nr);
+
+  // ---- Lateral forces from slip angles, limited by the friction circle.
+  let FyF: number;
+  let FyR: number;
+  const lowSpeed = vF < 4; // parking speeds and all reversing use the kinematic model
+  if (lowSpeed) {
+    // Kinematic blend at parking speeds (slip angles are ill-defined near 0).
+    const wKin = (vF / L) * Math.tan(delta);
+    w = w + (wKin - w) * Math.min(1, h * 12);
+    vL *= Math.exp(-12 * h);
+    FyF = 0;
+    FyR = 0;
+  } else {
+    const af = Math.atan2(vL + w * a, Math.abs(vF)) - delta * Math.sign(vF);
+    const ar = Math.atan2(vL - w * b, Math.abs(vF));
+    const Cf = Nf * 7;
+    const Cr = Nr * 7.5;
+    const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF));
+    let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR));
+    if (v.handbrake) maxR *= 0.45; // a sliding tyre has little side grip
+    if (wheelspin && dt !== 'fwd') maxR *= 0.55;
+    FyF = clamp(-Cf * af, -maxF, maxF);
+    FyR = clamp(-Cr * ar, -maxR, maxR);
+  }
+
+  // ---- Resistances.
+  const drag = dragPerKg(s) * m;
+  const Fres = -drag * vF * Math.abs(vF) - ROLLING * m * GRAVITY * Math.sign(vF) * Math.min(1, Math.abs(vF));
+
+  // ---- Integrate in the body frame (with rotating-frame terms).
+  const cd = Math.cos(delta);
+  const sd = Math.sin(delta);
+  const Fx = FxF * cd - FyF * sd + FxR + Fres;
+  const Fy = FxF * sd + FyF * cd + FyR;
+  const axl = Fx / m;
+  vF += (axl + w * vL) * h;
+  vL += (Fy / m - w * vF) * h;
+  if (!lowSpeed) w += ((a * (FyF * cd + FxF * sd) - b * FyR) / yawInertia(s)) * h;
+  // Light yaw damping (tyre self-aligning, suspension).
+  w *= Math.exp(-0.4 * h);
+  if (Math.abs(v.throttle) < 0.01 && !v.handbrake && Math.abs(vF) < 0.25) vF = 0;
+
+  v.ax = damp(v.ax, axl, 20, h);
+  v.yawRate = w;
+  v.heading = wrapAngle(v.heading + w * h);
+  const nf = forward(v.heading);
+  const nr = right(v.heading);
+  v.vx = nf.x * vF - nr.x * vL;
+  v.vz = nf.z * vF - nr.z * vL;
+  v.slip = -vL;
+  v.wheelspin = wheelspin;
+  v.skidding = Math.abs(vL) > 2.2 || (v.handbrake && Math.abs(vF) > 4) || (wheelspin && Math.abs(vF) < 15) || (Fbrake > 0 && Math.abs(vF) > 12 && Fbrake > mu * (Nf + Nr) * 0.95);
+}
+
+/** Ground following, ramps, crests (airtime) and hard landings. */
+function vertical(v: VehicleState, dt: number, city: City): void {
+  const g = city.groundHeight(v.x, v.z);
+  if (!v.airborne) {
+    if (g >= v.y - 0.35) {
+      v.vy = (g - v.y) / dt;
+      v.y = g;
+    } else {
+      v.airborne = true;
+      v.airTime = 0;
+    }
+  }
+  if (v.airborne) {
+    v.airTime += dt;
+    v.vy -= AIR_GRAVITY * dt;
+    v.y += v.vy * dt;
+    if (v.y <= g) {
+      const landing = -v.vy;
+      v.y = g;
+      v.vy = 0;
+      v.airborne = false;
+      if (landing > 8) {
+        damage(v, (landing - 8) * 2.5);
+        v.jolt = Math.max(v.jolt, landing * 0.6);
+        v.joltZone = v.joltZone ?? 'front';
+        // Bottoming out scrubs speed.
+        v.vx *= 0.93;
+        v.vz *= 0.93;
+      }
+    }
+  }
 }
 
 function resolveWorld(v: VehicleState, city: City): void {
-  // World bounds.
   const r = v.spec.width / 2;
   const c = city.clampToBounds(v.x, v.z, r);
   if (c.hitX) {
+    const nx = c.x < v.x ? -1 : 1;
     v.x = c.x;
-    impactAlong(v, Math.sign(-v.vx) || 1, 0);
+    impactAt(v, v.x - nx * r, v.z, nx, 0);
   }
   if (c.hitZ) {
+    const nz = c.z < v.z ? -1 : 1;
     v.z = c.z;
-    impactAlong(v, 0, Math.sign(-v.vz) || 1);
+    impactAt(v, v.x, v.z - nz * r, 0, nz);
   }
-  // Buildings (two circles).
   for (let iter = 0; iter < 2; iter++) {
     for (const circ of collisionCircles(v)) {
       city.forEachSolidNear(circ.x, circ.z, circ.r + 1, v.y + 0.25, v.y + v.spec.height, (b) => {
@@ -240,29 +444,58 @@ function resolveWorld(v: VehicleState, city: City): void {
         v.z += hit.pz;
         circ.x += hit.px;
         circ.z += hit.pz;
-        impactAlong(v, hit.nx, hit.nz);
+        impactAt(v, circ.x - hit.nx * circ.r, circ.z - hit.nz * circ.r, hit.nx, hit.nz);
       }, v.spec.width > 1);
     }
   }
 }
 
-/** Remove velocity into a surface with normal n, bounce a little, apply damage. */
-function impactAlong(v: VehicleState, nx: number, nz: number): void {
-  const vn = v.vx * nx + v.vz * nz;
+/** Cross term used for 2D rigid-body impulses in our yaw convention. */
+function cross(rx: number, rz: number, nx: number, nz: number): number {
+  return rz * nx - rx * nz;
+}
+
+/** Which damage zone a world-space contact point lies in. */
+export function zoneAt(v: VehicleState, px: number, pz: number): keyof DamageZones {
+  const f = forward(v.heading);
+  const r = right(v.heading);
+  const lf = (px - v.x) * f.x + (pz - v.z) * f.z;
+  const lr = (px - v.x) * r.x + (pz - v.z) * r.z;
+  if (lf > v.spec.length * 0.22) return 'front';
+  if (lf < -v.spec.length * 0.22) return 'rear';
+  return lr > 0 ? 'right' : 'left';
+}
+
+/** Impact against an immovable surface at contact point p with normal n (pointing into the car). */
+function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz: number): void {
+  const rx = px - v.x;
+  const rz = pz - v.z;
+  const k = cross(rx, rz, nx, nz);
+  // Velocity of the contact point (linear + rotational).
+  const vn = v.vx * nx + v.vz * nz + v.yawRate * k;
   if (vn >= 0) return;
-  const restitution = 0.25;
-  v.vx -= (1 + restitution) * vn * nx;
-  v.vz -= (1 + restitution) * vn * nz;
-  // Scrub some tangential speed too.
-  v.vx *= 0.92;
-  v.vz *= 0.92;
+  const I = yawInertia(v.spec);
+  const m = v.spec.mass;
+  const e = 0.15;
+  const j = (-(1 + e) * vn) / (1 / m + (k * k) / I);
+  v.vx += (j / m) * nx;
+  v.vz += (j / m) * nz;
+  v.yawRate += (j * k) / I;
+  // Scraping along the wall bleeds speed.
+  const fr = Math.min(1, 0.06 + (-vn / 40));
+  v.vx *= 1 - fr * 0.35;
+  v.vz *= 1 - fr * 0.35;
   const impact = -vn;
   v.impact = Math.max(v.impact, impact);
-  if (impact > 7) damage(v, (impact - 7) * 2.2);
-  // Glancing hits kick the car's yaw.
-  const f = forward(v.heading);
-  const side = f.x * nz - f.z * nx;
-  v.yawRate += side * impact * 0.06;
+  const zone = zoneAt(v, px, pz);
+  if (impact > v.jolt) {
+    v.jolt = impact;
+    v.joltZone = zone;
+  }
+  if (impact > 4) {
+    damage(v, (impact - 4) * 2.4);
+    v.damage[zone] = Math.min(1, v.damage[zone] + (impact - 4) * 0.035);
+  }
 }
 
 export function damage(v: VehicleState, amount: number): void {
@@ -276,13 +509,14 @@ export function destroy(v: VehicleState): void {
   v.alive = false;
   v.health = 0;
   v.siren = false;
-  v.vy = 9;
+  v.vy = 7;
   v.airborne = true;
 }
 
 /**
- * Vehicle vs vehicle collision (circle pairs). Exchanges momentum along the
- * contact normal. Returns the relative impact speed (0 if no contact).
+ * Vehicle vs vehicle collision: rigid-body impulse at each contact (so a hit
+ * on the rear quarter spins the other car - a PIT works for real). Returns the
+ * closing speed at impact (0 if no contact).
  */
 export function collideVehicles(a: VehicleState, b: VehicleState): number {
   if (Math.abs(a.y - b.y) > 1.6) return 0;
@@ -295,64 +529,91 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
       const d2 = dx * dx + dz * dz;
       if (d2 >= rr * rr || d2 < 1e-9) continue;
       const d = Math.sqrt(d2);
-      const nx = dx / d;
+      const nx = dx / d; // from a to b
       const nz = dz / d;
       const pen = rr - d;
       const ma = a.spec.mass;
       const mb = b.spec.mass;
-      const wa = mb / (ma + mb);
-      const wb = ma / (ma + mb);
-      a.x -= nx * pen * wa;
-      a.z -= nz * pen * wa;
-      b.x += nx * pen * wb;
-      b.z += nz * pen * wb;
-      const rel = (b.vx - a.vx) * nx + (b.vz - a.vz) * nz;
+      a.x -= nx * pen * (mb / (ma + mb));
+      a.z -= nz * pen * (mb / (ma + mb));
+      b.x += nx * pen * (ma / (ma + mb));
+      b.z += nz * pen * (ma / (ma + mb));
+      // Contact point halfway between the surfaces.
+      const px = ca.x + nx * (ca.r - pen / 2);
+      const pz = ca.z + nz * (ca.r - pen / 2);
+      const ka = cross(px - a.x, pz - a.z, nx, nz);
+      const kb = cross(px - b.x, pz - b.z, nx, nz);
+      const va = a.vx * nx + a.vz * nz + a.yawRate * ka;
+      const vb = b.vx * nx + b.vz * nz + b.yawRate * kb;
+      const rel = vb - va;
       if (rel >= 0) continue;
-      const e = 0.3;
-      const j = (-(1 + e) * rel) / (1 / ma + 1 / mb);
+      const Ia = yawInertia(a.spec);
+      const Ib = yawInertia(b.spec);
+      const e = 0.2;
+      const j = (-(1 + e) * rel) / (1 / ma + 1 / mb + (ka * ka) / Ia + (kb * kb) / Ib);
       a.vx -= (j / ma) * nx;
       a.vz -= (j / ma) * nz;
+      a.yawRate -= (j * ka) / Ia;
       b.vx += (j / mb) * nx;
       b.vz += (j / mb) * nz;
+      b.yawRate += (j * kb) / Ib;
       const impact = -rel;
-      maxImpact = Math.max(maxImpact, impact);
-      // Spin both cars a bit: this is what makes PIT manoeuvres work.
-      const fa = forward(a.heading);
-      const fb = forward(b.heading);
-      a.yawRate += (fa.x * nz - fa.z * nx) * impact * 0.05 * (mb / ma);
-      b.yawRate -= (fb.x * nz - fb.z * nx) * impact * 0.05 * (ma / mb);
+      if (impact > maxImpact) {
+        maxImpact = impact;
+        // Each car feels a jolt proportional to its own change in velocity.
+        const dva = j / ma;
+        const dvb = j / mb;
+        const za = zoneAt(a, px, pz);
+        const zb = zoneAt(b, px, pz);
+        if (dva > a.jolt) (a.jolt = dva), (a.joltZone = za);
+        if (dvb > b.jolt) (b.jolt = dvb), (b.joltZone = zb);
+        if (impact > 5) {
+          a.damage[za] = Math.min(1, a.damage[za] + (impact - 5) * 0.03 * (mb / ma) ** 0.5);
+          b.damage[zb] = Math.min(1, b.damage[zb] + (impact - 5) * 0.03 * (ma / mb) ** 0.5);
+        }
+      }
     }
   }
-  if (maxImpact > 6) {
-    damage(a, (maxImpact - 6) * 1.6 * (b.spec.mass / a.spec.mass));
-    damage(b, (maxImpact - 6) * 1.6 * (a.spec.mass / b.spec.mass));
+  if (maxImpact > 5) {
+    damage(a, (maxImpact - 5) * 1.8 * Math.sqrt(b.spec.mass / a.spec.mass));
+    damage(b, (maxImpact - 5) * 1.8 * Math.sqrt(a.spec.mass / b.spec.mass));
   }
   a.impact = Math.max(a.impact, maxImpact);
   b.impact = Math.max(b.impact, maxImpact);
   return maxImpact;
 }
 
-/** Simple steering controller used by AI drivers to reach a target point at a target speed. */
+/**
+ * AI driver: reach a target point at a target speed. Steering asks for a yaw
+ * rate the tyres can actually deliver at this speed, converts it to a wheel
+ * angle, and counter-steers any slide, so AI cars drive smoothly instead of
+ * sawing at full lock.
+ */
 export function steerTowards(v: VehicleState, tx: number, tz: number, targetSpeed: number): VehicleInput {
+  const s = v.spec;
   const desired = Math.atan2(tx - v.x, tz - v.z);
   const err = wrapAngle(desired - v.heading);
   const vf = forwardSpeed(v);
-  // Positive heading error = target is to the left = steer negative (left).
-  let steer = clamp(-err * 2.2, -1, 1);
-  let throttle: number;
   if (Math.abs(err) > 1.75 && vf > 6) {
     // Target well behind at speed: brake first, then turn around.
-    return { throttle: -1, steer, handbrake: false, boost: false };
+    return { throttle: -1, steer: err > 0 ? -1 : 1, handbrake: false, boost: false };
   }
-  const reversing = Math.abs(err) > 1.75 && vf < 6;
-  if (reversing) {
-    // Three-point turn: back up with opposite lock until we face the target.
-    throttle = -0.7;
-    steer = err > 0 ? 1 : -1;
-  } else {
-    const cornerSlow = 1 - Math.min(0.6, Math.abs(err) * 0.5);
-    const want = targetSpeed * cornerSlow;
-    throttle = clamp((want - vf) * 0.5, -1, 1);
+  if (Math.abs(err) > 1.75 && vf < 6) {
+    // Back up with opposite lock to swing the nose round.
+    return { throttle: -0.7, steer: err > 0 ? 1 : -1, handbrake: false, boost: false };
   }
+  const sp = Math.max(2, Math.abs(vf));
+  const yawMax = (lateralLimit(s) * 0.7) / sp;
+  const yawWant = clamp(err * 2.2, -yawMax, yawMax);
+  // Wheel angle for that yaw rate (left positive), then into steering input (right positive).
+  const delta = Math.atan((s.wheelBase * yawWant) / sp);
+  const effMax = s.steerMax / (1 + (sp * sp) / 700);
+  const slideAngle = Math.atan2(-v.slip, sp); // velocity direction relative to the nose (left positive)
+  const steer = clamp(-(delta + slideAngle * 0.8) / effMax, -1, 1);
+  const cornerSlow = 1 - Math.min(0.6, Math.abs(err) * 0.5);
+  const want = targetSpeed * cornerSlow;
+  let throttle = clamp((want - vf) * 0.5, -1, 1);
+  // Feel a slide: lift off and let the tyres bite again.
+  if (Math.abs(v.slip) > 2) throttle = Math.min(throttle, Math.abs(v.slip) > 4 ? -0.3 : 0);
   return { throttle, steer, handbrake: false, boost: false };
 }

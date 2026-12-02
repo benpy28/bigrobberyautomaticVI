@@ -105,3 +105,5 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
   background: conic-gradient(var(--c) var(--fill), rgba(10, 6, 24, 0.8) 0); box-shadow: 0 0 0 2px rgba(10, 6, 24, 0.9); }
 .wicon.noticing { --c: #ffd23f; }
 .wicon.calling { --c: #ff3355; animation: pulse 0.6s infinite; }
+
+.speedo .gear { display: inline-block; margin-left: 8px; font: 800 18px var(--font); opacity: 0.7; vertical-align: top; }

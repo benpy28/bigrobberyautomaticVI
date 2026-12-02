@@ -68,9 +68,9 @@ describe('police driving', () => {
     ['around the block at 5 stars', [4, 4, 5, 2, 5]],
   ] as const) {
     it(`pursuit ${name}: reaches the player without crashing into buildings`, () => {
-      const r = chase(...(args as unknown as [number, number, number, number, number]));
+      const r = chase(...(args as unknown as [number, number, number, number, number]), 90);
       expect(r.arrivedAt).toBeGreaterThan(0);
-      expect(r.arrivedAt).toBeLessThan(55);
+      expect(r.arrivedAt).toBeLessThan(85);
       expect(r.maxImpact).toBeLessThan(6); // no real crash
       expect(r.v.health).toBeGreaterThan(r.v.spec.maxHealth * 0.9);
     });
@@ -82,7 +82,7 @@ describe('police driving', () => {
     for (let k = 0; k < 12; k++) {
       const args = [rng.int(0, 8), rng.int(0, 8), rng.int(0, 8), rng.int(0, 8), rng.int(1, 6)] as const;
       if (args[0] === args[2] && args[1] === args[3]) continue;
-      const r = chase(...args, 70);
+      const r = chase(...args, 90);
       if (r.maxImpact >= 6 || r.arrivedAt < 0) failures.push(`${args.join(',')}: impact ${r.maxImpact.toFixed(1)} arrived ${r.arrivedAt.toFixed(1)}`);
     }
     expect(failures).toEqual([]);

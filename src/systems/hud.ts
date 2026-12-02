@@ -169,7 +169,7 @@ export class Hud {
     const wpn = WEAPONS[p.weapon];
     if (v) {
       const kmh = Math.round(Math.abs(forwardSpeed(v)) * 3.6);
-      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small></div><div class="vname">${v.spec.label}</div>
+      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span></div><div class="vname">${v.spec.label}</div>
         <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
         <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>`;
       this.speedo.style.display = 'block';

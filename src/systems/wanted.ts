@@ -29,7 +29,8 @@ export type Crime =
   | 'mugging'
   | 'theft'
   | 'safeCracking'
-  | 'brandishing';
+  | 'brandishing'
+  | 'vehicularManslaughter';
 
 export const CRIME_HEAT: Record<Crime, number> = {
   gunfire: 8,
@@ -50,6 +51,7 @@ export const CRIME_HEAT: Record<Crime, number> = {
   safeCracking: 22,
   /** Someone reported a person with a gun: enough for one star. */
   brandishing: 10,
+  vehicularManslaughter: 32,
 };
 
 /** Heat needed for each star: index = stars. */

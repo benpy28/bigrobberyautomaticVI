@@ -176,3 +176,26 @@ export function rayCircle(ox: number, oz: number, dx: number, dz: number, cx: nu
   if (d2 > r * r) return -1;
   return t - Math.sqrt(r * r - d2);
 }
+
+/**
+ * 3D ray vs an oriented box that is rotated about Y (a car). Returns hit
+ * distance along the (unnormalised) direction, or -1.
+ */
+export function rayVsOrientedBox(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  cx: number, cz: number, heading: number,
+  halfW: number, halfL: number, y0: number, y1: number,
+  maxT: number,
+): number {
+  // Into the box frame: local x = right(heading)... use forward f=(sin,cos), side s=(cos,-sin).
+  const s = Math.sin(heading);
+  const c = Math.cos(heading);
+  const rx = ox - cx;
+  const rz = oz - cz;
+  const lx = rx * c - rz * s; // side axis
+  const lz = rx * s + rz * c; // forward axis
+  const ldx = dx * c - dz * s;
+  const ldz = dx * s + dz * c;
+  return rayVsBox3(lx, oy, lz, ldx, dy, ldz, -halfW, y0, -halfL, halfW, y1, halfL, maxT);
+}

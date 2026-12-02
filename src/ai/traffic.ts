@@ -3,10 +3,11 @@
  * lane, stop at red/amber lights and for obstacles, pick random turns (no
  * U-turns), and panic (speed up, ignore lights) after nearby gunfire.
  */
-import { clamp, dist2, forward, right } from '../core/math';
+import { clamp, dist2, forward, right, wrapAngle } from '../core/math';
+import { cornerSpeed } from './navigation';
 import { chooseNextNode } from '../world/graph';
 import type { City } from '../world/city';
-import { steerTowards, VehicleInput, VehicleState, forwardSpeed } from '../vehicle/vehicle';
+import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit } from '../vehicle/vehicle';
 import type { AiContext } from './context';
 
 export interface TrafficBrain {
@@ -21,10 +22,12 @@ export interface TrafficBrain {
   brakingFor: 'none' | 'light' | 'obstacle';
   /** Pulled over for an emergency vehicle. */
   yielding: boolean;
+  /** The turn already chosen for the next intersection (-1 = not yet). */
+  next: number;
 }
 
 export function createTrafficBrain(vehicleId: number, from: number, to: number): TrafficBrain {
-  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false };
+  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1 };
 }
 
 export interface LaneGeometry {
@@ -85,10 +88,12 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   let along = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
   let toEnd = g.len - along;
   // Arrived at the intersection: pick the next edge.
+  if (brain.next < 0) brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
   if (toEnd < g.crossHalf + 1) {
-    const next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
+    const next = brain.next;
     brain.from = brain.to;
     brain.to = next;
+    brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
     g = laneGeometry(city, brain.from, brain.to);
     along = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
     toEnd = g.len - along;
@@ -102,6 +107,16 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
 
   const panicking = brain.panic > 0;
   let target = g.cruise * (panicking ? 1.7 : 1);
+  // Slow for the upcoming turn so the tyres can hold it.
+  {
+    const nb = city.traffic.nodes[brain.next];
+    const nt = city.traffic.nodes[brain.to];
+    const turn = Math.abs(wrapAngle(Math.atan2(nb.x - nt.x, nb.z - nt.z) - Math.atan2(g.dx, g.dz)));
+    if (turn > 0.3) {
+      const vc = cornerSpeed(turn, lateralLimit(v.spec) * (panicking ? 0.85 : 0.55));
+      target = Math.min(target, Math.sqrt(vc * vc + 2 * 4 * Math.max(0, toEnd - g.crossHalf)));
+    }
+  }
 
   // Traffic lights.
   if (!panicking) {
@@ -124,14 +139,14 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   const f = forward(v.heading);
   const r = right(v.heading);
   const scan = 10 + Math.max(0, vf) * 0.9;
-  const consider = (ox: number, oz: number, halfWidth: number, isPlayer: boolean) => {
+  const consider = (ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen = 0.4) => {
     const rx = ox - v.x;
     const rz = oz - v.z;
     if (rx * rx + rz * rz > scan * scan) return;
     const fd = rx * f.x + rz * f.z;
     const ld = rx * r.x + rz * r.z;
     if (fd <= 0 || Math.abs(ld) > halfWidth) return;
-    const gap = fd - v.spec.length * 0.5 - 2.6;
+    const gap = fd - v.spec.length * 0.5 - otherHalfLen - 2.2;
     const lim = Math.sqrt(2 * (panicking ? 8 : 5) * Math.max(0, gap));
     if (lim < target) {
       target = lim;
@@ -141,7 +156,7 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   };
   for (const o of ctx.vehicles) {
     if (o === v || dist2(o.x, o.z, v.x, v.z) > scan * scan) continue;
-    consider(o.x, o.z, 2.3, o.driver === 'player');
+    consider(o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2);
   }
   if (ctx.player.onFoot && ctx.player.alive) consider(ctx.player.x, ctx.player.z, 1.8, true);
   if (!panicking) for (const p of ctx.peds) if (p.alive) consider(p.x, p.z, 1.6, false);

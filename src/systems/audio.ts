@@ -133,8 +133,8 @@ export class AudioFx {
     const t = this.ctx.currentTime;
     if (v && v.alive) {
       const sp = speed(v) / v.spec.maxSpeed;
-      const gearPos = (sp * 5) % 1;
-      const f = 45 + v.spec.accel * 2 + gearPos * 70 + sp * 60 + (v.boosting ? 40 : 0);
+      // Firing frequency follows the simulated RPM (gear changes are audible).
+      const f = 25 + v.rpm / 55 + (v.boosting ? 25 : 0);
       this.engine.osc.frequency.setTargetAtTime(f, t, 0.05);
       this.engine.osc2.frequency.setTargetAtTime(f * 0.5, t, 0.05);
       this.engine.filter.frequency.setTargetAtTime(400 + sp * 1600, t, 0.1);

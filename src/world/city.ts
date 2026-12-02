@@ -564,9 +564,9 @@ export class City {
 }
 
 export type LightState = 'green' | 'amber' | 'red';
-export const LIGHT_CYCLE = 18;
-const GREEN = 7.5;
-const AMBER = 1.5;
+export const LIGHT_CYCLE = 36;
+const GREEN = 15;
+const AMBER = 3;
 
 /** Pure light timing: Z-axis traffic gets the first half of the cycle, X-axis the second. */
 export function lightStateAt(t: number, axis: 'x' | 'z'): LightState {

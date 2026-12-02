@@ -348,3 +348,93 @@ describe('Simulation realism', () => {
     expect(sawWait && sawGo).toBe(true);
   });
 });
+
+describe('Simulation combat regressions', () => {
+  it('a car hit side-on in the middle registers (regression: two-circle hit shape had a gap at the doors)', () => {
+    const sim = new Simulation(5);
+    isolate(sim);
+    sim.player.weapon = weaponIndex('pistol');
+    const car = sim.spawnVehicle('sedan', sim.player.x + 10, sim.player.z, 0);
+    const hp = car.health;
+    const yaw = Math.PI / 2;
+    for (let i = 0; i < 30; i++) sim.step({ ...emptyInput(), cameraYaw: yaw, aimYaw: yaw, aimPitch: -0.08, fire: i === 0, firePressed: i === 0 }, DT);
+    expect(car.health).toBeLessThan(hp);
+  });
+
+  it('cops can be hurt: on foot, and through a police car window', () => {
+    const sim = new Simulation(5);
+    isolate(sim);
+    sim.player.weapon = weaponIndex('pistol');
+    const cop = sim.spawnPed(sim.player.x, sim.player.z + 8, 'cop');
+    const aimAt = (x: number, y: number, z: number) => {
+      const yaw = Math.atan2(x - sim.player.x, z - sim.player.z);
+      const pitch = Math.atan2(y - (sim.player.y + 1.45), Math.hypot(x - sim.player.x, z - sim.player.z));
+      return { cameraYaw: yaw, aimYaw: yaw, aimPitch: pitch };
+    };
+    for (let i = 0; i < 120 && cop.alive; i++) sim.step({ ...emptyInput(), ...aimAt(cop.x, cop.y + 1.2, cop.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
+    expect(cop.alive).toBe(false);
+
+    const car = sim.spawnVehicle('cruiser', sim.player.x + 10, sim.player.z, 0);
+    car.driver = 'police';
+    for (let i = 0; i < 240 && car.driver === 'police'; i++) {
+      car.vx = car.vz = 0;
+      sim.step({ ...emptyInput(), ...aimAt(car.x, car.y + car.spec.height * 0.85, car.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
+    }
+    expect(car.occupantHealth).toBeLessThanOrEqual(0);
+    expect(car.driver).toBe('none');
+    expect(sim.peds.some((p) => p.role === 'cop' && !p.alive && Math.hypot(p.x - car.x, p.z - car.z) < 4)).toBe(true);
+  });
+});
+
+describe('Crash injuries', () => {
+  function driveInto(kind: 'sedan' | 'bike', speedMs: number, throttle = 1) {
+    const sim = new Simulation(8);
+    isolate(sim);
+    const b = sim.city.buildings.find((q) => q.door.side !== 'x-')!;
+    const z = (b.box.minZ + b.box.maxZ) / 2 + 3;
+    const v = sim.spawnVehicle(kind, b.box.minX - 12, z, Math.PI / 2);
+    sim.player.x = v.x;
+    sim.player.z = v.z;
+    sim.mode = { mode: 'driving', vehicleId: v.id, timer: 0, jacking: false };
+    v.driver = 'player';
+    v.vx = speedMs;
+    const hp = sim.player.health;
+    for (let i = 0; i < 90; i++) sim.step({ ...emptyInput(), moveZ: throttle }, DT);
+    return { sim, v, hp };
+  }
+
+  it('a 15 km/h bump does not hurt; a 70 km/h wall hit does', () => {
+    const slow = driveInto('sedan', 4, 0);
+    expect(slow.sim.player.health).toBe(slow.hp);
+    const fast = driveInto('sedan', 20);
+    expect(fast.sim.player.health).toBeLessThan(fast.hp);
+    expect(fast.v.damage.front).toBeGreaterThan(0.3);
+  });
+
+  it('a huge frontal crash throws you through the windshield', () => {
+    const r = driveInto('sedan', 34);
+    expect(r.sim.mode.mode).toBe('onFoot');
+  });
+
+  it('crashing a motorbike throws you off', () => {
+    const r = driveInto('bike', 14);
+    expect(r.sim.mode.mode).toBe('onFoot');
+    expect(r.sim.player.health).toBeLessThan(r.hp);
+  });
+
+  it('getting hit by a car knocks you down and hurts', () => {
+    const sim = new Simulation(8);
+    isolate(sim);
+    const v = sim.spawnVehicle('sedan', sim.player.x, sim.player.z - 15, 0);
+    v.driver = 'none';
+    v.vz = 14;
+    const hp = sim.player.health;
+    let wasDown = false;
+    for (let i = 0; i < 60; i++) {
+      sim.step(emptyInput(), DT);
+      wasDown ||= sim.player.down > 0;
+    }
+    expect(wasDown).toBe(true);
+    expect(sim.player.health).toBeLessThan(hp - 20);
+  });
+});

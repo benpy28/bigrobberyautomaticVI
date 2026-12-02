@@ -118,12 +118,12 @@ describe('ambient traffic driving', () => {
     const b = city.nodeAt[3][4]; // travelling along z
     // Find a time where the light for z-travel into b is red for a long while.
     let t0 = 0;
-    while (!(city.lightState(b, 'z', t0) === 'red' && city.lightState(b, 'z', t0 + 7) === 'red')) t0 += 0.25;
+    while (!(city.lightState(b, 'z', t0) === 'red' && city.lightState(b, 'z', t0 + 9) === 'red')) t0 += 0.25;
     const pose = spawnPose(city, a, b, 0.2);
     const v = createVehicle(1, 'compact', pose.x, pose.z, pose.heading);
     v.driver = 'npc';
     const brain = createTrafficBrain(1, a, b);
-    for (let i = 0; i < 60 * 7; i++) {
+    for (let i = 0; i < 60 * 9; i++) {
       stepVehicle(v, stepTraffic(brain, v, ctxFor([v], t0 + i * DT), DT), DT, city);
     }
     const g = laneGeometry(city, a, b);
