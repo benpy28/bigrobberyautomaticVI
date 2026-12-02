@@ -141,12 +141,19 @@ export function drivetrain(s: VehicleSpec): Drivetrain {
     case 'sedan':
     case 'taxi':
     case 'van':
+    case 'wagon':
+    case 'minivan':
+    case 'microcar':
       return 'fwd';
     case 'supercar':
     case 'suv':
     case 'swat':
     case 'guard':
     case 'buggy':
+    case 'electric':
+    case 'crossover':
+    case 'offroad':
+    case 'rally':
       return 'awd';
     default:
       return 'rwd';
@@ -336,7 +343,8 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
     else if (vF > -s.reverseMax) Fdrive = m * engineAccel(s) * 0.45 * v.throttle * power; // reverse gear
   }
   // Stability control (modern cars): cut power when the car starts sliding sideways.
-  const hasEsc = s.kind !== 'muscle' && s.kind !== 'bike' && s.kind !== 'lowrider' && s.kind !== 'buggy';
+  // Old cars and bikes have no stability control.
+  const hasEsc = !['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally'].includes(s.kind);
   if (hasEsc && !v.handbrake && Fdrive > 0 && Math.abs(vF) > 5 && Math.abs(vL) / Math.abs(vF) > 0.1) Fdrive *= 0.25;
   const drivenN = dt === 'fwd' ? Nf : dt === 'rwd' ? Nr : Nf + Nr;
   let wheelspin = false;

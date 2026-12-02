@@ -26,9 +26,21 @@ export interface PersonDraw {
   gunSize: number;
   /** Seconds since death (for the fall animation). */
   deadTime: number;
+  /** Seed for their face and hair (stable per person). */
+  face?: number;
 }
 
-const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'phone'] as const;
+const HAIR = [0x1b1b1b, 0x3b2314, 0x6b4423, 0xa0522d, 0xd9b26f, 0xe8e1d5, 0x7a7a7a, 0x9b2335, 0x2b4c7e];
+
+/** Small integer hash -> stable face features. */
+function bits(seed: number): number {
+  let h = (seed * 2654435761) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 2246822519) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'phone', 'eyeL', 'eyeR', 'brows', 'nose', 'mouth', 'hair', 'hairBack', 'beard', 'glasses'] as const;
 type Part = (typeof PARTS)[number];
 
 export class PeopleRenderer {
@@ -115,6 +127,7 @@ export class PeopleRenderer {
     this.put('head', i, 0, sh + 0.24, 0, 0.3, 0.32, 0.3, p.pose === 'cower' ? 0.3 : 0, 0, 0, sh, p.skin);
     if (p.hat !== null) this.put('hat', i, 0, sh + 0.45, 0.04, 0.34, 0.1, 0.38, 0, 0, 0, sh, p.hat);
     else this.meshes.hat.setMatrixAt(i, this.hidden);
+    this.face(i, p, sh);
     if (p.gun) {
       // Gun sits at the end of the right arm.
       const len = 0.25 + p.gunSize * 0.22;
@@ -122,6 +135,54 @@ export class PeopleRenderer {
     } else this.meshes.gun.setMatrixAt(i, this.hidden);
     if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, 0, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
     else this.meshes.phone.setMatrixAt(i, this.hidden);
+  }
+
+  /** Eyes, brows, nose, mouth, hair, beard and glasses, all from the face seed. */
+  private face(i: number, p: PersonDraw, sh: number): void {
+    const b = bits(p.face ?? 7);
+    const tilt = p.pose === 'cower' ? 0.3 : 0;
+    const hy = sh + 0.24; // head centre
+    const fz = 0.152; // front of the head
+    const hide = (...parts: Part[]) => {
+      for (const q of parts) this.meshes[q].setMatrixAt(i, this.hidden);
+    };
+    if (p.pose === 'dead' && p.deadTime > 0.5) {
+      // Eyes closed.
+      hide('eyeL', 'eyeR');
+    } else {
+      const spread = 0.06 + ((b >> 0) & 3) * 0.008;
+      const eye = 0.035 + ((b >> 2) & 1) * 0.012;
+      this.put('eyeL', i, -spread, hy + 0.03, fz, eye, eye, 0.01, tilt, 0, 0, sh, 0x101014);
+      this.put('eyeR', i, spread, hy + 0.03, fz, eye, eye, 0.01, tilt, 0, 0, sh, 0x101014);
+    }
+    // Brows: neutral, angry (angled in) or raised.
+    const browMood = (b >> 3) % 3;
+    const hair = HAIR[(b >> 5) % HAIR.length];
+    const browCol = (b >> 9) & 1 ? hair : 0x2a1d14;
+    this.put('brows', i, 0, hy + 0.085 + (browMood === 2 ? 0.015 : 0), fz + 0.004, 0.2, 0.022 + ((b >> 10) & 1) * 0.012, 0.012, tilt, 0, browMood === 1 ? 0 : 0, sh, browCol);
+    // Nose.
+    const nose = 0.04 + ((b >> 11) & 3) * 0.012;
+    this.put('nose', i, 0, hy - 0.015, fz + 0.012, nose * 0.8, nose, 0.035, tilt, 0, 0, sh, p.skin);
+    // Mouth: smile, flat or frown (a little wider or narrower).
+    const mood = (b >> 13) % 3;
+    const mw = 0.08 + ((b >> 15) & 3) * 0.015;
+    this.put('mouth', i, 0, hy - 0.085 + (mood === 0 ? 0.005 : mood === 2 ? -0.005 : 0), fz + 0.002, mw, 0.018, 0.01, tilt, 0, mood === 0 ? 0.12 : mood === 2 ? -0.12 : 0, sh, 0x5a1f1f);
+    // Hair: bald, short, long, bun or big afro (hidden under a hat).
+    const style = (b >> 17) % 5;
+    if (p.hat !== null || style === 0) hide('hair', 'hairBack');
+    else {
+      const top = style === 4 ? 0.14 : 0.07;
+      const wide = style === 4 ? 0.4 : 0.33;
+      this.put('hair', i, 0, hy + 0.15 + top / 2 - 0.02, -0.01, wide, top, wide, tilt, 0, 0, sh, hair);
+      if (style === 2) this.put('hairBack', i, 0, hy - 0.05, -0.12, 0.32, 0.36, 0.1, tilt, 0, 0, sh, hair);
+      else if (style === 3) this.put('hairBack', i, 0, hy + 0.17, -0.16, 0.12, 0.12, 0.12, tilt, 0, 0, sh, hair);
+      else hide('hairBack');
+    }
+    // Beards on some, glasses on fewer.
+    if ((b >> 20) % 4 === 0) this.put('beard', i, 0, hy - 0.1, fz - 0.01, 0.28, 0.1, 0.04, tilt, 0, 0, sh, hair);
+    else hide('beard');
+    if ((b >> 22) % 6 === 0) this.put('glasses', i, 0, hy + 0.03, fz + 0.012, 0.24, 0.06, 0.01, tilt, 0, 0, sh, 0x0e0e12);
+    else hide('glasses');
   }
 
   end(): void {

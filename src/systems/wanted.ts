@@ -39,35 +39,35 @@ export type Crime =
   | 'disorderly';
 
 export const CRIME_HEAT: Record<Crime, number> = {
-  gunfire: 8,
-  assault: 12,
-  carjack: 15,
-  pedHit: 14,
-  /** A killing: one star, two for a couple of them; a spree climbs from there. */
-  pedKilled: 24,
-  vehicleDestroyed: 28,
+  gunfire: 6,
+  assault: 10,
+  carjack: 14,
+  pedHit: 12,
+  /** A killing is one star, two killings two. A spree climbs from there. */
+  pedKilled: 20,
+  vehicleDestroyed: 18,
   recklessCollision: 3,
-  assaultPolice: 45,
-  policeKilled: 90,
-  policeVehicleDestroyed: 70,
-  policeRammed: 25,
-  storeRobbery: 45,
-  bankRobbery: 110,
-  mugging: 14,
-  theft: 11,
-  safeCracking: 22,
+  assaultPolice: 16,
+  policeKilled: 40,
+  policeVehicleDestroyed: 40,
+  policeRammed: 15,
+  storeRobbery: 42,
+  bankRobbery: 70,
+  mugging: 12,
+  theft: 10,
+  safeCracking: 18,
   /** Someone reported a person with a gun: enough for one star. */
   brandishing: 10,
-  /** Hit-and-run death: one star, two if they also saw the hit (see Simulation). */
-  vehicularManslaughter: 28,
+  /** Hit-and-run death: one star. */
+  vehicularManslaughter: 20,
   /** Ignoring a traffic stop: two stars straight away. */
   evadingPolice: 40,
   /** Speeding / red light / phone at the wheel: a ticket, no stars. */
   trafficViolation: 0,
   /** Spotted in a reported stolen car. */
   stolenVehicle: 15,
-  /** Caught with contraband. */
-  trafficking: 100,
+  /** Caught with contraband: two stars. */
+  trafficking: 45,
   /** Breaking into a parked car: one star if someone reports it. */
   carTheft: 12,
   /** Mouthing off to an officer who warned you: an arrest, not a manhunt. */
@@ -77,6 +77,20 @@ export const CRIME_HEAT: Record<Crime, number> = {
 /** Heat needed for each star: index = stars. */
 export const STAR_THRESHOLDS = [0, 10, 40, 100, 200, 350, 550];
 export const MAX_STARS = 6;
+/**
+ * How it escalates (the design):
+ *  - one or two killings: 1-2 stars; robbing a store: 2; the bank: 3
+ *  - keep a chase going and it climbs: about 3 stars after ~2 minutes in a pursuit,
+ *    4 after ~4 minutes. A chase on its own never goes past 4.
+ *  - 5 and 6 stars only come from tearing up the city: killing officers, wrecking
+ *    police cars, a long run of killings.
+ *  - stars rise at most one level every STAR_RAISE_GAP seconds once you're at 2+,
+ *    so a burst of crimes builds over time instead of jumping straight to 6.
+ */
+export const STAR_RAISE_GAP = 12;
+/** Most stars a chase alone can reach. */
+export const CHASE_STAR_CAP = 4;
+
 /** Heat gained per second while police can see you. */
 export const SEEN_HEAT_RATE = 1.2;
 export const HEAT_CAP = 800;
@@ -134,19 +148,37 @@ export class WantedSystem {
     this.unseenTime = 0;
   }
 
+  /** Seconds before the stars may rise another level. */
+  private raiseCd = 0;
+
   private addHeat(amount: number): void {
     this.heat = Math.min(HEAT_CAP, this.heat + amount);
-    const next = Math.max(this.stars, starsForHeat(this.heat));
-    if (next !== this.stars) {
-      const prev = this.stars;
-      this.stars = next;
-      this.listener.onStarsChanged?.(next, prev);
-    }
+    if (starsForHeat(this.heat) > this.stars && this.raiseCd === 0) this.raise();
+  }
+
+  /**
+   * Raise the stars towards the heat. From nothing, a single crime can put you
+   * straight at its level (a bank job is 3 stars at once); after that, one level
+   * at a time with a gap in between.
+   */
+  private raise(): void {
+    const target = starsForHeat(this.heat);
+    if (target <= this.stars) return;
+    const prev = this.stars;
+    this.stars = prev === 0 ? Math.min(target, 3) : prev + 1;
+    if (this.stars >= 2) this.raiseCd = STAR_RAISE_GAP;
+    this.listener.onStarsChanged?.(this.stars, prev);
   }
 
   /** Force a minimum star level (e.g. a scripted alarm). */
   setMinimum(stars: number): void {
-    if (stars > this.stars) this.addHeat(Math.max(0, STAR_THRESHOLDS[Math.min(stars, MAX_STARS)] - this.heat));
+    if (stars > this.stars) {
+      // Scripted: straight to that level, no build-up.
+      this.heat = Math.max(this.heat, STAR_THRESHOLDS[Math.min(stars, MAX_STARS)]);
+      const prev = this.stars;
+      this.stars = Math.min(stars, MAX_STARS);
+      this.listener.onStarsChanged?.(this.stars, prev);
+    }
     this.crimeHeat = Math.max(this.crimeHeat, this.heat);
   }
 
@@ -168,11 +200,15 @@ export class WantedSystem {
     }
     this.chaseTime += dt;
     this.seen = policeHasLineOfSight;
+    this.raiseCd = Math.max(0, this.raiseCd - dt);
+    // Crimes that came in faster than the stars may rise catch up now.
+    if (this.raiseCd === 0 && starsForHeat(this.heat) > this.stars) this.raise();
     if (policeHasLineOfSight) {
       this.unseenTime = 0;
-      // Staying in sight of the police escalates things, but only one star past what you did.
-      const cap = STAR_THRESHOLDS[Math.min(MAX_STARS, starsForHeat(this.crimeHeat) + 1)];
-      if (this.heat < cap) this.addHeat(Math.min(SEEN_HEAT_RATE * dt, cap - this.heat));
+      // A chase escalates slowly: ~2 minutes in a pursuit for 3 stars, ~4 for 4; never past 4 on its own.
+      const rate = this.stars <= 2 ? SEEN_HEAT_RATE * 0.38 : SEEN_HEAT_RATE * 0.7;
+      const cap = STAR_THRESHOLDS[CHASE_STAR_CAP + 1] - 1;
+      if (this.heat < cap) this.addHeat(Math.min(rate * dt, cap - this.heat));
       return;
     }
     this.unseenTime += dt * (outsideArea ? 2 : searching ? 0.6 : 0.35);
@@ -187,6 +223,7 @@ export class WantedSystem {
   clear(): void {
     this.heat = 0;
     this.crimeHeat = 0;
+    this.raiseCd = 0;
     this.stars = 0;
     this.unseenTime = 0;
     this.seen = false;

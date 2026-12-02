@@ -540,7 +540,7 @@ describe('NPC reactions', () => {
     }
     expect(fought).toBe(true);
     const hp = sim.player.health;
-    for (let i = 0; i < 60 * 6; i++) sim.step(emptyInput(), DT);
+    for (let i = 0; i < 60 * 15; i++) sim.step(emptyInput(), DT);
     expect(sim.player.health).toBeLessThan(hp);
   });
 

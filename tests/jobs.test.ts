@@ -102,7 +102,7 @@ describe('jobs', () => {
     // Drive the internal stop to its conclusion via the public flow: a speeding stop.
     sim.contraband = true;
     (sim as unknown as { reportedByPolice(c: string): void }).reportedByPolice('trafficking');
-    expect(sim.wanted.stars).toBeGreaterThanOrEqual(3);
+    expect(sim.wanted.stars).toBeGreaterThanOrEqual(2);
     expect(sim.record.known.trafficking).toBe(1);
   });
 });

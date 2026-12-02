@@ -20,24 +20,26 @@ describe('WantedSystem escalation', () => {
     expect(w.heat).toBe(CRIME_HEAT.carjack);
     expect(w.stars).toBe(1);
     w.commit('policeKilled');
-    expect(w.stars).toBe(starsForHeat(CRIME_HEAT.carjack + CRIME_HEAT.policeKilled));
-    expect(w.stars).toBe(3);
+    expect(w.stars).toBe(2); // one level now...
+    for (let i = 0; i < 60 * 13; i++) w.update(1 / 60, false);
+    expect(w.stars).toBe(starsForHeat(CRIME_HEAT.carjack + CRIME_HEAT.policeKilled)); // ...the rest catches up
   });
 
   it('caps at 6 stars', () => {
     const w = new WantedSystem();
     for (let i = 0; i < 50; i++) w.commit('bankRobbery');
+    for (let i = 0; i < 60 * 60; i++) w.update(1 / 60, true);
     expect(w.stars).toBe(6);
   });
 
-  it('heat creeps up while seen, but only one star past the crimes', () => {
+  it('heat creeps up while seen, but a chase alone stops at 4 stars', () => {
     const w = new WantedSystem();
-    w.commit('carjack'); // 15 heat, 1 star
+    w.commit('carjack'); // 1 star
     for (let i = 0; i < 60 * 10; i++) w.update(1 / 60, true); // 10s in view
-    expect(w.heat).toBeCloseTo(15 + 10 * 1.2, 1);
-    for (let i = 0; i < 60 * 120; i++) w.update(1 / 60, true);
-    expect(w.heat).toBe(STAR_THRESHOLDS[2]);
-    expect(w.stars).toBe(2);
+    expect(w.heat).toBeGreaterThan(CRIME_HEAT.carjack);
+    for (let i = 0; i < 60 * 900; i++) w.update(1 / 60, true);
+    expect(w.stars).toBe(4);
+    expect(w.heat).toBeLessThan(STAR_THRESHOLDS[5]);
   });
 
   it('notifies on star changes', () => {

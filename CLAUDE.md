@@ -102,6 +102,11 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   means only ~30% of hits reach you.
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star). You can't escape a search that hasn't started.
+- Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
+  on its own (~3 stars after 2-3 minutes in a pursuit, 4 after ~4-5) but never past 4. 5-6 only for
+  tearing up the city (killing officers, wrecking police cars, a long spree). After the first jump, stars
+  rise at most one level every 12 s. Repeated hits on one officer count as one assault (6 s window);
+  police ramming you is never your crime; crash injuries are capped so one hit rarely kills.
 - Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·
   4 SWAT trucks · 5 National Guard utility trucks and soldiers · 6 everything, and no escape (only
   arrest or death ends it).

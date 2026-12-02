@@ -126,6 +126,28 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
         sirenRed.push(box(body, mat(0x550000), -0.35, base + bh * 0.55, L / 2 + 0.33, 0.25, 0.1, 0.04, false));
         sirenBlue.push(box(body, mat(0x000055), 0.35, base + bh * 0.55, L / 2 + 0.33, 0.25, 0.1, 0.04, false));
       }
+      if (spec.kind === 'convertible') {
+        // Top down: no roof, just a windscreen frame.
+        body.children.filter((c) => (c as THREE.Mesh).material === GLASS || paint.includes(c as THREE.Mesh)).forEach((c) => {
+          if (c.position.y > base + bh + 0.05 && c !== body.children[0]) c.visible = false;
+        });
+        box(body, GLASS, 0, base + bh + 0.22, cabOff + cabLen / 2, W * 0.86, 0.42, 0.05, false);
+      }
+      if (spec.kind === 'classic') {
+        box(body, CHROME, 0, base + bh * 0.35, L / 2 + 0.06, W + 0.04, 0.12, 0.1, false); // chrome bumpers
+        box(body, CHROME, 0, base + bh * 0.35, -L / 2 - 0.06, W + 0.04, 0.12, 0.1, false);
+        for (const s of [-1, 1]) box(body, paintMat, s * (W / 2 - 0.12), base + bh + 0.12, -L * 0.42, 0.08, 0.3, L * 0.18); // tail fins
+      }
+      if (spec.kind === 'hotrod') box(body, CHROME, 0, base + bh + 0.25, L * 0.32, 0.5, 0.4, 0.6); // engine poking out
+      if (spec.kind === 'rally') {
+        box(body, DARK, 0, base + bh + ch + 0.06, cabOff, W * 0.7, 0.05, 0.4, false); // roof scoop
+        box(body, mat(0xffffff), 0, base + bh * 0.7, 0, W + 0.02, 0.18, L * 0.6, false); // livery stripe
+      }
+      if (spec.kind === 'luxury') box(body, CHROME, 0, base + bh * 0.6, L / 2 + 0.03, W * 0.4, bh * 0.5, 0.05, false); // grille
+      if (spec.kind === 'offroad') {
+        box(body, DARK, 0, base + bh * 0.4, L / 2 + 0.18, W * 0.95, bh * 0.6, 0.15); // bull bar
+        box(body, DARK, 0, H + base + 0.1, cabOff, W * 0.8, 0.08, cabLen * 0.8, false); // roof rack
+      }
       if (spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'lowrider') {
         underglow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.1, L * 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, toneMapped: false, depthWrite: false }));
         underglow.position.y = 0.04;
@@ -148,6 +170,11 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       P(W / 2 - 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
       P(0, base + bh + 0.25, -L / 2 + 0.06, W, 0.5, 0.12);
       box(body, DARK, 0, base + bh + 0.02, bedZ, W - 0.3, 0.04, L * 0.44, false);
+      if (spec.kind === 'towtruck') {
+        box(body, DARK, 0, base + bh + 0.9, -L * 0.32, 0.18, 1.6, 0.18); // boom
+        box(body, DARK, 0, base + bh + 1.6, -L * 0.42, 0.14, 0.14, 0.9);
+        box(body, mat(0xffb703), 0, base + H + 0.05, L * 0.1, W * 0.6, 0.12, 0.25, false); // amber bar
+      }
       lights(base + bh * 0.75, L / 2 + 0.02, -L / 2 - 0.02, W);
       break;
     }
@@ -159,6 +186,17 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       box(body, GLASS, -W / 2 - 0.005, base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25);
       box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
       box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
+      if (spec.kind === 'ambulance') {
+        box(body, mat(0xd62828), W / 2 + 0.02, base + H * 0.45, -L * 0.1, 0.01, 0.25, L * 0.7, false);
+        box(body, mat(0xd62828), -W / 2 - 0.02, base + H * 0.45, -L * 0.1, 0.01, 0.25, L * 0.7, false);
+        sirenRed.push(box(body, mat(0x550000), -0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
+      }
+      if (spec.kind === 'icecream') {
+        box(body, mat(0xf4a261), 0, base + H + 0.25, 0, 0.35, 0.5, 0.35); // cone
+        box(body, mat(0xffc8dd), 0, base + H + 0.6, 0, 0.5, 0.35, 0.5); // scoop
+        box(body, mat(0xffc8dd), W / 2 + 0.02, base + H * 0.55, -L * 0.1, 0.01, 0.6, L * 0.45, false); // serving hatch
+      }
       lights(base + 0.6, L / 2 - 0.08, -L / 2 - 0.12, W);
       break;
     }

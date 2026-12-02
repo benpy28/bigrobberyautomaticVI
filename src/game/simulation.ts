@@ -1015,7 +1015,10 @@ export class Simulation {
         if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
         else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
         else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
-      } else this.crime('assaultPolice', p.x, p.z);
+      } else if (this.time - (this.copHitAt.get(p.id) ?? -99) > 6) {
+        this.copHitAt.set(p.id, this.time);
+        this.crime('assaultPolice', p.x, p.z);
+      }
     }
   }
 
@@ -1973,6 +1976,8 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+  /** Last time each officer was assaulted (so a burst of rounds is one charge). */
+  private copHitAt = new Map<number, number>();
   /** When the current wanted level started (-1 when clean), to ramp up the response. */
   private wantedSince = -1;
 
@@ -3262,7 +3267,7 @@ export class Simulation {
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) {
-      damage(v, 4);
+      v.health = Math.max(Math.min(v.health, v.spec.maxHealth * 0.16), v.health - 4);
       this.hurtPlayer(3);
     } else this.hurtPlayer(this.rng.range(8, 14));
   }
