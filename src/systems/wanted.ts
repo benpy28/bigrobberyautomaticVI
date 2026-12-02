@@ -43,7 +43,8 @@ export const CRIME_HEAT: Record<Crime, number> = {
   assault: 12,
   carjack: 15,
   pedHit: 14,
-  pedKilled: 30,
+  /** A killing: one star, two for a couple of them; a spree climbs from there. */
+  pedKilled: 24,
   vehicleDestroyed: 28,
   recklessCollision: 3,
   assaultPolice: 45,

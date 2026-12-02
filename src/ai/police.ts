@@ -46,7 +46,7 @@ export const HELI_LIGHT_RADIUS = 15;
  *  5  the National Guard: utility trucks and soldiers
  *  6  everything they have, and it never stops: only arrest or death ends it
  */
-export const UNITS_FOR_STARS = [2, 2, 3, 5, 6, 8, 10];
+export const UNITS_FOR_STARS = [2, 2, 3, 4, 6, 8, 10];
 export const HELI_FROM_STARS = 3;
 export const ROADBLOCKS_FROM_STARS = 3;
 

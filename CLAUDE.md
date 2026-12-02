@@ -96,6 +96,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Every unit is dispatched from one of three police stations: it pulls out onto the street in front
   of the station nearest the job and drives back to park when done. The helicopter takes off from and
   lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there.
+- The response builds up: one car first, one more every ~7 s up to the star level's number (spawns at
+  least 2.5 s apart). Two killings plus gunfire is two stars even with a record.
+- Police bullets never blow up your car (same 16% floor as gunfire on NPC cars); ducking while hot-wiring
+  means only ~30% of hits reach you.
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star). You can't escape a search that hasn't started.
 - Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·

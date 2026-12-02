@@ -110,7 +110,7 @@ export interface ThreatEffects {
 
 export function threatEffects(level: number): ThreatEffects {
   return {
-    heatMult: 1 + level * 0.15,
+    heatMult: 1 + level * 0.07,
     extraUnits: Math.floor(level / 2),
     lethalFrom: level >= 3 ? 1 : 2,
     extraCooldown: level * 2,

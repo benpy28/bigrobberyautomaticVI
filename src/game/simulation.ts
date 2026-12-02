@@ -1192,9 +1192,10 @@ export class Simulation {
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) {
-      damage(v, 4);
-      this.hurtPlayer(3);
-      if (!v.alive) this.onVehicleDestroyed(v);
+      // Bullets wreck a car but never set it alight (same rule as your own shots).
+      v.health = Math.max(Math.min(v.health, v.spec.maxHealth * 0.16), v.health - 4);
+      // Ducked under the dash while hot-wiring: most rounds hit the car, not you.
+      if (!this.hotwire || this.rng.chance(0.3)) this.hurtPlayer(3);
     } else this.hurtPlayer(this.rng.range(7, 12));
   }
 
@@ -1959,6 +1960,8 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+  /** When the current wanted level started (-1 when clean), to ramp up the response. */
+  private wantedSince = -1;
 
   // ------------------------------------------------------------ the bay
 
@@ -3478,9 +3481,13 @@ export class Simulation {
     // Police.
     const stars = this.wanted.stars;
     const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock');
-    const want = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0);
+    // The response builds up: a first car or two, then more as the incident goes on.
+    if (stars === 0) this.wantedSince = -1;
+    else if (this.wantedSince < 0) this.wantedSince = this.time;
+    const full = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0);
+    const want = stars === 0 ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / 7));
     if (this.policeSpawnTimer <= 0 && active.length < want) {
-      this.policeSpawnTimer = stars === 0 ? 4 : Math.max(0.8, 2.2 - stars * 0.25);
+      this.policeSpawnTimer = stars === 0 ? 4 : Math.max(2.5, 5 - stars * 0.5);
       this.spawnPoliceUnit();
     }
     this.stepRoadblockSetup();
