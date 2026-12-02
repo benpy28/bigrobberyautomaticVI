@@ -36,14 +36,20 @@ export class FixedStepper {
  * time. The callback advances the FixedStepper itself (so it can skip it
  * while paused) and renders.
  */
-export function startLoop(_stepper: FixedStepper, frameFn: (alpha: number, frameDt: number) => void): () => void {
+export function startLoop(_stepper: FixedStepper, frameFn: (alpha: number, frameDt: number) => void, onError?: (err: unknown) => void): () => void {
   let last = performance.now();
   let running = true;
   const frame = (now: number) => {
     if (!running) return;
     const elapsed = (now - last) / 1000;
     last = now;
-    frameFn(0, Math.min(elapsed, 0.1));
+    try {
+      frameFn(0, Math.min(elapsed, 0.1));
+    } catch (err) {
+      // Never let one bad frame kill the game loop.
+      console.error(err);
+      onError?.(err);
+    }
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);

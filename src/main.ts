@@ -26,9 +26,20 @@ const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
 
 let paused = true;
+let errorShown = false;
+const reportError = (err: unknown) => {
+  console.error(err);
+  if (errorShown) return;
+  errorShown = true;
+  sim.notify(`Something glitched (${err instanceof Error ? err.message : String(err)}). The game kept running - please report it.`);
+};
 const stepper = new FixedStepper((dt) => {
   const frame = input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch);
-  sim.step(frame, dt);
+  try {
+    sim.step(frame, dt);
+  } catch (err) {
+    reportError(err);
+  }
 }, STEP);
 
 const showOverlay = (show: boolean) => {
@@ -68,6 +79,12 @@ startLoop(stepper, (_alpha, frameDt) => {
   view.render(paused ? 0 : frameDt, aiming);
   hud.update(view.yaw, frameDt);
   audio.update();
+}, reportError);
+
+// If the GPU drops the WebGL context, say so instead of showing a silent black screen.
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  sim.notify('Graphics driver reset - reload the page if the city does not come back');
 });
 
 // Exposed for debugging in the browser console.

@@ -146,7 +146,12 @@ export class DetectionSystem {
 
     // Witnesses.
     for (const [id, w] of this.witnesses) {
-      const open = w.incidents.filter((i) => !this.incidents.get(i)?.reported);
+      // Incidents already reported (and possibly forgotten) by someone else are not open.
+      w.incidents = w.incidents.filter((i) => {
+        const inc = this.incidents.get(i);
+        return inc !== undefined && !inc.reported;
+      });
+      const open = w.incidents;
       if (!q.pedAlive(id) || open.length === 0) {
         this.witnesses.delete(id);
         continue;

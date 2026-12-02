@@ -439,8 +439,6 @@ function makePickup(kind: string): THREE.Object3D {
     leg.scale.set(0.04, 0.7, 0.04);
     leg.position.y = -0.5;
     g.add(leg);
-    const halo = new THREE.PointLight(0xff5fb8, 6, 8, 2);
-    g.add(halo);
   } else if (kind === 'cash') {
     for (let i = 0; i < 3; i++) {
       const bill = new THREE.Mesh(BOX, glow(0x5dff8a));

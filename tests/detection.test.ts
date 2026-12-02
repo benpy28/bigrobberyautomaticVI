@@ -144,3 +144,28 @@ describe('inViewCone', () => {
     expect(inViewCone(0, 0, Math.PI / 2, Math.PI / 2, 10, 5, 0)).toBe(true);
   });
 });
+
+describe('DetectionSystem regressions', () => {
+  it('several witnesses with different call delays do not crash after the first report lands', () => {
+    // Regression: the first caller reported the incident, it was forgotten, and the
+    // second caller then dereferenced the deleted incident (game froze).
+    let r = 0;
+    const d = new DetectionSystem(() => (r = (r + 0.37) % 1));
+    d.register('assault', 0, 0, 0, { policeSaw: false, cameras: [], peds: [{ id: 1, dist: 3 }, { id: 2, dist: 5 }, { id: 3, dist: 7 }] });
+    let total = 0;
+    expect(() => {
+      for (let i = 0; i < 60 * 20; i++) total += d.update(DT, query()).reduce((n, rep) => n + rep.incidents.length, 0);
+    }).not.toThrow();
+    expect(total).toBe(1);
+    expect(d.witnesses.size).toBe(0);
+  });
+
+  it('a witness who saw two crimes still reports the second after another caller reported the first', () => {
+    const d = new DetectionSystem(() => 0.9);
+    d.register('assault', 0, 0, 0, { policeSaw: false, cameras: [0], peds: [{ id: 1, dist: 3 }] });
+    d.register('carjack', 1, 1, 0, { policeSaw: false, cameras: [], peds: [{ id: 1, dist: 3 }] });
+    const reports = run(d, 15, query());
+    const crimes = reports.flatMap((rep) => rep.incidents.map((i) => i.crime)).sort();
+    expect(crimes).toEqual(['assault', 'carjack']);
+  });
+});
