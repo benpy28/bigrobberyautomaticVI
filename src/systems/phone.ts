@@ -15,8 +15,9 @@
 import type { Simulation } from '../game/simulation';
 import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
+import type { PlayerAction } from '../core/input';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs';
 
 interface Post {
   handle: string;
@@ -36,6 +37,7 @@ const CAPTIONS = [
   'tech interview went great (it did not)', 'who keeps smashing car windows on my street', 'night market in lantern row 🏮',
 ];
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
+  { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
   { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
   { id: 'stats', name: 'Stats', color: '#7dffa6', glyph: '★' },
   { id: 'loopr', name: 'Loopr', color: '#ff2fa8', glyph: '∞' },
@@ -54,7 +56,7 @@ export class Phone {
   private game: RailDash | null = null;
   private seed = 7;
 
-  constructor(private readonly sim: Simulation, parent: HTMLElement) {
+  constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly act: (a: PlayerAction) => void) {
     this.el = document.createElement('div');
     this.el.className = 'phone';
     this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div>`;
@@ -127,6 +129,14 @@ export class Phone {
       }
       return;
     }
+    if (this.app === 'jobs') {
+      const n = this.sim.jobOffers.length;
+      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, n - 1), this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      if (k === 'Enter' && !this.sim.activeJob && n > 0) this.act({ type: 'acceptJob', index: this.scroll });
+      if (k === 'KeyX' && this.sim.activeJob) this.act({ type: 'cancelJob' });
+      return;
+    }
     if (this.app === 'loopr') {
       if (k === 'ArrowDown') {
         this.feedIdx++;
@@ -154,6 +164,10 @@ export class Phone {
       case 'home':
         this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter open · P close';
+        break;
+      case 'jobs':
+        this.screen.innerHTML = this.jobsHtml();
+        hint.textContent = this.sim.activeJob ? 'X cancel job · ⌫ back' : '↑↓ choose · Enter accept · ⌫ back';
         break;
       case 'record':
         this.screen.innerHTML = this.recordHtml();
@@ -184,6 +198,16 @@ export class Phone {
         hint.textContent = this.game?.over ? 'Enter: run again · ⌫ back' : '←→ lane · ↑ jump · ↓ slide';
         break;
     }
+  }
+
+  private jobsHtml(): string {
+    const j = this.sim.activeJob;
+    const tag = (k: string) => ({ rideshare: 'RIDE', courier: 'COURIER', hit: 'CONTRACT', smuggle: 'RUN' } as Record<string, string>)[k];
+    const active = j ? `<div class="job active"><em>${tag(j.kind)} · in progress</em><b>${j.title}</b><span>${this.sim.jobMarker()?.label ?? ''}</span></div>` : '';
+    const list = this.sim.jobOffers
+      .map((o, i) => `<div class="job ${!j && i === this.scroll ? 'sel' : ''} ${o.kind === 'hit' || o.kind === 'smuggle' ? 'shady' : ''}"><em>${tag(o.kind)}</em><b>${o.title}</b><span>${o.desc}</span><i>$${o.pay.toLocaleString()}</i></div>`)
+      .join('');
+    return `<div class="ph-title">Jobs</div>${active}<div class="jobs">${list || '<div class="ph-empty">No offers right now.</div>'}</div>`;
   }
 
   private recordHtml(): string {

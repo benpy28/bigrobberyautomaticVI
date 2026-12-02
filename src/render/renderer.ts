@@ -41,6 +41,7 @@ export class GameRenderer {
   private pickups = new Map<number, THREE.Object3D>();
   private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh }[] = [];
   private searchRing: THREE.Mesh;
+  private jobBeam: THREE.Mesh;
   private elapsed = 0;
   timeOfDay = 0.66; // start at golden hour
 
@@ -136,6 +137,9 @@ export class GameRenderer {
     this.searchRing = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff4060, transparent: true, opacity: 0.35, toneMapped: false, depthWrite: false }));
     this.searchRing.visible = false;
     this.scene.add(this.searchRing);
+    this.jobBeam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 30, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.25, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    this.jobBeam.visible = false;
+    this.scene.add(this.jobBeam);
 
     this.yaw = sim.player.heading;
     this.resize();
@@ -278,6 +282,13 @@ export class GameRenderer {
     this.drawCameras();
     this.effects.update(sim, frameDt, this.camera.position);
 
+    // Job beam: a soft column of light where the job wants you.
+    const jm = sim.jobMarker();
+    this.jobBeam.visible = !!jm;
+    if (jm) {
+      this.jobBeam.position.set(jm.x, sim.city.groundHeight(jm.x, jm.z) + 15, jm.z);
+      (this.jobBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + Math.sin(this.elapsed * 3) * 0.06;
+    }
     // Search area ring.
     const searching = sim.wanted.stars > 0 && !sim.liveFix;
     this.searchRing.visible = searching;

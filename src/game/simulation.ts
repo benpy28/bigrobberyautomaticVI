@@ -27,6 +27,7 @@ import {
   PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
 } from '../ai/police';
 import { Crime, WantedSystem } from '../systems/wanted';
+import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
@@ -518,6 +519,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTrafficLaw(input, dt);
+    this.stepJobs(input, dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
     this.stepPopulation(dt);
@@ -1061,6 +1063,7 @@ export class Simulation {
             this.lastPlayerHit.set(v.id, this.time);
             if (killed) {
               this.stats.kills++;
+              this.lastVehicularKill = p.id;
               this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
             } else this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
           }
@@ -1712,6 +1715,128 @@ export class Simulation {
     for (const pk of this.pickups) if (pk.kind === 'collectible' && d.flamingosTaken.includes(pk.spawnIndex)) pk.taken = Infinity;
   }
 
+  /** Phone job board and the job in progress. */
+  jobOffers: JobOffer[] = [];
+  activeJob: ActiveJob | null = null;
+  /** Carrying a smuggling bag. */
+  contraband = false;
+  private jobOfferTimer = 0;
+  private nextJobId = 1;
+  private lastVehicularKill = -1;
+
+  /** Where the current job wants you to go (HUD line, minimap, world beam). */
+  jobMarker(): { x: number; z: number; label: string } | null {
+    const j = this.activeJob;
+    if (!j) return null;
+    const p = j.stage === 'pickup' ? j.pickup : j.dropoff;
+    const d = Math.round(dist(p.x, p.z, this.px, this.pz));
+    const time = j.timeLimit ? ` · ${Math.max(0, Math.ceil(j.timeLimit - j.t))}s` : '';
+    const label =
+      j.kind === 'rideshare' ? (j.stage === 'pickup' ? `Pick up your passenger (${d} m)` : `Drive your passenger to their stop (${d} m)`)
+      : j.kind === 'courier' ? (j.stage === 'pickup' ? `Collect the package (${d} m)${time}` : `Deliver the package on foot (${d} m)${time}`)
+      : j.kind === 'smuggle' ? (j.stage === 'pickup' ? `Collect the bag at the docks (${d} m)` : `Drop the bag on foot (${d} m) - avoid the police`)
+      : `Find ${j.target?.name} (${d} m)`;
+    return { x: p.x, z: p.z, label };
+  }
+
+  private failJob(why: string): void {
+    if (!this.activeJob) return;
+    const ped = this.peds.find((p) => p.id === this.activeJob!.pedId);
+    if (ped && this.activeJob.kind === 'rideshare') ped.fixed = null;
+    this.activeJob = null;
+    this.contraband = false;
+    this.notify(`Job failed: ${why}`);
+  }
+
+  private stepJobs(input: InputFrame, dt: number): void {
+    const a = input.action;
+    if (a?.type === 'acceptJob' && !this.activeJob && this.jobOffers[a.index]) {
+      const o = this.jobOffers.splice(a.index, 1)[0];
+      this.activeJob = { ...o, stage: 'pickup', t: 0, pedId: -1, rating: 1 };
+      this.notify(`Job accepted: ${o.title}`);
+    } else if (a?.type === 'cancelJob' && this.activeJob) this.failJob('cancelled');
+    this.jobOfferTimer -= dt;
+    if (this.jobOffers.length < 4 && this.jobOfferTimer <= 0) {
+      this.jobOfferTimer = 20;
+      const kind = JOB_KINDS[this.jobOffers.length % JOB_KINDS.length];
+      this.jobOffers.push(generateOffer(this.nextJobId++, this.rng.chance(0.5) ? kind : this.rng.pick(JOB_KINDS), this.city, this.rng, { x: this.px, z: this.pz }));
+    }
+    const j = this.activeJob;
+    if (!j || this.death) return;
+    j.t += dt;
+    if (j.timeLimit && j.t > j.timeLimit) {
+      this.failJob('out of time');
+      return;
+    }
+    const v = this.playerVehicle;
+    const onFoot = this.mode.mode === 'onFoot';
+    const at = (p: { x: number; z: number }, r: number) => dist(p.x, p.z, this.px, this.pz) < r;
+    const pay = (amount: number, why: string) => {
+      this.addCash(amount, why);
+      this.activeJob = null;
+      this.contraband = false;
+    };
+    switch (j.kind) {
+      case 'rideshare': {
+        if (j.stage === 'pickup') {
+          let ped = this.peds.find((p) => p.id === j.pedId);
+          if (!ped && at(j.pickup, 160)) {
+            ped = this.spawnPed(j.pickup.x, j.pickup.z);
+            ped.fixed = { x: j.pickup.x, z: j.pickup.z, facing: 0 };
+            ped.mode = 'idle';
+            ped.armed = false;
+            j.pedId = ped.id;
+          }
+          if (ped && !ped.alive) return this.failJob('your passenger got hurt');
+          if (v && at(j.pickup, 8) && speed(v) < 2) {
+            const rider = ped;
+            if (rider) this.peds = this.peds.filter((p) => p !== rider);
+            j.stage = 'deliver';
+            j.pedId = -1;
+            this.notify('Passenger in. Drive smooth: crashes cost you the tip.');
+          }
+        } else {
+          if (!v || !v.alive) return this.failJob('your passenger bailed');
+          if (v.jolt > 4) j.rating = Math.max(0, j.rating - Math.min(0.4, v.jolt / 40));
+          if (at(j.dropoff, 9) && speed(v) < 2) {
+            const tip = Math.round(j.pay * 0.35 * j.rating);
+            pay(j.pay + tip, tip > 0 ? `Fare + $${tip} tip` : 'Fare (no tip after that ride)');
+          }
+        }
+        break;
+      }
+      case 'courier':
+      case 'smuggle': {
+        if (j.stage === 'pickup') {
+          if (at(j.pickup, onFoot ? 2.5 : 6)) {
+            j.stage = 'deliver';
+            if (j.kind === 'smuggle') this.contraband = true;
+            this.notify(j.kind === 'smuggle' ? 'Got the bag. Keep it away from the police.' : 'Package collected.');
+          }
+        } else if (onFoot && at(j.dropoff, 3)) pay(j.pay, j.kind === 'smuggle' ? 'Delivery complete. No questions.' : 'Package delivered');
+        break;
+      }
+      case 'hit': {
+        let ped = this.peds.find((p) => p.id === j.pedId);
+        if (!ped && j.pedId < 0 && at(j.pickup, 220) && j.target) {
+          ped = this.spawnPed(j.pickup.x, j.pickup.z);
+          ped.shirt = j.target.shirt;
+          ped.pants = j.target.pants;
+          ped.armed = j.target.armed;
+          ped.brave = j.target.armed;
+          ped.health = 110;
+          ped.wallet = this.rng.int(200, 900);
+          j.pedId = ped.id;
+        }
+        if (ped && !ped.alive) {
+          const accident = this.lastVehicularKill === ped.id;
+          pay(Math.round(j.pay * (accident ? 1.5 : 1)), accident ? 'Contract complete - a tragic accident (+50%)' : 'Contract complete');
+        }
+        break;
+      }
+    }
+  }
+
   /** Cars the police have a plate for (reported stolen / seen in a chase). */
   readonly hotVehicles = new Set<number>();
   /** Active traffic stop, if a patrol is pulling the player over. */
@@ -1788,7 +1913,12 @@ export class Simulation {
         if (stop.parkedT > 6) {
           this.trafficStop = null;
           unit.mode = 'patrol';
-          if ((v && this.hotVehicles.has(v.id)) || this.threat().recognised) {
+          if (this.contraband) {
+            this.notify('The officer searched the car and found the bag!');
+            this.contraband = false;
+            this.activeJob = null;
+            this.reportedByPolice('trafficking');
+          } else if ((v && this.hotVehicles.has(v.id)) || this.threat().recognised) {
             this.notify('The officer ran your plates and your name. Hands on the wheel!');
             this.reportedByPolice('stolenVehicle');
             this.wanted.setMinimum(2);
@@ -2215,6 +2345,7 @@ export class Simulation {
       const d = dist(p.x, p.z, this.px, this.pz);
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
+      if (this.activeJob && this.activeJob.pedId === p.id) return true;
       if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) return p.deadTime < 90 && d < PED_DESPAWN;
       return d < PED_DESPAWN;
@@ -2394,7 +2525,14 @@ export class Simulation {
   private respawn(): void {
     const kind = this.death?.kind ?? 'flatlined';
     if (kind === 'flatlined') this.record.deaths++;
-    else this.record.arrests++;
+    else {
+      this.record.arrests++;
+      if (this.contraband) addCrime(this.record, 'trafficking', true);
+    }
+    if (this.activeJob) {
+      this.activeJob = null;
+      this.contraband = false;
+    }
     const loc = this.locations.find((l) => l.kind === (kind === 'flatlined' ? 'hospital' : 'police')) ?? this.locations[0];
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = { ...createPlayer(loc.x, loc.z, loc.facing), owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned, scanner: this.player.scanner };
@@ -2445,6 +2583,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   evadingPolice: 'evading police',
   trafficViolation: 'a traffic violation',
   stolenVehicle: 'a stolen vehicle',
+  trafficking: 'drug trafficking',
 };
 
 

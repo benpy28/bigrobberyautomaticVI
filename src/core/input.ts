@@ -22,10 +22,14 @@ export interface InputFrame {
   cameraPitch: number; // radians, used for aiming elevation when aimPitch is absent
   /** Phone is out (distracted driving / walking). */
   phoneOut?: boolean;
+  /** A menu action from the phone (accept / cancel a job, etc.). */
+  action?: PlayerAction | null;
   /** Direction from the player's hand to whatever is under the crosshair (defaults to cameraYaw/cameraPitch). */
   aimYaw?: number;
   aimPitch?: number;
 }
+
+export type PlayerAction = { type: 'acceptJob'; index: number } | { type: 'cancelJob' } | { type: 'bank'; amount: number } | { type: 'service'; id: string };
 
 export function emptyInput(): InputFrame {
   return {
@@ -57,6 +61,12 @@ export class InputManager {
   rightDown = false;
   /** While the phone is open, arrow keys and Enter belong to the phone. */
   phoneOpen = false;
+  private actions: PlayerAction[] = [];
+
+  /** Queue a UI action (from the phone) for the next simulation step. */
+  queueAction(a: PlayerAction): void {
+    this.actions.push(a);
+  }
   private mousePressed = false;
   mouseDX = 0;
   mouseDY = 0;
@@ -127,6 +137,7 @@ export class InputManager {
       firePressed: this.mousePressed || this.pressed.has('KeyJ'),
       interact: this.pressed.has('KeyF') || (!this.phoneOpen && this.pressed.has('Enter')),
       phoneOut: this.phoneOpen,
+      action: this.actions.shift() ?? null,
       horn: k('KeyH'),
       rob: k('KeyE'),
       digit: DIGITS.findIndex((d) => this.pressed.has(d)),

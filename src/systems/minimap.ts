@@ -187,6 +187,29 @@ export class Minimap {
     if (sim.heli?.alive) dot(sim.heli.x, sim.heli.z, 5, flash ? '#ff2a4a' : '#3a6bff');
     g.restore();
 
+    // Job marker.
+    const jm = sim.jobMarker();
+    if (jm) {
+      g.save();
+      const rot2 = cameraYaw;
+      const dx = -(jm.x - px) * k;
+      const dy = -(jm.z - pz) * k;
+      let sx = dx * Math.cos(rot2) - dy * Math.sin(rot2);
+      let sy = dx * Math.sin(rot2) + dy * Math.cos(rot2);
+      const dd = Math.hypot(sx, sy);
+      if (dd > R - 12) {
+        sx *= (R - 12) / dd;
+        sy *= (R - 12) / dd;
+      }
+      g.translate(R + sx, R + sy);
+      g.rotate(Math.PI / 4);
+      g.fillStyle = '#ffd23f';
+      g.strokeStyle = '#0b0618';
+      g.lineWidth = 2;
+      g.fillRect(-6, -6, 12, 12);
+      g.strokeRect(-6, -6, 12, 12);
+      g.restore();
+    }
     // Location icons (clamped to the rim), drawn unrotated so letters stay upright.
     g.save();
     g.font = 'bold 11px system-ui, sans-serif';

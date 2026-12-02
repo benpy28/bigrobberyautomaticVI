@@ -47,6 +47,7 @@ export class Hud {
   private icons: HTMLElement;
   private iconPool: HTMLElement[] = [];
   private flamingos: HTMLElement;
+  private objective: HTMLElement;
   readonly minimap: Minimap;
   private lastDistrict = '';
   private displayedCash = 0;
@@ -65,6 +66,7 @@ export class Hud {
     this.escapeBar = el('div', 'escape-fill', eb);
     this.detect = el('div', 'detect', tr);
     this.flamingos = el('div', 'flamingos', tr);
+    this.objective = el('div', 'objective', this.root);
 
     const bl = el('div', 'bottom-left', this.root);
     this.minimap = new Minimap(sim);
@@ -185,6 +187,10 @@ export class Hud {
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);
 
     this.armedTime = sim.gunDrawn() ? this.armedTime + dt : 0;
+    // One line for the current job, nothing more.
+    const jm = sim.jobMarker();
+    this.objective.textContent = jm ? jm.label : '';
+    this.objective.style.display = jm ? 'block' : 'none';
     // Context prompt.
     this.prompt.innerHTML = this.promptText();
     this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';

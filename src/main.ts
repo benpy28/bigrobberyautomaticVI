@@ -26,7 +26,7 @@ const view = new GameRenderer(sim, canvas);
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
-const phone = new Phone(sim, ui);
+const phone = new Phone(sim, ui, (a) => input.queueAction(a));
 
 // ---- Saves: autosaved in this browser; only "New save" wipes the record.
 const SAVE_KEY = 'bra6-save-v1';
