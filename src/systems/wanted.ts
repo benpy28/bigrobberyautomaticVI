@@ -87,6 +87,7 @@ export function starsForHeat(heat: number): number {
  * the police give up: 45 s at one star up to two minutes at six.
  */
 export function cooldownFor(stars: number): number {
+  if (stars >= MAX_STARS) return Infinity; // six stars: there's no getting away
   return stars <= 0 ? 0 : 30 + stars * 15;
 }
 

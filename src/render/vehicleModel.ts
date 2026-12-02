@@ -111,8 +111,15 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
         sirenRed.push(box(body, mat(0x550000), -0.35, base + bh + ch * 0.8, cabOff + cabLen / 2 - 0.1, 0.3, 0.06, 0.06, false));
         sirenBlue.push(box(body, mat(0x000055), 0.35, base + bh + ch * 0.8, cabOff + cabLen / 2 - 0.1, 0.3, 0.06, 0.06, false));
       }
-      if (spec.kind === 'swat') {
+      if (spec.kind === 'swat' || spec.kind === 'guard') {
         box(body, DARK, 0, base + bh * 0.5, L / 2 + 0.2, W * 0.9, bh * 0.8, 0.25); // push bar
+      }
+      if (spec.kind === 'guard') {
+        // Roof rack, spare wheel, and red/blue lights in the grille only.
+        box(body, DARK, 0, H + base + 0.08, 0, W * 0.85, 0.06, L * 0.55, false);
+        box(body, DARK, 0, base + bh * 0.9, -L / 2 - 0.12, 0.7, 0.7, 0.2);
+        sirenRed.push(box(body, mat(0x550000), -0.35, base + bh * 0.55, L / 2 + 0.33, 0.25, 0.1, 0.04, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.35, base + bh * 0.55, L / 2 + 0.33, 0.25, 0.1, 0.04, false));
       }
       if (spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'lowrider') {
         underglow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.1, L * 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, toneMapped: false, depthWrite: false }));

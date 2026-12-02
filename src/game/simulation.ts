@@ -25,7 +25,7 @@ import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/
 import { hurtPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
-  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
+  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS,
 } from '../ai/police';
 import { Crime, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
@@ -974,6 +974,16 @@ export class Simulation {
         for (const side of [-1, 1]) {
           const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
           cop.heading = v.heading;
+          // SWAT in black, soldiers in olive; both better protected.
+          if (v.spec.kind === 'swat') {
+            cop.shirt = 0x1f2937;
+            cop.pants = 0x111827;
+            cop.health = 130;
+          } else if (v.spec.kind === 'guard') {
+            cop.shirt = 0x4b5320;
+            cop.pants = 0x3b4220;
+            cop.health = 140;
+          }
         }
       }
     }
@@ -2506,12 +2516,12 @@ export class Simulation {
       this.spawnPoliceUnit();
     }
     this.stepRoadblockSetup();
-    if (stars >= 4 && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle) {
+    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle) {
       this.roadblockTimer = 22;
       this.spawnRoadblock();
     }
     // Helicopter.
-    if (stars >= 4 && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
+    if (stars >= HELI_FROM_STARS && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
       const st = this.nearestStation(this.px, this.pz);
       if (st) {
         this.heli = createHelicopter(st.x, st.z, st.building.base + st.building.height + 2);
@@ -2679,8 +2689,9 @@ export class Simulation {
       if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 64)) continue;
       const r = this.rng.next();
       const kind: VehicleKind =
-        stars >= 6 ? (r < 0.5 ? 'swat' : 'interceptor')
-        : stars >= 5 ? (r < 0.25 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
+        stars >= 6 ? (r < 0.45 ? 'guard' : r < 0.75 ? 'swat' : 'interceptor')
+        : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
+        : stars >= 4 ? (r < 0.35 ? 'swat' : r < 0.75 ? 'interceptor' : 'cruiser')
         : stars >= 3 && r < 0.45 ? 'interceptor' : 'cruiser';
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'police';
@@ -2729,21 +2740,6 @@ export class Simulation {
     const st = this.nearestStation(n.x, n.z);
     if (!st || dist(st.x, st.z, n.x, n.z) / 26 > d / sp) return;
     for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
-    return;
-    // Park across the player's approach direction.
-    const approach = Math.abs(vel.vx) > Math.abs(vel.vz) ? 'x' : 'z';
-    const heading = approach === 'x' ? 0 : Math.PI / 2;
-    for (const off of [-3.2, 3.2]) {
-      const x = n.x + (approach === 'x' ? 0 : off);
-      const z = n.z + (approach === 'x' ? off : 0);
-      if (this.vehicles.some((v) => dist2(v.x, v.z, x, z) < 9)) continue;
-      const v = this.spawnVehicle('cruiser', x, z, heading + (off > 0 ? 0.25 : -0.25));
-      v.driver = 'police';
-      v.siren = true;
-      const u = createPoliceUnit(v.id, 'roadblock', id, id, 1);
-      this.police.set(v.id, u);
-    }
-    this.notify('Roadblock ahead!');
   }
 
   private stepEffects(dt: number): void {

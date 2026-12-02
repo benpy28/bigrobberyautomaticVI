@@ -136,9 +136,15 @@ export class Hud {
       s.classList.toggle('dim', i < w.stars && blink);
     });
     this.starRow.classList.toggle('hidden', w.stars === 0 && w.heat < 1);
-    this.wantedText.textContent = w.stars === 0 ? '' : sim.liveFix ? (w.stars >= 6 ? 'MANHUNT' : 'PURSUIT') : 'SEARCHING - stay out of sight';
+    const searchingArea = sim.policeSearchingArea();
+    this.wantedText.textContent =
+      w.stars === 0 ? ''
+      : w.stars >= 6 ? (sim.liveFix ? 'MANHUNT - no escape' : 'MANHUNT - they will not stop looking')
+      : sim.liveFix ? 'PURSUIT'
+      : searchingArea ? 'SEARCHING - stay out of sight'
+      : 'Police on their way';
     this.wantedText.className = `wanted-text ${sim.liveFix ? 'hot' : 'cool'}`;
-    (this.escapeBar.parentElement as HTMLElement).style.display = w.stars > 0 && !sim.liveFix ? 'block' : 'none';
+    (this.escapeBar.parentElement as HTMLElement).style.display = w.stars > 0 && w.stars < 6 && !sim.liveFix ? 'block' : 'none';
     this.escapeBar.style.width = `${w.escapeProgress * 100}%`;
 
     // Detection panel.

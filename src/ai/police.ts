@@ -37,7 +37,18 @@ export const CLOSE_SENSE = 16; // 360 degree awareness radius
 export const HELI_LIGHT_RADIUS = 15;
 
 /** Police units wanted on the map at each star level (index = stars). */
+/**
+ * Police response by wanted level (original to this game):
+ *  1  a patrol or two, they try to arrest you
+ *  2  more units; lethal force if you're armed
+ *  3  interceptors, the helicopter, roadblocks ahead of you
+ *  4  SWAT tactical trucks join
+ *  5  the National Guard: utility trucks and soldiers
+ *  6  everything they have, and it never stops: only arrest or death ends it
+ */
 export const UNITS_FOR_STARS = [2, 2, 3, 5, 6, 8, 10];
+export const HELI_FROM_STARS = 3;
+export const ROADBLOCKS_FROM_STARS = 3;
 
 export function searchRadius(stars: number): number {
   return 45 + stars * 18;

@@ -83,6 +83,17 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 5. **A drawn gun is itself noticed** (`brandishing`, one star if reported). The player starts holstered
    (`Unarmed`, key 1). People who see a gun stare, back off, cower or run.
 
+## Police response
+
+- Every unit is dispatched from one of three police stations: it pulls out onto the street in front
+  of the station nearest the job and drives back to park when done. The helicopter takes off from and
+  lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there.
+- The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
+  per star). You can't escape a search that hasn't started.
+- Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·
+  4 SWAT trucks · 5 National Guard utility trucks and soldiers · 6 everything, and no escape (only
+  arrest or death ends it).
+
 ## Realism rules
 
 - No cash for evading the police. Money comes from robbing, mugging, looting, registers, safes,

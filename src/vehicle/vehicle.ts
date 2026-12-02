@@ -141,6 +141,7 @@ export function drivetrain(s: VehicleSpec): Drivetrain {
     case 'supercar':
     case 'suv':
     case 'swat':
+    case 'guard':
     case 'buggy':
       return 'awd';
     default:
