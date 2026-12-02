@@ -17,7 +17,7 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news';
 
 interface Post {
   handle: string;
@@ -37,6 +37,7 @@ const CAPTIONS = [
   'tech interview went great (it did not)', 'who keeps smashing car windows on my street', 'night market in lantern row 🏮',
 ];
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
+  { id: 'news', name: 'News', color: '#e63946', glyph: '◉' },
   { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
   { id: 'bank', name: 'Bank', color: '#2a9d8f', glyph: '¤' },
   { id: 'homes', name: 'Homes', color: '#e76f51', glyph: '⌂' },
@@ -131,6 +132,11 @@ export class Phone {
       }
       return;
     }
+    if (this.app === 'news') {
+      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, this.sim.news.length - 1), this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      return;
+    }
     if (this.app === 'bank') {
       const amounts = [100, 1000, 10000];
       if (k === 'ArrowDown') this.scroll = Math.min(5, this.scroll + 1);
@@ -187,6 +193,15 @@ export class Phone {
         this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter open · P close';
         break;
+      case 'news': {
+        const fmt = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
+        const items = this.sim.news.slice(this.scroll);
+        this.screen.innerHTML = `<div class="ph-title">Bay City News</div>
+          <div class="ph-sub">Your reputation: <b>${THREAT_TIERS[threatLevel(this.sim.record)].name}</b></div>
+          <div class="news">${items.length ? items.map((n) => `<div class="headline ${n.you ? 'you' : ''}"><time>${fmt(n.hour)}</time>${n.text}</div>`).join('') : '<div class="ph-empty">Quiet day in the city.</div>'}</div>`;
+        hint.textContent = '↑↓ scroll · ⌫ back';
+        break;
+      }
       case 'bank': {
         const opts = ['Deposit $100', 'Deposit $1,000', 'Deposit $10,000', 'Withdraw $100', 'Withdraw $1,000', 'Withdraw $10,000'];
         this.screen.innerHTML = `<div class="ph-title">Bank</div>

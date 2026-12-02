@@ -20,6 +20,7 @@ import {
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
+import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
@@ -29,7 +30,7 @@ import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
   PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS,
 } from '../ai/police';
-import { Crime, WantedSystem } from '../systems/wanted';
+import { Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
@@ -179,6 +180,7 @@ export class Simulation {
     this.rng = new Rng(seed);
     this.parkRng = new Rng(seed ^ 0x9a4c);
     this.weatherRng = new Rng(seed ^ 0x3e77);
+    this.newsRng = new Rng(seed ^ 0x6e65);
     this.city = new City(seed);
     this.locations = this.city.locations;
     this.cameras = this.city.cameras;
@@ -187,11 +189,13 @@ export class Simulation {
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
+        if (stars > previous && stars >= 4) this.pushNews(chaseHeadline(stars, this.city.districtAt(this.knownX, this.knownZ).name), true);
         this.bus.emit('wantedChanged', { stars, previous });
       },
       onEvaded: (stars) => {
         // Getting away is its own reward: no cash for it.
         this.bus.emit('evaded', { stars, reward: 0 });
+        this.pushNews(escapeHeadline(this.city.districtAt(this.knownX, this.knownZ).name), true);
         // If anyone got a look at you, the police keep your description for a while.
         if (this.describedThisChase) this.description = { until: this.time + 240, stars: Math.max(1, stars - 1) };
         this.describedThisChase = false;
@@ -481,6 +485,13 @@ export class Simulation {
   private applyReport(r: Report): void {
     const before = this.wanted.stars;
     this.describedThisChase = true;
+    // The press hears about the worst of it.
+    const worst = [...r.incidents].sort((a, b) => CRIME_HEAT[b.crime] - CRIME_HEAT[a.crime])[0];
+    if (worst) {
+      const place = this.locations.reduce((best, l) => (dist(l.x, l.z, r.x, r.z) < dist(best.x, best.z, r.x, r.z) ? l : best), this.locations[0]);
+      const h = crimeHeadline(worst.crime, this.city.districtAt(r.x, r.z).name, place?.name ?? 'a local store', this.newsRng);
+      if (h) this.pushNews(h, true);
+    }
     const fx = this.threat();
     this.wanted.heatMult = fx.heatMult;
     this.wanted.extraCooldown = fx.extraCooldown;
@@ -542,7 +553,14 @@ export class Simulation {
     this.stepServices(input, dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
+    const wasWeather = this.weather.kind;
     stepWeather(this.weather, dt, this.weatherRng);
+    if (this.weather.kind !== wasWeather) this.pushNews(weatherHeadline(this.weather.kind, this.newsRng), false);
+    this.ambientNewsT -= dt;
+    if (this.ambientNewsT <= 0) {
+      this.ambientNewsT = this.newsRng.range(150, 320);
+      this.pushNews(ambientHeadline(this.newsRng), false);
+    }
     this.city.grip = roadGrip(this.weather);
     this.stepFuel(input, dt);
     this.stepParking(dt);
@@ -2044,6 +2062,7 @@ export class Simulation {
   }
 
   private bodyFound(x: number, z: number, crime: Crime, byPolice: boolean): void {
+    this.pushNews(bodyFoundHeadline(this.city.districtAt(x, z).name, this.newsRng), true);
     if (this.wanted.stars > 0) return; // they're already after you
     this.notify(byPolice ? 'Police found a body. They are searching the area.' : 'Someone found a body and called it in. Police are searching the area.');
     if (this.investigation) {
@@ -2273,6 +2292,19 @@ export class Simulation {
   /** In a car at a pump (for the HUD prompt). */
   nearPump = false;
   private curb: CurbSpot[] | null = null;
+
+  /** The local news feed, newest first. */
+  news: Headline[] = [];
+  private readonly newsRng: Rng;
+  private ambientNewsT = 20;
+  private lastNews = '';
+
+  private pushNews(text: string, you: boolean): void {
+    if (text === this.lastNews) return;
+    this.lastNews = text;
+    this.news.unshift({ hour: this.hour, text, you });
+    if (this.news.length > NEWS_LIMIT) this.news.length = NEWS_LIMIT;
+  }
   /** Weather has its own random stream too. */
   private readonly weatherRng: Rng;
   readonly weather: WeatherState = initialWeather();
@@ -3194,6 +3226,7 @@ export class Simulation {
   private checkDeath(dt: number): void {
     if (this.death) return;
     if (this.player.health <= 0) {
+      this.pushNews(deathHeadline(this.wanted.stars), true);
       this.death = { kind: 'flatlined', timer: 4 };
       this.bus.emit('playerWasted', {});
       this.bailOut();
@@ -3209,6 +3242,7 @@ export class Simulation {
     this.lastArrest = this.arrestTimer;
     if (this.arrestTimer > 1.6) {
       this.death = { kind: 'cuffed', timer: 4 };
+      this.pushNews(arrestHeadline(this.wanted.stars), true);
       this.bus.emit('playerBusted', {});
       this.bailOut();
     }
