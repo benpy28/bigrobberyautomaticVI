@@ -537,6 +537,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTalk(input, dt);
+    this.stepServices(input, dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
     this.stepFuel(input, dt);
@@ -1770,6 +1771,86 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ services
+
+  /** A service you can use right here (for the HUD prompt). */
+  nearService: { kind: 'meal' | 'clinic' | 'respray'; label: string; price: number; progress: number } | null = null;
+  private serviceT = 0;
+  private dinerSpots: { x: number; z: number; y: number }[] | null = null;
+
+  /** Order spots in every diner: the middle of the room, near the counter. */
+  get diners(): { x: number; z: number; y: number }[] {
+    if (!this.dinerSpots) {
+      this.dinerSpots = this.city.buildings
+        .filter((b) => b.interior === 'diner')
+        .map((b) => {
+          const f = b.frame;
+          const d = Math.min(4, f.depth * 0.45);
+          return { x: f.ox + f.ix * d, z: f.oz + f.iz * d, y: b.base };
+        });
+    }
+    return this.dinerSpots;
+  }
+
+  /**
+   * Places that do something for you: diners serve hot meals, the hospital
+   * treats walk-ins, and dealerships run a body shop (repair, respray and new
+   * plates, which takes a reported car off the police list). Hold E.
+   */
+  private stepServices(input: InputFrame, dt: number): void {
+    const prev = this.nearService?.kind;
+    this.nearService = null;
+    if (this.death || this.wanted.stars > 0) {
+      this.serviceT = 0;
+      return;
+    }
+    const v = this.playerVehicle;
+    if (this.mode.mode === 'onFoot') {
+      if (this.diners.some((d) => dist(d.x, d.z, this.px, this.pz) < 3 && Math.abs(d.y - this.player.y) < 1.5)) {
+        this.nearService = { kind: 'meal', label: 'Hot meal', price: 18, progress: 0 };
+      } else {
+        const h = this.locations.find((l) => l.kind === 'hospital' && dist(l.x, l.z, this.px, this.pz) < 2.6);
+        if (h && this.player.health < PLAYER_MAX_HEALTH) this.nearService = { kind: 'clinic', label: 'See a doctor', price: 150, progress: 0 };
+      }
+    } else if (v && this.mode.mode === 'driving' && speed(v) < 1) {
+      const shop = this.locations.find((l) => l.kind === 'dealership' && dist(l.building.door.x, l.building.door.z, v.x, v.z) < 14);
+      if (shop) this.nearService = { kind: 'respray', label: 'Repair, respray and new plates', price: 400, progress: 0 };
+    }
+    const s = this.nearService;
+    if (!s || s.kind !== prev || !input.rob) {
+      this.serviceT = 0;
+      return;
+    }
+    this.serviceT += dt;
+    s.progress = Math.min(1, this.serviceT / 1.2);
+    if (this.serviceT < 1.2) return;
+    this.serviceT = -999; // once per hold
+    if (this.cash < s.price) {
+      this.notify(`That's $${s.price}. You don't have it on you.`);
+      return;
+    }
+    this.addCash(-s.price, s.label);
+    const p = this.player;
+    if (s.kind === 'meal') {
+      p.hunger = Math.min(100, p.hunger + 75);
+      p.energy = Math.min(100, p.energy + 10);
+      p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 10);
+      this.notify('A proper meal. You feel human again.');
+    } else if (s.kind === 'clinic') {
+      p.health = PLAYER_MAX_HEALTH;
+      this.notify('Patched up. Try not to come back.');
+    } else if (v) {
+      v.health = v.spec.maxHealth;
+      v.damage = { front: 0, rear: 0, left: 0, right: 0 };
+      v.burning = 0;
+      const colors = [0x111827, 0xffffff, 0x8d99ae, 0x1d3557, 0x7f1d1d, 0x14532d, 0xd4a373];
+      v.color = colors[(colors.indexOf(v.color) + 1 + this.rng.int(0, colors.length - 2)) % colors.length];
+      const wasHot = this.hotVehicles.delete(v.id);
+      this.keyed.add(v.id);
+      this.notify(wasHot ? 'Fixed, new paint and plates. The police are looking for a different car now.' : 'Fixed and freshly painted.');
+    }
+  }
 
   // ------------------------------------------------------------ conversation
 

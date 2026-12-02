@@ -245,6 +245,8 @@ export class Hud {
     const armed = !WEAPONS[sim.player.weapon].melee;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
+    const sv = sim.nearService;
+    if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;
     if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;
     if (sim.nearPump) return `Hold ${key('E')} to fill up · ${key('F')} Exit`;
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';

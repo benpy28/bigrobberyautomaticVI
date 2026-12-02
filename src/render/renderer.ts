@@ -311,8 +311,14 @@ export class GameRenderer {
     for (const v of sim.vehicles) {
       seen.add(v.id);
       let m = this.vehicles.get(v.id);
+      if (m && m.color !== v.color) {
+        // Resprayed: rebuild the model in the new colour.
+        this.scene.remove(m.root);
+        this.vehicles.delete(v.id);
+        m = undefined;
+      }
       if (!m) {
-        m = { ...buildVehicle(v.spec, v.color), burnt: false };
+        m = { ...buildVehicle(v.spec, v.color), burnt: false, color: v.color };
         this.vehicles.set(v.id, m);
         this.scene.add(m.root);
       }
