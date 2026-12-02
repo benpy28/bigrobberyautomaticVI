@@ -60,7 +60,8 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
   `police.ts` (patrol / pursue / search / roadblock / leave, PIT aim, drive-by fire, cops on foot,
   helicopter with spotlight).
 - `src/systems/` — `wanted.ts` (0–6 stars, heat, escape timer), `detection.ts` (witness / CCTV /
-  police reporting), `shop.ts` (catalogues), `hud.ts`, `minimap.ts`, `audio.ts` (DOM/WebAudio).
+  police reporting), `shop.ts` (catalogues), `hud.ts`, `minimap.ts`, `audio.ts` (DOM/WebAudio: effects, city soundscape, generative car radio on R), `news.ts`
+  (local news feed, pure), `dialogue.ts` (talk / provoke, pure).
 - `src/game/simulation.ts` — the orchestrator: owns all state, crimes, interactions (rob, mug, loot,
   shop), spawning/despawning, scoring, death/arrest/respawn.
 - `src/render/` — Three.js only: instanced city (`cityMesh.ts`, window shader), vehicle models,

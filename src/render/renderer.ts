@@ -264,7 +264,8 @@ export class GameRenderer {
     this.effects.shake = Math.max(this.effects.shake, sim.effectsShake);
     this.updateCamera(frameDt, aiming);
     const focus = new THREE.Vector3(p.x, p.y, p.z);
-    this.sky.update(this.timeOfDay, focus, this.scene);
+    const wx = sim.weather;
+    this.sky.update(this.timeOfDay, focus, this.scene, wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6));
     // Fog rolls in off the bay in the mornings and thins out by afternoon.
     const fog = this.scene.fog as THREE.Fog;
     const t = this.timeOfDay;

@@ -3096,6 +3096,11 @@ export class Simulation {
     }
   }
 
+  /** Cable car vehicle ids (for sound). */
+  cableCarIds(): number[] {
+    return [...this.cableCars.keys()];
+  }
+
   /** Police stations: where every unit comes from and goes back to. */
   get stations(): GameLocation[] {
     return this.locations.filter((l) => l.kind === 'police');

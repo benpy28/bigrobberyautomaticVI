@@ -87,8 +87,16 @@ export class Sky {
   }
 
   /** t in [0,1): time of day. focus: point the shadow camera follows. */
-  update(t: number, focus: THREE.Vector3, scene: THREE.Scene): void {
+  update(t: number, focus: THREE.Vector3, scene: THREE.Scene, overcast = 0): void {
     const k = sample(t);
+    if (overcast > 0) {
+      // Cloud cover: grey sky, soft sun, flatter light.
+      const grey = new THREE.Color(0x8d939c).multiplyScalar(1 - this.night * 0.8);
+      k.top.lerp(grey, overcast * 0.85);
+      k.horizon.lerp(grey, overcast * 0.8);
+      k.sunI *= 1 - overcast * 0.75;
+      k.hemiI *= 1 + overcast * 0.15;
+    }
     const ang = (t - 0.25) * Math.PI * 2; // 0 at sunrise
     const elev = Math.sin(ang);
     const dir = new THREE.Vector3(Math.cos(ang) * 0.8, elev, 0.45).normalize();
