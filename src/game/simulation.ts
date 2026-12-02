@@ -71,6 +71,11 @@ export interface Pickup {
 }
 
 export const COLLECTIBLE_VALUE = 500;
+/** How close you must be to hold someone up, and how long they take to comply. */
+export const MUG_RANGE = 6;
+export const MUG_TIME = 1.2;
+/** How far away people notice a drawn gun. */
+export const BRANDISH_RANGE = 28;
 export const COLLECTIBLE_BONUS = 25000;
 
 export class Simulation {
@@ -107,6 +112,8 @@ export class Simulation {
   /** Ped the player is currently holding up. */
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
+  private brandishTimer = 0;
+  private brandishScan = 0;
   private armoredTimer = 30;
   death: DeathState | null = null;
 
@@ -148,9 +155,9 @@ export class Simulation {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
         this.bus.emit('wantedChanged', { stars, previous });
       },
-      onEvaded: (stars, reward) => {
-        this.addCash(reward, `Lost the cops (${stars}★)`);
-        this.bus.emit('evaded', { stars, reward });
+      onEvaded: (stars) => {
+        // Getting away is its own reward: no cash for it.
+        this.bus.emit('evaded', { stars, reward: 0 });
         this.detection.clear();
         for (const u of this.police.values()) if (u.mode !== 'patrol') u.mode = 'leave';
       },
@@ -252,7 +259,7 @@ export class Simulation {
       shirt: role === 'cop' ? 0x1e3a8a : this.rng.pick(SHIRTS), pants: role === 'cop' ? 0x0f172a : this.rng.pick(PANTS),
       skin: this.rng.pick(SKINS), phase: this.rng.range(0, 6), walkSpeed: this.rng.range(1.2, 1.8), fireCooldown: 1, muzzle: 0,
       wallet: role === 'cop' ? this.rng.int(40, 200) : this.rng.chance(0.15) ? this.rng.int(150, 600) : this.rng.int(5, 120),
-      fixed: null, mugged: 0,
+      fixed: null, mugged: 0, brave: role === 'civ' && this.rng.chance(0.18), attackCd: 0,
     };
     this.peds.push(p);
     return p;
@@ -377,7 +384,7 @@ export class Simulation {
         peds.push({ id: p.id, dist: d });
         p.threatX = this.px;
         p.threatZ = this.pz;
-        if (p.mode !== 'call') p.mode = 'watch';
+        if (p.mode !== 'call' && p.mode !== 'fight' && p.mode !== 'cower') p.mode = 'watch';
       }
     }
     this.bus.emit('crime', { crime: c, x, z });
@@ -439,6 +446,9 @@ export class Simulation {
     this.stepVehicles(dt);
     this.stepImpacts(dt);
     this.stepPerception(dt);
+    this.stepBrandishing(input, dt);
+    this.stepFighters(dt);
+    this.stepDodging();
     this.stepLocations(input, dt);
     this.stepScoring(dt);
     this.stepPopulation(dt);
@@ -733,7 +743,13 @@ export class Simulation {
       if (!cop) {
         p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
         this.crime('assault', p.x, p.z, { victims: [p.id] });
-        if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
+        if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee && p.mode !== 'call') {
+          p.mode = 'fight';
+          p.timer = 12;
+          p.attackCd = 0.6;
+          p.threatX = this.px;
+          p.threatZ = this.pz;
+        } else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
       } else this.crime('assaultPolice', p.x, p.z);
     }
   }
@@ -795,10 +811,7 @@ export class Simulation {
   /** Witnesses on the phone drop it when the player aims at them up close. */
   private updateIntimidation(input: InputFrame): void {
     this.intimidated.clear();
-    const w = WEAPONS[this.player.weapon];
-    if (w.melee) return;
-    const aiming = this.player.aimTimer > 0 || input.fire;
-    if (!aiming) return;
+    if (!this.gunDrawn()) return;
     for (const p of this.peds) {
       if (!p.alive || p.role !== 'civ') continue;
       const d = dist(p.x, p.z, this.px, this.pz);
@@ -995,6 +1008,8 @@ export class Simulation {
     for (const p of this.peds) {
       if (p.role !== 'civ' || !p.alive) continue;
       const w = this.detection.witnesses.get(p.id);
+      // Busy fighting or frozen with hands up: they can still identify you and report it afterwards.
+      if (p.mode === 'fight' || (p.mode === 'cower' && p.timer > 0)) continue;
       if (w) {
         if (w.state === 'noticing') {
           p.mode = 'watch';
@@ -1150,46 +1165,156 @@ export class Simulation {
     return true;
   }
 
+  /**
+   * Mugging: point a gun at a civilian up close and hold it on them. They put
+   * their hands up and hand over their wallet. No button needed.
+   */
   private stepMugging(input: InputFrame, dt: number, armed: boolean): void {
     const m = this.muggingTarget;
-    if (!input.rob || !armed) {
+    const yaw = input.aimYaw ?? input.cameraYaw;
+    const onTarget = (p: PedState) =>
+      p.alive && dist(p.x, p.z, this.px, this.pz) < MUG_RANGE && inViewCone(this.px, this.pz, yaw, 0.45, MUG_RANGE, p.x, p.z);
+    if (!armed || this.mode.mode !== 'onFoot') {
       if (m) m.mugged = 0;
       this.muggingTarget = null;
       return;
     }
-    if (!m || !m.alive || dist(m.x, m.z, this.px, this.pz) > 4.5) {
-      // Pick the closest civilian in front of the gun.
+    if (!m || !onTarget(m)) {
+      if (m) m.mugged = Math.max(0, m.mugged - dt);
       let best: PedState | null = null;
-      let bd = 4;
+      let bd = MUG_RANGE;
       for (const p of this.peds) {
-        if (!p.alive || p.role !== 'civ' || p.wallet <= 0) continue;
+        if (p.role !== 'civ' || p.wallet <= 0 || p.mode === 'fight' || !onTarget(p)) continue;
         const d = dist(p.x, p.z, this.px, this.pz);
-        if (d < bd && inViewCone(this.px, this.pz, input.aimYaw ?? input.cameraYaw, 1.0, 4, p.x, p.z)) {
+        if (d < bd && this.clearShot(this.px, 1.4, this.pz, p.x, 1.4, p.z)) {
           bd = d;
           best = p;
         }
       }
-      if (m) m.mugged = 0;
       this.muggingTarget = best;
       if (!best) return;
     }
     const t = this.muggingTarget!;
-    this.player.aimTimer = 0.5;
     if (t.mode !== 'call') {
       t.mode = 'cower';
-      t.timer = 6;
+      t.timer = 5;
     }
     t.heading = Math.atan2(this.px - t.x, this.pz - t.z);
-    t.mugged += dt / 1.3;
+    t.mugged += dt / MUG_TIME;
     if (t.mugged >= 1) {
       const amount = t.wallet;
       t.wallet = 0;
       t.mugged = 0;
       this.stats.mugged++;
-      this.addCash(amount, 'Mugged');
+      this.addCash(amount, 'They handed over their wallet');
       this.crime('mugging', t.x, t.z, { victims: [t.id] });
-      scare(t, this.px, this.pz, 1);
+      t.mode = 'flee';
+      t.timer = 9;
+      t.threatX = this.px;
+      t.threatZ = this.pz;
       this.muggingTarget = null;
+    }
+  }
+
+  /** Is a gun out (not holstered)? */
+  gunDrawn(): boolean {
+    return this.mode.mode === 'onFoot' && !this.death && !WEAPONS[this.player.weapon].melee;
+  }
+
+  /**
+   * People notice a gun in public: those who can see it stare and back off or
+   * run, and anyone who saw it may report "a person with a gun" (one star).
+   */
+  private stepBrandishing(input: InputFrame, dt: number): void {
+    this.brandishTimer = Math.max(0, this.brandishTimer - dt);
+    if (!this.gunDrawn()) return;
+    this.brandishScan -= dt;
+    if (this.brandishScan > 0) return;
+    this.brandishScan = 0.3;
+    const yaw = input.aimYaw ?? input.cameraYaw;
+    let seen = false;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ') continue;
+      if (p.mode === 'watch' || p.mode === 'call' || p.mode === 'fight' || p.mode === 'flee') continue;
+      if (p === this.muggingTarget) continue;
+      const d = this.civSees(p, false);
+      if (d < 0 || d > BRANDISH_RANGE) continue;
+      seen = true;
+      const pointedAt = inViewCone(this.px, this.pz, yaw, 0.5, 15, p.x, p.z);
+      if (p.fixed) {
+        // Clerks freeze with their hands up.
+        p.mode = 'cower';
+        p.timer = 6;
+      } else if (pointedAt || d < 9) {
+        if (this.rng.chance(0.35)) {
+          p.mode = 'cower';
+          p.timer = 4;
+        } else scare(p, this.px, this.pz, 1, 7);
+      } else if (p.mode === 'walk' || p.mode === 'idle') {
+        // Further away: stop, stare, then walk off the other way.
+        p.mode = 'flee';
+        p.timer = 3;
+        p.threatX = this.px;
+        p.threatZ = this.pz;
+      }
+    }
+    if (this.computePoliceSight()) seen = true;
+    if (seen && this.wanted.stars === 0 && this.brandishTimer === 0) {
+      this.brandishTimer = 8;
+      this.crime('brandishing');
+    }
+  }
+
+  /** Brave civilians who were punched square up and hit back. */
+  private stepFighters(dt: number): void {
+    for (const p of this.peds) {
+      if (!p.alive || p.mode !== 'fight') continue;
+      p.attackCd = Math.max(0, p.attackCd - dt);
+      p.threatX = this.px;
+      p.threatZ = this.pz;
+      if (this.gunDrawn() && inViewCone(p.x, p.z, p.heading, 2, 20, this.px, this.pz)) {
+        // Nobody brings fists to a gunfight.
+        p.mode = 'flee';
+        p.timer = 8;
+        continue;
+      }
+      if (this.death || !this.playerOnFoot) continue;
+      if (dist(p.x, p.z, this.px, this.pz) < 1.4 && p.attackCd === 0) {
+        p.attackCd = 0.9;
+        this.hurtPlayer(6);
+        const f = forward(p.heading);
+        this.player.vx += f.x * 2.5;
+        this.player.vz += f.z * 2.5;
+      }
+    }
+  }
+
+  /** People jump out of the way of speeding cars heading at them. */
+  private stepDodging(): void {
+    for (const v of this.vehicles) {
+      const sp = speed(v);
+      if (sp < 7) continue;
+      const dx = v.vx / sp;
+      const dz = v.vz / sp;
+      for (const p of this.peds) {
+        if (!p.alive || p.role !== 'civ' || p.mode === 'cower') continue;
+        const rx = p.x - v.x;
+        const rz = p.z - v.z;
+        const ahead = rx * dx + rz * dz;
+        if (ahead < 0 || ahead > sp * 1.2 + 4) continue;
+        const lat = rx * -dz + rz * dx;
+        if (Math.abs(lat) > v.spec.width / 2 + 1.6) continue;
+        // Dive sideways, away from the car's path.
+        const side = lat >= 0 ? 1 : -1;
+        p.vx = -dz * side * 6.5;
+        p.vz = dx * side * 6.5;
+        p.threatX = p.x - -dz * side * 5;
+        p.threatZ = p.z - dx * side * 5;
+        if (p.mode !== 'call' && p.mode !== 'watch') {
+          p.mode = 'flee';
+          p.timer = 1.6;
+        }
+      }
     }
   }
 
@@ -1248,7 +1373,6 @@ export class Simulation {
     }
     const [kind, arg] = item.id.split(':');
     if (kind === 'w' && this.player.owned[Number(arg)]) {
-      this.player.weapon = Number(arg);
       this.notify(`You already own the ${item.label}`);
       return;
     }
@@ -1263,7 +1387,7 @@ export class Simulation {
     this.addCash(-item.price, `Bought ${item.label}`);
     if (kind === 'w') {
       this.player.owned[Number(arg)] = true;
-      this.player.weapon = Number(arg);
+      this.notify(`${item.label} bought. Press ${Number(arg) + 1 <= 9 ? Number(arg) + 1 : 0} to draw it (1 to holster)`);
     } else if (kind === 'armor') {
       this.player.armor = ARMOR_AMOUNT;
     } else if (kind === 'car') {
@@ -1633,6 +1757,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   mugging: 'mugging',
   theft: 'theft',
   safeCracking: 'safe cracking',
+  brandishing: 'a person with a gun',
 };
 
 

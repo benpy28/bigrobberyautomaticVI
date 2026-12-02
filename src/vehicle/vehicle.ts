@@ -340,11 +340,15 @@ export function steerTowards(v: VehicleState, tx: number, tz: number, targetSpee
   // Positive heading error = target is to the left = steer negative (left).
   let steer = clamp(-err * 2.2, -1, 1);
   let throttle: number;
-  const reversing = Math.abs(err) > 2.2 && vf < 3;
+  if (Math.abs(err) > 1.75 && vf > 6) {
+    // Target well behind at speed: brake first, then turn around.
+    return { throttle: -1, steer, handbrake: false, boost: false };
+  }
+  const reversing = Math.abs(err) > 1.75 && vf < 6;
   if (reversing) {
-    // Target behind us: back up while turning the opposite way.
+    // Three-point turn: back up with opposite lock until we face the target.
     throttle = -0.7;
-    steer = -steer;
+    steer = err > 0 ? 1 : -1;
   } else {
     const cornerSlow = 1 - Math.min(0.6, Math.abs(err) * 0.5);
     const want = targetSpeed * cornerSlow;

@@ -4,6 +4,7 @@ import { emptyInput, InputFrame } from '../src/core/input';
 import { createPoliceUnit } from '../src/ai/police';
 import { forward } from '../src/core/math';
 import { weaponIndex } from '../src/player/player';
+import { MUG_TIME } from '../src/game/simulation';
 
 const DT = 1 / 60;
 
@@ -157,16 +158,32 @@ describe('Simulation', () => {
 });
 
 describe('Simulation economy', () => {
-  it('mugging someone at gunpoint takes their wallet', () => {
+  it('mugging: pointing a gun at someone up close makes them hand over their wallet (no button)', () => {
     const sim = new Simulation(4);
     isolate(sim);
-    const victim = sim.spawnPed(sim.player.x, sim.player.z + 2);
+    sim.player.weapon = weaponIndex('pistol');
+    const victim = sim.spawnPed(sim.player.x, sim.player.z + 3);
     victim.wallet = 120;
     const before = sim.cash;
-    run(sim, 2, { rob: true, cameraYaw: 0, aimYaw: 0 });
+    run(sim, MUG_TIME + 0.5, { cameraYaw: 0, aimYaw: 0 });
     expect(sim.cash).toBe(before + 120);
     expect(victim.wallet).toBe(0);
     expect(sim.stats.mugged).toBe(1);
+    // They run off, and since they saw your face, they'll probably phone the police.
+    expect(['flee', 'call', 'watch', 'cower']).toContain(victim.mode);
+  });
+
+  it('no mugging with the gun holstered or pointed away', () => {
+    const sim = new Simulation(4);
+    isolate(sim);
+    const victim = sim.spawnPed(sim.player.x, sim.player.z + 3);
+    victim.wallet = 120;
+    const before = sim.cash;
+    run(sim, 3, { cameraYaw: 0, aimYaw: 0 }); // unarmed
+    sim.player.weapon = weaponIndex('pistol');
+    run(sim, 3, { cameraYaw: Math.PI, aimYaw: Math.PI }); // pointing the other way
+    expect(sim.cash).toBe(before);
+    expect(victim.wallet).toBe(120);
   });
 
   it('walking over a body loots the wallet', () => {
@@ -221,5 +238,113 @@ describe('Simulation economy', () => {
     sim.step(emptyInput(), DT);
     sim.step({ ...emptyInput(), digit: 0 }, DT);
     expect(sim.cash).toBe(100000);
+  });
+});
+
+describe('Simulation realism', () => {
+  it('you start with your gun holstered', () => {
+    const sim = new Simulation(4);
+    expect(sim.gunDrawn()).toBe(false);
+  });
+
+  it('drawing a gun in front of people gets you reported; holstered you are just a person', () => {
+    const calm = new Simulation(6);
+    isolate(calm);
+    const a = calm.spawnPed(calm.player.x + 8, calm.player.z);
+    a.heading = Math.atan2(calm.player.x - a.x, calm.player.z - a.z);
+    for (let i = 0; i < 60 * 15; i++) {
+      calm.step({ ...emptyInput(), cameraYaw: Math.PI, aimYaw: Math.PI }, DT);
+      for (const id of [...calm.police.keys()]) calm.vehicles = calm.vehicles.filter((v) => v.id !== id);
+      calm.police.clear();
+    }
+    expect(calm.wanted.stars).toBe(0);
+
+    const sim = new Simulation(6);
+    isolate(sim);
+    sim.player.weapon = weaponIndex('pistol');
+    const p = sim.spawnPed(sim.player.x + 8, sim.player.z);
+    p.heading = Math.atan2(sim.player.x - p.x, sim.player.z - p.z);
+    let reacted = false;
+    for (let i = 0; i < 60 * 15 && sim.wanted.stars === 0; i++) {
+      sim.step({ ...emptyInput(), cameraYaw: Math.PI, aimYaw: Math.PI }, DT);
+      for (const id of [...sim.police.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+      sim.police.clear();
+      if (p.mode !== 'walk' && p.mode !== 'idle') reacted = true;
+    }
+    expect(reacted).toBe(true);
+    expect(sim.wanted.stars).toBe(1);
+  });
+
+  it('losing the cops pays nothing', () => {
+    const sim = new Simulation(6);
+    isolate(sim);
+    sim.wanted.commit('carjack');
+    const before = sim.cash;
+    for (let i = 0; i < 60 * 30 && sim.wanted.stars > 0; i++) {
+      sim.step(emptyInput(), DT);
+      isolate(sim);
+    }
+    expect(sim.wanted.stars).toBe(0);
+    expect(sim.cash).toBe(before);
+  });
+
+  it('a brave pedestrian fights back when punched', () => {
+    const sim = new Simulation(6);
+    isolate(sim);
+    const p = sim.spawnPed(sim.player.x, sim.player.z + 1.2);
+    p.brave = true;
+    p.health = 500;
+    const hp = sim.player.health;
+    sim.player.heading = 0;
+    sim.step({ ...emptyInput(), cameraYaw: 0, aimYaw: 0, fire: true, firePressed: true }, DT);
+    expect(p.mode).toBe('fight');
+    run(sim, 3);
+    expect(sim.player.health).toBeLessThan(hp);
+  });
+
+  it('pedestrians dive out of the way of a speeding car', () => {
+    const sim = new Simulation(6);
+    isolate(sim);
+    const v = sim.spawnVehicle('sports', sim.player.x - 40, sim.player.z + 20, Math.PI / 2);
+    v.driver = 'none';
+    v.vx = 25;
+    const p = sim.spawnPed(v.x + 22, v.z + 0.3);
+    p.mode = 'idle';
+    p.timer = 100;
+    for (let i = 0; i < 90; i++) {
+      v.vx = 25; // keep it coming
+      v.vz = 0;
+      sim.step(emptyInput(), DT);
+    }
+    expect(p.alive).toBe(true);
+  });
+
+  it('pedestrians wait at the kerb until cars on the road they cross have a red light', async () => {
+    const { mayCross } = await import('../src/ai/peds');
+    const sim = new Simulation(6);
+    const g = sim.city.peds;
+    // Find a crossing edge (between two blocks along X).
+    let from = -1;
+    let to = -1;
+    for (const n of g.nodes) for (const m of g.neighbours(n.id)) {
+      if (Math.floor(n.gx / 2) !== Math.floor(g.nodes[m].gx / 2) && from < 0) {
+        from = n.id;
+        to = m;
+      }
+    }
+    const a = g.nodes[from];
+    const p = sim.spawnPed(a.x, a.z);
+    p.from = from;
+    p.to = to;
+    const mid = sim.city.traffic.nearest((a.x + g.nodes[to].x) / 2, (a.z + g.nodes[to].z) / 2);
+    let sawWait = false;
+    let sawGo = false;
+    for (let t = 0; t < 40; t += 0.5) {
+      const ok = mayCross(sim.city, p, t);
+      expect(ok).toBe(sim.city.lightState(mid, 'z', t) === 'red');
+      if (ok) sawGo = true;
+      else sawWait = true;
+    }
+    expect(sawWait && sawGo).toBe(true);
   });
 });

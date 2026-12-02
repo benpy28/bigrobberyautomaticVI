@@ -13,8 +13,10 @@ import type { AiContext } from './context';
  * cower - frozen in fear (also: intimidated witness who dropped the phone)
  * watch - a witness staring at the player, trying to identify them
  * call  - an identified witness running away while phoning the police
+ * idle  - standing still (clerks at their counter, people pausing / waiting to cross)
+ * fight - a brave civilian squaring up to the player after being hit
  */
-export type PedMode = 'walk' | 'idle' | 'flee' | 'cower' | 'watch' | 'call' | 'dead' | 'cop';
+export type PedMode = 'walk' | 'idle' | 'flee' | 'cower' | 'watch' | 'call' | 'fight' | 'dead' | 'cop';
 
 export interface PedState {
   id: number;
@@ -47,6 +49,14 @@ export interface PedState {
   fixed: { x: number; z: number; facing: number } | null;
   /** Hold-up progress while being mugged (0..1). */
   mugged: number;
+  /** Fights back with fists when assaulted instead of running. */
+  brave: boolean;
+  /** Seconds until this ped can throw another punch. */
+  attackCd: number;
+  /** Cached navigation waypoint (cops on foot). */
+  navX?: number;
+  navZ?: number;
+  navT?: number;
 }
 
 export const PED_RADIUS = 0.35;
@@ -71,6 +81,10 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
         tvx = (dx / d) * 1.3;
         tvz = (dz / d) * 1.3;
       }
+    } else {
+      // A pause (phone, window shopping) or waiting for the lights.
+      p.timer -= dt;
+      if (p.timer <= 0) p.mode = 'walk';
     }
   } else if (p.mode === 'walk') {
     const n = city.peds.nodes[p.to];
@@ -81,9 +95,35 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
       const next = chooseNextNode(city.peds, p.from, p.to, ctx.rng.next());
       p.from = p.to;
       p.to = next;
+      if (ctx.rng.chance(0.12)) {
+        p.mode = 'idle';
+        p.timer = ctx.rng.range(2, 6);
+      }
+    } else if (!mayCross(city, p, ctx.time)) {
+      // Wait at the kerb for the traffic on the road ahead to get a red light.
+      const f = city.peds.nodes[p.from];
+      if (Math.hypot(f.x - p.x, f.z - p.z) > 0.6) {
+        tvx = ((f.x - p.x) / Math.hypot(f.x - p.x, f.z - p.z)) * p.walkSpeed;
+        tvz = ((f.z - p.z) / Math.hypot(f.x - p.x, f.z - p.z)) * p.walkSpeed;
+      } else p.heading = Math.atan2(dx, dz);
     } else {
       tvx = (dx / d) * p.walkSpeed;
       tvz = (dz / d) * p.walkSpeed;
+    }
+  } else if (p.mode === 'fight') {
+    // Square up to the player; the simulation resolves the punches.
+    p.timer -= dt;
+    const dx = p.threatX - p.x;
+    const dz = p.threatZ - p.z;
+    const d = Math.hypot(dx, dz) || 1;
+    if (d > 1.1) {
+      tvx = (dx / d) * 4.5;
+      tvz = (dz / d) * 4.5;
+    }
+    p.heading = Math.atan2(dx, dz);
+    if (p.timer <= 0) {
+      p.mode = 'flee';
+      p.timer = 5;
     }
   } else if (p.mode === 'watch') {
     // Stand and stare, backing away slowly if the threat is close.
@@ -119,6 +159,22 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
   integrate(p, tvx, tvz, dt, city);
   if (p.mode === 'watch') p.heading = Math.atan2(p.threatX - p.x, p.threatZ - p.z);
   else if (p.mode === 'idle' && p.fixed && Math.hypot(p.vx, p.vz) < 0.3) p.heading = p.fixed.facing;
+}
+
+/**
+ * Pedestrians only start crossing a road when the cars on it have a red
+ * light. Once they've stepped off the kerb they keep going.
+ */
+export function mayCross(city: City, p: PedState, time: number): boolean {
+  const a = city.peds.nodes[p.from];
+  const b = city.peds.nodes[p.to];
+  const crossX = Math.floor(a.gx / 2) !== Math.floor(b.gx / 2);
+  const crossZ = Math.floor(a.gz / 2) !== Math.floor(b.gz / 2);
+  if (!crossX && !crossZ) return true;
+  if (Math.hypot(a.x - p.x, a.z - p.z) > 1.0) return true; // already on the crossing
+  const mid = city.traffic.nearest((a.x + b.x) / 2, (a.z + b.z) / 2);
+  // Walking along X crosses a north-south road, whose cars travel along Z.
+  return city.lightState(mid, crossX ? 'z' : 'x', time) === 'red';
 }
 
 export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
@@ -161,7 +217,7 @@ function stepCorpse(p: PedState, dt: number, city: City): void {
 
 /** Make a ped flee from a point. Cowering (frozen) peds sometimes freeze instead of running. */
 export function scare(p: PedState, x: number, z: number, r: number, duration = 9): void {
-  if (!p.alive || p.role === 'cop' || p.mode === 'watch' || p.mode === 'call') return;
+  if (!p.alive || p.role === 'cop' || p.mode === 'watch' || p.mode === 'call' || p.mode === 'fight') return;
   p.threatX = x;
   p.threatZ = z;
   p.mode = r < 0.15 ? 'cower' : 'flee';

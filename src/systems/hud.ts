@@ -50,6 +50,8 @@ export class Hud {
   readonly minimap: Minimap;
   private lastDistrict = '';
   private displayedCash = 0;
+  /** Seconds the gun has been out (for the one-off hint). */
+  private armedTime = 0;
 
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly projector: Projector) {
     this.root = el('div', 'hud', parent);
@@ -181,6 +183,7 @@ export class Hud {
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);
 
+    this.armedTime = sim.gunDrawn() ? this.armedTime + dt : 0;
     // Context prompt.
     this.prompt.innerHTML = this.promptText();
     this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';
@@ -231,10 +234,10 @@ export class Hud {
       if (t.cooldown > 0) return t.kind === 'safe' ? 'Safe: empty' : 'Register: empty';
       return `Hold ${key('E')} to ${t.kind === 'safe' ? 'crack the safe' : 'empty the register'}${t.progress > 0 ? ` ${Math.round(t.progress * 100)}%` : ''}`;
     }
-    if (sim.muggingTarget) return `Mugging… ${Math.round(sim.muggingTarget.mugged * 100)}%`;
+    if (sim.muggingTarget) return `Hands up! Keep your gun on them… ${Math.round(sim.muggingTarget.mugged * 100)}%`;
     const v = sim.enterHint;
     if (v) return `${key('F')} ${v.driver === 'npc' || v.driver === 'police' ? 'Jack' : 'Enter'} ${v.spec.label}`;
-    if (armed && sim.player.aimTimer > 0) return `Aim at someone close + hold ${key('E')} to mug them`;
+    if (armed && this.armedTime < 6) return `Gun out: people notice. Point it at someone close to mug them · ${key('1')} holster`;
     return '';
   }
 

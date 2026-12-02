@@ -51,8 +51,8 @@ Optional URL parameters: `?seed=42` (different city), `?time=0.5` (start at noon
 | Left click | shoot / punch | — |
 | Right click | aim down sights / sniper scope | — |
 | F | enter / jack the nearest car | exit |
-| E (hold) | rob store/bank, mug (aim at someone close), empty registers, crack safes | — |
-| 1–9, 0 | pick weapon; in a shop: buy item | — |
+| E (hold) | rob store/bank, empty registers, crack safes | — |
+| 1–9, 0 | pick weapon (1 = holster); in a shop: buy item | — |
 | Q | next weapon; in a shop: next page | — |
 | M / Esc | mute / pause | |
 
@@ -69,13 +69,16 @@ Optional URL parameters: `?seed=42` (different city), `?time=0.5` (start at noon
 - **13 weapons**: fists, bat, knife, pistol, hand cannon, SMG, pump shotgun, auto shotgun, assault
   rifle, LMG, sniper (scope), rocket launcher, minigun.
 - **Making money**: rob stores (hold E with a gun out), the bank vault (silent alarm), registers,
-  safes, mugging, looting bodies, armored cash vans, stunts (drift, big air, near misses), losing the
-  cops, and 30 hidden neon flamingos.
+  safes, mugging (just point a gun at someone up close), looting bodies, armored cash vans, stunts
+  (drift, big air, near misses), and 30 hidden neon flamingos. Escaping the police pays nothing.
 - **Spending it**: convenience stores (protein bars, energy drinks, med kits, disguise kits, lottery
   scratchers, a police scanner, repair and nitro kits, adrenaline), gun stores, two car dealerships.
+- **People act like people**: your gun starts holstered and drawing it in public gets noticed (people
+  stare, back off, run or call it in). Pedestrians wait at crosswalks, dive away from speeding cars,
+  pause on the street, and some will fight back if you punch them. Traffic pulls over for sirens.
 - **Fair detection and a 6-star wanted level**: witnesses have to see you and identify you before
   they phone it in (stop them, or get out of sight). CCTV cameras can be shot out. Reports only give
   the police a search area, and they need to see you to chase you. Higher stars bring interceptors,
-  PIT manoeuvres, roadblocks, cops on foot, a spotlight helicopter, and at 6 stars a full manhunt.
+  police who drive properly (lanes, braking for corners, overtaking, three-point turns), PIT manoeuvres, roadblocks, cops on foot, a spotlight helicopter, and at 6 stars a full manhunt.
 
 See `CLAUDE.md` for the architecture and development rules.

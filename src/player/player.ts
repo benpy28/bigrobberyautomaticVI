@@ -46,7 +46,7 @@ type W = Omit<WeaponSpec, 'id'>;
 const w = (id: WeaponId, x: W): WeaponSpec => ({ id, ...x });
 
 export const WEAPONS: WeaponSpec[] = [
-  w('fists', { label: 'Fists', damage: 22, cooldown: 0.38, range: 1.9, spread: 0, automatic: false, melee: true, pellets: 1, price: 0, explosive: 0, recoil: 0, zoom: 1, knockback: 3, mobility: 1, tracer: 0, blurb: '' }),
+  w('fists', { label: 'Unarmed', damage: 22, cooldown: 0.38, range: 1.9, spread: 0, automatic: false, melee: true, pellets: 1, price: 0, explosive: 0, recoil: 0, zoom: 1, knockback: 3, mobility: 1, tracer: 0, blurb: '' }),
   w('bat', { label: 'Baseball Bat', damage: 45, cooldown: 0.7, range: 2.4, spread: 0, automatic: false, melee: true, pellets: 1, price: 150, explosive: 0, recoil: 0, zoom: 1, knockback: 9, mobility: 1, tracer: 0, blurb: 'Home run. Sends people flying' }),
   w('knife', { label: 'Switchblade', damage: 70, cooldown: 0.45, range: 1.7, spread: 0, automatic: false, melee: true, pellets: 1, price: 300, explosive: 0, recoil: 0, zoom: 1, knockback: 1, mobility: 1.05, tracer: 0, blurb: 'Silent. Gunfire alerts everyone, this does not' }),
   w('pistol', { label: 'Pistol', damage: 34, cooldown: 0.22, range: 80, spread: 0.012, automatic: false, melee: false, pellets: 1, price: 600, explosive: 0, recoil: 0.025, zoom: 1.3, knockback: 1.5, mobility: 1, tracer: 0xfff1a8, blurb: 'Reliable sidearm' }),
@@ -95,7 +95,7 @@ export interface PlayerState {
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
-    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('pistol'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
+    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
   };

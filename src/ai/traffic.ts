@@ -19,10 +19,12 @@ export interface TrafficBrain {
   honk: number;
   /** Debug/test: the reason the car is currently braking. */
   brakingFor: 'none' | 'light' | 'obstacle';
+  /** Pulled over for an emergency vehicle. */
+  yielding: boolean;
 }
 
 export function createTrafficBrain(vehicleId: number, from: number, to: number): TrafficBrain {
-  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none' };
+  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false };
 }
 
 export interface LaneGeometry {
@@ -144,7 +146,29 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   if (ctx.player.onFoot && ctx.player.alive) consider(ctx.player.x, ctx.player.z, 1.8, true);
   if (!panicking) for (const p of ctx.peds) if (p.alive) consider(p.x, p.z, 1.6, false);
 
-  let input = steerTowards(v, tx, tz, target);
+  // Pull over towards the curb and slow right down when a siren comes up behind.
+  let px = tx;
+  let pz = tz;
+  brain.yielding = false;
+  if (!panicking) {
+    for (const o of ctx.vehicles) {
+      if (!o.siren || o === v) continue;
+      const rx = o.x - v.x;
+      const rz = o.z - v.z;
+      const fd = rx * f.x + rz * f.z;
+      if (fd < 0 && fd > -40 && Math.abs(rx * r.x + rz * r.z) < 7) {
+        brain.yielding = true;
+        break;
+      }
+    }
+    if (brain.yielding) {
+      const lr = right(Math.atan2(g.dx, g.dz));
+      px += lr.x * 2.6;
+      pz += lr.z * 2.6;
+      target = Math.min(target, 3);
+    }
+  }
+  let input = steerTowards(v, px, pz, target);
   // Hold position cleanly when stopped (no brake/reverse oscillation).
   if (target < 0.5 && Math.abs(vf) < 1.5) input = { ...input, throttle: 0, handbrake: true };
 
@@ -153,7 +177,7 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
     brain.reverse -= dt;
     return { throttle: -0.8, steer: -input.steer, handbrake: false, boost: false };
   }
-  if (target > 3 && Math.abs(vf) < 0.6 && brain.brakingFor === 'none') brain.stuck += dt;
+  if (target > 3 && Math.abs(vf) < 0.6 && brain.brakingFor === 'none' && !brain.yielding) brain.stuck += dt;
   else brain.stuck = Math.max(0, brain.stuck - dt);
   if (brain.stuck > 2.5) {
     brain.stuck = 0;

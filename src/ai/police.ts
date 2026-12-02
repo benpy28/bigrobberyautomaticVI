@@ -4,9 +4,10 @@
  *  patrol    - ambient cruisers at 0 stars driving the traffic network. They
  *              are police witnesses: crimes inside their view cone are reported
  *              instantly.
- *  pursue    - someone has a live fix on the player (radio). Units with their
- *              own line of sight drive straight at the player (with lead/PIT
- *              aim at 3+ stars); others route along the road graph.
+ *  pursue    - someone has a live fix on the player (radio). Units route along
+ *              the road graph (lane discipline, corner braking, overtaking) and
+ *              only cut straight at the player when a car-wide corridor is clear
+ *              (with lead / PIT aim at 3+ stars).
  *  search    - no live fix: drive to the last known/reported position and
  *              sweep random intersections inside the search radius.
  *  roadblock - parked across an intersection ahead of the player (4+ stars).
@@ -15,9 +16,9 @@
  * Cops on foot: dismount near a stopped/on-foot player, chase on foot, arrest
  * at 1-2 stars or shoot at 2+ stars.
  */
-import { clamp, dist, forward, right, wrapAngle } from '../core/math';
-import type { City } from '../world/city';
+import { clamp, dist, forward, right } from '../core/math';
 import { forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
+import { avoidWalls, corridorClear, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
 import { integrate, PedState } from './peds';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
@@ -42,13 +43,16 @@ export interface PoliceUnit {
   vehicleId: number;
   mode: PoliceMode;
   brain: TrafficBrain;
-  path: number[];
-  pathIdx: number;
+  route: Route | null;
+  /** Where the current route goes (re-plan when the target moves far). */
+  routeX: number;
+  routeZ: number;
   repath: number;
   searchX: number;
   searchZ: number;
   stuck: number;
   reverse: number;
+  reverseSteer: number;
   shootCd: number;
   crewOut: boolean;
   side: number;
@@ -58,8 +62,8 @@ export interface PoliceUnit {
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
   return {
-    vehicleId, mode, brain: createTrafficBrain(vehicleId, from, to), path: [], pathIdx: 0, repath: 0,
-    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999,
+    vehicleId, mode, brain: createTrafficBrain(vehicleId, from, to), route: null, routeX: 0, routeZ: 0, repath: 0,
+    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999,
   };
 }
 
@@ -83,39 +87,18 @@ export interface PoliceAction {
   dismount: boolean;
 }
 
-function followPath(u: PoliceUnit, v: VehicleState, city: City, tx: number, tz: number, spd: number, dt: number): VehicleInput {
+/** Drive to (tx,tz) on the road network, re-planning when the target moves. */
+function navigateTo(u: PoliceUnit, v: VehicleState, ctx: AiContext, tx: number, tz: number, cruise: number, dt: number, overtake: boolean): VehicleInput {
   u.repath -= dt;
-  if (u.repath <= 0 || u.path.length === 0) {
-    u.repath = 2;
-    const a = city.traffic.nearest(v.x, v.z);
-    const b = city.traffic.nearest(tx, tz);
-    u.path = city.traffic.findPath(a, b);
-    u.pathIdx = 0;
-    // Skip the first node if it is behind us.
-    if (u.path.length > 1) {
-      const n0 = city.traffic.nodes[u.path[0]];
-      const f = forward(v.heading);
-      if ((n0.x - v.x) * f.x + (n0.z - v.z) * f.z < 0) u.pathIdx = 1;
-    }
+  // Re-plan only when the target has moved, or as a slow safety refresh.
+  const slow = forwardSpeed(v) < 12;
+  if (!u.route || (u.repath <= 0 && slow) || dist(tx, tz, u.routeX, u.routeZ) > 30) {
+    u.route = planRoute(ctx.city, v, tx, tz, 3.5);
+    u.routeX = tx;
+    u.routeZ = tz;
+    u.repath = 12;
   }
-  while (u.pathIdx < u.path.length) {
-    const n = city.traffic.nodes[u.path[u.pathIdx]];
-    if (dist(v.x, v.z, n.x, n.z) < 9) u.pathIdx++;
-    else break;
-  }
-  if (u.pathIdx >= u.path.length) return steerTowards(v, tx, tz, Math.min(spd, dist(v.x, v.z, tx, tz) * 0.6));
-  const n = city.traffic.nodes[u.path[u.pathIdx]];
-  // Slow down for corners: look at the turn angle at this node.
-  let s = spd;
-  if (u.pathIdx + 1 < u.path.length) {
-    const nn = city.traffic.nodes[u.path[u.pathIdx + 1]];
-    const a1 = Math.atan2(n.x - v.x, n.z - v.z);
-    const a2 = Math.atan2(nn.x - n.x, nn.z - n.z);
-    const turn = Math.abs(wrapAngle(a2 - a1));
-    const d = dist(v.x, v.z, n.x, n.z);
-    if (turn > 0.6 && d < 35) s = Math.min(s, 11 + d * 0.5);
-  }
-  return steerTowards(v, n.x, n.z, s);
+  return driveRoute(v, u.route, { city: ctx.city, cruise, overtake, others: ctx.vehicles });
 }
 
 export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, intel: PoliceIntel, dt: number): PoliceAction {
@@ -124,6 +107,14 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   const act: PoliceAction = { input: { throttle: 0, steer: 0, handbrake: false, boost: false }, shoot: 0, dismount: false };
   if (!v.alive) return act;
   v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock';
+
+  // Recovering from a crash: back out with opposite lock, then re-plan.
+  if (u.reverse > 0) {
+    u.reverse -= dt;
+    if (u.reverse <= 0) u.route = null;
+    act.input = { throttle: -0.8, steer: u.reverseSteer, handbrake: false, boost: false };
+    return act;
+  }
 
   if (u.mode === 'patrol' || u.mode === 'leave') {
     act.input = stepTraffic(u.brain, v, ctx, dt);
@@ -136,30 +127,31 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     return act;
   }
 
-  const top = v.spec.maxSpeed * clamp(0.72 + intel.stars * 0.05, 0.7, 1);
+  const top = v.spec.maxSpeed * clamp(0.62 + intel.stars * 0.06, 0.6, 0.95);
   if (u.mode === 'search') {
     const d = dist(v.x, v.z, u.searchX, u.searchZ);
-    act.input = followPath(u, v, city, u.searchX, u.searchZ, d < 40 ? 11 : top * 0.85, dt);
-    if (d < 12) {
-      // Pick a new sweep point inside the search area.
+    // Cruise the search area at a careful speed, looking around.
+    act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, d < 60 ? 13 : top * 0.85, dt, true);
+    if (d < 14 || (u.route && u.route.idx >= u.route.pts.length - 1 && forwardSpeed(v) < 2)) {
       const r = searchRadius(intel.stars);
       const a = ctx.rng.range(0, Math.PI * 2);
       const rr = ctx.rng.range(0.2, 1) * r;
       const n = city.traffic.nodes[city.traffic.nearest(intel.knownX + Math.sin(a) * rr, intel.knownZ + Math.cos(a) * rr)];
       u.searchX = n.x;
       u.searchZ = n.z;
-      u.repath = 0;
+      u.route = null;
     }
   } else {
-    // pursue
+    // Pursuit.
     const d = dist(v.x, v.z, player.x, player.z);
-    if (u.seesPlayer || d < 30) {
-      let tx = player.x;
-      let tz = player.z;
-      const lead = intel.stars >= 3 ? clamp(d / 40, 0.2, 1.0) : 0.15;
-      tx += intel.playerVx * lead;
-      tz += intel.playerVz * lead;
-      // PIT manoeuvre: aim for the rear quarter of the player's car.
+    const tx0 = intel.liveFix ? player.x : intel.knownX;
+    const tz0 = intel.liveFix ? player.z : intel.knownZ;
+    const lead = intel.stars >= 3 ? clamp(d / 40, 0.2, 0.9) : 0.15;
+    let tx = tx0 + (intel.liveFix ? intel.playerVx * lead : 0);
+    let tz = tz0 + (intel.liveFix ? intel.playerVz * lead : 0);
+    const direct = intel.liveFix && d < 45 && corridorClear(city, v.x, v.z, tx, tz, v.spec.width / 2 + 0.4);
+    if (direct) {
+      // PIT manoeuvre at 3+ stars: aim for the rear quarter of a moving car.
       if (intel.stars >= 3 && !player.onFoot && d < 22 && intel.playerSpeed > 8) {
         const pf = forward(intel.playerHeading);
         const pr = right(intel.playerHeading);
@@ -167,35 +159,36 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
         tz = player.z - pf.z * 1.6 + pr.z * 1.3 * u.side;
       }
       let spd = top;
-      // Box in a slow / on-foot player instead of running them over (unless it's a 5+ star manhunt).
-      if (intel.playerSpeed < 4 && d < 20) spd = intel.stars >= 5 ? 14 : Math.max(0, (d - 7) * 0.9);
-      else if (intel.stars >= 3 && d < 25) spd = Math.max(top, intel.playerSpeed * 1.25);
+      if (intel.playerSpeed < 4) {
+        // Stop short and get out; only a 5+ star manhunt drives at people on foot.
+        spd = intel.stars >= 5 ? 14 : Math.sqrt(2 * 9 * Math.max(0, d - 8));
+      } else if (intel.stars >= 3 && d < 25) spd = Math.max(top, intel.playerSpeed * 1.2);
+      else if (d < 25) spd = Math.min(top, intel.playerSpeed + 3); // shadow the car, don't ram it
+      // Never arrive faster than we can stop (unless it's a car we're ramming).
+      if (player.onFoot || intel.playerSpeed < 4) spd = Math.min(spd, Math.sqrt(2 * v.spec.brake * 0.5 * Math.max(0, d - 6)));
       act.input = steerTowards(v, tx, tz, spd);
-      act.input.boost = intel.stars >= 4 && d > 45;
-      if (intel.playerSpeed < 4 && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
-      // Drive-by fire from the passenger seat.
-      if (u.seesPlayer && intel.stars >= 3 && d < 38 && u.shootCd === 0) {
-        u.shootCd = ctx.rng.range(0.7, 1.3);
-        act.shoot = clamp(0.55 - d / 90 - intel.playerSpeed / 120 + intel.stars * 0.04, 0.05, 0.6);
-      }
+      avoidWalls(city, v, act.input);
+      if (forwardSpeed(v) > spd + 3) act.input.throttle = -1;
+      u.route = null;
     } else {
-      act.input = followPath(u, v, city, intel.knownX, intel.knownZ, top, dt);
-      act.input.boost = intel.stars >= 4;
+      act.input = navigateTo(u, v, ctx, tx, tz, top, dt, true);
+    }
+    act.input.boost = intel.stars >= 4 && d > 60 && Math.abs(act.input.steer) < 0.3;
+    if (intel.playerSpeed < 4 && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
+    // Drive-by fire from the passenger seat at 3+ stars.
+    if (u.seesPlayer && intel.stars >= 3 && d < 38 && u.shootCd === 0) {
+      u.shootCd = ctx.rng.range(0.8, 1.4);
+      act.shoot = clamp(0.5 - d / 90 - intel.playerSpeed / 120 + intel.stars * 0.04, 0.05, 0.55);
     }
   }
 
-  // Unstick.
-  if (u.reverse > 0) {
-    u.reverse -= dt;
-    act.input = { throttle: -1, steer: -act.input.steer, handbrake: false, boost: false };
-    return act;
-  }
-  if (act.input.throttle > 0.3 && Math.abs(forwardSpeed(v)) < 1) u.stuck += dt;
+  // Stuck against something: reverse out the other way and re-plan.
+  if (act.input.throttle > 0.3 && Math.abs(forwardSpeed(v)) < 1.2) u.stuck += dt;
   else u.stuck = Math.max(0, u.stuck - dt * 2);
-  if (u.stuck > 1.6) {
+  if (u.stuck > 0.9 || (v.impact > 6 && forwardSpeed(v) < 3)) {
     u.stuck = 0;
-    u.reverse = 1.1;
-    u.repath = 0;
+    u.reverse = 1.2;
+    u.reverseSteer = -Math.sign(act.input.steer || 1);
   }
   return act;
 }
@@ -205,15 +198,13 @@ export interface CopFootAction {
   arresting: boolean;
 }
 
-/** Cops on foot. `sees` = this cop currently has line of sight. */
+/** Cops on foot. `sees` = this cop currently has line of sight. Paths around buildings and through doors. */
 export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, sees: boolean, dt: number): CopFootAction {
   const res: CopFootAction = { shoot: 0, arresting: false };
   if (!p.alive) return res;
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
   p.muzzle = Math.max(0, p.muzzle - dt);
   const { player, city } = ctx;
-  let tvx = 0;
-  let tvz = 0;
   if (intel.stars === 0) {
     integrate(p, 0, 0, dt, city);
     return res;
@@ -222,18 +213,30 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   const tz = sees || intel.liveFix ? player.z : intel.knownZ;
   const d = dist(p.x, p.z, tx, tz);
   const lethal = intel.stars >= 2;
-  const keep = lethal && sees ? 9 : 0.9;
+  // Keep a firing distance when shooting; close in to cuff otherwise.
+  const keep = lethal && sees ? 8 : 0.9;
+  let tvx = 0;
+  let tvz = 0;
   if (d > keep) {
-    const s = d > 14 ? 6.2 : 4.5;
-    tvx = ((tx - p.x) / d) * s;
-    tvz = ((tz - p.z) / d) * s;
+    p.navT = (p.navT ?? 0) - dt;
+    if (p.navT <= 0 || p.navX === undefined || p.navZ === undefined || Math.hypot(p.navX - p.x, p.navZ - p.z) < 0.8) {
+      const w = footWaypoint(city, p.x, p.z, tx, tz);
+      p.navX = w.x;
+      p.navZ = w.z;
+      p.navT = 0.4;
+    }
+    const wp = { x: p.navX, z: p.navZ };
+    const wd = dist(p.x, p.z, wp.x, wp.z) || 1;
+    const s = d > 14 ? 6.0 : 4.2;
+    tvx = ((wp.x - p.x) / wd) * s;
+    tvz = ((wp.z - p.z) / wd) * s;
   }
   integrate(p, tvx, tvz, dt, city);
   if (sees) p.heading = Math.atan2(player.x - p.x, player.z - p.z);
   if (sees && lethal && p.fireCooldown === 0 && d < 45) {
-    p.fireCooldown = ctx.rng.range(0.6, 1.2);
+    p.fireCooldown = ctx.rng.range(0.7, 1.3);
     p.muzzle = 0.06;
-    res.shoot = clamp(0.6 - d / 70 - intel.playerSpeed / 60, 0.05, 0.55);
+    res.shoot = clamp(0.55 - d / 70 - intel.playerSpeed / 60, 0.05, 0.5);
   }
   res.arresting = d < 1.8 && intel.playerSpeed < 3;
   return res;

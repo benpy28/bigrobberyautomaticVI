@@ -53,9 +53,12 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
   `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
   body (slip), handbrake drift, nitro, ramps/airtime, sub-stepped building collision with damage,
   vehicle–vehicle impulses (PIT spin), visual pitch/roll.
-- `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick),
-  `peds.ts` (wander/flee/cower/watch/call, clerks), `police.ts` (patrol / pursue / search /
-  roadblock / leave, PIT aim, drive-by fire, cops on foot, helicopter with spotlight).
+- `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
+  for sirens), `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
+  lights), `navigation.ts` (road routing with turn penalties, lane discipline, corner braking,
+  wall "whiskers", three-point turns; foot routing through doors and along sidewalks),
+  `police.ts` (patrol / pursue / search / roadblock / leave, PIT aim, drive-by fire, cops on foot,
+  helicopter with spotlight).
 - `src/systems/` — `wanted.ts` (0–6 stars, heat, escape timer), `detection.ts` (witness / CCTV /
   police reporting), `shop.ts` (catalogues), `hud.ts`, `minimap.ts`, `audio.ts` (DOM/WebAudio).
 - `src/game/simulation.ts` — the orchestrator: owns all state, crimes, interactions (rob, mug, loot,
@@ -77,6 +80,18 @@ Police never react to a crime they could not know about:
    close) stops the call; breaking LOS early drains awareness.
 4. A witness/CCTV report gives stars but only a **search area** at the crime location, not a live fix.
 Disguise kit makes the player look 1.7× further away to witnesses and to police without a live fix.
+5. **A drawn gun is itself noticed** (`brandishing`, one star if reported). The player starts holstered
+   (`Unarmed`, key 1). People who see a gun stare, back off, cower or run.
+
+## Realism rules
+
+- No cash for evading the police. Money comes from robbing, mugging, looting, registers, safes,
+  armored vans, stunts and collectibles.
+- Mugging needs no button: point a gun at a civilian within 6 m for ~1.2 s and they hand over their
+  wallet (then usually phone the police).
+- Some civilians are brave and fight back when punched (not when a gun is out).
+- Police must never steer straight through buildings: route on roads, cut direct only through a clear
+  car-wide corridor. `tests/police.test.ts` drives random pursuits and fails on any wall crash.
 
 ## Conventions
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cooldownFor, CRIME_HEAT, evadeReward, MAX_STARS, STAR_THRESHOLDS, starsForHeat, WantedSystem } from '../src/systems/wanted';
+import { cooldownFor, CRIME_HEAT, MAX_STARS, STAR_THRESHOLDS, starsForHeat, WantedSystem } from '../src/systems/wanted';
 
 describe('starsForHeat', () => {
   it('maps thresholds exactly', () => {
@@ -49,9 +49,9 @@ describe('WantedSystem escalation', () => {
 });
 
 describe('WantedSystem decay', () => {
-  it('clears after cooldownFor(stars) seconds out of sight and pays an evade reward', () => {
-    let evaded: [number, number] | null = null;
-    const w = new WantedSystem({ onEvaded: (s, r) => (evaded = [s, r]) });
+  it('clears after cooldownFor(stars) seconds out of sight (no cash reward)', () => {
+    let evaded: number | null = null;
+    const w = new WantedSystem({ onEvaded: (s: number) => (evaded = s) });
     w.commit('storeRobbery'); // 45 -> 2 stars
     expect(w.stars).toBe(2);
     const need = cooldownFor(2);
@@ -67,7 +67,7 @@ describe('WantedSystem decay', () => {
     for (let i = 0; i < 12; i++) w.update(dt, false);
     expect(w.stars).toBe(0);
     expect(w.heat).toBe(0);
-    expect(evaded).toEqual([2, evadeReward(2)]);
+    expect(evaded).toBe(2);
   });
 
   it('line of sight resets the escape timer', () => {

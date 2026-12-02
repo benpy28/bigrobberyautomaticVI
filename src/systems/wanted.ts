@@ -28,7 +28,8 @@ export type Crime =
   | 'bankRobbery'
   | 'mugging'
   | 'theft'
-  | 'safeCracking';
+  | 'safeCracking'
+  | 'brandishing';
 
 export const CRIME_HEAT: Record<Crime, number> = {
   gunfire: 8,
@@ -47,6 +48,8 @@ export const CRIME_HEAT: Record<Crime, number> = {
   mugging: 14,
   theft: 11,
   safeCracking: 22,
+  /** Someone reported a person with a gun: enough for one star. */
+  brandishing: 10,
 };
 
 /** Heat needed for each star: index = stars. */
@@ -67,13 +70,10 @@ export function cooldownFor(stars: number): number {
   return stars <= 0 ? 0 : 6 + stars * 4;
 }
 
-export function evadeReward(stars: number): number {
-  return stars * stars * 250;
-}
 
 export interface WantedListener {
   onStarsChanged?(stars: number, previous: number): void;
-  onEvaded?(stars: number, reward: number): void;
+  onEvaded?(stars: number): void;
 }
 
 export class WantedSystem {
@@ -137,7 +137,7 @@ export class WantedSystem {
       const stars = this.stars;
       this.clear();
       this.listener.onStarsChanged?.(0, stars);
-      this.listener.onEvaded?.(stars, evadeReward(stars));
+      this.listener.onEvaded?.(stars);
     }
   }
 
