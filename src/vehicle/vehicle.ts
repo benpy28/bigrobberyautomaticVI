@@ -98,6 +98,8 @@ export interface VehicleState {
   slopeR: number;
   /** Fuel tank 0..1 (only the player's car burns it). */
   fuel: number;
+  /** A dead driver slumped at the wheel (pulled out when someone gets in). */
+  deadDriver?: 'civ' | 'cop';
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {

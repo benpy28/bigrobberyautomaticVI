@@ -56,17 +56,17 @@ describe('WantedSystem decay', () => {
     const w = new WantedSystem({ onEvaded: (s: number) => (evaded = s) });
     w.commit('storeRobbery'); // 45 -> 2 stars
     expect(w.stars).toBe(2);
-    const need = cooldownFor(2);
+    const need = cooldownFor(2) / 2; // out of the search area: double speed
     const dt = 1 / 60;
     let t = 0;
     while (t < need - 0.1) {
-      w.update(dt, false);
+      w.update(dt, false, true, true);
       t += dt;
     }
     expect(w.stars).toBe(2);
     expect(w.searching).toBe(true);
     expect(w.escapeProgress).toBeGreaterThan(0.95);
-    for (let i = 0; i < 12; i++) w.update(dt, false);
+    for (let i = 0; i < 12; i++) w.update(dt, false, true, true);
     expect(w.stars).toBe(0);
     expect(w.heat).toBe(0);
     expect(evaded).toBe(2);
@@ -76,7 +76,7 @@ describe('WantedSystem decay', () => {
     const w = new WantedSystem();
     w.commit('storeRobbery');
     for (let i = 0; i < 60 * 10; i++) w.update(1 / 60, false);
-    expect(w.unseenTime).toBeGreaterThan(9.9);
+    expect(w.unseenTime).toBeGreaterThan(5.9) // 10 s at the in-area rate (0.6x);
     w.update(1 / 60, true);
     expect(w.unseenTime).toBe(0);
     expect(w.stars).toBe(2);
@@ -104,14 +104,24 @@ describe('WantedSystem decay', () => {
 });
 
 describe('search clock', () => {
-  it("doesn't run until officers are actually searching the area", () => {
-    const w = new WantedSystem();
-    w.commit('storeRobbery');
-    expect(w.stars).toBeGreaterThan(0);
-    for (let i = 0; i < 60 * 300; i++) w.update(1 / 60, false, false);
-    expect(w.stars).toBeGreaterThan(0); // nobody looking yet: still wanted
-    for (let i = 0; i < 60 * 200 && w.stars > 0; i++) w.update(1 / 60, false, true);
-    expect(w.stars).toBe(0);
+  it('is slow while units are on their way, steady while they comb the area, quick once you are out of it', () => {
+    const time = (searching: boolean, outside: boolean) => {
+      const w = new WantedSystem();
+      w.commit('storeRobbery'); // 2 stars
+      let t = 0;
+      while (w.stars > 0 && t < 1000) {
+        w.update(1 / 60, false, searching, outside);
+        t += 1 / 60;
+      }
+      return t;
+    };
+    const enRoute = time(false, false);
+    const searching = time(true, false);
+    const away = time(true, true);
+    expect(searching).toBeCloseTo(cooldownFor(2) / 0.6, 0);
+    expect(enRoute).toBeCloseTo(cooldownFor(2) / 0.35, 0);
+    expect(away).toBeCloseTo(cooldownFor(2) / 2, 0);
+    expect(away).toBeLessThan(25); // two stars, out of the area: about 20 s
   });
 });
 

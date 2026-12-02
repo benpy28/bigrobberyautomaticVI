@@ -386,6 +386,16 @@ describe('Simulation combat regressions', () => {
     }
     expect(car.occupantHealth).toBeLessThanOrEqual(0);
     expect(car.driver).toBe('none');
+    // The officer died in the seat; getting in drags the body out, no hot-wiring needed.
+    expect(car.deadDriver).toBe('cop');
+    expect(sim.peds.some((p) => p.role === 'cop' && !p.alive && Math.hypot(p.x - car.x, p.z - car.z) < 4)).toBe(false);
+    sim.player.x = car.x - 2.5;
+    sim.player.z = car.z;
+    sim.step({ ...emptyInput(), interact: true }, DT);
+    for (let i = 0; i < 90; i++) sim.step(emptyInput(), DT);
+    expect(sim.mode.mode).toBe('driving');
+    expect(car.deadDriver).toBeUndefined();
+    expect(sim.hotwire).toBeNull();
     expect(sim.peds.some((p) => p.role === 'cop' && !p.alive && Math.hypot(p.x - car.x, p.z - car.z) < 4)).toBe(true);
   });
 });
@@ -414,6 +424,35 @@ describe('Shooting at drivers', () => {
     expect(car.occupantHealth).toBeGreaterThan(0); // they got out alive
     expect(sim.keyed.has(car.id)).toBe(true);
     expect(sim.peds.some((p) => p.alive && p.role === 'civ' && Math.hypot(p.x - car.x, p.z - car.z) < 8)).toBe(true);
+  });
+});
+
+describe('Crashing into other drivers', () => {
+  it('after a crash the other driver gets out (and leaves the keys)', () => {
+    const sim = new Simulation(5);
+    isolate(sim);
+    for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+    sim.traffic.clear();
+    const road = sim.city.roadsX[4];
+    const z = sim.city.roadsZ[3].c + 20;
+    const mine = sim.spawnVehicle('sedan', road.c - road.lane, z, 0);
+    mine.driver = 'player';
+    sim.mode = { mode: 'driving', vehicleId: mine.id, timer: 0, jacking: false };
+    sim.player.x = mine.x;
+    sim.player.z = mine.z;
+    const other = sim.spawnTrafficCar('sedan')!;
+    other.x = mine.x;
+    other.z = mine.z + 9;
+    other.heading = 0;
+    other.vx = other.vz = 0;
+    const before = sim.peds.length;
+    for (let i = 0; i < 60 * 5; i++) {
+      if (i < 40) mine.vz = 14;
+      sim.step(emptyInput(), DT);
+    }
+    expect(other.driver).toBe('none');
+    expect(sim.keyed.has(other.id)).toBe(true);
+    expect(sim.peds.length).toBeGreaterThan(before);
   });
 });
 

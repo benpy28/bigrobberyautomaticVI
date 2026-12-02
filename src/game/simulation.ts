@@ -37,8 +37,8 @@ import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
-export const TRAFFIC_TARGET = 26;
-export const PED_TARGET = 48;
+export const TRAFFIC_TARGET = 30;
+export const PED_TARGET = 72;
 export const TRAFFIC_SPAWN_MIN = 90;
 export const TRAFFIC_SPAWN_MAX = 210;
 export const TRAFFIC_DESPAWN = 250;
@@ -550,6 +550,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTalk(input, dt);
+    this.stepCrashedDrivers();
     this.stepServices(input, dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
@@ -594,6 +595,7 @@ export class Simulation {
       if (e.type === 'startEnter') {
         const v = this.vehicleById(e.vehicleId)!;
         if (e.jacking) this.ejectDriver(v);
+        else if (v.deadDriver) this.pullOutBody(v);
         else if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.breakIn(v);
       } else if (e.type === 'entered') {
         const v = this.vehicleById(e.vehicleId)!;
@@ -664,6 +666,18 @@ export class Simulation {
   private playerDriveInput(input: InputFrame): VehicleInput {
     if (this.mode.mode === 'exiting' || this.hotwire) return { throttle: 0, steer: 0, handbrake: true, boost: false };
     return { throttle: input.moveZ, steer: input.moveX, handbrake: input.handbrake, boost: input.boost };
+  }
+
+  /** Drag a dead driver out onto the road (the keys are still in it). */
+  private pullOutBody(v: VehicleState): void {
+    const l = right(v.heading);
+    const body = this.spawnPed(v.x + l.x * (v.spec.width / 2 + 0.9), v.z + l.z * (v.spec.width / 2 + 0.9), v.deadDriver === 'cop' ? 'cop' : 'civ');
+    body.alive = false;
+    body.health = 0;
+    body.mode = 'dead';
+    body.deadTime = 1;
+    v.deadDriver = undefined;
+    this.keyed.add(v.id);
   }
 
   private ejectDriver(v: VehicleState): void {
@@ -916,10 +930,9 @@ export class Simulation {
       return;
     }
     const l = right(v.heading);
-    const body = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), cop ? 'cop' : 'civ');
-    body.alive = false;
-    body.health = 0;
-    body.mode = 'dead';
+    // They die in their seat; the car rolls to a stop with the keys in it.
+    v.deadDriver = cop ? 'cop' : 'civ';
+    this.keyed.add(v.id);
     this.traffic.delete(v.id);
     const u = this.police.get(v.id);
     if (u) {
@@ -1097,6 +1110,8 @@ export class Simulation {
             if (t) t.panic = 8;
             if (this.police.has(other.id) && impact > 8) this.crime('policeRammed', other.x, other.z);
             else if (impact > 9 && other.driver === 'npc') this.crime('recklessCollision', other.x, other.z);
+            // A real crash: once the car stops, the other driver gets out.
+            if (other.driver === 'npc' && this.traffic.has(other.id) && !this.cableCars.has(other.id)) this.crashedDrivers.set(other.id, this.time + 1.2);
           }
         }
         if (aAlive && !a.alive) this.onVehicleDestroyed(a);
@@ -1309,11 +1324,8 @@ export class Simulation {
 
   private killDriverInCrash(v: VehicleState): void {
     const cop = v.driver === 'police';
-    const l = right(v.heading);
-    const body = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), cop ? 'cop' : 'civ');
-    body.alive = false;
-    body.health = 0;
-    body.mode = 'dead';
+    v.deadDriver = cop ? 'cop' : 'civ';
+    this.keyed.add(v.id);
     this.traffic.delete(v.id);
     this.police.delete(v.id);
     v.driver = 'none';
@@ -1337,7 +1349,11 @@ export class Simulation {
       this.knownX = this.px;
       this.knownZ = this.pz;
     }
-    if (!this.death) this.wanted.update(dt, this.liveFix, this.policeSearchingArea());
+    if (!this.death) {
+      const c = this.searchCentre();
+      const outside = this.wanted.stars > 0 && dist(this.px, this.pz, c.x, c.z) > this.searchRadius() * 1.1;
+      this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside);
+    }
 
     const stars = this.wanted.stars;
     for (const u of this.police.values()) {
@@ -1815,6 +1831,38 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+  /** Traffic cars you crashed into, and when their driver gets out to deal with you. */
+  private crashedDrivers = new Map<number, number>();
+
+  /** After a crash the other driver steps out: hotheads come at you, others take a look and phone it in. */
+  private stepCrashedDrivers(): void {
+    for (const [id, at] of this.crashedDrivers) {
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'npc') {
+        this.crashedDrivers.delete(id);
+        continue;
+      }
+      if (this.time < at || speed(v) > 1.5) continue;
+      this.crashedDrivers.delete(id);
+      this.traffic.delete(id);
+      v.driver = 'none';
+      this.keyed.add(v.id);
+      const l = right(v.heading);
+      const p = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
+      p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
+      const per = this.persona(p);
+      if (this.mode.mode !== 'onFoot' && this.playerVehicle && dist(this.px, this.pz, p.x, p.z) < 25 && (p.brave || per.temper > 0.75)) {
+        p.mode = 'watch';
+        p.threatX = this.px;
+        p.threatZ = this.pz;
+        this.speech = { name: this.speakerName(p), text: this.rng.pick(["Hey! Are you blind?", "You hit my car! Get out here!", 'Look at my bumper! Look at it!', "Oh, you're paying for this."]), t: 3.5 };
+      } else {
+        p.mode = 'watch';
+        p.threatX = v.x;
+        p.threatZ = v.z;
+      }
+    }
+  }
   /** Pedestrians you hit with a car, and when (so a death replaces the hit, not stacks on it). */
   private recentlyHit = new Map<number, number>();
 
