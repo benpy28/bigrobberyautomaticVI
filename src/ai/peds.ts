@@ -70,6 +70,8 @@ export interface PedState {
   coverZ?: number;
   /** Carries a handgun and will use it. */
   armed: boolean;
+  /** Armed, but this is a fist fight (they keep the gun in their pocket). */
+  fists?: boolean;
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
 }

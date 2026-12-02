@@ -47,6 +47,7 @@ export class Hud {
   private icons: HTMLElement;
   private iconPool: HTMLElement[] = [];
   private objective: HTMLElement;
+  private subtitle: HTMLElement;
   readonly minimap: Minimap;
   private lastDistrict = '';
   private displayedCash = 0;
@@ -65,6 +66,7 @@ export class Hud {
     this.escapeBar = el('div', 'escape-fill', eb);
     this.detect = el('div', 'detect', tr);
     this.objective = el('div', 'objective', this.root);
+    this.subtitle = el('div', 'subtitle', this.root);
 
     const bl = el('div', 'bottom-left', this.root);
     this.minimap = new Minimap(sim);
@@ -197,6 +199,13 @@ export class Hud {
     const jm = sim.jobMarker();
     this.objective.textContent = jm ? jm.label : '';
     this.objective.style.display = jm ? 'block' : 'none';
+    // One subtitle line for conversations.
+    const sp = sim.speech;
+    this.subtitle.style.display = sp ? 'block' : 'none';
+    if (sp) {
+      this.subtitle.innerHTML = `${sp.you ? `<div class="you">You: ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`;
+      this.subtitle.style.opacity = String(Math.min(1, sp.t * 2));
+    }
     // Context prompt.
     this.prompt.innerHTML = this.promptText();
     this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';
@@ -246,6 +255,8 @@ export class Hud {
       if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;
       return armed ? `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}` : 'Draw a gun to rob this place';
     }
+    const tt = sim.talkTarget;
+    if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;
     const t = sim.nearLoot;
     if (t) {
@@ -288,4 +299,8 @@ export class Hud {
     }
     for (let i = n; i < this.iconPool.length; i++) this.iconPool[i].style.display = 'none';
   }
+}
+
+function esc(t: string): string {
+  return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

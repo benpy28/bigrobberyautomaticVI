@@ -165,3 +165,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .vbar .fuel { height: 100%; background: #ffb703; }
 .vbar .fuel.low { background: #ff3b3b; animation: blink 0.8s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0.3; } }
+
+.subtitle { display: none; position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); max-width: min(720px, 80vw); padding: 6px 14px; text-align: center; font: 600 15px var(--font); color: #fff; background: rgba(8, 6, 16, 0.55); border-radius: 8px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+.subtitle b { color: #ffd23f; }
+.subtitle .you { color: #9fd8ff; font-size: 13px; margin-bottom: 2px; }

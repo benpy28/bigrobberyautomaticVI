@@ -19,6 +19,7 @@ import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
@@ -535,6 +536,7 @@ export class Simulation {
     this.stepDodging(dt);
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
+    this.stepTalk(input, dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
     this.stepFuel(input, dt);
@@ -1769,6 +1771,129 @@ export class Simulation {
 
   private recogniseCd = 0;
 
+  // ------------------------------------------------------------ conversation
+
+  /** The line on screen right now (one subtitle, nothing more). */
+  speech: { name: string; text: string; you?: string; t: number } | null = null;
+  /** Who you'd talk to if you pressed T (for the HUD prompt). */
+  talkTarget: PedState | null = null;
+  private convo = new Map<number, { talks: number; provokes: number; last: number }>();
+
+  persona(p: PedState): Persona {
+    return personaOf(p.id, this.city.seed);
+  }
+
+  /** Display name: "Marisol, barista" / "Officer" / "Clerk". */
+  speakerName(p: PedState): string {
+    if (p.role === 'cop') return 'Officer';
+    const per = this.persona(p);
+    return p.fixed ? `${per.name}, clerk` : `${per.name}, ${per.archetype.label}`;
+  }
+
+  private stepTalk(input: InputFrame, dt: number): void {
+    if (this.speech) {
+      this.speech.t -= dt;
+      if (this.speech.t <= 0) this.speech = null;
+    }
+    this.talkTarget = null;
+    if (this.mode.mode !== 'onFoot' || this.death) return;
+    // The person in front of you, close enough to talk to.
+    const f = forward(this.player.heading);
+    let best = 3.4;
+    for (const p of this.peds) {
+      if (!p.alive || p.mode === 'fight' || p.mode === 'cower') continue;
+      const dx = p.x - this.px;
+      const dz = p.z - this.pz;
+      const d = Math.hypot(dx, dz);
+      if (d > best || (dx * f.x + dz * f.z) / (d || 1) < 0.35) continue;
+      if (Math.abs(p.y - this.player.y) > 1.5) continue;
+      best = d;
+      this.talkTarget = p;
+    }
+    const p = this.talkTarget;
+    if (!p || (!input.talk && !input.provoke)) return;
+    const c = this.convo.get(p.id) ?? { talks: 0, provokes: 0, last: -99 };
+    if (this.time - c.last > 90) {
+      c.talks = 0;
+      c.provokes = 0;
+    }
+    c.last = this.time;
+    this.convo.set(p.id, c);
+    const per = this.persona(p);
+    const district = this.city.districtAt(p.x, p.z);
+    const ctx: TalkContext = {
+      hour: this.clock * 24,
+      district: district.id,
+      talks: c.talks,
+      provokes: c.provokes,
+      wanted: this.wanted.stars,
+      notorious: threatLevel(this.record) >= 3,
+      gunOut: this.gunDrawn(),
+      hurt: this.player.health < 45,
+      tired: this.player.energy < 25,
+      hungry: this.player.hunger < 30,
+      role: p.role === 'cop' ? 'cop' : p.fixed ? 'clerk' : 'civ',
+      armed: p.armed,
+      brave: p.brave,
+    };
+    const ex = input.provoke ? provokeLine(per, ctx, this.rng) : talkTo(per, ctx, this.rng);
+    if (input.provoke) c.provokes++;
+    else c.talks++;
+    this.speech = { name: this.speakerName(p), text: ex.them, you: ex.you, t: 3.2 + ex.them.length * 0.045 };
+    this.bus.emit('speech', { pedId: p.id });
+    // How they react.
+    const face = () => {
+      p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
+      p.vx = 0;
+      p.vz = 0;
+    };
+    switch (ex.reaction) {
+      case 'chat':
+      case 'warn':
+        face();
+        if (!p.fixed && p.role !== 'cop') {
+          p.mode = 'idle';
+          p.timer = 7;
+        }
+        break;
+      case 'retort':
+        face();
+        if (!p.fixed) {
+          // Say their piece, then carry on (a little faster).
+          p.mode = 'flee';
+          p.timer = 2.5;
+          p.threatX = this.px;
+          p.threatZ = this.pz;
+          p.coverX = undefined;
+          p.coverZ = undefined;
+        }
+        break;
+      case 'leave':
+        if (!p.fixed && p.role !== 'cop') {
+          p.mode = 'walk';
+          const n = this.city.peds.nearest(p.x - (this.px - p.x) * 3, p.z - (this.pz - p.z) * 3);
+          p.to = n;
+        }
+        break;
+      case 'flee':
+        if (!p.fixed) scare(p, this.px, this.pz, 1, 8);
+        break;
+      case 'fight':
+        face();
+        this.startFight(p, -1);
+        p.fists = true;
+        break;
+      case 'gun':
+        face();
+        this.startFight(p, -1);
+        break;
+      case 'arrest':
+        face();
+        this.reportedByPolice('disorderly');
+        break;
+    }
+  }
+
   // ------------------------------------------------------------ investigations
 
   /** Bodies you left behind, and whether anyone has found them yet. */
@@ -2401,6 +2526,7 @@ export class Simulation {
     if (!p.alive || p.fixed) return;
     p.mode = 'fight';
     p.fightTarget = target;
+    p.fists = false;
     p.timer = p.armed ? 20 : 12;
     p.attackCd = p.armed ? 0.8 : 0.6;
     p.coverX = undefined;
@@ -2425,8 +2551,9 @@ export class Simulation {
       const tz = foe ? foe.z : this.pz;
       p.threatX = tx;
       p.threatZ = tz;
-      if (!foe && (this.death || !this.playerOnFoot && !p.armed)) continue;
-      if (!foe && !p.armed && this.gunDrawn() && inViewCone(p.x, p.z, p.heading, 2, 20, this.px, this.pz)) {
+      const shooting = p.armed && !p.fists;
+      if (!foe && (this.death || !this.playerOnFoot && !shooting)) continue;
+      if (!foe && !shooting && this.gunDrawn() && inViewCone(p.x, p.z, p.heading, 2, 20, this.px, this.pz)) {
         // Nobody brings fists to a gunfight.
         p.mode = 'flee';
         p.timer = 8;
@@ -3077,6 +3204,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   trafficViolation: 'a traffic violation',
   stolenVehicle: 'a stolen vehicle',
   carTheft: 'car theft',
+  disorderly: 'disorderly conduct',
   trafficking: 'drug trafficking',
 };
 

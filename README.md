@@ -48,6 +48,7 @@ Optional URL parameters: `?seed=42` (different city), `?time=0.5` (start at noon
 | Mouse | look / aim | look (camera recentres behind the car) |
 | Shift | sprint | nitro |
 | Space | jump | handbrake (drift) |
+| T / G | talk to / provoke the person in front of you | |
 | Left click | shoot / punch | — |
 | Right click | aim down sights / sniper scope | — |
 | F | enter / jack the nearest car | exit |

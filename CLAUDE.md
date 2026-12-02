@@ -118,6 +118,14 @@ New features must not crowd the screen. The HUD shows only what matters right no
 stars, one objective line, one context prompt, minimap). Status icons (hunger, tiredness, buffs) appear
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P).
 
+## Conversations
+
+`src/systems/dialogue.ts` (pure): every person has a persona from their id + city seed (name, one of
+~25 archetypes, temper, warmth). T talks, G provokes the person in front of you. Lines depend on the
+persona, district, time of day and your state (hurt, armed, wanted, notorious). Provoking escalates:
+back off / retort / fists / (if armed) a gun. Officers warn twice then charge disorderly conduct.
+Shown as a single subtitle line. All lines are original; add more freely (keep them in this file).
+
 ## Daily life
 
 `sim.clock` (0..1, `DAY_LENGTH` real seconds per day) is simulation state; the renderer reads it.

@@ -16,6 +16,10 @@ export interface InputFrame {
   interact: boolean; // F pressed this step
   horn: boolean; // H held
   rob: boolean; // E held (hold up a store while standing in its marker)
+  /** T pressed this step: talk to the person in front of you. */
+  talk?: boolean;
+  /** G pressed this step: provoke them. */
+  provoke?: boolean;
   digit: number; // number key pressed this step: 0 for '1' .. 8 for '9', 9 for '0', -1 none (weapon select / shop menu)
   cycleWeapon: boolean; // Q pressed this step
   cameraYaw: number; // radians, from the camera rig
@@ -140,6 +144,8 @@ export class InputManager {
       action: this.actions.shift() ?? null,
       horn: k('KeyH'),
       rob: k('KeyE'),
+      talk: this.pressed.has('KeyT'),
+      provoke: this.pressed.has('KeyG'),
       digit: DIGITS.findIndex((d) => this.pressed.has(d)),
       cycleWeapon: this.pressed.has('KeyQ'),
       cameraYaw,
@@ -150,6 +156,8 @@ export class InputManager {
     for (const c of [...DIGITS, 'KeyQ']) this.pressed.delete(c);
     this.pressed.delete('Space');
     this.pressed.delete('KeyF');
+    this.pressed.delete('KeyT');
+    this.pressed.delete('KeyG');
     this.pressed.delete('Enter');
     this.pressed.delete('KeyJ');
     this.mousePressed = false;

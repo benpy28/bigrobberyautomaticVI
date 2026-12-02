@@ -16,6 +16,7 @@ export interface GameEvents {
   playerBusted: Record<string, never>;
   notify: { text: string };
   slept: Record<string, never>;
+  speech: { pedId: number };
 }
 
 type Handler<T> = (payload: T) => void;
