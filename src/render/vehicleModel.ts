@@ -17,6 +17,8 @@ export interface VehicleModel {
   sirenRed: THREE.Mesh[];
   sirenBlue: THREE.Mesh[];
   rider: THREE.Group | null;
+  /** Tank turret (rotates to aim). */
+  turret?: THREE.Group;
   /** Seated driver and front passenger (hidden when the seat is empty). */
   occupants: { group: THREE.Group; shirt: THREE.MeshStandardMaterial }[];
   underglow: THREE.Mesh | null;
@@ -48,6 +50,7 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
   const sirenRed: THREE.Mesh[] = [];
   const sirenBlue: THREE.Mesh[] = [];
   let rider: THREE.Group | null = null;
+  let turretGroup: THREE.Group | undefined;
   // Seats: [x, y, z] of the driver (left, +x) and passenger, filled in per body below.
   let seat: { x: number; y: number; z: number; scale: number } | null = null;
   let underglow: THREE.Mesh | null = null;
@@ -297,6 +300,35 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       lights(H * 0.5, L * 0.5, -L * 0.46, W * 0.6);
       break;
     }
+    case 'tank': {
+      // Tracks, a sloped hull, and a turret with a long gun.
+      const trackMat = mat(0x22231f, { rough: 0.9 });
+      for (const s of [-1, 1]) {
+        box(body, trackMat, s * (W / 2 - 0.35), 0.55, 0, 0.7, 1.1, L);
+        for (let k = -2; k <= 2; k++) box(body, mat(0x3a3b35), s * (W / 2 + 0.01), 0.5, k * L * 0.18, 0.04, 0.55, 0.55, false); // road wheels
+      }
+      P(0, 1.25, 0, W - 1.2, 0.8, L * 0.95);
+      P(0, 1.45, L * 0.47, W - 1.3, 0.4, 0.5);
+      turretGroup = new THREE.Group();
+      turretGroup.position.set(0, 1.65, -L * 0.05);
+      const t = new THREE.Mesh(BOX, paintMat);
+      t.scale.set(W * 0.6, 0.75, L * 0.42);
+      t.position.y = 0.38;
+      t.castShadow = true;
+      turretGroup.add(t);
+      paint.push(t);
+      const gun = new THREE.Mesh(BOX, mat(0x2f3129, { metal: 0.4 }));
+      gun.scale.set(0.2, 0.2, L * 0.62);
+      gun.position.set(0, 0.42, L * 0.48);
+      turretGroup.add(gun);
+      const hatch = new THREE.Mesh(BOX, mat(0x3b4220));
+      hatch.scale.set(0.6, 0.12, 0.6);
+      hatch.position.set(0.4, 0.82, -0.3);
+      turretGroup.add(hatch);
+      body.add(turretGroup);
+      lights(1.3, L / 2, -L / 2, W - 1.4);
+      break;
+    }
     case 'buggy': {
       P(0, base + 0.25, 0, W * 0.8, 0.2, L * 0.9);
       const tube = mat(color, { rough: 0.3, metal: 0.7 });
@@ -351,7 +383,7 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
   const axles = spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
   const sides = spec.body === 'bike' ? [0] : [-1, 1];
   const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : 0.28;
-  if (spec.body === 'boat') axles.length = 0;
+  if (spec.body === 'boat' || spec.body === 'tank') axles.length = 0;
   axles.forEach((z, ai) => {
     for (const sdx of sides) {
       const g = new THREE.Group();
@@ -369,5 +401,5 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
     }
   });
 
-  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, underglow, color, wheelRadius: wheelR };
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, color, wheelRadius: wheelR };
 }

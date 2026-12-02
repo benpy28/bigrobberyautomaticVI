@@ -153,6 +153,15 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   physics (thrust, rudder needs flow, sideways slide, swell); the shoreline is a hard edge; get off only
   within 8 m of the beach. Harbour patrol launches from the marina at 3+ stars if you're on the water.
 
+## The army
+
+`src/world/military.ts`: Fort Bayview takes the north-west corner block (its buildings are generated then
+cleared so the rest of the city is unchanged): chain-link fence with a south gate, guard booth, soldiers
+on posts, two parked tanks. Trespassing 5 s = 3 stars; getting into a tank = 4 stars at once. Your tank:
+heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
+hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to
+barricade junctions 110-230 m away that you can't see (they swing across the road out of sight).
+
 ## Gangs
 
 `src/world/gangs.ts`: Rust Crew (Dogpatch Yards) and Verde 24 (Mission Flats) hold a few blocks each

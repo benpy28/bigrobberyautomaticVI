@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest';
+import { Simulation } from '../src/game/simulation';
+import { emptyInput, InputFrame } from '../src/core/input';
+import { insideBase } from '../src/world/military';
+import { dist } from '../src/core/math';
+
+const DT = 1 / 60;
+const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
+  for (let i = 0; i < Math.round(s / DT); i++) sim.step({ ...emptyInput(), ...f }, DT);
+};
+
+describe('Fort Bayview', () => {
+  it('a fenced base with a gate and two parked tanks', () => {
+    const sim = new Simulation(41);
+    const base = sim.city.base!;
+    expect(base).not.toBeNull();
+    expect(base.fences.length).toBe(5);
+    const tanks = sim.vehicles.filter((v) => v.spec.kind === 'tank');
+    expect(tanks.length).toBe(2);
+    for (const t of tanks) expect(insideBase(base, t.x, t.z)).toBe(true);
+    // The fence is solid; the gate is open.
+    const g = base.gate;
+    expect(sim.city.lineOfSight(g.x, g.z - 5, g.x, g.z + 5)).toBe(true);
+  });
+
+  it('hanging around inside gets you shot at; taking a tank is four stars at once', () => {
+    const sim = new Simulation(41);
+    const base = sim.city.base!;
+    const tank = sim.vehicles.find((v) => v.spec.kind === 'tank')!;
+    sim.player.x = tank.x + 3;
+    sim.player.z = tank.z;
+    run(sim, 6);
+    expect(sim.wanted.stars).toBeGreaterThanOrEqual(3);
+    sim.step({ ...emptyInput(), interact: true }, DT);
+    run(sim, 1.5);
+    expect(sim.playerVehicle).toBe(tank);
+    expect(sim.wanted.stars).toBeGreaterThanOrEqual(4);
+    expect(insideBase(base, sim.px, sim.pz)).toBe(true);
+  });
+
+  it("the tank's main gun fires shells that explode where you aim", () => {
+    const sim = new Simulation(41);
+    const tank = sim.vehicles.find((v) => v.spec.kind === 'tank')!;
+    tank.driver = 'player';
+    sim.mode = { mode: 'driving', vehicleId: tank.id, timer: 0, jacking: false };
+    const e0 = sim.counters.explosions;
+    sim.step({ ...emptyInput(), firePressed: true, fire: true, cameraYaw: tank.heading, aimYaw: tank.heading, aimPitch: -0.05 }, DT);
+    expect(sim.counters.explosions).toBe(e0 + 1);
+    sim.step({ ...emptyInput(), firePressed: true, fire: true, cameraYaw: tank.heading }, DT);
+    expect(sim.counters.explosions).toBe(e0 + 1); // reloading
+  });
+});
+
+describe('the army joins the hunt', () => {
+  it('at five stars a tank rolls out of the base gate', () => {
+    const sim = new Simulation(41);
+    const before = new Set(sim.vehicles.map((v) => v.id));
+    sim.wanted.setMinimum(5);
+    run(sim, 6);
+    const tank = sim.vehicles.find((v) => v.spec.kind === 'tank' && !before.has(v.id));
+    expect(tank).toBeTruthy();
+    expect(tank!.driver).toBe('police');
+  });
+
+  it('from four stars, cars are sent to barricade junctions out of your sight', () => {
+    const sim = new Simulation(21);
+    sim.wanted.setMinimum(4);
+    run(sim, 1);
+    const sent = [...sim.police.values()].filter((u) => u.roadblockAt);
+    expect(sent.length).toBeGreaterThan(0);
+    for (const u of sent) {
+      const d = dist(u.roadblockAt!.x, u.roadblockAt!.z, sim.px, sim.pz);
+      expect(d).toBeGreaterThan(100);
+    }
+  });
+});

@@ -149,6 +149,7 @@ export function drivetrain(s: VehicleSpec): Drivetrain {
     case 'suv':
     case 'swat':
     case 'guard':
+    case 'tank':
     case 'buggy':
     case 'electric':
     case 'crossover':

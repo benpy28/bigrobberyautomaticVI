@@ -394,6 +394,10 @@ export class GameRenderer {
       for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
       for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
       if (m.rider) m.rider.visible = v.driver !== 'none';
+      if (m.turret) {
+        const aim = v.driver === 'player' ? this.yaw : Math.atan2(sim.px - v.x, sim.pz - v.z);
+        m.turret.rotation.y = v.driver === 'none' ? 0 : aim - v.heading;
+      }
       // Who's in the front seats: police crews in uniform, civilians in their own clothes.
       if (m.occupants.length) {
         const unit = sim.police.get(v.id);

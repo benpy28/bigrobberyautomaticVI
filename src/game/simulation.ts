@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { insideBase } from '../world/military';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
@@ -239,6 +240,15 @@ export class Simulation {
       this.keyed.add(b.id);
       this.moored.add(b.id);
     });
+    // Tanks parked at Fort Bayview (keys in: it's the army).
+    if (this.city.base) {
+      for (const t of this.city.base.tankSpots) {
+        const tk = this.spawnVehicle('tank', t.x, t.z, t.heading);
+        tk.driver = 'none';
+        this.keyed.add(tk.id);
+        this.moored.add(tk.id); // never despawns
+      }
+    }
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
     this.populate(true);
@@ -576,6 +586,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTalk(input, dt);
+    this.stepArmy(dt);
     this.stepLadders(input, dt);
     this.stepGangs(dt);
     this.stepCrashedDrivers();
@@ -654,6 +665,13 @@ export class Simulation {
         else if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.breakIn(v);
       } else if (e.type === 'entered') {
         const v = this.vehicleById(e.vehicleId)!;
+        if (v.spec.kind === 'tank' && v.driver !== 'player') {
+          this.wanted.setMinimum(4);
+          this.liveFix = true;
+          this.knownX = this.px;
+          this.knownZ = this.pz;
+          this.notify('You stole a tank. The whole city is coming.');
+        }
         v.driver = 'player';
         v.siren = false;
         this.lastVehicleId = v.id;
@@ -738,6 +756,8 @@ export class Simulation {
       }
       case 'driving':
       case 'exiting': {
+        this.tankGunCd = Math.max(0, this.tankGunCd - dt);
+        if (v && v.spec.kind === 'tank' && this.mode.mode === 'driving' && input.firePressed && this.tankGunCd === 0) this.fireTankGun(v, input);
         if (v) {
           p.x = v.x;
           p.z = v.z;
@@ -874,7 +894,7 @@ export class Simulation {
       const pz = s.oz + s.dz * t - v.z;
       const lf = px * Math.sin(v.heading) + pz * Math.cos(v.heading);
       const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
-      const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
+      const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && v.spec.body !== 'tank' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
       if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
       else if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
       else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
@@ -1165,6 +1185,11 @@ export class Simulation {
       }
       const act = stepPoliceUnit(u, v, ctx, intel, dt);
       this.inputs.set(id, act.input);
+      if (v.spec.kind === 'tank') {
+        this.tankFire(v, u);
+        act.dismount = false;
+        act.shoot = 0;
+      }
       if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot);
       if (act.dismount && !u.crewOut && this.wanted.stars > 0) this.dismountCrew(u, v);
     }
@@ -1976,6 +2001,117 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ the army
+
+  private tankGunCd = 0;
+  private soldierT = 0;
+  private trespassT = 0;
+  private barricadeT = 0;
+  private tankSpawnT = 0;
+
+  /** Your tank's main gun: a shell where you aim (2.5 s reload). */
+  private fireTankGun(v: VehicleState, input: InputFrame): void {
+    this.tankGunCd = 2.5;
+    const yaw = input.aimYaw ?? input.cameraYaw;
+    const pitch = Math.max(-0.2, Math.min(0.5, input.aimPitch ?? input.cameraPitch));
+    const launcher = WEAPONS.find((w) => w.id === 'launcher')!;
+    const shell = { ...launcher, damage: 220, explosive: 7, range: 180, tracer: 0xffd166 };
+    const f = forward(yaw);
+    this.hitscan({ weapon: shell, ox: v.x + f.x * 4.5, oy: v.y + 2.1, oz: v.z + f.z * 4.5, dx: Math.sin(yaw) * Math.cos(pitch), dy: Math.sin(pitch), dz: Math.cos(yaw) * Math.cos(pitch) });
+    this.effectsShake = Math.max(this.effectsShake, 0.6);
+    this.crime('gunfire');
+  }
+
+  /**
+   * The army side: soldiers on guard at Fort Bayview (and trespassers dealt with),
+   * tanks rolling out at 5-6 stars, and barricades on roads out of sight from 4.
+   */
+  private stepArmy(dt: number): void {
+    const base = this.city.base;
+    const stars = this.wanted.stars;
+    // Guards at the base while you're around.
+    this.soldierT -= dt;
+    if (base && this.soldierT <= 0) {
+      this.soldierT = 3;
+      const near = dist(base.gate.x, base.gate.z, this.px, this.pz) < 180;
+      for (const post of base.posts) {
+        if (!near) break;
+        const has = this.peds.some((p) => p.alive && p.post && dist(p.post.x, p.post.z, post.x, post.z) < 0.5);
+        if (has || (dist(post.x, post.z, this.px, this.pz) < 50 && this.clearShot(post.x, 1.6, post.z, this.px, this.player.y + 1.6, this.pz))) continue;
+        const s = this.spawnPed(post.x, post.z, 'cop');
+        s.post = { x: post.x, z: post.z };
+        s.shirt = 0x4b5320;
+        s.pants = 0x3b4220;
+        s.health = 140;
+      }
+    }
+    // Trespassing: a warning, then they open fire.
+    if (base && insideBase(base, this.px, this.pz) && !this.death) {
+      this.trespassT += dt;
+      if (this.trespassT > 0 && this.trespassT - dt <= 0) this.notify('Restricted military area! Leave now.');
+      if (this.trespassT > 5 && stars < 3) {
+        this.wanted.setMinimum(3);
+        this.liveFix = true;
+        this.knownX = this.px;
+        this.knownZ = this.pz;
+      }
+    } else this.trespassT = 0;
+    // Tanks join the hunt at 5-6 stars, out of the base gate.
+    const tanks = [...this.police.keys()].filter((id) => this.vehicleById(id)?.spec.kind === 'tank').length;
+    const wantTanks = stars >= 6 ? 2 : stars >= 5 ? 1 : 0;
+    this.tankSpawnT -= dt;
+    if (base && tanks < wantTanks && this.tankSpawnT <= 0) {
+      const g = base.gate;
+      if (!this.vehicles.some((o) => dist2(o.x, o.z, g.x, g.z - 6) < 36)) {
+        const tk = this.spawnVehicle('tank', g.x, g.z - 6, Math.PI);
+        tk.driver = 'police';
+        const a = this.city.traffic.nearest(g.x, g.z - 12);
+        const u = createPoliceUnit(tk.id, this.liveFix ? 'pursue' : 'search', a, this.city.traffic.neighbours(a)[0], 1);
+        u.searchX = this.knownX;
+        u.searchZ = this.knownZ;
+        u.home = { x: g.x, z: g.z - 6 };
+        this.police.set(tk.id, u);
+        this.tankSpawnT = 20;
+        this.notify('Tanks are rolling out of Fort Bayview');
+      }
+    }
+    // Barricades: from 4 stars, cars set up across junctions you can't see, in a ring around you.
+    this.barricadeT -= dt;
+    if (stars >= 4 && this.barricadeT <= 0) {
+      this.barricadeT = 14;
+      const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
+      if (blocking < 8) {
+        const nodes = this.city.traffic.nodes;
+        for (let n = 0; n < 30; n++) {
+          const node = nodes[this.rng.int(0, nodes.length - 1)];
+          const d = dist(node.x, node.z, this.px, this.pz);
+          if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
+          if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
+          this.spawnPoliceUnit(undefined, { x: node.x, z: node.z });
+          break;
+        }
+      }
+    }
+  }
+
+  /** Tank crews fire their main gun at you when they can see you. */
+  private tankFire(v: VehicleState, u: PoliceUnit): void {
+    const cd = (this.tankCds.get(v.id) ?? 0) - 1 / 60;
+    this.tankCds.set(v.id, cd);
+    if (cd > 0 || !u.seesPlayer || this.death) return;
+    const d = dist(v.x, v.z, this.px, this.pz);
+    if (d > 110 || d < 12) return;
+    this.tankCds.set(v.id, this.rng.range(3.5, 5.5));
+    // Shells land near you: closer the closer they are.
+    const miss = this.rng.range(0, Math.min(9, d / 10));
+    const a = this.rng.range(0, Math.PI * 2);
+    const tx = this.px + Math.cos(a) * miss;
+    const tz = this.pz + Math.sin(a) * miss;
+    this.tracers.push({ ax: v.x, ay: v.y + 2.1, az: v.z, bx: tx, by: this.city.groundHeight(tx, tz) + 0.5, bz: tz, ttl: 0.18, police: true });
+    this.explode(tx, this.city.groundHeight(tx, tz) + 0.5, tz, 6, 90, false);
+  }
+  private tankCds = new Map<number, number>();
   /** Last time each officer was assaulted (so a burst of rounds is one charge). */
   private copHitAt = new Map<number, number>();
   /** When the current wanted level started (-1 when clean), to ramp up the response. */
@@ -3548,7 +3684,7 @@ export class Simulation {
         this.removeVehicle(v.id); // back in the station garage
         continue;
       }
-      const limit = u ? (!v.alive ? 150 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 1500 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
       if (d > limit) this.removeVehicle(v.id);
     }
     this.peds = this.peds.filter((p) => {
@@ -3724,6 +3860,12 @@ export class Simulation {
         continue;
       }
       if (dist(v.x, v.z, u.roadblockAt.x, u.roadblockAt.z) < 14) {
+        // Park across the road (only swing round where you can't see it happen).
+        if (!this.city.lineOfSight(v.x, v.z, this.px, this.pz)) {
+          const onNS = Math.abs(v.x - u.roadblockAt.x) < Math.abs(v.z - u.roadblockAt.z);
+          v.heading = onNS ? Math.PI / 2 : 0;
+          v.vx = v.vz = 0;
+        }
         u.mode = 'roadblock';
         u.roadblockAt = undefined;
       }

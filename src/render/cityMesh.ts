@@ -308,6 +308,45 @@ export function buildCity(city: City): CityView {
     group.add(g);
   }
 
+  // ---- Fort Bayview: chain-link fence, posts, a guard booth and a sign at the gate.
+  if (city.base) {
+    const fenceMat = new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x4b5320, roughness: 0.7 });
+    for (const f of city.base.fences) {
+      const cx = (f.minX + f.maxX) / 2;
+      const cz = (f.minZ + f.maxZ) / 2;
+      const gy = city.terrain(cx, cz);
+      const mesh = new THREE.Mesh(BOX, fenceMat);
+      mesh.scale.set(f.maxX - f.minX, 3, f.maxZ - f.minZ);
+      mesh.position.set(cx, gy + 1.5, cz);
+      group.add(mesh);
+      const len = Math.max(f.maxX - f.minX, f.maxZ - f.minZ);
+      const alongX = f.maxX - f.minX > f.maxZ - f.minZ;
+      for (let t = 0; t <= len; t += 4) {
+        const post = new THREE.Mesh(BOX, postMat);
+        post.scale.set(0.15, 3.3, 0.15);
+        post.position.set(alongX ? f.minX + t : cx, city.terrain(alongX ? f.minX + t : cx, alongX ? cz : f.minZ + t) + 1.65, alongX ? cz : f.minZ + t);
+        group.add(post);
+      }
+    }
+    const bt = city.base.booth;
+    const booth = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x6b705c, roughness: 0.8 }));
+    booth.scale.set(2.2, 2.6, 2.2);
+    booth.position.set(bt.x, city.terrain(bt.x, bt.z) + 1.3, bt.z);
+    group.add(booth);
+    const g = city.base.gate;
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: textTexture('FORT BAYVIEW - RESTRICTED', '#e9edc9'), toneMapped: false }));
+    sign.scale.set(7, 1.2, 1);
+    sign.position.set(g.x, city.terrain(g.x, g.z) + 4, g.z - 0.4);
+    sign.rotation.y = Math.PI;
+    group.add(sign);
+    const yard = city.base.yard;
+    const pad = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x8d8c7c, roughness: 1 }));
+    pad.scale.set(yard.maxX - yard.minX - 1, 0.06, yard.maxZ - yard.minZ - 1);
+    pad.position.set((yard.minX + yard.maxX) / 2, city.terrain((yard.minX + yard.maxX) / 2, (yard.minZ + yard.maxZ) / 2) + 0.04, (yard.minZ + yard.maxZ) / 2);
+    group.add(pad);
+  }
+
   // ---- Bus stop shelters.
   for (const st of busStops(city)) {
     const gy = city.groundHeight(st.sx, st.sz);

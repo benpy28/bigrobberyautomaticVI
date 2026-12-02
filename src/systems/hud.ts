@@ -260,6 +260,7 @@ export class Hud {
     if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;
     if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;
     if (sim.nearPump) return `Hold ${key('E')} to fill up · ${key('F')} Exit`;
+    if (sim.mode.mode === 'driving' && sim.playerVehicle?.spec.kind === 'tank') return `${key('Click')} Fire the main gun · ${key('F')} Exit`;
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
     if (sim.mode.mode !== 'onFoot') return '';
     const l = sim.nearLocation;

@@ -61,6 +61,14 @@ export class Minimap {
       g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
     }
     g.globalAlpha = 1;
+    // Fort Bayview.
+    if (c.base) {
+      const y = c.base.yard;
+      g.fillStyle = '#4b5320';
+      g.globalAlpha = 0.85;
+      g.fillRect(X(y.minX), Z(y.maxZ), (y.maxX - y.minX) * SCALE, (y.maxZ - y.minZ) * SCALE);
+      g.globalAlpha = 1;
+    }
     // Metro stations.
     for (const st of metroStations(c)) {
       g.fillStyle = '#18f0ff';

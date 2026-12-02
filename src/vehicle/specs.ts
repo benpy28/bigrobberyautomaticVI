@@ -3,11 +3,11 @@ export type VehicleKind =
   | 'compact' | 'hatch' | 'sedan' | 'taxi' | 'muscle' | 'sports' | 'supercar' | 'suv' | 'pickup' | 'van'
   | 'bus' | 'truck' | 'armored' | 'bike' | 'buggy' | 'limo' | 'lowrider'
   | 'cruiser' | 'interceptor' | 'swat' | 'guard' | 'cablecar'
-  | 'speedboat' | 'fishingboat' | 'policeboat'
+  | 'speedboat' | 'fishingboat' | 'policeboat' | 'tank'
   | 'wagon' | 'minivan' | 'convertible' | 'roadster' | 'hotrod' | 'classic' | 'luxury' | 'electric' | 'microcar' | 'crossover' | 'offroad' | 'boxtruck' | 'icecream' | 'ambulance' | 'towtruck' | 'garbage' | 'rally' | 'gt' | 'scooter' | 'chopper';
 
 /** Silhouette family used by the renderer. */
-export type BodyStyle = 'car' | 'hatch' | 'coupe' | 'super' | 'suv' | 'pickup' | 'van' | 'bus' | 'truck' | 'bike' | 'buggy' | 'limo' | 'cablecar' | 'boat';
+export type BodyStyle = 'car' | 'hatch' | 'coupe' | 'super' | 'suv' | 'pickup' | 'van' | 'bus' | 'truck' | 'bike' | 'buggy' | 'limo' | 'cablecar' | 'boat' | 'tank';
 
 export interface VehicleSpec {
   kind: VehicleKind;
@@ -81,6 +81,7 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
   gt: S('gt', { label: 'Meridian GT', body: 'super', length: 4.7, width: 2.0, height: 1.2, mass: 1550, maxSpeed: 66, accel: 22, brake: 34, reverseMax: 9, steerMax: 0.56, wheelBase: 2.75, grip: 12.5, driftGrip: 1.9, boostAccel: 16, maxHealth: 105, colors: [0x14213d, 0xfca311, 0xe5e5e5, 0x6a040f], price: 34000, blurb: 'Crosses a continent before lunch' }),
   scooter: S('scooter', { label: 'Zipster 125', body: 'bike', length: 1.8, width: 0.7, height: 1.2, mass: 140, maxSpeed: 26, accel: 9, brake: 22, reverseMax: 4, steerMax: 0.7, wheelBase: 1.25, grip: 11, driftGrip: 2.5, boostAccel: 7, maxHealth: 30, colors: [0xe9c46a, 0x2a9d8f, 0xe76f51, 0xf4f1de], price: 1500, blurb: 'Weaves through anything' }),
   chopper: S('chopper', { label: 'Long Road', body: 'bike', length: 2.6, width: 0.9, height: 1.15, mass: 320, maxSpeed: 48, accel: 15, brake: 24, reverseMax: 4, steerMax: 0.5, wheelBase: 1.9, grip: 9.5, driftGrip: 2.2, boostAccel: 11, maxHealth: 60, colors: [0x111111, 0x7f0000, 0xc0c0c0], price: 14000, blurb: 'Lazy steering, endless torque' }),
+  tank: S('tank', { label: 'Bulwark MBT', body: 'tank', length: 7.4, width: 3.4, height: 2.5, mass: 45000, maxSpeed: 15, accel: 4, brake: 10, reverseMax: 6, steerMax: 0.85, wheelBase: 4.5, grip: 14, driftGrip: 6, boostAccel: 0, maxHealth: 2600, colors: [0x4b5320], price: 0, blurb: '' }),
   guard: S('guard', { label: 'Guard Utility Truck', body: 'suv', length: 5.0, width: 2.3, height: 2.1, mass: 4200, maxSpeed: 40, accel: 12, brake: 24, reverseMax: 9, steerMax: 0.5, wheelBase: 3.3, grip: 9.5, driftGrip: 2.5, boostAccel: 10, maxHealth: 520, colors: [0x4b5320], price: 0, blurb: '' }),
   swat: S('swat', { label: 'Bulwark Tactical', body: 'suv', length: 5.6, width: 2.4, height: 2.5, mass: 5000, maxSpeed: 44, accel: 13, brake: 24, reverseMax: 9, steerMax: 0.5, wheelBase: 3.5, grip: 9.5, driftGrip: 2.5, boostAccel: 12, maxHealth: 450, colors: [0x1f2937], price: 0, blurb: '' }),
 };

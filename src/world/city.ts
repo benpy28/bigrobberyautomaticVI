@@ -9,6 +9,7 @@
  *   - East of the last road is a beach and then the ocean (hard boundary).
  *   - Districts are colour-coded and change building style.
  */
+import { FENCE_HEIGHT, MilitaryBase, planBase } from './military';
 import { Rng } from '../core/rng';
 import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
@@ -178,6 +179,8 @@ export class City {
   readonly roadsX: Road[] = []; // run north-south, positioned along X
   readonly roadsZ: Road[] = []; // run east-west, positioned along Z
   readonly blocks: Block[] = [];
+  /** Fort Bayview (on a park). */
+  base: MilitaryBase | null = null;
   readonly buildings: Building[] = [];
   readonly props: Prop[] = [];
   readonly traffic = new WaypointGraph();
@@ -215,6 +218,16 @@ export class City {
     };
     this.shoreX = this.beach.minX + 6;
     this.generateBlocks(rng);
+    // Fort Bayview takes the north-west corner block: clear what was built there
+    // (the block is still generated, so the rest of the city doesn't change).
+    this.base = planBase(this.blocks);
+    if (this.base) {
+      const y = this.base.block.box;
+      for (let i = this.buildings.length - 1; i >= 0; i--) {
+        const b = this.buildings[i].box;
+        if (b.maxX > y.minX && b.minX < y.maxX && b.maxZ > y.minZ && b.minZ < y.maxZ) this.buildings.splice(i, 1);
+      }
+    }
     this.buildings.forEach((b, i) => {
       const k = this.blockKeyAt((b.box.minX + b.box.maxX) / 2, (b.box.minZ + b.box.maxZ) / 2);
       let list = this.blockBuildings.get(k);
@@ -223,6 +236,14 @@ export class City {
     });
     this.generateProps(rng);
     this.streetFurniture(new Rng(seed ^ 0x5f3e));
+    // Clear trees and benches inside the base.
+    if (this.base) {
+      const y = this.base.yard;
+      for (let i = this.props.length - 1; i >= 0; i--) {
+        const p = this.props[i];
+        if (p.x > y.minX - 1 && p.x < y.maxX + 1 && p.z > y.minZ - 1 && p.z < y.maxZ + 1) this.props.splice(i, 1);
+      }
+    }
     this.buildTrafficGraph(rng);
     this.buildPedGraph();
     const placed = placeLocations(this, seed);
@@ -266,6 +287,12 @@ export class City {
       }
     }
     this.placeLoot();
+    if (this.base) {
+      for (const f of this.base.fences) {
+        const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
+        this.solids.push({ box: f, minY: g - 1, maxY: g + FENCE_HEIGHT, kind: 'wall', building: -1, color: 0x7d8471, glow: 0, collide: true });
+      }
+    }
     this.grid = new StaticGrid(this.solids, 24);
   }
 
