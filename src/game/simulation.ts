@@ -1229,6 +1229,12 @@ export class Simulation {
         if (dist2(a.x, a.z, b.x, b.z) > 49) continue;
         const aAlive = a.alive;
         const bAlive = b.alive;
+        // Who drove into whom: each car's speed towards the other, before the hit.
+        const nx = b.x - a.x;
+        const nz = b.z - a.z;
+        const nl = Math.hypot(nx, nz) || 1;
+        const aInto = (a.vx * nx + a.vz * nz) / nl;
+        const bInto = -(b.vx * nx + b.vz * nz) / nl;
         const impact = collideVehicles(a, b);
         if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
         if (impact > 0 && pv && (a === pv || b === pv)) {
@@ -1237,8 +1243,12 @@ export class Simulation {
           if (impact > 5) {
             const t = this.traffic.get(other.id);
             if (t) t.panic = 8;
-            if (this.police.has(other.id) && impact > 8) this.crime('policeRammed', other.x, other.z);
-            else if (impact > 9 && other.driver === 'npc') this.crime('recklessCollision', other.x, other.z);
+            // Only your fault if you drove into them (police ramming you is not a crime of yours).
+            const mine = a === pv ? aInto : bInto;
+            const theirs = a === pv ? bInto : aInto;
+            const yourFault = mine > theirs + 2;
+            if (this.police.has(other.id) && impact > 8 && yourFault) this.crime('policeRammed', other.x, other.z);
+            else if (impact > 9 && other.driver === 'npc' && yourFault) this.crime('recklessCollision', other.x, other.z);
             // A real crash: once the car stops, the other driver gets out.
             if (other.driver === 'npc' && this.traffic.has(other.id) && !this.cableCars.has(other.id)) this.crashedDrivers.set(other.id, this.time + 1.2);
           }
@@ -1422,7 +1432,10 @@ export class Simulation {
       if (v.jolt < 6) continue;
       if (v === this.playerVehicle && !this.death) {
         const bike = v.spec.body === 'bike';
-        const hurt = bike ? (v.jolt - 4) * 5 : (v.jolt - 8) * 3.2;
+        // Seatbelts and airbags: a bad crash hurts a lot, but one hit only kills at truly huge speeds.
+        let hurt = bike ? (v.jolt - 4) * 4 : (v.jolt - 9) * 2.2;
+        const cap = PLAYER_MAX_HEALTH * (v.jolt > 38 ? 0.95 : bike ? 0.7 : 0.55);
+        hurt = Math.min(hurt, cap);
         if (hurt > 0) this.hurtPlayer(hurt);
         if (v.jolt > 9) this.effectsShake = Math.max(this.effectsShake, Math.min(1, v.jolt / 25));
         const eject = bike ? v.jolt > 9 : v.jolt > 24 && v.joltZone === 'front';

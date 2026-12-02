@@ -54,4 +54,49 @@ describe('a proportionate police response', () => {
     expect(car.alive).toBe(true);
     expect(hp - sim.player.health).toBeLessThan(60);
   });
+
+  function crashScene() {
+    const sim = new Simulation(21);
+    for (const id of [...sim.police.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+    sim.police.clear();
+    for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+    sim.traffic.clear();
+    sim.peds = [];
+    const road = sim.city.roadsX[4];
+    const z = sim.city.roadsZ[3].c + 25;
+    const mine = sim.spawnVehicle('sedan', road.c - road.lane, z, 0);
+    mine.driver = 'player';
+    sim.mode = { mode: 'driving', vehicleId: mine.id, timer: 0, jacking: false };
+    sim.player.x = mine.x;
+    sim.player.z = mine.z;
+    const cop = sim.spawnVehicle('interceptor', mine.x, mine.z - 9, 0);
+    cop.driver = 'none'; // just a moving police car, no AI
+    sim.police.set(cop.id, { mode: 'pursue' } as never);
+    return { sim, mine, cop };
+  }
+
+  it('a police car ramming you at speed is not your crime, and you survive the hit', () => {
+    const { sim, mine, cop } = crashScene();
+    const crimes: string[] = [];
+    sim.bus.on('crime', (e) => crimes.push(e.crime));
+    cop.vz = 40; // ~145 km/h into your rear
+    for (let i = 0; i < 30; i++) sim.step(emptyInput(), DT);
+    expect(Math.abs(mine.vz)).toBeGreaterThan(5); // it really did hit us
+    expect(crimes).not.toContain('policeRammed');
+    expect(sim.player.health).toBeGreaterThan(0);
+    expect(sim.death).toBeNull();
+  });
+
+  it('driving into a police car yourself still counts', () => {
+    const { sim, mine, cop } = crashScene();
+    cop.z = mine.z + 9;
+    const crimes: string[] = [];
+    sim.bus.on('crime', (e) => crimes.push(e.crime));
+    mine.vz = 25;
+    for (let i = 0; i < 30; i++) {
+      if (i < 5) mine.vz = 25;
+      sim.step(emptyInput(), DT);
+    }
+    expect(crimes).toContain('policeRammed');
+  });
 });
