@@ -4,6 +4,7 @@
  * and the third-person / chase camera rig with a wall-collision spring arm.
  */
 import * as THREE from 'three';
+import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
@@ -384,6 +385,18 @@ export class GameRenderer {
       for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
       for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
       if (m.rider) m.rider.visible = v.driver !== 'none';
+      // Who's in the front seats: police crews in uniform, civilians in their own clothes.
+      if (m.occupants.length) {
+        const unit = sim.police.get(v.id);
+        const npc = v.alive && (v.driver === 'npc' || v.driver === 'police');
+        const uniform = v.spec.kind === 'swat' ? 0x1f2937 : v.spec.kind === 'guard' ? 0x4b5320 : 0x1e3a8a;
+        m.occupants[0].group.visible = npc && !sim.cableCarIds().includes(v.id);
+        m.occupants[0].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[v.id % SHIRTS.length]);
+        if (m.occupants[1]) {
+          m.occupants[1].group.visible = npc && (unit ? !unit.crewOut : v.id % 3 === 0);
+          m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);
+        }
+      }
       applyDamage(m, v);
       if (!v.alive && !m.burnt) {
         m.burnt = true;

@@ -40,9 +40,9 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .escape-fill { height: 100%; background: linear-gradient(90deg, #5a8cff, #7dffa6); }
 .detect { margin-top: 8px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font: 700 13px var(--font); }
 .detect span { padding: 3px 10px; border-radius: 999px; background: rgba(10, 6, 24, 0.7); }
-.detect .eye { color: #ffd23f; border: 1px solid #ffd23f; }
-.detect .phone { color: #ff6680; border: 1px solid #ff3355; animation: pulse 0.8s infinite; }
-.detect .cctv { color: #ff3355; border: 1px solid #ff3355; }
+.detect .det-eye { color: #ffd23f; border: 1px solid #ffd23f; }
+.detect .det-call { color: #ff6680; border: 1px solid #ff3355; animation: pulse 0.8s infinite; }
+.detect .det-cctv { color: #ff3355; border: 1px solid #ff3355; }
 @keyframes pulse { 50% { opacity: 0.55; } }
 .flamingos { margin-top: 6px; font: 700 14px var(--font); color: #ff9ad5; }
 
@@ -85,7 +85,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .shop .pager, .shop .warn { margin-top: 6px; font: 700 12px var(--font); opacity: 0.8; }
 .shop .warn { color: #ff6680; }
 
-.feed { position: absolute; right: 22px; top: 230px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.feed { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .toast { max-width: 380px; padding: 7px 12px; font: 600 14px var(--font); background: rgba(10, 6, 24, 0.82); border-left: 3px solid var(--pink); border-radius: 6px; animation: slidein 0.25s; transition: opacity 0.5s; }
 .toast.out { opacity: 0; }
 @keyframes slidein { from { transform: translateX(30px); opacity: 0; } }

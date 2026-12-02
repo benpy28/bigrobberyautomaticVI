@@ -892,10 +892,27 @@ export class Simulation {
     const cop = v.driver === 'police';
     v.occupantHealth -= amount;
     if (v.occupantHealth > 0) {
-      // Wounded driver floors it / panics.
+      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
+      const u = this.police.get(v.id);
+      if (u) {
+        // Officers under fire get out and fight back.
+        if (!u.crewOut && speed(v) < 12) this.dismountCrew(u, v);
+        return;
+      }
+      // A wounded civilian: slow enough, they bail out and run (keys left in); fast, they floor it.
+      if (v.driver === 'npc' && speed(v) < 10 && !this.cableCars.has(v.id)) {
+        this.traffic.delete(v.id);
+        const l = right(v.heading);
+        const ped = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
+        ped.health = Math.max(5, Math.min(ped.health, v.occupantHealth * 0.6));
+        scare(ped, this.px, this.pz, 1, 14);
+        this.sendToCover(ped, this.px, this.pz);
+        v.driver = 'none';
+        this.keyed.add(v.id);
+        return;
+      }
       const b = this.traffic.get(v.id);
       if (b) b.panic = 12;
-      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
       return;
     }
     const l = right(v.heading);

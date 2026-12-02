@@ -34,7 +34,8 @@ export function glow(color: number): THREE.MeshBasicMaterial {
   return m;
 }
 
-export const GLASS = new THREE.MeshStandardMaterial({ color: 0x1a2436, roughness: 0.08, metalness: 0.6 });
+/** Tinted, see-through: you can see who's driving. */
+export const GLASS = new THREE.MeshStandardMaterial({ color: 0x1a2436, roughness: 0.08, metalness: 0.6, transparent: true, opacity: 0.55, depthWrite: false });
 export const TIRE = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.9 });
 export const RIM = new THREE.MeshStandardMaterial({ color: 0xcfd6de, roughness: 0.3, metalness: 0.8 });
 export const DARK = new THREE.MeshStandardMaterial({ color: 0x202226, roughness: 0.7 });

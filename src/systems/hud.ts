@@ -65,6 +65,8 @@ export class Hud {
     const eb = el('div', 'escape', tr);
     this.escapeBar = el('div', 'escape-fill', eb);
     this.detect = el('div', 'detect', tr);
+    // Notifications stack under the wanted / detection info, so they never collide.
+    this.feed = el('div', 'feed', tr);
     this.objective = el('div', 'objective', this.root);
     this.subtitle = el('div', 'subtitle', this.root);
 
@@ -85,7 +87,6 @@ export class Hud {
     this.crosshair = el('div', 'crosshair', this.root);
     this.prompt = el('div', 'prompt', this.root);
     this.shop = el('div', 'shop', this.root);
-    this.feed = el('div', 'feed', this.root);
     this.popups = el('div', 'popups', this.root);
     this.big = el('div', 'big', this.root);
     this.district = el('div', 'district', this.root);
@@ -152,9 +153,9 @@ export class Hud {
     // Detection panel.
     const d = sim.detectionSummary();
     const parts: string[] = [];
-    if (d.noticing) parts.push(`<span class="eye">👁 ${d.noticing} watching</span>`);
-    if (d.calling) parts.push(`<span class="phone">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
-    if (d.cctv) parts.push(`<span class="cctv">● REC CCTV sending footage</span>`);
+    if (d.noticing) parts.push(`<span class="det-eye">👁 ${d.noticing} watching</span>`);
+    if (d.calling) parts.push(`<span class="det-call">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
+    if (d.cctv) parts.push(`<span class="det-cctv">● REC CCTV sending footage</span>`);
     this.detect.innerHTML = parts.join('');
 
     // Health / armor.

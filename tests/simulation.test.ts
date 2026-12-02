@@ -390,6 +390,33 @@ describe('Simulation combat regressions', () => {
   });
 });
 
+describe('Shooting at drivers', () => {
+  it('a wounded civilian driver in a slow car bails out and runs, leaving the keys', () => {
+    const sim = new Simulation(5);
+    isolate(sim);
+    for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+    sim.traffic.clear();
+    sim.player.weapon = weaponIndex('pistol');
+    const car = sim.spawnVehicle('sedan', sim.player.x + 10, sim.player.z, 0);
+    car.driver = 'npc';
+    car.occupantHealth = 100;
+    const aimAt = (x: number, y: number, z: number) => {
+      const dx = x - sim.player.x;
+      const dy = y - (sim.player.y + 1.45);
+      const dz = z - sim.player.z;
+      return { cameraYaw: Math.atan2(dx, dz), aimYaw: Math.atan2(dx, dz), aimPitch: Math.atan2(dy, Math.hypot(dx, dz)) };
+    };
+    for (let i = 0; i < 120 && car.driver === 'npc'; i++) {
+      car.vx = car.vz = 0;
+      sim.step({ ...emptyInput(), ...aimAt(car.x, car.y + car.spec.height * 0.85, car.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
+    }
+    expect(car.driver).toBe('none');
+    expect(car.occupantHealth).toBeGreaterThan(0); // they got out alive
+    expect(sim.keyed.has(car.id)).toBe(true);
+    expect(sim.peds.some((p) => p.alive && p.role === 'civ' && Math.hypot(p.x - car.x, p.z - car.z) < 8)).toBe(true);
+  });
+});
+
 describe('Crash injuries', () => {
   function driveInto(kind: 'sedan' | 'bike', speedMs: number, throttle = 1) {
     const sim = new Simulation(8);

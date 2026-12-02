@@ -17,8 +17,8 @@ export const FUEL_PRICE = 60;
 /** Tank fraction per second at the pump. */
 export const PUMP_RATE = 0.2;
 /** Seconds to hot-wire a parked car (bikes are quicker). */
-export const HOTWIRE_TIME = 3.5;
-export const HOTWIRE_TIME_BIKE = 2;
+export const HOTWIRE_TIME = 2.8;
+export const HOTWIRE_TIME_BIKE = 1.6;
 
 export function usesFuel(kind: VehicleKind): boolean {
   return kind !== 'cablecar';

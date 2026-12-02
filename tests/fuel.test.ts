@@ -112,7 +112,7 @@ describe('parked cars and hot-wiring', () => {
     run(sim, 1.5);
     expect(sim.mode.mode).toBe('driving');
     expect(sim.hotwire).not.toBeNull();
-    run(sim, 2, { moveZ: 1 });
+    run(sim, 1.2, { moveZ: 1 });
     expect(Math.hypot(v.vx, v.vz)).toBeLessThan(0.5); // can't drive yet
     run(sim, 2.5);
     expect(sim.hotwire).toBeNull();
