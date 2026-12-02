@@ -96,7 +96,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 @keyframes rise { 0% { transform: translateY(14px) scale(0.8); opacity: 0; } 12% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-30px); opacity: 0; } }
 .big { position: absolute; left: 0; right: 0; top: 38%; text-align: center; font: italic 900 96px var(--font); letter-spacing: 6px; opacity: 0; transition: opacity 0.6s; text-shadow: 0 0 30px currentColor, 0 4px 0 #000; }
 .big.show { opacity: 1; }
-.district { position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); font: italic 900 34px var(--font); color: #fff; opacity: 0; text-shadow: 0 0 16px var(--pink), 0 3px 0 #000; }
+.district { position: absolute; left: 50%; top: 58px; transform: translateX(-50%); font: italic 900 34px var(--font); color: #fff; opacity: 0; text-shadow: 0 0 16px var(--pink), 0 3px 0 #000; }
 .district.show { animation: district 3.5s; }
 @keyframes district { 10%, 75% { opacity: 1; } }
 
@@ -166,7 +166,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .vbar .fuel.low { background: #ff3b3b; animation: blink 0.8s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0.3; } }
 
-.subtitle { display: none; position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%); max-width: min(720px, 80vw); padding: 6px 14px; text-align: center; font: 600 15px var(--font); color: #fff; background: rgba(8, 6, 16, 0.55); border-radius: 8px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+.subtitle { display: none; position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); width: max-content; max-width: min(640px, calc(100vw - 600px)); padding: 6px 14px; text-align: center; font: 600 15px var(--font); color: #fff; background: rgba(8, 6, 16, 0.55); border-radius: 8px; text-shadow: 0 1px 2px #000; pointer-events: none; }
 .subtitle b { color: #ffd23f; }
 .subtitle .you { color: #9fd8ff; font-size: 13px; margin-bottom: 2px; }
 
@@ -174,3 +174,6 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .headline { padding: 7px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.08); font: 600 12px var(--font); line-height: 1.35; }
 .headline time { display: block; font: 700 9px var(--font); color: #888; letter-spacing: 1px; }
 .headline.you { color: #ffd6d9; }
+
+/* Narrow screens: keep the subtitle clear of the minimap and speedometer by lifting it above them. */
+@media (max-width: 1000px) { .subtitle { bottom: 250px; max-width: 86vw; } }
