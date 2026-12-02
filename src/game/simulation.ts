@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
@@ -188,6 +189,7 @@ export class Simulation {
     this.detection = new DetectionSystem(() => this.rng.next());
     this.search = new SearchCoordinator(this.city);
     this.turf = turfOf(this.city);
+    this.busStops = busStops(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
@@ -253,8 +255,9 @@ export class Simulation {
     return this.mode.mode === 'driving' || this.mode.mode === 'exiting' ? this.vehicleById(this.mode.vehicleId) : null;
   }
 
+  /** Walking around (not driving, and not sitting on a bus as a passenger). */
   get playerOnFoot(): boolean {
-    return this.mode.mode === 'onFoot' || this.mode.mode === 'entering';
+    return (this.mode.mode === 'onFoot' || this.mode.mode === 'entering') && !this.riding;
   }
 
   /** Player position (follows the vehicle while driving). */
@@ -593,7 +596,24 @@ export class Simulation {
         }
       }
     }
-    const events = stepMode(this.mode, dt, input.interact && !this.inShopMenu(), p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
+    // Public transport: board a stopped bus or cable car with your gun away; F again to get off.
+    let interact = input.interact && !this.inShopMenu();
+    if (this.mode.mode === 'onFoot' && !this.death) {
+      if (this.riding) {
+        const rv = this.vehicleById(this.riding.vehicleId);
+        if (!rv || !rv.alive || rv.driver === 'none') this.getOff(true);
+        else if (interact && speed(rv) < 0.6) this.getOff(false);
+        interact = false;
+      } else if (interact && !this.gunDrawn()) {
+        const t = this.transitNear();
+        if (t) {
+          this.board(t);
+          interact = false;
+        }
+      }
+    }
+    if (this.riding) candidates.length = 0;
+    const events = stepMode(this.mode, dt, interact, p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
     for (const e of events) {
       if (e.type === 'startEnter') {
         const v = this.vehicleById(e.vehicleId)!;
@@ -628,6 +648,21 @@ export class Simulation {
     const v = this.vehicleById(this.mode.vehicleId);
     switch (this.mode.mode) {
       case 'onFoot': {
+        if (this.riding) {
+          // Sitting on the bus: you go where it goes.
+          const rv = this.vehicleById(this.riding.vehicleId);
+          if (rv) {
+            const f = forward(rv.heading);
+            p.x = rv.x - f.x * 1.2;
+            p.z = rv.z - f.z * 1.2;
+            p.y = rv.y + 0.5;
+            p.vx = rv.vx;
+            p.vz = rv.vz;
+            p.heading = rv.heading;
+          }
+          regen(p, dt);
+          break;
+        }
         if (!this.inShopMenu()) {
           if (input.digit >= 0) selectWeapon(p, input.digit);
           if (input.cycleWeapon) selectWeapon(p, -2);
@@ -1063,7 +1098,9 @@ export class Simulation {
     for (const [id, b] of this.traffic) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'npc') continue;
-      this.inputs.set(id, stepTraffic(b, v, ctx, dt));
+      const inp = stepTraffic(b, v, ctx, dt);
+      if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
+      this.inputs.set(id, inp);
     }
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
@@ -1869,6 +1906,83 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+  private busTimer = 2;
+
+  // ------------------------------------------------------------ public transport
+
+  readonly busStops: BusStop[];
+  /** Riding as a passenger. */
+  riding: { vehicleId: number; kind: 'bus' | 'cablecar' } | null = null;
+  /** Buses: time left at the current stop, and the last stop they served. */
+  private busState = new Map<number, { stopT: number; last: number }>();
+
+  /** A bus pulls in at stops on its side of the road and waits. */
+  private busAtStops(v: VehicleState, inp: VehicleInput, dt: number): void {
+    const st = this.busState.get(v.id) ?? { stopT: 0, last: -1 };
+    this.busState.set(v.id, st);
+    if (st.stopT > 0) {
+      st.stopT -= dt;
+      inp.throttle = -1;
+      inp.handbrake = speed(v) < 0.5;
+      return;
+    }
+    const f = forward(v.heading);
+    for (const s of this.busStops) {
+      if (s.id === st.last || f.x * s.dx + f.z * s.dz < 0.8) continue;
+      const ahead = (s.x - v.x) * f.x + (s.z - v.z) * f.z;
+      const lat = Math.abs((s.x - v.x) * -f.z + (s.z - v.z) * f.x);
+      if (ahead < -1 || ahead > 26 || lat > 5) continue;
+      const sp = speed(v);
+      if (ahead < 2.5) {
+        if (sp < 2.5) {
+          st.stopT = BUS_DWELL;
+          st.last = s.id;
+        }
+        inp.throttle = -1;
+      } else {
+        // Ease in: no faster than we can stop at the kerb.
+        const vmax = Math.sqrt(2 * 3 * Math.max(0, ahead - 2)) + 0.5;
+        if (sp > vmax) inp.throttle = -1;
+        else inp.throttle = Math.min(inp.throttle, 0.4);
+      }
+      return;
+    }
+  }
+
+  /** A bus waiting at a stop, or the cable car stopped, within a step or two. */
+  transitNear(): { vehicle: VehicleState; kind: 'bus' | 'cablecar' } | null {
+    for (const v of this.vehicles) {
+      if (!v.alive || dist(v.x, v.z, this.px, this.pz) > v.spec.length / 2 + 3) continue;
+      if (v.spec.kind === 'bus' && v.driver === 'npc' && (this.busState.get(v.id)?.stopT ?? 0) > 0) return { vehicle: v, kind: 'bus' };
+      const cc = this.cableCars.get(v.id);
+      if (cc && cc.stopT > 0) return { vehicle: v, kind: 'cablecar' };
+    }
+    return null;
+  }
+
+  private board(t: { vehicle: VehicleState; kind: 'bus' | 'cablecar' }): void {
+    const fare = t.kind === 'bus' ? BUS_FARE : CABLE_CAR_FARE;
+    if (this.cash < fare) {
+      this.notify(`The fare is $${fare}`);
+      return;
+    }
+    this.addCash(-fare, t.kind === 'bus' ? 'Bus fare' : 'Cable car fare');
+    this.riding = { vehicleId: t.vehicle.id, kind: t.kind };
+  }
+
+  private getOff(thrown: boolean): void {
+    const rv = this.riding ? this.vehicleById(this.riding.vehicleId) : null;
+    this.riding = null;
+    if (!rv) return;
+    // Step off onto the kerb side.
+    const r = right(rv.heading);
+    const p = this.player;
+    p.x = rv.x + r.x * (rv.spec.width / 2 + 1);
+    p.z = rv.z + r.z * (rv.spec.width / 2 + 1);
+    p.y = this.city.groundHeight(p.x, p.z);
+    p.vx = p.vz = 0;
+    if (thrown) this.notify('Everybody off!');
+  }
 
   // ------------------------------------------------------------ gangs
 
@@ -3125,6 +3239,13 @@ export class Simulation {
       this.spawnTimer = 0.4;
       this.populate(false);
     }
+    // A few buses always running.
+    this.busTimer -= dt;
+    if (this.busTimer <= 0) {
+      this.busTimer = 6;
+      const buses = this.vehicles.filter((v) => v.spec.kind === 'bus' && v.driver === 'npc').length;
+      if (buses < 4) this.spawnTrafficCar('bus');
+    }
     // Armored cash van roams the streets now and then.
     this.armoredTimer -= dt;
     if (this.armoredTimer <= 0) {
@@ -3445,6 +3566,7 @@ export class Simulation {
     const loc = (kind === 'flatlined' ? this.locations.find((l) => l.kind === 'hospital') : this.nearestStation(this.px, this.pz)) ?? this.locations[0];
     this.description = null;
     this.investigation = null;
+    this.riding = null;
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),

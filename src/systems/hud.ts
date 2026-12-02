@@ -246,6 +246,11 @@ export class Hud {
     const armed = !WEAPONS[sim.player.weapon].melee;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
+    if (sim.riding) return `Riding the ${sim.riding.kind === 'bus' ? 'bus' : 'cable car'} · ${key('F')} get off when it stops`;
+    if (sim.mode.mode === 'onFoot' && !sim.gunDrawn()) {
+      const tn = sim.transitNear();
+      if (tn) return `${key('F')} Board the ${tn.kind === 'bus' ? 'bus ($3)' : 'cable car ($8)'}`;
+    }
     const sv = sim.nearService;
     if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;
     if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;

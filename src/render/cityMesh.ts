@@ -4,13 +4,14 @@
  * walls and furnished interiors, road markings, traffic lights, lamps, palms,
  * beach and an animated ocean.
  */
+import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
 import { buildTerrain } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { forward, right } from '../core/math';
-import { BOX, CONE, CYL, mat, textTexture } from './materials';
+import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
 
 export interface CityView {
   group: THREE.Group;
@@ -239,6 +240,33 @@ export function buildCity(city: City): CityView {
       pump.add(hose);
       group.add(pump);
     }
+  }
+
+  // ---- Bus stop shelters.
+  for (const st of busStops(city)) {
+    const gy = city.groundHeight(st.sx, st.sz);
+    const shelter = new THREE.Group();
+    const frame = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 });
+    const roof = new THREE.Mesh(BOX, frame);
+    roof.scale.set(3.2, 0.12, 1.4);
+    roof.position.y = 2.5;
+    shelter.add(roof);
+    const back = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35, roughness: 0.1 }));
+    back.scale.set(3.2, 2.2, 0.06);
+    back.position.set(0, 1.25, -0.65);
+    shelter.add(back);
+    const bench = new THREE.Mesh(BOX, frame);
+    bench.scale.set(2.4, 0.1, 0.45);
+    bench.position.set(0, 0.5, -0.35);
+    shelter.add(bench);
+    const sign = new THREE.Mesh(BOX, glow(0x18f0ff));
+    sign.scale.set(0.5, 0.5, 0.06);
+    sign.position.set(1.8, 2.3, 0.4);
+    shelter.add(sign);
+    shelter.position.set(st.sx, gy, st.sz);
+    // Open side faces the road.
+    shelter.rotation.y = Math.atan2(st.x - st.sx, st.z - st.sz);
+    group.add(shelter);
   }
 
   // ---- Traffic lights: a head on the near-right corner of every approach.
