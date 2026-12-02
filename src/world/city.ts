@@ -136,7 +136,7 @@ export interface Building {
 }
 
 export interface Prop {
-  kind: 'lamp' | 'palm' | 'hydrant' | 'bench';
+  kind: 'lamp' | 'palm' | 'hydrant' | 'bench' | 'bin' | 'newsbox' | 'mailbox' | 'planter' | 'bikerack' | 'cafe' | 'stall' | 'cart';
   x: number;
   z: number;
   rot: number;
@@ -222,6 +222,7 @@ export class City {
       list.push(i);
     });
     this.generateProps(rng);
+    this.streetFurniture(new Rng(seed ^ 0x5f3e));
     this.buildTrafficGraph(rng);
     this.buildPedGraph();
     const placed = placeLocations(this, seed);
@@ -419,6 +420,43 @@ export class City {
     for (let z = this.beach.minZ + 10; z < this.beach.maxZ; z += 18) {
       this.props.push({ kind: 'palm', x: this.beach.minX + 4 + rng.range(0, 6), z, rot: rng.range(0, 6.28) });
       this.props.push({ kind: 'palm', x: this.beach.maxX - 10 - rng.range(0, 8), z: z + 7, rot: rng.range(0, 6.28) });
+    }
+  }
+
+  /**
+   * Everyday clutter on the sidewalks: bins, news boxes, mailboxes, planters,
+   * bike racks; café tables outside diners, market stalls on Lantern Row and
+   * food carts on the Wharf. Visual only (no collision), kept off doorways.
+   */
+  private streetFurniture(rng: Rng): void {
+    const doors = this.buildings.map((b) => b.door);
+    const clear = (x: number, z: number) => !doors.some((d) => Math.hypot(d.x - x, d.z - z) < 3.5);
+    const kinds: Prop['kind'][] = ['bin', 'bin', 'newsbox', 'mailbox', 'planter', 'planter', 'bikerack'];
+    for (const b of this.blocks) {
+      if (b.park) continue;
+      const { box } = b;
+      const inset = 1.6;
+      const along = (x: number, z: number, rot: number) => {
+        if (!clear(x, z) || !rng.chance(0.75)) return;
+        const kind = b.district === 'lantern' && rng.chance(0.35) ? 'stall' : b.district === 'strip' && rng.chance(0.2) ? 'cart' : rng.pick(kinds);
+        this.props.push({ kind, x, z, rot });
+      };
+      for (let x = box.minX + 14; x < box.maxX - 6; x += 22) {
+        along(x, box.minZ + inset, Math.PI);
+        along(x, box.maxZ - inset, 0);
+      }
+      for (let z = box.minZ + 14; z < box.maxZ - 6; z += 22) {
+        along(box.minX + inset, z, -Math.PI / 2);
+        along(box.maxX - inset, z, Math.PI / 2);
+      }
+    }
+    // Café tables outside diners (either side of the door).
+    for (const b of this.buildings) {
+      if (b.interior !== 'diner') continue;
+      const d = b.door;
+      const fx = Math.sin(d.facing);
+      const fz = Math.cos(d.facing);
+      for (const s of [-1, 1]) this.props.push({ kind: 'cafe', x: d.x + fx * 2.2 - fz * s * 2.6, z: d.z + fz * 2.2 + fx * s * 2.6, rot: d.facing });
     }
   }
 

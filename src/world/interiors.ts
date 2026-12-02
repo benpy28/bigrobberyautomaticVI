@@ -8,7 +8,7 @@
  * extent) which drive collision, bullets, line of sight and rendering.
  */
 import type { AABB } from '../core/math';
-import type { Rng } from '../core/rng';
+import { Rng } from '../core/rng';
 
 export const WALL = 0.6;
 export const CEILING = 4.2;
@@ -153,6 +153,69 @@ export interface FurnishResult {
  * Populate a building interior. Furniture never blocks the doorway corridor
  * (|u| < 1.2 for the first 2.5 m) so you can always walk in.
  */
+type AddFn = (u: number, d: number, hu: number, hd: number, y0: number, y1: number, color: number, glow?: number, collide?: boolean) => void;
+
+const ART = [0xe63946, 0x457b9d, 0xf4a261, 0x2a9d8f, 0xe9c46a, 0x8338ec, 0xff006e, 0x3a86ff, 0x606c38];
+const RUGS = [0x7f5539, 0x9d4edd, 0x386641, 0x6d597a, 0xb56576, 0x264653];
+
+/**
+ * Lived-in details for every room: pictures on the walls, plants by the door,
+ * rugs, and a few things specific to the kind of place. Pictures and rugs don't
+ * collide; plants and furniture do (all kept clear of the door corridor).
+ */
+function decorate(kind: InteriorKind, W: number, D: number, add: AddFn, rng: Rng): void {
+  // Framed pictures on both side walls.
+  for (const side of [-1, 1]) {
+    for (const d of [D * 0.35, D * 0.7]) {
+      if (rng.chance(0.75)) add(side * (W / 2 - 0.04), d, 0.03, rng.range(0.3, 0.6), 1.4, rng.range(2.0, 2.5), rng.pick(ART), 0, false);
+    }
+  }
+  // Plants in the front corners (well clear of the doorway).
+  if (W > 5 && kind !== 'gunstore' && kind !== 'bank') {
+    for (const side of [-1, 1]) if (rng.chance(0.7)) add(side * (W / 2 - 0.45), 0.55, 0.25, 0.25, 0, rng.range(0.9, 1.5), rng.pick([0x2d6a4f, 0x40916c, 0x52b788]));
+  }
+  // A rug.
+  if (kind === 'apartment' || kind === 'office' || kind === 'boutique' || kind === 'diner' || kind === 'lantern' as InteriorKind) {
+    add(0, D * 0.55, Math.min(1.6, W / 3), Math.min(1.4, D / 4), 0, 0.02, rng.pick(RUGS), 0, false);
+  }
+  switch (kind) {
+    case 'apartment':
+      // Kitchenette along the left wall, and a lamp.
+      add(-W / 2 + 0.35, D - 2.2, 0.3, 0.9, 0, 0.95, 0xdedede);
+      add(-W / 2 + 0.35, D - 2.2, 0.3, 0.9, 1.6, 2.2, 0xbfb7a8);
+      add(W / 2 - 0.5, D * 0.5, 0.12, 0.12, 0, 1.6, 0xfff2cc, 0.8);
+      break;
+    case 'office': {
+      // Rows of desks with glowing monitors.
+      const d0 = Math.min(D * 0.55, D - 2.4) + 1.8;
+      for (let d = d0; d < D - 1.2; d += 2.2) {
+        for (const u of [-W / 4, W / 4]) {
+          if (Math.abs(u) + 0.7 > W / 2 - 0.3) continue;
+          add(u, d, 0.7, 0.35, 0, 0.75, 0xc9ada7);
+          add(u, d + 0.15, 0.25, 0.03, 0.78, 1.15, 0x9fe8ff, 1.0, false);
+        }
+      }
+      break;
+    }
+    case 'warehouse':
+      // Tall shelving racks down one side.
+      for (let d = 3.5; d < D - 1.5; d += 3) add(W / 2 - 0.5, d, 0.4, 1.1, 0, 3.4, 0x5c677d);
+      break;
+    case 'boutique':
+      // Mannequins.
+      for (const u of [-W / 6, W / 6]) add(u, D * 0.6, 0.18, 0.12, 0, 1.75, rng.pick([0xf8edeb, 0xd8e2dc, 0xffe5d9]));
+      break;
+    case 'club':
+      // Coloured light strips on the walls.
+      for (const side of [-1, 1]) add(side * (W / 2 - 0.04), D * 0.5, 0.02, D * 0.35, 2.6, 2.75, rng.pick([0x18f0ff, 0xff2fa8, 0xb44dff]), 1.4, false);
+      break;
+    case 'store':
+      // A rack of magazines by the window.
+      if (W > 6) add(W / 2 - 0.35, 1.1, 0.2, 0.5, 0, 1.3, 0xffbe0b);
+      break;
+  }
+}
+
 export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0): FurnishResult {
   const solids: Solid[] = [];
   const W = f.width;
@@ -280,6 +343,7 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
   }
   // Ceiling light panels (non-colliding, glow).
   for (let d = 2; d < D - 1; d += 4) add(0, d, Math.min(1.2, W / 4), 0.3, CEILING - 0.08, CEILING - 0.02, 0xfff6e0, 1.3, false);
+  decorate(kind, W, D, add, new Rng((building * 7919 + 17) >>> 0));
 
   const cameraMounts = [localPoint(f, -W / 2 + 0.4, 0.4), localPoint(f, W / 2 - 0.4, 0.4)];
   return { solids, clerk, marker: markerPos, cameraMounts };

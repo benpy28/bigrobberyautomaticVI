@@ -415,6 +415,36 @@ export function buildCity(city: City): CityView {
       fronds.add(tx, gy + h + 0.1, tz, 0.6, 0.5, 0.6, 0x6b4f2a);
     } else if (p.kind === 'hydrant') {
       small.add(p.x, gy + 0.4, p.z, 0.3, 0.8, 0.3, 0xe63946);
+    } else if (p.kind === 'bin') {
+      small.add(p.x, gy + 0.5, p.z, 0.55, 1.0, 0.55, 0x2f3e46, p.rot);
+      small.add(p.x, gy + 1.03, p.z, 0.6, 0.06, 0.6, 0x52796f, p.rot);
+    } else if (p.kind === 'newsbox') {
+      small.add(p.x, gy + 0.55, p.z, 0.5, 1.1, 0.45, [0x1d4ed8, 0xdc2626, 0xf59e0b][Math.floor(Math.abs(p.x)) % 3], p.rot);
+      small.add(p.x, gy + 0.8, p.z, 0.4, 0.3, 0.47, 0xe0f2fe, p.rot);
+    } else if (p.kind === 'mailbox') {
+      small.add(p.x, gy + 0.6, p.z, 0.5, 1.2, 0.5, 0x1e3a8a, p.rot);
+      small.add(p.x, gy + 1.25, p.z, 0.5, 0.12, 0.5, 0x1e40af, p.rot);
+    } else if (p.kind === 'planter') {
+      small.add(p.x, gy + 0.3, p.z, 1.2, 0.6, 0.6, 0x9c6644, p.rot);
+      small.add(p.x, gy + 0.75, p.z, 1.0, 0.5, 0.5, 0x52b788, p.rot);
+    } else if (p.kind === 'bikerack') {
+      for (let k = -1; k <= 1; k++) small.add(p.x + Math.cos(p.rot) * k * 0.6, gy + 0.45, p.z - Math.sin(p.rot) * k * 0.6, 0.06, 0.9, 0.6, 0x9ca3af, p.rot);
+    } else if (p.kind === 'cafe') {
+      small.add(p.x, gy + 0.72, p.z, 0.8, 0.05, 0.8, 0xf1faee, p.rot);
+      small.add(p.x, gy + 0.36, p.z, 0.08, 0.72, 0.08, 0x333333, p.rot);
+      small.add(p.x, gy + 2.2, p.z, 2.0, 0.08, 2.0, [0xe63946, 0x2a9d8f, 0xf4a261][Math.floor(Math.abs(p.z)) % 3], p.rot);
+      small.add(p.x, gy + 1.4, p.z, 0.05, 1.6, 0.05, 0xdddddd, p.rot);
+      for (const s of [-1, 1]) small.add(p.x + Math.cos(p.rot) * s * 0.7, gy + 0.45, p.z - Math.sin(p.rot) * s * 0.7, 0.4, 0.06, 0.4, 0x6b4f3a, p.rot);
+    } else if (p.kind === 'stall') {
+      small.add(p.x, gy + 0.5, p.z, 2.0, 1.0, 1.0, 0x8b5e3c, p.rot);
+      small.add(p.x, gy + 1.05, p.z, 1.9, 0.1, 0.9, [0xffd166, 0xef476f, 0x06d6a0, 0xf78c6b][Math.floor(Math.abs(p.x + p.z)) % 4], p.rot);
+      small.add(p.x, gy + 2.3, p.z, 2.3, 0.08, 1.4, 0xd62828, p.rot);
+      for (const s of [-1, 1]) small.add(p.x + Math.cos(p.rot) * s * 1.05, gy + 1.15, p.z - Math.sin(p.rot) * s * 1.05, 0.06, 2.3, 0.06, 0x333333, p.rot);
+    } else if (p.kind === 'cart') {
+      small.add(p.x, gy + 0.6, p.z, 1.6, 0.9, 0.8, 0xf1faee, p.rot);
+      small.add(p.x, gy + 2.0, p.z, 1.9, 0.06, 1.2, 0x219ebc, p.rot);
+      small.add(p.x, gy + 1.4, p.z, 0.05, 1.3, 0.05, 0xdddddd, p.rot);
+      small.add(p.x, gy + 0.25, p.z, 0.15, 0.5, 0.15, 0x222222, p.rot);
     } else {
       small.add(p.x, gy + 0.45, p.z, 2.2, 0.12, 0.6, 0x8b5e3c, p.rot);
       small.add(p.x, gy + 0.22, p.z, 2.0, 0.44, 0.1, 0x333333, p.rot);
