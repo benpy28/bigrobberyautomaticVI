@@ -113,6 +113,7 @@ export class Simulation {
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
   private brandishTimer = 0;
+  private lastShotAt = -99;
   private brandishScan = 0;
   private armoredTimer = 30;
   death: DeathState | null = null;
@@ -259,7 +260,8 @@ export class Simulation {
       shirt: role === 'cop' ? 0x1e3a8a : this.rng.pick(SHIRTS), pants: role === 'cop' ? 0x0f172a : this.rng.pick(PANTS),
       skin: this.rng.pick(SKINS), phase: this.rng.range(0, 6), walkSpeed: this.rng.range(1.2, 1.8), fireCooldown: 1, muzzle: 0,
       wallet: role === 'cop' ? this.rng.int(40, 200) : this.rng.chance(0.15) ? this.rng.int(150, 600) : this.rng.int(5, 120),
-      fixed: null, mugged: 0, brave: role === 'civ' && this.rng.chance(0.18), attackCd: 0,
+      fixed: null, mugged: 0, brave: role === 'civ' && this.rng.chance(0.3), attackCd: 0,
+      armed: role === 'civ' && this.rng.chance(0.07), fightTarget: -1,
     };
     this.peds.push(p);
     return p;
@@ -374,17 +376,32 @@ export class Simulation {
     const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed';
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
-    const peds: { id: number; dist: number }[] = [];
+    const peds: { id: number; dist: number; instant?: boolean }[] = [];
+    // Violence right in front of someone needs no identifying: they run and dial at once.
+    const violent = audible || c === 'assault' || c === 'mugging' || c === 'carjack' || c === 'pedHit' || c === 'vehicularManslaughter' || c === 'assaultPolice' || c === 'storeRobbery' || c === 'bankRobbery';
     for (const p of this.peds) {
       if (p.role !== 'civ' || !p.alive) continue;
       const d0 = dist(p.x, p.z, this.px, this.pz);
       const isVictim = extra.victims?.includes(p.id) ?? false;
       const d = this.civSees(p, isVictim || (audible && d0 < HEARING_RANGE));
       if (d >= 0) {
-        peds.push({ id: p.id, dist: d });
+        const instant = violent && (isVictim || d0 < 25);
+        peds.push({ id: p.id, dist: d, instant });
         p.threatX = this.px;
         p.threatZ = this.pz;
-        if (p.mode !== 'call' && p.mode !== 'fight' && p.mode !== 'cower') p.mode = 'watch';
+        if (p.mode === 'fight' || p.mode === 'cower') continue;
+        if (instant) {
+          p.mode = 'call';
+          p.timer = 999;
+          this.sendToCover(p, this.px, this.pz);
+        } else if (p.mode !== 'call') p.mode = 'watch';
+      }
+    }
+    // Armed bystanders may decide to step in.
+    if (audible || c === 'assault' || c === 'mugging') {
+      for (const p of this.peds) {
+        if (!p.alive || p.role !== 'civ' || !p.armed || !p.brave || p.mode === 'fight') continue;
+        if (dist(p.x, p.z, this.px, this.pz) < 22 && this.rng.chance(0.35)) this.startFight(p, -1);
       }
     }
     this.bus.emit('crime', { crime: c, x, z });
@@ -393,9 +410,12 @@ export class Simulation {
     // Scare everyone nearby (sound travels further than sight).
     const scareR = audible ? 55 : 18;
     for (const p of this.peds) {
-      if (p.mode === 'watch' || p.mode === 'call') continue;
+      if (p.mode === 'watch' || p.mode === 'call' || p.mode === 'fight') continue;
       const d = dist(p.x, p.z, x, z);
-      if (d < scareR) scare(p, x, z, this.rng.next());
+      if (d >= scareR) continue;
+      scare(p, x, z, this.rng.next());
+      // Gunfire: get indoors / behind something, not just away.
+      if (audible && p.mode === 'flee') this.sendToCover(p, x, z);
     }
     if (audible) {
       for (const b of this.traffic.values()) {
@@ -450,6 +470,7 @@ export class Simulation {
     this.stepBrandishing(input, dt);
     this.stepFighters(dt);
     this.stepDodging();
+    this.stepAmbientEvents(dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
     this.stepPopulation(dt);
@@ -589,6 +610,8 @@ export class Simulation {
       // Knives are quiet; fists and bats only alarm people who see it.
       return;
     }
+    this.lastShotAt = this.time;
+    this.brandishTimer = Math.max(this.brandishTimer, 8); // gunfire supersedes "person with a gun"
     if (this.gunfireTimer <= 0) {
       this.gunfireTimer = 2;
       this.crime('gunfire');
@@ -750,13 +773,9 @@ export class Simulation {
       if (!cop) {
         p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
         this.crime('assault', p.x, p.z, { victims: [p.id] });
-        if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee && p.mode !== 'call') {
-          p.mode = 'fight';
-          p.timer = 12;
-          p.attackCd = 0.6;
-          p.threatX = this.px;
-          p.threatZ = this.pz;
-        } else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
+        if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
+        else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
+        else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
       } else this.crime('assaultPolice', p.x, p.z);
     }
   }
@@ -850,7 +869,8 @@ export class Simulation {
   /** Witnesses on the phone drop it when the player aims at them up close. */
   private updateIntimidation(input: InputFrame): void {
     this.intimidated.clear();
-    if (!this.gunDrawn()) return;
+    // Holding a gun on someone can stop a call - but not seconds after you opened fire.
+    if (!this.gunDrawn() || this.time - this.lastShotAt < 4) return;
     for (const p of this.peds) {
       if (!p.alive || p.role !== 'civ') continue;
       const d = dist(p.x, p.z, this.px, this.pz);
@@ -1079,7 +1099,7 @@ export class Simulation {
     for (const u of this.police.values()) {
       if (u.mode === 'leave' || u.mode === 'roadblock') continue;
       if (stars === 0) {
-        if (u.mode !== 'patrol') u.mode = 'leave';
+        if (u.mode !== 'patrol' && u.mode !== 'respond') u.mode = 'leave';
         continue;
       }
       if (this.liveFix) u.mode = 'pursue';
@@ -1118,6 +1138,7 @@ export class Simulation {
           p.timer = 999;
           p.threatX = this.px;
           p.threatZ = this.pz;
+          this.sendToCover(p, this.px, this.pz);
         }
       } else if (p.mode === 'watch' || p.mode === 'call') {
         scare(p, p.threatX, p.threatZ, 1);
@@ -1293,6 +1314,13 @@ export class Simulation {
       if (!best) return;
     }
     const t = this.muggingTarget!;
+    if (t.armed && t.mugged === 0 && this.rng.chance(0.45)) {
+      // Wrong person to rob.
+      this.muggingTarget = null;
+      this.startFight(t, -1);
+      this.notify('They pulled a gun on you!');
+      return;
+    }
     if (t.mode !== 'call') {
       t.mode = 'cower';
       t.timer = 5;
@@ -1363,27 +1391,231 @@ export class Simulation {
     }
   }
 
-  /** Brave civilians who were punched square up and hit back. */
+  private ambientTimer = 150;
+  private responseCooldown = 0;
+  /** Car thieves at work: ped id -> vehicle id and time left. */
+  private breakIns = new Map<number, { vehicleId: number; t: number }>();
+
+  /** Police drive to an incident that doesn't involve the player (911 calls about NPC crime). */
+  requestResponse(x: number, z: number): void {
+    if (this.responseCooldown > 0) return;
+    this.responseCooldown = 45;
+    this.spawnPoliceUnit({ x, z });
+  }
+
+  /**
+   * Rare background events so the city has a life of its own: street fights,
+   * shootouts, car break-ins (with alarms) and reckless drivers. They happen
+   * out of view, 40-140 m away, every few minutes at most.
+   */
+  private stepAmbientEvents(dt: number): void {
+    this.responseCooldown = Math.max(0, this.responseCooldown - dt);
+    for (const v of this.vehicles) if (v.alarm > 0) v.alarm = Math.max(0, v.alarm - dt);
+    for (const [pid, b] of [...this.breakIns]) {
+      const p = this.peds.find((q) => q.id === pid);
+      const v = this.vehicleById(b.vehicleId);
+      if (!p || !p.alive || !v || p.mode !== 'idle') {
+        this.breakIns.delete(pid);
+        continue;
+      }
+      b.t -= dt;
+      p.heading = Math.atan2(v.x - p.x, v.z - p.z);
+      if (b.t <= 0) {
+        // Smash and grab.
+        this.sparks.push({ x: v.x, y: v.y + 1.1, z: v.z, t: 0.4, big: true });
+        v.alarm = 25;
+        damage(v, 3);
+        p.wallet += this.rng.int(40, 400);
+        scare(p, v.x, v.z, 1, 12);
+        this.breakIns.delete(pid);
+      }
+    }
+    this.ambientTimer -= dt;
+    if (this.ambientTimer > 0) return;
+    this.ambientTimer = this.rng.range(110, 230);
+    if (this.death || this.wanted.stars >= 3) return;
+    const far = (x: number, z: number) => {
+      const d = dist(x, z, this.px, this.pz);
+      return d > 40 && d < 140;
+    };
+    const r = this.rng.next();
+    if (r < 0.35) {
+      // Street fight between two people.
+      const a = this.peds.find((p) => p.role === 'civ' && p.alive && !p.fixed && p.mode === 'walk' && far(p.x, p.z));
+      const b = a && this.peds.find((p) => p !== a && p.role === 'civ' && p.alive && !p.fixed && p.mode === 'walk' && dist(p.x, p.z, a.x, a.z) < 30);
+      if (a && b) {
+        a.armed = false;
+        b.armed = false;
+        this.startFight(a, b.id);
+        this.startFight(b, a.id);
+        if (this.rng.chance(0.5)) this.requestResponse(a.x, a.z);
+      }
+    } else if (r < 0.65) {
+      // Car break-in.
+      const v = this.vehicles.find((q) => q.driver === 'none' && q.alive && q.id !== this.lastVehicleId && far(q.x, q.z));
+      if (v) {
+        const l = right(v.heading);
+        const p = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.7), v.z - l.z * (v.spec.width / 2 + 0.7));
+        p.mode = 'idle';
+        p.timer = 99;
+        p.shirt = 0x222222;
+        this.breakIns.set(p.id, { vehicleId: v.id, t: 3 });
+      }
+    } else if (r < 0.85) {
+      // Somebody driving like a maniac.
+      const b = [...this.traffic.values()].find((t) => {
+        const v = this.vehicleById(t.vehicleId);
+        return v && far(v.x, v.z);
+      });
+      if (b) b.panic = 30;
+    } else {
+      // Two armed people settle a dispute.
+      const node = this.city.peds.nodes[this.rng.int(0, this.city.peds.nodes.length - 1)];
+      if (far(node.x, node.z)) {
+        const a = this.spawnPed(node.x, node.z);
+        const b = this.spawnPed(node.x + this.rng.range(-12, 12), node.z + this.rng.range(8, 14));
+        a.armed = b.armed = true;
+        this.startFight(a, b.id);
+        this.startFight(b, a.id);
+      }
+    }
+  }
+
+  /** Make a civilian fight someone: `target` is a ped id or -1 for the player. */
+  startFight(p: PedState, target: number): void {
+    if (!p.alive || p.fixed) return;
+    p.mode = 'fight';
+    p.fightTarget = target;
+    p.timer = p.armed ? 20 : 12;
+    p.attackCd = p.armed ? 0.8 : 0.6;
+    p.coverX = undefined;
+    p.coverZ = undefined;
+  }
+
+  /**
+   * Civilians fighting: fists up close, or (if armed) shooting from range.
+   * Targets can be the player or another civilian (street fights, shootouts).
+   */
   private stepFighters(dt: number): void {
     for (const p of this.peds) {
       if (!p.alive || p.mode !== 'fight') continue;
       p.attackCd = Math.max(0, p.attackCd - dt);
-      p.threatX = this.px;
-      p.threatZ = this.pz;
-      if (this.gunDrawn() && inViewCone(p.x, p.z, p.heading, 2, 20, this.px, this.pz)) {
+      const foe = p.fightTarget >= 0 ? this.peds.find((q) => q.id === p.fightTarget) : null;
+      if (p.fightTarget >= 0 && (!foe || !foe.alive)) {
+        p.mode = 'flee';
+        p.timer = 6;
+        continue;
+      }
+      const tx = foe ? foe.x : this.px;
+      const tz = foe ? foe.z : this.pz;
+      p.threatX = tx;
+      p.threatZ = tz;
+      if (!foe && (this.death || !this.playerOnFoot && !p.armed)) continue;
+      if (!foe && !p.armed && this.gunDrawn() && inViewCone(p.x, p.z, p.heading, 2, 20, this.px, this.pz)) {
         // Nobody brings fists to a gunfight.
         p.mode = 'flee';
         p.timer = 8;
+        this.sendToCover(p, this.px, this.pz);
         continue;
       }
-      if (this.death || !this.playerOnFoot) continue;
-      if (dist(p.x, p.z, this.px, this.pz) < 1.4 && p.attackCd === 0) {
-        p.attackCd = 0.9;
-        this.hurtPlayer(6);
-        const f = forward(p.heading);
-        this.player.vx += f.x * 2.5;
-        this.player.vz += f.z * 2.5;
+      const d = dist(p.x, p.z, tx, tz);
+      if (p.armed) {
+        // Hold position at range and fire.
+        p.heading = Math.atan2(tx - p.x, tz - p.z);
+        if (p.attackCd === 0 && d < 35 && this.clearShot(p.x, 1.4, p.z, tx, 1.2, tz)) {
+          p.attackCd = this.rng.range(0.7, 1.4);
+          p.muzzle = 0.06;
+          const chance = Math.max(0.08, 0.5 - d / 60);
+          if (foe) this.npcShot(p, foe, chance);
+          else this.npcShotAtPlayer(p.x, p.z, chance);
+        }
+        p.muzzle = Math.max(0, p.muzzle - dt);
+        continue;
       }
+      if (d < 1.4 && p.attackCd === 0) {
+        p.attackCd = 0.9;
+        const f = forward(p.heading);
+        if (foe) hurtPed(foe, 9, f.x * 2, f.z * 2);
+        else {
+          this.hurtPlayer(6);
+          this.player.vx += f.x * 2.5;
+          this.player.vz += f.z * 2.5;
+        }
+      }
+    }
+  }
+
+  /** A civilian shoots another civilian (ambient shootouts). */
+  private npcShot(from: PedState, to: PedState, chance: number): void {
+    this.counters.copShots++;
+    const hit = this.rng.next() < chance;
+    const o = hit ? 0 : this.rng.range(-2, 2);
+    this.tracers.push({ ax: from.x, ay: 1.4, az: from.z, bx: to.x + o, by: 1.2, bz: to.z - o, ttl: 0.07, police: false, color: 0xffd08a });
+    if (hit) hurtPed(to, this.rng.range(20, 40), 0, 0);
+    // Gunshots send everyone nearby for cover and bring the police.
+    for (const p of this.peds) {
+      if (p === from || p === to || !p.alive || p.role !== 'civ' || p.mode === 'fight') continue;
+      if (dist(p.x, p.z, from.x, from.z) < 50) {
+        scare(p, from.x, from.z, this.rng.next());
+        if (p.mode === 'flee') this.sendToCover(p, from.x, from.z);
+      }
+    }
+    this.requestResponse(from.x, from.z);
+  }
+
+  /** A civilian shoots at the player. */
+  private npcShotAtPlayer(x: number, z: number, chance: number): void {
+    if (this.death) return;
+    this.counters.copShots++;
+    const hit = this.rng.next() < chance;
+    const o = hit ? 0 : this.rng.range(-2, 2);
+    this.tracers.push({ ax: x, ay: 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
+    if (!hit) return;
+    const v = this.playerVehicle;
+    if (v) {
+      damage(v, 4);
+      this.hurtPlayer(3);
+    } else this.hurtPlayer(this.rng.range(8, 14));
+  }
+
+  /**
+   * Send someone to cover: the nearest doorway that doesn't lead them towards
+   * the danger, otherwise just away from it.
+   */
+  sendToCover(p: PedState, tx: number, tz: number): void {
+    let best = -1;
+    let bestScore = Infinity;
+    const ax = p.x - tx;
+    const az = p.z - tz;
+    const ad = Math.hypot(ax, az) || 1;
+    for (let i = 0; i < this.city.buildings.length; i++) {
+      const d = this.city.buildings[i].door;
+      const dd = dist(p.x, p.z, d.x, d.z);
+      if (dd > 35) continue;
+      // Doors on the far side of the danger are a bad idea.
+      const toward = ((d.x - p.x) * -ax + (d.z - p.z) * -az) / (ad * (dd || 1));
+      if (toward > 0.4 && dist(d.x, d.z, tx, tz) < ad) continue;
+      const score = dd + (toward > 0 ? toward * 25 : 0) - Math.min(20, dist(d.x, d.z, tx, tz)) * 0.3;
+      if (score < bestScore) {
+        bestScore = score;
+        best = i;
+      }
+    }
+    if (best >= 0) {
+      const b = this.city.buildings[best];
+      const f = b.frame;
+      // A spot a few metres inside, off to the side of the doorway.
+      const side = this.rng.chance(0.5) ? 1 : -1;
+      p.coverX = f.ox + f.ix * Math.min(3.5, f.depth * 0.4) + f.ux * side * Math.min(2.5, f.width * 0.3);
+      p.coverZ = f.oz + f.iz * Math.min(3.5, f.depth * 0.4) + f.uz * side * Math.min(2.5, f.width * 0.3);
+    } else {
+      p.coverX = p.x + (ax / ad) * 30;
+      p.coverZ = p.z + (az / ad) * 30;
+    }
+    p.navT = 0;
+    if (p.mode !== 'call') {
+      p.mode = 'flee';
+      p.timer = Math.max(p.timer, 14);
     }
   }
 
@@ -1695,7 +1927,7 @@ export class Simulation {
     }
   }
 
-  private spawnPoliceUnit(): void {
+  private spawnPoliceUnit(respondTo?: { x: number; z: number }): void {
     const stars = this.wanted.stars;
     const nodes = this.city.traffic.nodes;
     for (let n = 0; n < 30; n++) {
@@ -1726,10 +1958,10 @@ export class Simulation {
         : stars >= 3 && r < 0.45 ? 'interceptor' : 'cruiser';
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'police';
-      const mode = stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
+      const mode = respondTo ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
       const u = createPoliceUnit(v.id, mode, a, b, this.rng.chance(0.5) ? 1 : -1);
-      u.searchX = this.knownX;
-      u.searchZ = this.knownZ;
+      u.searchX = respondTo ? respondTo.x : this.knownX;
+      u.searchZ = respondTo ? respondTo.z : this.knownZ;
       if (mode !== 'patrol') {
         const f = forward(v.heading);
         v.vx = f.x * 15;

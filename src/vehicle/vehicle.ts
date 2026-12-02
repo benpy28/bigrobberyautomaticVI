@@ -90,6 +90,8 @@ export interface VehicleState {
   ax: number;
   /** Wheels spinning under power this step. */
   wheelspin: boolean;
+  /** Seconds left of a car alarm going off. */
+  alarm: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -99,7 +101,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     vx: 0, vz: 0, yawRate: 0, steer: 0, throttle: 0, health: spec.maxHealth, nitro: 1,
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
-    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false,
+    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0,
   };
 }
 

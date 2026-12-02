@@ -4,6 +4,7 @@
  */
 import { circleVsAABB, damp, wrapAngle } from '../core/math';
 import { chooseNextNode } from '../world/graph';
+import { footWaypoint } from './navigation';
 import type { City } from '../world/city';
 import type { AiContext } from './context';
 
@@ -53,10 +54,17 @@ export interface PedState {
   brave: boolean;
   /** Seconds until this ped can throw another punch. */
   attackCd: number;
-  /** Cached navigation waypoint (cops on foot). */
+  /** Cached navigation waypoint (cops on foot, people running for cover). */
   navX?: number;
   navZ?: number;
   navT?: number;
+  /** Where this person is running to hide (inside a doorway / behind cover). */
+  coverX?: number;
+  coverZ?: number;
+  /** Carries a handgun and will use it. */
+  armed: boolean;
+  /** Who they're fighting: a ped id, or -1 for the player. */
+  fightTarget: number;
 }
 
 export const PED_RADIUS = 0.35;
@@ -137,7 +145,23 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
     }
   } else if (p.mode === 'flee' || p.mode === 'cower' || p.mode === 'call') {
     p.timer -= dt;
-    if (p.mode === 'flee' || p.mode === 'call') {
+    if ((p.mode === 'flee' || p.mode === 'call') && p.coverX !== undefined && p.coverZ !== undefined) {
+      // Running for cover through the nearest safe doorway.
+      const cd = Math.hypot(p.coverX - p.x, p.coverZ - p.z);
+      if (cd > 1.2) {
+        p.navT = (p.navT ?? 0) - dt;
+        if (p.navT <= 0 || p.navX === undefined || p.navZ === undefined || Math.hypot(p.navX - p.x, p.navZ - p.z) < 0.8) {
+          const w = footWaypoint(city, p.x, p.z, p.coverX, p.coverZ);
+          p.navX = w.x;
+          p.navZ = w.z;
+          p.navT = 0.5;
+        }
+        const nd = Math.hypot(p.navX - p.x, p.navZ - p.z) || 1;
+        const sp = p.mode === 'call' ? 4.6 : 6;
+        tvx = ((p.navX - p.x) / nd) * sp;
+        tvz = ((p.navZ - p.z) / nd) * sp;
+      }
+    } else if (p.mode === 'flee' || p.mode === 'call') {
       let dx = p.x - p.threatX;
       let dz = p.z - p.threatZ;
       const d = Math.hypot(dx, dz) || 1;
@@ -146,6 +170,10 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
       const s = p.mode === 'call' ? 4.2 : 5.6;
       tvx = dx * s;
       tvz = dz * s;
+    }
+    if (p.timer <= 0) {
+      p.coverX = undefined;
+      p.coverZ = undefined;
     }
     if (p.timer <= 0 && p.mode !== 'call' && p.fixed) {
       p.mode = 'idle';

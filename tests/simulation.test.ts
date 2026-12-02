@@ -438,3 +438,54 @@ describe('Crash injuries', () => {
     expect(sim.player.health).toBeLessThan(hp - 20);
   });
 });
+
+describe('NPC reactions', () => {
+  it('someone shot at runs for cover and calls 911 immediately (no staring)', () => {
+    const sim = new Simulation(12);
+    isolate(sim);
+    sim.player.weapon = weaponIndex('pistol');
+    const p = sim.spawnPed(sim.player.x, sim.player.z + 10);
+    p.heading = Math.PI;
+    p.armed = false;
+    p.brave = false;
+    p.health = 500;
+    sim.step({ ...emptyInput(), cameraYaw: 0, aimYaw: 0, aimPitch: -0.02, fire: true, firePressed: true }, DT);
+    expect(p.mode).toBe('call');
+    expect(p.coverX).toBeDefined();
+    sim.step(emptyInput(), DT);
+    expect(sim.detection.witnesses.get(p.id)?.state).toBe('calling');
+  });
+
+  it('an armed civilian pulls a gun when attacked', () => {
+    const sim = new Simulation(12);
+    isolate(sim);
+    const p = sim.spawnPed(sim.player.x, sim.player.z + 1.2);
+    p.armed = true;
+    p.health = 500;
+    let fought = false;
+    for (let k = 0; k < 6 && !fought; k++) {
+      sim.step({ ...emptyInput(), cameraYaw: 0, aimYaw: 0, fire: true, firePressed: true }, DT);
+      fought = p.mode === 'fight';
+      for (let i = 0; i < 30; i++) sim.step(emptyInput(), DT);
+    }
+    expect(fought).toBe(true);
+    const hp = sim.player.health;
+    for (let i = 0; i < 60 * 6; i++) sim.step(emptyInput(), DT);
+    expect(sim.player.health).toBeLessThan(hp);
+  });
+
+  it('the city has rare life of its own: events happen without the player, and do not give you stars', () => {
+    const sim = new Simulation(13);
+    let alarms = 0;
+    let fights = 0;
+    for (let i = 0; i < 60 * 60 * 12; i++) {
+      sim.step(emptyInput(), DT);
+      if (i % 30 === 0) {
+        if (sim.vehicles.some((v) => v.alarm > 0)) alarms++;
+        if (sim.peds.some((p) => p.mode === 'fight')) fights++;
+      }
+    }
+    expect(alarms + fights).toBeGreaterThan(0);
+    expect(sim.wanted.stars).toBe(0);
+  }, 120000);
+});

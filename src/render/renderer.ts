@@ -294,7 +294,8 @@ export class GameRenderer {
       for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;
       for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
       const braking = (v.throttle < -0.1 && forwardSpeed(v) > 0.5) || v.handbrake;
-      for (const b of m.brake) b.material = v.damage.rear > 0.4 ? LIGHT_DEAD : braking ? BRAKE_ON : BRAKE_OFF;
+      const alarmFlash = v.alarm > 0 && Math.floor(this.elapsed * 3) % 2 === 0;
+      for (const b of m.brake) b.material = v.damage.rear > 0.4 ? LIGHT_DEAD : braking || alarmFlash ? BRAKE_ON : BRAKE_OFF;
       const sirenOn = v.siren && v.alive;
       for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
       for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
@@ -338,12 +339,12 @@ export class GameRenderer {
       else if (q.mode === 'cower') pose = 'cower';
       else if (q.mode === 'call') pose = 'phone';
       else if (q.mode === 'watch') pose = 'watch';
-      else if (q.mode === 'fight') pose = q.attackCd > 0.6 ? 'punch' : 'watch';
+      else if (q.mode === 'fight') pose = q.armed ? 'aim' : q.attackCd > 0.6 ? 'punch' : 'watch';
       else if (q.role === 'cop' && q.muzzle > 0) pose = 'aim';
       else if (q.role === 'cop' && sim.wanted.stars >= 2) pose = 'aim';
       pr.add({
         x: q.x, y: q.y, z: q.z, heading: q.heading, phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
-        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop', gunSize: 1, deadTime: q.deadTime,
+        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
       });
     }
     pr.end();

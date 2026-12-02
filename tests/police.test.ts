@@ -107,7 +107,7 @@ describe('police driving', () => {
     const cop: PedState = {
       id: 1, role: 'cop', x: startX, z: startZ, y: 0, vx: 0, vz: 0, heading: 0, from: 0, to: 0, mode: 'cop', timer: 0,
       threatX: 0, threatZ: 0, health: 90, alive: true, deadTime: 0, shirt: 0, pants: 0, skin: 0, phase: 0, walkSpeed: 1.4,
-      fireCooldown: 1, muzzle: 0, wallet: 0, fixed: null, mugged: 0, brave: false, attackCd: 0,
+      fireCooldown: 1, muzzle: 0, wallet: 0, fixed: null, mugged: 0, brave: false, attackCd: 0, armed: false, fightTarget: -1,
     };
     let reached = false;
     for (let i = 0; i < 60 * 40 && !reached; i++) {

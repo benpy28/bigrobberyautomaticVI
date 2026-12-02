@@ -12,6 +12,8 @@
  *              sweep random intersections inside the search radius.
  *  roadblock - parked across an intersection ahead of the player (4+ stars).
  *  leave     - wanted level cleared: drive off and despawn out of view.
+ *  respond   - answering a 911 call about NPC crime: drive there with lights,
+ *              stop, look around, then leave.
  *
  * Cops on foot: dismount near a stopped/on-foot player, chase on foot, arrest
  * at 1-2 stars or shoot at 2+ stars.
@@ -23,7 +25,7 @@ import type { AiContext } from './context';
 import { integrate, PedState } from './peds';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 
-export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave';
+export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond';
 
 export const CAR_FOV = (140 * Math.PI) / 180;
 export const CAR_SIGHT = 75;
@@ -58,12 +60,14 @@ export interface PoliceUnit {
   side: number;
   seesPlayer: boolean;
   lastSawAt: number;
+  /** Time spent on scene when responding. */
+  onScene: number;
 }
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
   return {
     vehicleId, mode, brain: createTrafficBrain(vehicleId, from, to), route: null, routeX: 0, routeZ: 0, repath: 0,
-    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999,
+    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999, onScene: 0,
   };
 }
 
@@ -106,7 +110,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   u.shootCd = Math.max(0, u.shootCd - dt);
   const act: PoliceAction = { input: { throttle: 0, steer: 0, handbrake: false, boost: false }, shoot: 0, dismount: false };
   if (!v.alive) return act;
-  v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock';
+  v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock' || (u.mode === 'respond' && u.onScene === 0);
 
   // Recovering from a crash: back out with opposite lock, then re-plan.
   if (u.reverse > 0) {
@@ -118,6 +122,16 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
 
   if (u.mode === 'patrol' || u.mode === 'leave') {
     act.input = stepTraffic(u.brain, v, ctx, dt);
+    return act;
+  }
+  if (u.mode === 'respond') {
+    const d = dist(v.x, v.z, u.searchX, u.searchZ);
+    if (d > 16 && u.onScene === 0) act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, v.spec.maxSpeed * 0.6, dt, true);
+    else {
+      u.onScene += dt;
+      act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };
+      if (u.onScene > 25) u.mode = 'leave';
+    }
     return act;
   }
   if (u.mode === 'roadblock') {

@@ -71,8 +71,9 @@ export interface Observers {
   policeSaw: boolean;
   /** Camera ids whose cone currently contains the player. */
   cameras: readonly number[];
-  /** Civilians who saw the crime, with their distance to the player. */
-  peds: readonly { id: number; dist: number }[];
+  /** Civilians who saw the crime, with their distance to the player. `instant` = no need to
+   *  identify first (they were shot at / it happened right in front of them). */
+  peds: readonly { id: number; dist: number; instant?: boolean }[];
 }
 
 export interface PerceptionQuery {
@@ -121,7 +122,13 @@ export class DetectionSystem {
         this.witnesses.set(p.id, w);
       }
       w.incidents.push(inc.id);
-      if (w.state === 'noticing') w.awareness = Math.min(1, Math.max(w.awareness, initialAwareness(p.dist)));
+      if (w.state === 'noticing' && p.instant) {
+        // They saw it happen right in front of them: straight on the phone.
+        w.awareness = 1;
+        w.state = 'calling';
+        w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
+        w.callTimer = w.callDuration;
+      } else if (w.state === 'noticing') w.awareness = Math.min(1, Math.max(w.awareness, initialAwareness(p.dist)));
     }
     return null;
   }

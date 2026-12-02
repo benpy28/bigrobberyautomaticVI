@@ -15,6 +15,7 @@ export class AudioFx {
   private lastShots = 0;
   private lastCopShots = 0;
   private lastExplosions = 0;
+  private lastBeat = 0;
   muted = false;
 
   constructor(private readonly sim: Simulation) {
@@ -140,6 +141,12 @@ export class AudioFx {
       this.engine.filter.frequency.setTargetAtTime(400 + sp * 1600, t, 0.1);
       this.engine.gain.gain.setTargetAtTime(this.muted ? 0 : 0.06 + Math.abs(v.throttle) * 0.05, t, 0.1);
     } else this.engine.gain.gain.setTargetAtTime(0, t, 0.1);
+    // Car alarms: a nagging two-tone beep from the nearest one.
+    let alarmD = Infinity;
+    for (const av of sim.vehicles) if (av.alarm > 0) alarmD = Math.min(alarmD, Math.hypot(av.x - sim.px, av.z - sim.pz));
+    const beat = Math.floor(performance.now() / 350);
+    if (alarmD < 80 && beat !== this.lastBeat) this.blip(beat % 2 ? 1250 : 950, 0.25, 'square', 0.05 * (1 - alarmD / 80));
+    this.lastBeat = beat;
     let nearest = Infinity;
     for (const [id] of sim.police) {
       const pv = sim.vehicleById(id);
