@@ -19,6 +19,7 @@ import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { hurtPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
@@ -178,6 +179,7 @@ export class Simulation {
 
   constructor(seed = 1337) {
     this.rng = new Rng(seed);
+    this.parkRng = new Rng(seed ^ 0x9a4c);
     this.city = new City(seed);
     this.locations = this.city.locations;
     this.cameras = this.city.cameras;
@@ -204,6 +206,7 @@ export class Simulation {
     // A getaway car parked right next to the player.
     const car = this.spawnVehicle('sports', lastRoad.c + lastRoad.lane, startZ + 5, 0, 0xff2fa8);
     car.driver = 'none';
+    this.keyed.add(car.id);
     // Two cable cars on the hill avenue, one in each direction.
     const cr = this.city.roadsX[CABLE_CAR_ROAD];
     for (const [lane, z, dir] of [[-cr.lane, this.city.bounds.minZ + 40, 1], [cr.lane, this.city.bounds.maxZ - 40, -1]] as const) {
@@ -414,10 +417,10 @@ export class Simulation {
   // ---------------------------------------------------------------- crimes
 
   /** A crime happened. Works out who saw it; police only react to what they know. */
-  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[] } = {}): void {
+  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean } = {}): void {
     if (this.death) return;
     const policeSaw = this.computePoliceSight();
-    const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed';
+    const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
     const peds: { id: number; dist: number; instant?: boolean }[] = [];
@@ -479,7 +482,7 @@ export class Simulation {
       markKnown(this.record, inc.crime);
       this.wanted.commit(inc.crime);
       // A reported carjacking puts that car's plate on every patrol's list.
-      if (inc.crime === 'carjack' && this.lastCarjack.vehicleId >= 0) this.hotVehicles.add(this.lastCarjack.vehicleId);
+      if ((inc.crime === 'carjack' || inc.crime === 'carTheft') && this.lastCarjack.vehicleId >= 0) this.hotVehicles.add(this.lastCarjack.vehicleId);
     }
     if (r.source === 'police') {
       this.liveFix = true;
@@ -528,6 +531,8 @@ export class Simulation {
     this.stepRecognition(dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
+    this.stepFuel(input, dt);
+    this.stepParking(dt);
     this.stepJobs(input, dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
@@ -559,14 +564,18 @@ export class Simulation {
       if (e.type === 'startEnter') {
         const v = this.vehicleById(e.vehicleId)!;
         if (e.jacking) this.ejectDriver(v);
+        else if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.breakIn(v);
       } else if (e.type === 'entered') {
         const v = this.vehicleById(e.vehicleId)!;
         v.driver = 'player';
         v.siren = false;
         this.lastVehicleId = v.id;
+        if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: v.spec.kind === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME };
+        this.parked.delete(v.id);
         this.bus.emit('vehicleEntered', { vehicleId: v.id, jacked: e.jacking });
       } else if (e.type === 'exited') {
         const v = this.vehicleById(e.vehicleId);
+        this.hotwire = null;
         if (v) {
           if (v.driver === 'player') v.driver = 'none';
           const l = right(v.heading);
@@ -623,7 +632,7 @@ export class Simulation {
 
   /** Driver input for the player's vehicle. */
   private playerDriveInput(input: InputFrame): VehicleInput {
-    if (this.mode.mode === 'exiting') return { throttle: 0, steer: 0, handbrake: true, boost: false };
+    if (this.mode.mode === 'exiting' || this.hotwire) return { throttle: 0, steer: 0, handbrake: true, boost: false };
     return { throttle: input.moveZ, steer: input.moveX, handbrake: input.handbrake, boost: input.boost };
   }
 
@@ -638,6 +647,7 @@ export class Simulation {
     const ped = this.spawnPed(ex, ez, wasPolice ? 'cop' : 'civ');
     v.driver = 'none';
     v.siren = false;
+    this.keyed.add(v.id); // the engine was running
     this.stats.carsJacked++;
     this.bus.emit('driverEjected', { vehicleId: v.id, x: ex, z: ez });
     if (wasPolice) {
@@ -1845,6 +1855,104 @@ export class Simulation {
   /** At the bed in a home you own (for the HUD prompt). */
   nearBed = false;
 
+  // ------------------------------------------------------------ fuel & keys
+
+  /** Vehicles the player can start without hot-wiring. */
+  readonly keyed = new Set<number>();
+  /** Kerbside parked cars (no keys inside). */
+  readonly parked = new Set<number>();
+  /** Hot-wiring in progress. */
+  hotwire: { vehicleId: number; t: number; need: number } | null = null;
+  /** In a car at a pump (for the HUD prompt). */
+  nearPump = false;
+  private curb: CurbSpot[] | null = null;
+  /** Own random stream so kerbside parking doesn't shift the rest of the city. */
+  private readonly parkRng: Rng;
+  private parkTimer = 0;
+  private pumpBill = 0;
+  private dryWarned = false;
+
+  /** Gas pumps: one at the kerb outside every store. */
+  get pumps(): { x: number; z: number }[] {
+    return this.locations.filter((l) => l.kind === 'store').map(pumpSpot);
+  }
+
+  /** Smash a window: maybe the alarm goes off, and anyone watching may call it in. */
+  private breakIn(v: VehicleState): void {
+    const loud = this.rng.chance(0.4);
+    if (loud) v.alarm = 20;
+    this.lastCarjack = { vehicleId: v.id, time: this.time };
+    this.crime('carTheft', v.x, v.z, { loud });
+  }
+
+  private stepFuel(input: InputFrame, dt: number): void {
+    const v = this.playerVehicle;
+    // Hot-wiring: a few seconds under the dash.
+    if (this.hotwire) {
+      if (!v || v.id !== this.hotwire.vehicleId) this.hotwire = null;
+      else {
+        this.hotwire.t += dt;
+        if (this.hotwire.t >= this.hotwire.need) {
+          this.keyed.add(v.id);
+          this.hotwire = null;
+          this.notify('Engine started');
+        }
+      }
+    }
+    this.nearPump = false;
+    if (!v || this.mode.mode !== 'driving' || !usesFuel(v.spec.kind)) {
+      this.pumpBill = 0;
+      return;
+    }
+    if (v.fuel <= 0 && !this.dryWarned) {
+      this.dryWarned = true;
+      this.notify('Out of gas. Push on, or find a pump outside any store.');
+    } else if (v.fuel > 0.05) this.dryWarned = false;
+    const atPump = speed(v) < 1.5 && this.pumps.some((p) => dist(p.x, p.z, v.x, v.z) < 5);
+    this.nearPump = atPump && v.fuel < 0.995;
+    if (atPump && input.rob && v.fuel < 0.995) {
+      const add = Math.min(1 - v.fuel, PUMP_RATE * dt);
+      const cost = add * FUEL_PRICE;
+      if (this.cash < cost) {
+        if (this.time % 2 < dt) this.notify("You're out of cash");
+        return;
+      }
+      this.cash -= cost;
+      this.pumpBill += cost;
+      v.fuel += add;
+      if (v.fuel >= 0.995) {
+        v.fuel = 1;
+        this.notify(`Tank full: $${Math.round(this.pumpBill)}`);
+        this.pumpBill = 0;
+      }
+    } else if (this.pumpBill > 0 && !input.rob) {
+      this.notify(`Fuel: $${Math.round(this.pumpBill)}`);
+      this.pumpBill = 0;
+    }
+  }
+
+  /** Keep a ring of parked cars along the side streets around the player. */
+  private stepParking(dt: number): void {
+    this.parkTimer -= dt;
+    if (this.parkTimer > 0) return;
+    this.parkTimer = 1;
+    if (!this.curb) this.curb = curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...this.pumps]);
+    for (const id of [...this.parked]) if (!this.vehicleById(id)) this.parked.delete(id);
+    const first = this.time < 1.5;
+    const target = 18;
+    for (let n = 0; n < (first ? 400 : 12) && this.parked.size < target && this.curb.length; n++) {
+      const s = this.curb[this.parkRng.int(0, this.curb.length - 1)];
+      const d = dist(s.x, s.z, this.px, this.pz);
+      if (d < (first ? 10 : 70) || d > 200) continue;
+      if (this.vehicles.some((v) => dist2(v.x, v.z, s.x, s.z) < 49)) continue;
+      const kinds = CIVILIAN_KINDS.filter((k) => k !== 'bus' && k !== 'truck' && k !== 'armored');
+      const v = this.spawnVehicle(this.parkRng.pick(kinds), s.x, s.z, s.heading);
+      v.driver = 'none';
+      v.fuel = this.parkRng.range(0.2, 0.9);
+      this.parked.add(v.id);
+    }
+  }
+
   /** Phone job board and the job in progress. */
   jobOffers: JobOffer[] = [];
   activeJob: ActiveJob | null = null;
@@ -2336,8 +2444,9 @@ export class Simulation {
       const d = l.building.door;
       const v = this.spawnVehicle(k, d.x + f.x * 8, d.z + f.z * 8, d.facing + Math.PI / 2);
       v.driver = 'none';
+      this.keyed.add(v.id);
       this.lastVehicleId = v.id;
-      this.notify(`Your ${SPECS[k].label} is parked out front`);
+      this.notify(`Your ${SPECS[k].label} is parked out front (keys included)`);
     } else if (kind === 'item') {
       this.useItem(arg as StoreItemId);
     }
@@ -2721,6 +2830,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   evadingPolice: 'evading police',
   trafficViolation: 'a traffic violation',
   stolenVehicle: 'a stolen vehicle',
+  carTheft: 'car theft',
   trafficking: 'drug trafficking',
 };
 

@@ -160,3 +160,8 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 
 .bank-bal { margin: 4px 14px 6px; font: 900 30px var(--font); color: #7dffa6; }
 .bank-bal small { display: block; font: 700 11px var(--font); color: #aaa; }
+
+.vbar.fuelbar { height: 3px; }
+.vbar .fuel { height: 100%; background: #ffb703; }
+.vbar .fuel.low { background: #ff3b3b; animation: blink 0.8s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.3; } }

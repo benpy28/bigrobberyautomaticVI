@@ -5,7 +5,7 @@
  * ramps, beach and an animated ocean.
  */
 import * as THREE from 'three';
-import { City, LIGHT_CYCLE, rampProgress } from '../world/city';
+import { City, LIGHT_CYCLE, rampProgress, SIDEWALK } from '../world/city';
 import { buildTerrain } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
@@ -222,6 +222,23 @@ export function buildCity(city: City): CityView {
     ring.position.set(l.x, l.building.base + 0.12, l.z);
     rings.push(ring);
     group.add(ring);
+    // Gas pump at the kerb outside every store.
+    if (l.kind === 'store') {
+      const side = { x: -Math.cos(d.facing), z: Math.sin(d.facing) };
+      const px = d.x + f.x * (SIDEWALK - 0.7) + side.x * 2.6;
+      const pz = d.z + f.z * (SIDEWALK - 0.7) + side.z * 2.6;
+      const gy = city.groundHeight(px, pz);
+      const pump = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.7, 0.45), new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.5 }));
+      pump.position.set(px, gy + 0.85, pz);
+      pump.rotation.y = d.facing;
+      const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.35), new THREE.MeshBasicMaterial({ color: 0xffd166, toneMapped: false }));
+      screen.position.set(0, 0.35, 0.23);
+      pump.add(screen);
+      const hose = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.08), new THREE.MeshStandardMaterial({ color: 0x111111 }));
+      hose.position.set(0.4, -0.1, 0);
+      pump.add(hose);
+      group.add(pump);
+    }
   }
 
   // ---- Traffic lights: a head on the near-right corner of every approach.

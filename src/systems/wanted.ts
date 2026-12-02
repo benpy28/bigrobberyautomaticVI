@@ -34,7 +34,8 @@ export type Crime =
   | 'evadingPolice'
   | 'trafficViolation'
   | 'stolenVehicle'
-  | 'trafficking';
+  | 'trafficking'
+  | 'carTheft';
 
 export const CRIME_HEAT: Record<Crime, number> = {
   gunfire: 8,
@@ -64,6 +65,8 @@ export const CRIME_HEAT: Record<Crime, number> = {
   stolenVehicle: 15,
   /** Caught with contraband. */
   trafficking: 100,
+  /** Breaking into a parked car: one star if someone reports it. */
+  carTheft: 12,
 };
 
 /** Heat needed for each star: index = stars. */

@@ -17,6 +17,7 @@
  *
  * Pure TypeScript, deterministic, no Three.js.
  */
+import { fuelBurn, usesFuel } from './fuel';
 import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
@@ -95,6 +96,8 @@ export interface VehicleState {
   /** Ground slope under the car: rise per metre ahead / to the right (for physics and body tilt). */
   slopeF: number;
   slopeR: number;
+  /** Fuel tank 0..1 (only the player's car burns it). */
+  fuel: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -104,7 +107,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     vx: 0, vz: 0, yawRate: 0, steer: 0, throttle: 0, health: spec.maxHealth, nitro: 1,
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
-    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0,
+    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1,
   };
 }
 
@@ -221,6 +224,7 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   v.boosting = boost;
   v.nitro = boost ? Math.max(0, v.nitro - dt * 0.25) : Math.min(1, v.nitro + dt * 0.05);
   v.shift = Math.max(0, v.shift - dt);
+  if (v.driver === 'player' && usesFuel(s.kind)) v.fuel = Math.max(0, v.fuel - dt * fuelBurn(s, v.throttle, boost));
 
   if (city && !v.airborne) {
     const g = city.gradient(v.x, v.z);
@@ -310,7 +314,8 @@ function tyreStep(v: VehicleState, h: number, boost: boolean): void {
 
   // ---- Longitudinal forces.
   const dt = drivetrain(s);
-  const power = 1 - 0.6 * dmg.front; // a smashed front end means a damaged engine
+  // A smashed front end means a damaged engine; an empty tank means no engine at all.
+  const power = v.fuel <= 0 && usesFuel(s.kind) ? 0 : 1 - 0.6 * dmg.front;
   let Fdrive = 0;
   let Fbrake = 0;
   if (v.throttle > 0.01) {

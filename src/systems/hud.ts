@@ -177,7 +177,8 @@ export class Hud {
       const hot = sim.hotVehicles.has(v.id) ? '<span class="hot">HOT</span>' : '';
       this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
         <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
-        <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>`;
+        <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>
+        <div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div>`;
       this.speedo.style.display = 'block';
       this.weapon.style.display = 'none';
     } else {
@@ -233,6 +234,8 @@ export class Hud {
     const armed = !WEAPONS[sim.player.weapon].melee;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
+    if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;
+    if (sim.nearPump) return `Hold ${key('E')} to fill up · ${key('F')} Exit`;
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
     if (sim.mode.mode !== 'onFoot') return '';
     const l = sim.nearLocation;
