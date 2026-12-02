@@ -1,0 +1,183 @@
+/**
+ * Pedestrians: civilians wander the sidewalk graph and flee from gunfire,
+ * collisions and violence. Cops on foot (role 'cop') are driven by police.ts.
+ */
+import { circleVsAABB, damp, wrapAngle } from '../core/math';
+import { chooseNextNode } from '../world/graph';
+import type { City } from '../world/city';
+import type { AiContext } from './context';
+
+/**
+ * walk  - wandering the sidewalk graph
+ * flee  - running from a threat
+ * cower - frozen in fear (also: intimidated witness who dropped the phone)
+ * watch - a witness staring at the player, trying to identify them
+ * call  - an identified witness running away while phoning the police
+ */
+export type PedMode = 'walk' | 'idle' | 'flee' | 'cower' | 'watch' | 'call' | 'dead' | 'cop';
+
+export interface PedState {
+  id: number;
+  role: 'civ' | 'cop';
+  x: number;
+  z: number;
+  y: number;
+  vx: number;
+  vz: number;
+  heading: number;
+  from: number;
+  to: number;
+  mode: PedMode;
+  timer: number;
+  threatX: number;
+  threatZ: number;
+  health: number;
+  alive: boolean;
+  deadTime: number;
+  shirt: number;
+  pants: number;
+  skin: number;
+  phase: number;
+  walkSpeed: number;
+  fireCooldown: number;
+  muzzle: number;
+  /** Cash carried; dropped as loot when killed. */
+  wallet: number;
+  /** Stationary clerk: stays at a counter and never despawns. */
+  fixed: { x: number; z: number; facing: number } | null;
+  /** Hold-up progress while being mugged (0..1). */
+  mugged: number;
+}
+
+export const PED_RADIUS = 0.35;
+export const SHIRTS = [0xff5fb8, 0x18f0ff, 0xfff04f, 0xffffff, 0x2ef2a0, 0xff7a6b, 0xb44dff, 0xffa200, 0x5a8cff];
+export const PANTS = [0x1f2937, 0x334155, 0xe5e7eb, 0x7c5a3a, 0x0f766e, 0x3a5a8c];
+export const SKINS = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524, 0xffdbac, 0x6b4226];
+
+export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
+  const { city } = ctx;
+  if (!p.alive) {
+    stepCorpse(p, dt, city);
+    return;
+  }
+  let tvx = 0;
+  let tvz = 0;
+  if (p.mode === 'idle') {
+    if (p.fixed) {
+      const dx = p.fixed.x - p.x;
+      const dz = p.fixed.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.3) {
+        tvx = (dx / d) * 1.3;
+        tvz = (dz / d) * 1.3;
+      }
+    }
+  } else if (p.mode === 'walk') {
+    const n = city.peds.nodes[p.to];
+    const dx = n.x - p.x;
+    const dz = n.z - p.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 0.8) {
+      const next = chooseNextNode(city.peds, p.from, p.to, ctx.rng.next());
+      p.from = p.to;
+      p.to = next;
+    } else {
+      tvx = (dx / d) * p.walkSpeed;
+      tvz = (dz / d) * p.walkSpeed;
+    }
+  } else if (p.mode === 'watch') {
+    // Stand and stare, backing away slowly if the threat is close.
+    const dx = p.threatX - p.x;
+    const dz = p.threatZ - p.z;
+    const d = Math.hypot(dx, dz) || 1;
+    p.heading = Math.atan2(dx, dz);
+    if (d < 8) {
+      tvx = (-dx / d) * 1.2;
+      tvz = (-dz / d) * 1.2;
+    }
+  } else if (p.mode === 'flee' || p.mode === 'cower' || p.mode === 'call') {
+    p.timer -= dt;
+    if (p.mode === 'flee' || p.mode === 'call') {
+      let dx = p.x - p.threatX;
+      let dz = p.z - p.threatZ;
+      const d = Math.hypot(dx, dz) || 1;
+      dx /= d;
+      dz /= d;
+      const s = p.mode === 'call' ? 4.2 : 5.6;
+      tvx = dx * s;
+      tvz = dz * s;
+    }
+    if (p.timer <= 0 && p.mode !== 'call' && p.fixed) {
+      p.mode = 'idle';
+    } else if (p.timer <= 0 && p.mode !== 'call') {
+      p.mode = 'walk';
+      const nearest = city.peds.nearest(p.x, p.z);
+      p.from = nearest;
+      p.to = nearest;
+    }
+  }
+  integrate(p, tvx, tvz, dt, city);
+  if (p.mode === 'watch') p.heading = Math.atan2(p.threatX - p.x, p.threatZ - p.z);
+  else if (p.mode === 'idle' && p.fixed && Math.hypot(p.vx, p.vz) < 0.3) p.heading = p.fixed.facing;
+}
+
+export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
+  p.vx = damp(p.vx, tvx, 8, dt);
+  p.vz = damp(p.vz, tvz, 8, dt);
+  p.x += p.vx * dt;
+  p.z += p.vz * dt;
+  const sp = Math.hypot(p.vx, p.vz);
+  if (sp > 0.2) p.heading = wrapAngle(p.heading + wrapAngle(Math.atan2(p.vx, p.vz) - p.heading) * Math.min(1, dt * 10));
+  p.phase += sp * dt * 1.8;
+  p.y = city.groundHeight(p.x, p.z);
+  const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
+  p.x = c.x;
+  p.z = c.z;
+  city.forEachSolidNear(p.x, p.z, 1, p.y + 0.3, p.y + 1.7, (b) => {
+    const hit = circleVsAABB(p.x, p.z, PED_RADIUS, b.box);
+    if (hit.hit) {
+      p.x += hit.px;
+      p.z += hit.pz;
+      // Slide along walls when fleeing so peds don't get pinned.
+      const vn = p.vx * hit.nx + p.vz * hit.nz;
+      if (vn < 0) {
+        p.vx -= vn * hit.nx;
+        p.vz -= vn * hit.nz;
+      }
+    }
+  });
+}
+
+function stepCorpse(p: PedState, dt: number, city: City): void {
+  p.deadTime += dt;
+  p.vx = damp(p.vx, 0, 3, dt);
+  p.vz = damp(p.vz, 0, 3, dt);
+  p.x += p.vx * dt;
+  p.z += p.vz * dt;
+  const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
+  p.x = c.x;
+  p.z = c.z;
+}
+
+/** Make a ped flee from a point. Cowering (frozen) peds sometimes freeze instead of running. */
+export function scare(p: PedState, x: number, z: number, r: number, duration = 9): void {
+  if (!p.alive || p.role === 'cop' || p.mode === 'watch' || p.mode === 'call') return;
+  p.threatX = x;
+  p.threatZ = z;
+  p.mode = r < 0.15 ? 'cower' : 'flee';
+  p.timer = duration;
+}
+
+export function hurtPed(p: PedState, amount: number, kx = 0, kz = 0): boolean {
+  if (!p.alive) return false;
+  p.health -= amount;
+  p.vx += kx;
+  p.vz += kz;
+  if (p.health <= 0) {
+    p.alive = false;
+    p.mode = 'dead';
+    p.deadTime = 0;
+    return true;
+  }
+  return false;
+}

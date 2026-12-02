@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import { cooldownFor, CRIME_HEAT, evadeReward, MAX_STARS, STAR_THRESHOLDS, starsForHeat, WantedSystem } from '../src/systems/wanted';
+
+describe('starsForHeat', () => {
+  it('maps thresholds exactly', () => {
+    expect(starsForHeat(0)).toBe(0);
+    expect(starsForHeat(STAR_THRESHOLDS[1] - 0.01)).toBe(0);
+    for (let s = 1; s <= MAX_STARS; s++) {
+      expect(starsForHeat(STAR_THRESHOLDS[s])).toBe(s);
+      if (s > 1) expect(starsForHeat(STAR_THRESHOLDS[s] - 0.01)).toBe(s - 1);
+    }
+    expect(starsForHeat(1e9)).toBe(6);
+  });
+});
+
+describe('WantedSystem escalation', () => {
+  it('a carjack gives one star, a cop killing escalates further', () => {
+    const w = new WantedSystem();
+    w.commit('carjack');
+    expect(w.heat).toBe(CRIME_HEAT.carjack);
+    expect(w.stars).toBe(1);
+    w.commit('policeKilled');
+    expect(w.stars).toBe(starsForHeat(CRIME_HEAT.carjack + CRIME_HEAT.policeKilled));
+    expect(w.stars).toBe(3);
+  });
+
+  it('caps at 6 stars', () => {
+    const w = new WantedSystem();
+    for (let i = 0; i < 50; i++) w.commit('bankRobbery');
+    expect(w.stars).toBe(6);
+  });
+
+  it('heat creeps up while seen so long chases escalate', () => {
+    const w = new WantedSystem();
+    w.commit('carjack'); // 15 heat, 1 star
+    for (let i = 0; i < 60 * 30; i++) w.update(1 / 60, true); // 30s in view
+    expect(w.heat).toBeCloseTo(15 + 30 * 1.2, 1);
+    expect(w.stars).toBe(2);
+  });
+
+  it('notifies on star changes', () => {
+    const changes: [number, number][] = [];
+    const w = new WantedSystem({ onStarsChanged: (s, p) => changes.push([s, p]) });
+    w.commit('gunfire'); // 8 -> 0 stars
+    expect(changes).toEqual([]);
+    w.commit('gunfire'); // 16 -> 1 star
+    expect(changes).toEqual([[1, 0]]);
+  });
+});
+
+describe('WantedSystem decay', () => {
+  it('clears after cooldownFor(stars) seconds out of sight and pays an evade reward', () => {
+    let evaded: [number, number] | null = null;
+    const w = new WantedSystem({ onEvaded: (s, r) => (evaded = [s, r]) });
+    w.commit('storeRobbery'); // 45 -> 2 stars
+    expect(w.stars).toBe(2);
+    const need = cooldownFor(2);
+    const dt = 1 / 60;
+    let t = 0;
+    while (t < need - 0.1) {
+      w.update(dt, false);
+      t += dt;
+    }
+    expect(w.stars).toBe(2);
+    expect(w.searching).toBe(true);
+    expect(w.escapeProgress).toBeGreaterThan(0.95);
+    for (let i = 0; i < 12; i++) w.update(dt, false);
+    expect(w.stars).toBe(0);
+    expect(w.heat).toBe(0);
+    expect(evaded).toEqual([2, evadeReward(2)]);
+  });
+
+  it('line of sight resets the escape timer', () => {
+    const w = new WantedSystem();
+    w.commit('storeRobbery');
+    for (let i = 0; i < 60 * 10; i++) w.update(1 / 60, false);
+    expect(w.unseenTime).toBeGreaterThan(9.9);
+    w.update(1 / 60, true);
+    expect(w.unseenTime).toBe(0);
+    expect(w.stars).toBe(2);
+  });
+
+  it('a new reported crime resets the escape timer', () => {
+    const w = new WantedSystem();
+    w.commit('carjack');
+    for (let i = 0; i < 60 * 5; i++) w.update(1 / 60, false);
+    w.commit('assault');
+    expect(w.unseenTime).toBe(0);
+  });
+
+  it('higher star levels take longer to lose', () => {
+    for (let s = 1; s < MAX_STARS; s++) expect(cooldownFor(s + 1)).toBeGreaterThan(cooldownFor(s));
+  });
+
+  it('sub-star heat fades away on its own', () => {
+    const w = new WantedSystem();
+    w.commit('gunfire');
+    expect(w.stars).toBe(0);
+    for (let i = 0; i < 60 * 5; i++) w.update(1 / 60, false);
+    expect(w.heat).toBe(0);
+  });
+});

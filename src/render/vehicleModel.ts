@@ -1,0 +1,236 @@
+/**
+ * Procedural low-poly vehicle models. Each body style gets its own
+ * silhouette; colours, lights and trim come from the spec.
+ */
+import * as THREE from 'three';
+import type { VehicleSpec } from '../vehicle/specs';
+import { box, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
+
+export interface VehicleModel {
+  root: THREE.Group;
+  /** Pitch/roll pivot for body tilt. */
+  body: THREE.Group;
+  paint: THREE.Mesh[];
+  wheels: THREE.Group[];
+  frontWheels: THREE.Group[];
+  brake: THREE.Mesh[];
+  sirenRed: THREE.Mesh[];
+  sirenBlue: THREE.Mesh[];
+  rider: THREE.Group | null;
+  underglow: THREE.Mesh | null;
+  color: number;
+  wheelRadius: number;
+}
+
+const BRAKE_OFF = mat(0x5a0a10, { emissive: 0x400008, ei: 1 });
+const BRAKE_ON = glow(0xff2030);
+export { BRAKE_OFF, BRAKE_ON };
+
+export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+  const L = spec.length;
+  const W = spec.width;
+  const H = spec.height;
+  const paintMat = mat(color, { rough: 0.35, metal: 0.45 });
+  const paint: THREE.Mesh[] = [];
+  const P = (x: number, y: number, z: number, w: number, h: number, l: number) => {
+    const m = box(body, paintMat, x, y, z, w, h, l);
+    paint.push(m);
+    return m;
+  };
+  const wheelR = spec.body === 'bus' || spec.body === 'truck' ? 0.52 : spec.body === 'bike' ? 0.34 : spec.body === 'buggy' ? 0.45 : spec.body === 'suv' || spec.body === 'pickup' ? 0.42 : 0.36;
+  const base = wheelR * 0.75;
+  const brake: THREE.Mesh[] = [];
+  const sirenRed: THREE.Mesh[] = [];
+  const sirenBlue: THREE.Mesh[] = [];
+  let rider: THREE.Group | null = null;
+  let underglow: THREE.Mesh | null = null;
+  const headlight = glow(0xfff6d8);
+
+  const lights = (y: number, zFront: number, zRear: number, w: number) => {
+    box(body, headlight, -w / 2 + 0.25, y, zFront, 0.34, 0.14, 0.06, false);
+    box(body, headlight, w / 2 - 0.25, y, zFront, 0.34, 0.14, 0.06, false);
+    brake.push(box(body, BRAKE_OFF, -w / 2 + 0.22, y, zRear, 0.38, 0.14, 0.06, false));
+    brake.push(box(body, BRAKE_OFF, w / 2 - 0.22, y, zRear, 0.38, 0.14, 0.06, false));
+  };
+
+  switch (spec.body) {
+    case 'car':
+    case 'limo':
+    case 'hatch':
+    case 'coupe':
+    case 'super':
+    case 'suv': {
+      const low = spec.body === 'super' ? 0.42 : spec.body === 'coupe' ? 0.5 : spec.body === 'suv' ? 0.62 : 0.55;
+      const bh = H * low;
+      P(0, base + bh / 2, 0, W, bh, L);
+      // Bumpers.
+      box(body, DARK, 0, base + 0.18, L / 2 + 0.03, W * 0.96, 0.22, 0.12);
+      box(body, DARK, 0, base + 0.18, -L / 2 - 0.03, W * 0.96, 0.22, 0.12);
+      const cabLen = spec.body === 'limo' ? L * 0.66 : spec.body === 'hatch' ? L * 0.55 : spec.body === 'super' ? L * 0.34 : spec.body === 'coupe' ? L * 0.42 : spec.body === 'suv' ? L * 0.62 : L * 0.5;
+      const cabOff = spec.body === 'hatch' ? -L * 0.14 : spec.body === 'super' ? -L * 0.02 : spec.body === 'suv' ? -L * 0.1 : -L * 0.06;
+      const ch = H - bh;
+      box(body, GLASS, 0, base + bh + ch * 0.45, cabOff, W * 0.86, ch * 0.9, cabLen);
+      P(0, base + bh + ch * 0.93, cabOff, W * 0.84, ch * 0.14, cabLen * 0.92);
+      // Hood line + grille.
+      box(body, DARK, 0, base + bh * 0.55, L / 2 + 0.01, W * 0.5, bh * 0.35, 0.04, false);
+      lights(base + bh * 0.72, L / 2 + 0.02, -L / 2 - 0.02, W);
+      if (spec.body === 'super' || spec.kind === 'sports' || spec.kind === 'interceptor') {
+        // Rear wing.
+        box(body, DARK, 0, base + bh + 0.32, -L / 2 + 0.25, W * 0.92, 0.06, 0.4);
+        box(body, DARK, -W * 0.35, base + bh + 0.15, -L / 2 + 0.25, 0.06, 0.3, 0.2);
+        box(body, DARK, W * 0.35, base + bh + 0.15, -L / 2 + 0.25, 0.06, 0.3, 0.2);
+      }
+      if (spec.kind === 'muscle') {
+        P(0, base + bh + 0.06, L * 0.22, W * 0.35, 0.14, L * 0.28); // hood scoop
+        box(body, glow(0xffffff), -0.25, base + bh + 0.005, L * 0.15, 0.18, 0.01, L * 0.6, false); // racing stripes
+        box(body, glow(0xffffff), 0.25, base + bh + 0.005, L * 0.15, 0.18, 0.01, L * 0.6, false);
+      }
+      if (spec.kind === 'lowrider') {
+        box(body, CHROME, 0, base + 0.1, 0, W + 0.04, 0.06, L * 0.9, false);
+      }
+      if (spec.kind === 'taxi') {
+        box(body, glow(0xfff3a0), 0, H + base + 0.12, cabOff, 0.7, 0.24, 0.3, false);
+        box(body, mat(0x111111), 0, base + bh * 0.6, 0, W + 0.02, 0.18, L * 0.5, false); // checker stripe
+      }
+      if (spec.kind === 'cruiser' || spec.kind === 'swat') {
+        if (spec.kind === 'cruiser') {
+          box(body, mat(0x111111, { rough: 0.4 }), 0, base + bh * 0.5, 0, W + 0.02, bh * 0.55, L * 0.45, false); // doors
+          box(body, mat(0x111111, { rough: 0.4 }), 0, base + bh + 0.01, L * 0.3, W * 0.9, 0.02, L * 0.3, false); // hood
+        }
+        const y = H + base + 0.1;
+        box(body, DARK, 0, y - 0.05, cabOff, W * 0.8, 0.08, 0.3, false);
+        sirenRed.push(box(body, mat(0x550000), -W * 0.22, y + 0.05, cabOff, W * 0.36, 0.14, 0.26, false));
+        sirenBlue.push(box(body, mat(0x000055), W * 0.22, y + 0.05, cabOff, W * 0.36, 0.14, 0.26, false));
+      }
+      if (spec.kind === 'interceptor') {
+        sirenRed.push(box(body, mat(0x550000), -0.3, base + bh * 0.6, L / 2 + 0.04, 0.3, 0.1, 0.04, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.3, base + bh * 0.6, L / 2 + 0.04, 0.3, 0.1, 0.04, false));
+        sirenRed.push(box(body, mat(0x550000), -0.35, base + bh + ch * 0.8, cabOff + cabLen / 2 - 0.1, 0.3, 0.06, 0.06, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.35, base + bh + ch * 0.8, cabOff + cabLen / 2 - 0.1, 0.3, 0.06, 0.06, false));
+      }
+      if (spec.kind === 'swat') {
+        box(body, DARK, 0, base + bh * 0.5, L / 2 + 0.2, W * 0.9, bh * 0.8, 0.25); // push bar
+      }
+      if (spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'lowrider') {
+        underglow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.1, L * 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, toneMapped: false, depthWrite: false }));
+        underglow.position.y = 0.04;
+        root.add(underglow);
+      }
+      break;
+    }
+    case 'pickup': {
+      const bh = H * 0.5;
+      P(0, base + bh / 2, 0, W, bh, L);
+      box(body, DARK, 0, base + 0.2, L / 2 + 0.04, W, 0.26, 0.14);
+      const cabLen = L * 0.32;
+      const cabZ = L * 0.1;
+      box(body, GLASS, 0, base + bh + (H - bh) * 0.45, cabZ, W * 0.9, (H - bh) * 0.9, cabLen);
+      P(0, base + H - 0.06, cabZ, W * 0.9, 0.12, cabLen);
+      // Bed walls.
+      const bedZ = -L * 0.25;
+      P(-W / 2 + 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
+      P(W / 2 - 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
+      P(0, base + bh + 0.25, -L / 2 + 0.06, W, 0.5, 0.12);
+      box(body, DARK, 0, base + bh + 0.02, bedZ, W - 0.3, 0.04, L * 0.44, false);
+      lights(base + bh * 0.75, L / 2 + 0.02, -L / 2 - 0.02, W);
+      break;
+    }
+    case 'van': {
+      P(0, base + H / 2, -0.1, W, H, L - 0.2);
+      box(body, GLASS, 0, base + H * 0.7, L / 2 - 0.12, W * 0.9, H * 0.35, 0.06);
+      box(body, GLASS, W / 2 + 0.005, base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25);
+      box(body, GLASS, -W / 2 - 0.005, base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25);
+      box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
+      box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
+      lights(base + 0.6, L / 2 - 0.08, -L / 2 - 0.12, W);
+      break;
+    }
+    case 'bus': {
+      P(0, base + H / 2, 0, W, H, L);
+      for (const s of [-1, 1]) box(body, GLASS, s * (W / 2 + 0.01), base + H * 0.62, 0, 0.02, H * 0.35, L * 0.85);
+      box(body, GLASS, 0, base + H * 0.6, L / 2 + 0.01, W * 0.9, H * 0.5, 0.02);
+      box(body, glow(0xfff04f), 0, base + H - 0.25, L / 2 + 0.02, W * 0.7, 0.3, 0.02, false);
+      box(body, mat(0xffffff), 0, base + 0.45, 0, W + 0.03, 0.25, L, false);
+      lights(base + 0.6, L / 2 + 0.02, -L / 2 - 0.02, W);
+      break;
+    }
+    case 'truck': {
+      const cabL = spec.kind === 'armored' ? L * 0.3 : L * 0.25;
+      P(0, base + H * 0.42, L / 2 - cabL / 2, W, H * 0.84, cabL);
+      box(body, GLASS, 0, base + H * 0.65, L / 2 + 0.01, W * 0.9, H * 0.25, 0.04);
+      const cargoMat = spec.kind === 'armored' ? mat(0x8a96a3, { metal: 0.7, rough: 0.35 }) : mat(0xf2f2f2);
+      box(body, cargoMat, 0, base + H / 2 + 0.05, -cabL / 2, W, H, L - cabL - 0.1);
+      if (spec.kind === 'armored') {
+        box(body, glow(0x2ef2a0), 0, base + H * 0.8, -cabL / 2, W + 0.02, 0.18, (L - cabL) * 0.9, false);
+        box(body, DARK, 0, base + H * 0.5, -L / 2 + 0.02, W * 0.8, H * 0.8, 0.06);
+      } else {
+        box(body, glow(0x18f0ff), W / 2 + 0.01, base + H * 0.6, -cabL / 2, 0.01, 0.5, (L - cabL) * 0.8, false);
+        box(body, glow(0x18f0ff), -W / 2 - 0.01, base + H * 0.6, -cabL / 2, 0.01, 0.5, (L - cabL) * 0.8, false);
+      }
+      lights(base + 0.6, L / 2 + 0.02, -L / 2 - 0.02, W);
+      break;
+    }
+    case 'bike': {
+      P(0, base + 0.45, 0, 0.3, 0.35, L * 0.55);
+      P(0, base + 0.7, L * 0.15, 0.36, 0.25, 0.6); // tank
+      box(body, DARK, 0, base + 0.72, -L * 0.18, 0.3, 0.1, 0.6); // seat
+      box(body, CHROME, 0, base + 0.95, L * 0.33, 0.7, 0.05, 0.05); // bars
+      box(body, CHROME, 0, base + 0.55, L * 0.38, 0.06, 0.6, 0.06); // fork
+      box(body, headlight, 0, base + 0.85, L / 2 - 0.05, 0.18, 0.14, 0.05, false);
+      brake.push(box(body, BRAKE_OFF, 0, base + 0.7, -L / 2 + 0.05, 0.2, 0.08, 0.04, false));
+      rider = new THREE.Group();
+      const skin = mat(0xe0ac69);
+      box(rider, mat(0x111111), 0, base + 1.25, -0.05, 0.42, 0.6, 0.3); // jacket
+      box(rider, mat(0xff2fa8, { rough: 0.2 }), 0, base + 1.75, 0, 0.32, 0.32, 0.34); // helmet
+      box(rider, skin, 0, base + 1.1, 0.35, 0.5, 0.1, 0.1);
+      box(rider, mat(0x1f2937), -0.16, base + 0.8, 0.05, 0.14, 0.14, 0.6);
+      box(rider, mat(0x1f2937), 0.16, base + 0.8, 0.05, 0.14, 0.14, 0.6);
+      rider.rotation.x = 0.25;
+      body.add(rider);
+      break;
+    }
+    case 'buggy': {
+      P(0, base + 0.25, 0, W * 0.8, 0.2, L * 0.9);
+      const tube = mat(color, { rough: 0.3, metal: 0.7 });
+      for (const sx of [-1, 1]) {
+        box(body, tube, sx * W * 0.38, base + 0.85, -0.2, 0.08, 1.1, 0.08);
+        box(body, tube, sx * W * 0.38, base + 0.85, 0.6, 0.08, 1.1, 0.08);
+        box(body, tube, sx * W * 0.38, base + 1.38, 0.2, 0.08, 0.08, 0.9);
+      }
+      box(body, tube, 0, base + 1.38, -0.2, W * 0.8, 0.08, 0.08);
+      box(body, tube, 0, base + 1.38, 0.6, W * 0.8, 0.08, 0.08);
+      box(body, DARK, 0, base + 0.55, -0.1, 0.5, 0.5, 0.5); // seat
+      box(body, mat(0x555555, { metal: 0.6 }), 0, base + 0.6, -L * 0.38, W * 0.6, 0.5, 0.5); // engine
+      lights(base + 0.5, L / 2, -L / 2, W * 0.8);
+      break;
+    }
+  }
+
+  // Wheels.
+  const wheels: THREE.Group[] = [];
+  const frontWheels: THREE.Group[] = [];
+  const axles = spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
+  const sides = spec.body === 'bike' ? [0] : [-1, 1];
+  const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : 0.28;
+  axles.forEach((z, ai) => {
+    for (const sdx of sides) {
+      const g = new THREE.Group();
+      g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : 0.12)), wheelR, z);
+      const t = new THREE.Mesh(WHEEL, TIRE);
+      t.scale.set(tireW, wheelR, wheelR);
+      t.castShadow = true;
+      g.add(t);
+      const r = new THREE.Mesh(WHEEL, spec.kind === 'lowrider' || spec.kind === 'limo' ? CHROME : RIM);
+      r.scale.set(tireW + 0.02, wheelR * 0.6, wheelR * 0.6);
+      g.add(r);
+      root.add(g);
+      wheels.push(g);
+      if (ai === 0) frontWheels.push(g);
+    }
+  });
+
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, underglow, color, wheelRadius: wheelR };
+}

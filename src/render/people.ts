@@ -1,0 +1,135 @@
+/**
+ * Instanced low-poly people: every pedestrian, cop and the player share seven
+ * InstancedMeshes (legs, torso, arms, head, hat, gun). Poses are computed per
+ * frame from simulation state: walk cycle, aiming, punching, cowering with
+ * hands up, phoning the police, lying dead.
+ */
+import * as THREE from 'three';
+import { BOX } from './materials';
+
+export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
+
+export interface PersonDraw {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  phase: number;
+  speed: number;
+  pose: Pose;
+  shirt: number;
+  pants: number;
+  skin: number;
+  hat: number | null;
+  gun: boolean;
+  /** Scale of the gun (bigger weapons look bigger). */
+  gunSize: number;
+  /** Seconds since death (for the fall animation). */
+  deadTime: number;
+}
+
+const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'phone'] as const;
+type Part = (typeof PARTS)[number];
+
+export class PeopleRenderer {
+  readonly group = new THREE.Group();
+  private meshes = {} as Record<Part, THREE.InstancedMesh>;
+  private count = 0;
+  private m = new THREE.Matrix4();
+  private base = new THREE.Matrix4();
+  private local = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private e = new THREE.Euler();
+  private v = new THREE.Vector3();
+  private s = new THREE.Vector3();
+  private c = new THREE.Color();
+  private hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  constructor(private readonly max = 160) {
+    const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+    for (const p of PARTS) {
+      const mat = p === 'phone' ? new THREE.MeshBasicMaterial({ color: 0x9fe8ff, toneMapped: false }) : material;
+      const mesh = new THREE.InstancedMesh(BOX, mat, max);
+      mesh.castShadow = p !== 'phone';
+      mesh.frustumCulled = false;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.meshes[p] = mesh;
+      this.group.add(mesh);
+    }
+  }
+
+  begin(): void {
+    this.count = 0;
+  }
+
+  private put(part: Part, i: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx: number, ry: number, rz: number, pivotY: number, color: number): void {
+    // Rotate around a pivot at (x, pivotY, z) in body space, box hangs from it.
+    this.e.set(rx, ry, rz);
+    this.q.setFromEuler(this.e);
+    this.local.compose(this.v.set(x, pivotY, z), this.q, this.s.set(1, 1, 1));
+    this.m.makeTranslation(0, y - pivotY, 0);
+    this.m.scale(this.s.set(sx, sy, sz));
+    this.local.multiply(this.m);
+    this.m.multiplyMatrices(this.base, this.local);
+    this.meshes[part].setMatrixAt(i, this.m);
+    this.meshes[part].setColorAt(i, this.c.setHex(color));
+  }
+
+  add(p: PersonDraw): void {
+    if (this.count >= this.max) return;
+    const i = this.count++;
+    // Base transform: position + heading (+ falling over when dead).
+    const fall = p.pose === 'dead' ? Math.min(1, p.deadTime * 3) : 0;
+    this.e.set(-fall * Math.PI / 2, p.heading, 0, 'YXZ');
+    this.q.setFromEuler(this.e);
+    this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15, p.z), this.q, this.s.set(1, 1, 1));
+
+    const swing = p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0;
+    const crouch = p.pose === 'cower' ? -0.35 : 0;
+    const hip = 0.92 + crouch;
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, p.pants);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, p.pants);
+    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, p.pose === 'cower' ? 0.3 : 0, 0, 0, hip, p.shirt);
+    const sh = hip + 0.62;
+    let aL = -swing * 0.8;
+    let aR = swing * 0.8;
+    let zL = 0.05;
+    let zR = -0.05;
+    if (p.pose === 'aim') aR = -Math.PI / 2;
+    if (p.pose === 'aim' && p.gunSize > 1.4) aL = -Math.PI / 2 + 0.3;
+    if (p.pose === 'punch') aR = -Math.PI / 2 - 0.1;
+    if (p.pose === 'cower') {
+      aL = -Math.PI + 0.2;
+      aR = -Math.PI + 0.2;
+      zL = 0.3;
+      zR = -0.3;
+    }
+    if (p.pose === 'phone') aR = -2.6;
+    if (p.pose === 'watch') {
+      aL = -0.3;
+      aR = -0.3;
+    }
+    this.put('armL', i, -0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
+    this.put('armR', i, 0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);
+    // Hands (skin) are approximated by the head colour on the arm tips: keep it simple.
+    this.put('head', i, 0, sh + 0.24, 0, 0.3, 0.32, 0.3, p.pose === 'cower' ? 0.3 : 0, 0, 0, sh, p.skin);
+    if (p.hat !== null) this.put('hat', i, 0, sh + 0.45, 0.04, 0.34, 0.1, 0.38, 0, 0, 0, sh, p.hat);
+    else this.meshes.hat.setMatrixAt(i, this.hidden);
+    if (p.gun) {
+      // Gun sits at the end of the right arm.
+      const len = 0.25 + p.gunSize * 0.22;
+      this.put('gun', i, 0.33, sh - 0.62 - len / 2 + 0.1, 0.0, 0.08, len, 0.14, aR, 0, zR, sh, 0x1b1b1f);
+    } else this.meshes.gun.setMatrixAt(i, this.hidden);
+    if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, 0, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
+    else this.meshes.phone.setMatrixAt(i, this.hidden);
+  }
+
+  end(): void {
+    for (const p of PARTS) {
+      const mesh = this.meshes[p];
+      mesh.count = this.count;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+  }
+}

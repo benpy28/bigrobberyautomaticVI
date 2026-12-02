@@ -1,0 +1,210 @@
+/** Transient visual effects: tracers, explosions, sparks, smoke, skid marks. */
+import * as THREE from 'three';
+import { forward, right } from '../core/math';
+import type { Simulation } from '../game/simulation';
+import { BOX, SPHERE } from './materials';
+
+function softTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0.45)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+interface Particle {
+  sprite: THREE.Sprite;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  max: number;
+  grow: number;
+  fade: number;
+}
+
+export class Effects {
+  readonly group = new THREE.Group();
+  private tracerGeo = new THREE.BufferGeometry();
+  private tracerPos = new Float32Array(400 * 6);
+  private tracerCol = new Float32Array(400 * 6);
+  private tracers: THREE.LineSegments;
+  private fireballs: THREE.Mesh[] = [];
+  private flash = new THREE.PointLight(0xffa040, 0, 40, 1.5);
+  private muzzle = new THREE.PointLight(0xffd080, 0, 12, 2);
+  private sparks: THREE.InstancedMesh;
+  private skids: THREE.InstancedMesh;
+  private skidIndex = 0;
+  private lastSkid = new Map<number, { x: number; z: number }>();
+  private particles: Particle[] = [];
+  private smokeMat: THREE.SpriteMaterial;
+  private fireMat: THREE.SpriteMaterial;
+  private seenExplosions = new WeakSet<object>();
+  shake = 0;
+
+  constructor() {
+    this.tracerGeo.setAttribute('position', new THREE.BufferAttribute(this.tracerPos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.tracerGeo.setAttribute('color', new THREE.BufferAttribute(this.tracerCol, 3).setUsage(THREE.DynamicDrawUsage));
+    this.tracers = new THREE.LineSegments(this.tracerGeo, new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, opacity: 0.9 }));
+    this.tracers.frustumCulled = false;
+    this.group.add(this.tracers);
+    for (let i = 0; i < 8; i++) {
+      const m = new THREE.Mesh(SPHERE, new THREE.MeshBasicMaterial({ color: 0xffa040, transparent: true, opacity: 0, toneMapped: false, depthWrite: false }));
+      m.visible = false;
+      this.fireballs.push(m);
+      this.group.add(m);
+    }
+    this.group.add(this.flash, this.muzzle);
+    this.sparks = new THREE.InstancedMesh(BOX, new THREE.MeshBasicMaterial({ color: 0xffe08a, toneMapped: false }), 64);
+    this.sparks.frustumCulled = false;
+    this.group.add(this.sparks);
+    const skidGeo = new THREE.PlaneGeometry(0.32, 0.9).rotateX(-Math.PI / 2);
+    this.skids = new THREE.InstancedMesh(skidGeo, new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.55, depthWrite: false }), 3000);
+    this.skids.frustumCulled = false;
+    const hide = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < 3000; i++) this.skids.setMatrixAt(i, hide);
+    this.group.add(this.skids);
+    const tex = softTexture();
+    this.smokeMat = new THREE.SpriteMaterial({ map: tex, color: 0x555560, transparent: true, depthWrite: false, opacity: 0.6 });
+    this.fireMat = new THREE.SpriteMaterial({ map: tex, color: 0xff8a30, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  }
+
+  private emit(fire: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number): void {
+    if (this.particles.length > 260) {
+      const old = this.particles.shift()!;
+      this.group.remove(old.sprite);
+    }
+    const s = new THREE.Sprite((fire ? this.fireMat : this.smokeMat).clone());
+    s.position.set(x, y, z);
+    s.scale.setScalar(size);
+    this.group.add(s);
+    this.particles.push({ sprite: s, vx, vy, vz, life, max: life, grow: fire ? 0.5 : 1.6, fade: fire ? 1 : 0.6 });
+  }
+
+  update(sim: Simulation, dt: number, camPos: THREE.Vector3): void {
+    // Tracers.
+    let n = 0;
+    const c = new THREE.Color();
+    for (const t of sim.tracers) {
+      if (n >= 400) break;
+      this.tracerPos.set([t.ax, t.ay, t.az, t.bx, t.by, t.bz], n * 6);
+      c.setHex(t.police ? 0x9fd0ff : t.color ?? 0xfff1a8);
+      this.tracerCol.set([c.r * 0.6, c.g * 0.6, c.b * 0.6, c.r, c.g, c.b], n * 6);
+      n++;
+    }
+    this.tracerGeo.setDrawRange(0, n * 2);
+    this.tracerGeo.attributes.position.needsUpdate = true;
+    this.tracerGeo.attributes.color.needsUpdate = true;
+
+    // Explosions.
+    let flash = 0;
+    sim.explosions.forEach((e, i) => {
+      const fb = this.fireballs[i % this.fireballs.length];
+      const k = Math.max(0, e.t);
+      fb.visible = k < 0.7;
+      fb.position.set(e.x, e.y + k * 2, e.z);
+      fb.scale.setScalar(1 + k * 9);
+      (fb.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.9 - k * 1.4);
+      (fb.material as THREE.MeshBasicMaterial).color.setHSL(0.08 - k * 0.05, 1, 0.6 - k * 0.3);
+      if (k < 0.3) {
+        flash = Math.max(flash, 1 - k / 0.3);
+        this.flash.position.set(e.x, e.y + 3, e.z);
+      }
+      if (!this.seenExplosions.has(e)) {
+        this.seenExplosions.add(e);
+        const d = camPos.distanceTo(new THREE.Vector3(e.x, e.y, e.z));
+        this.shake = Math.max(this.shake, Math.max(0, 1.2 - d / 60));
+        for (let j = 0; j < 14; j++) {
+          const a = Math.random() * Math.PI * 2;
+          const sp = 2 + Math.random() * 6;
+          this.emit(true, e.x, e.y + 1, e.z, Math.cos(a) * sp, 3 + Math.random() * 5, Math.sin(a) * sp, 0.6 + Math.random() * 0.4, 2.5);
+          this.emit(false, e.x, e.y + 1, e.z, Math.cos(a) * sp * 0.4, 2 + Math.random() * 3, Math.sin(a) * sp * 0.4, 2.5 + Math.random() * 2, 3);
+        }
+      }
+    });
+    for (let i = sim.explosions.length; i < this.fireballs.length; i++) this.fireballs[i].visible = false;
+    this.flash.intensity = flash * 400;
+
+    // Sparks.
+    const m = new THREE.Matrix4();
+    let sc = 0;
+    for (const s of sim.sparks) {
+      for (let k = 0; k < (s.big ? 4 : 2) && sc < 64; k++) {
+        const j = (Math.sin(sim.time * 97 + k * 13 + sc) * 0.5) * (s.big ? 1.2 : 0.5);
+        m.makeTranslation(s.x + j, s.y + Math.abs(j) * 0.7, s.z - j);
+        m.scale(new THREE.Vector3(0.08, 0.08, 0.08));
+        this.sparks.setMatrixAt(sc++, m);
+      }
+    }
+    this.sparks.count = sc;
+    this.sparks.instanceMatrix.needsUpdate = true;
+
+    // Muzzle flash light.
+    const p = sim.player;
+    if (p.muzzleFlash > 0 && sim.playerOnFoot) {
+      const f = forward(p.heading);
+      this.muzzle.position.set(p.x + f.x * 0.9, p.y + 1.4, p.z + f.z * 0.9);
+      this.muzzle.intensity = 30;
+    } else this.muzzle.intensity = 0;
+
+    // Skid marks at rear wheels + damaged-car smoke and fire.
+    for (const v of sim.vehicles) {
+      if (v.skidding && !v.airborne) {
+        const last = this.lastSkid.get(v.id);
+        if (!last || Math.hypot(last.x - v.x, last.z - v.z) > 0.45) {
+          const f = forward(v.heading);
+          const r = right(v.heading);
+          const back = -v.spec.wheelBase / 2;
+          const sides = v.spec.body === 'bike' ? [0] : [-1, 1];
+          for (const s of sides) {
+            const x = v.x + f.x * back + r.x * s * (v.spec.width / 2 - 0.15);
+            const z = v.z + f.z * back + r.z * s * (v.spec.width / 2 - 0.15);
+            m.makeRotationY(Math.atan2(v.vx, v.vz));
+            m.setPosition(x, v.y + 0.03, z);
+            this.skids.setMatrixAt(this.skidIndex, m);
+            this.skidIndex = (this.skidIndex + 1) % 3000;
+          }
+          this.skids.instanceMatrix.needsUpdate = true;
+          this.lastSkid.set(v.id, { x: v.x, z: v.z });
+          if (Math.random() < 0.3) this.emit(false, v.x + f.x * back, 0.3, v.z + f.z * back, 0, 0.6, 0, 1.2, 1.4);
+        }
+      } else this.lastSkid.delete(v.id);
+      const hp = v.health / v.spec.maxHealth;
+      if ((hp < 0.45 || !v.alive) && Math.random() < (v.alive ? (0.5 - hp) * 0.6 : 0.25)) {
+        const f = forward(v.heading);
+        this.emit(false, v.x + f.x * v.spec.length * 0.35, v.y + v.spec.height, v.z + f.z * v.spec.length * 0.35, 0, 1.5, 0, 2, 1.2);
+      }
+      if (v.burning > 0 && v.alive && Math.random() < 0.6) {
+        const f = forward(v.heading);
+        this.emit(true, v.x + f.x * v.spec.length * 0.35, v.y + v.spec.height * 0.8, v.z + f.z * v.spec.length * 0.35, 0, 2, 0, 0.5, 1);
+      }
+      if (v.boosting && Math.random() < 0.7) {
+        const f = forward(v.heading);
+        this.emit(true, v.x - f.x * v.spec.length * 0.55, v.y + 0.45, v.z - f.z * v.spec.length * 0.55, -f.x * 4, 0.2, -f.z * 4, 0.25, 0.7);
+      }
+    }
+
+    // Particles.
+    this.particles = this.particles.filter((q) => {
+      q.life -= dt;
+      if (q.life <= 0) {
+        this.group.remove(q.sprite);
+        q.sprite.material.dispose();
+        return false;
+      }
+      q.sprite.position.x += q.vx * dt;
+      q.sprite.position.y += q.vy * dt;
+      q.sprite.position.z += q.vz * dt;
+      q.vy *= 0.97;
+      q.sprite.scale.multiplyScalar(1 + q.grow * dt);
+      q.sprite.material.opacity = (q.life / q.max) * q.fade;
+      return true;
+    });
+    this.shake = Math.max(0, this.shake - dt * 2.5);
+  }
+}

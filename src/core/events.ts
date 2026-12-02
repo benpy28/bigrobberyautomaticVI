@@ -1,0 +1,43 @@
+/** Typed synchronous event bus. Simulation systems publish facts; HUD/audio/render subscribe. */
+import type { Crime } from '../systems/wanted';
+
+export interface GameEvents {
+  crime: { crime: Crime; x: number; z: number };
+  gunfire: { x: number; z: number };
+  wantedChanged: { stars: number; previous: number };
+  evaded: { stars: number; reward: number };
+  cash: { amount: number; reason: string };
+  vehicleEntered: { vehicleId: number; jacked: boolean };
+  vehicleExited: { vehicleId: number };
+  driverEjected: { vehicleId: number; x: number; z: number };
+  vehicleDestroyed: { vehicleId: number; x: number; z: number };
+  pedKilled: { pedId: number; x: number; z: number };
+  playerWasted: Record<string, never>;
+  playerBusted: Record<string, never>;
+  notify: { text: string };
+}
+
+type Handler<T> = (payload: T) => void;
+
+export class EventBus<E extends object = GameEvents> {
+  private handlers: { [K in keyof E]?: Handler<E[K]>[] } = {};
+
+  on<K extends keyof E>(type: K, fn: Handler<E[K]>): () => void {
+    const list = (this.handlers[type] ??= []);
+    list.push(fn);
+    return () => {
+      const i = list.indexOf(fn);
+      if (i >= 0) list.splice(i, 1);
+    };
+  }
+
+  emit<K extends keyof E>(type: K, payload: E[K]): void {
+    const list = this.handlers[type];
+    if (!list) return;
+    for (const fn of list.slice()) fn(payload);
+  }
+
+  clear(): void {
+    this.handlers = {};
+  }
+}

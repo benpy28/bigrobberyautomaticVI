@@ -1,0 +1,120 @@
+/**
+ * Interactive locations placed on generated buildings: convenience stores and
+ * a bank to rob, a gun store and a car dealership to spend the money in, plus
+ * hospital/police station respawn points. Stores and the bank have CCTV.
+ */
+import { Rng } from '../core/rng';
+import type { Building, City, DistrictId } from './city';
+import type { InteriorKind } from './interiors';
+
+export type LocationKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police';
+
+export interface GameLocation {
+  id: number;
+  kind: LocationKind;
+  name: string;
+  /** Marker on the sidewalk in front of the building. */
+  x: number;
+  z: number;
+  /** Heading facing out of the building towards the street. */
+  facing: number;
+  radius: number;
+  building: Building;
+  /** CCTV camera ids watching this location. */
+  cameras: number[];
+  /** Seconds until the place can be robbed again. */
+  cooldown: number;
+  /** Robbery progress 0..1 while the player holds E. */
+  progress: number;
+}
+
+export const ROB_TIME: Partial<Record<LocationKind, number>> = { store: 3.5, bank: 12 };
+export const ROB_COOLDOWN: Partial<Record<LocationKind, number>> = { store: 120, bank: 300 };
+export const ROB_PAYOUT: Partial<Record<LocationKind, [number, number]>> = { store: [350, 1200], bank: [9000, 20000] };
+
+const STORE_NAMES = ['Sunrise Mart', 'Palm Pantry', 'Night Owl Mart', 'Corner Stop', 'Coral Mart', 'Harbor Quickstop', 'Tidewater 24/7'];
+
+export interface Camera {
+  id: number;
+  locationId: number;
+  /** Which ceiling mount of the building (0 = left, 1 = right). */
+  mount: number;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  fov: number; // full cone angle (rad)
+  range: number;
+  alive: boolean;
+}
+
+export const CAMERA_FOV = (110 * Math.PI) / 180;
+export const CAMERA_RANGE = 26;
+
+const INTERIOR_FOR: Record<LocationKind, InteriorKind> = {
+  store: 'store', bank: 'bank', gunstore: 'gunstore', dealership: 'dealership', hospital: 'hospital', police: 'police',
+};
+
+/**
+ * Choose buildings for the special locations and set their interior type.
+ * Marker and camera positions are finalised by City once interiors are furnished.
+ */
+export function placeLocations(city: City, seed: number): { locations: GameLocation[]; cameras: Camera[] } {
+  const rng = new Rng(seed ^ 0x5eed);
+  const used = new Set<Building>();
+  const out: GameLocation[] = [];
+  const cameras: Camera[] = [];
+  const add = (kind: LocationKind, name: string, b: Building, camCount: number) => {
+    used.add(b);
+    b.interior = INTERIOR_FOR[kind];
+    const loc: GameLocation = {
+      id: out.length, kind, name, x: b.door.x, z: b.door.z, facing: b.door.facing, radius: kind === 'bank' ? 2.2 : 1.8,
+      building: b, cameras: [], cooldown: 0, progress: 0,
+    };
+    out.push(loc);
+    for (let m = 0; m < camCount; m++) {
+      const cam: Camera = { id: cameras.length, locationId: loc.id, mount: m, x: 0, y: 3.7, z: 0, heading: 0, fov: CAMERA_FOV, range: CAMERA_RANGE, alive: true };
+      cameras.push(cam);
+      loc.cameras.push(cam.id);
+    }
+  };
+  const pickIn = (districts: DistrictId[], pred: (b: Building) => boolean = () => true): Building | null => {
+    const c = city.buildings.filter((b) => districts.includes(b.district) && !used.has(b) && pred(b) && roomy(b));
+    return c.length ? rng.pick(c) : null;
+  };
+
+  // Bank: the largest-footprint downtown tower.
+  const downtown = city.buildings.filter((b) => b.district === 'downtown').sort((a, b) => footprint(b) - footprint(a));
+  if (downtown.length) add('bank', 'Coastal Reserve Bank', downtown[0], 2);
+  const storeDistricts: DistrictId[][] = [['strip'], ['coral'], ['heights'], ['harbor'], ['coral'], ['strip'], ['heights'], ['downtown']];
+  storeDistricts.forEach((d, i) => {
+    const b = pickIn(d);
+    if (b) add('store', STORE_NAMES[i % STORE_NAMES.length], b, 1);
+  });
+  const gun1 = pickIn(['harbor']);
+  if (gun1) add('gunstore', 'Bullseye Arms', gun1, 1);
+  const gun2 = pickIn(['strip', 'coral']);
+  if (gun2) add('gunstore', 'Bullseye Arms', gun2, 1);
+  const dealer = pickIn(['coral', 'heights', 'strip']);
+  if (dealer) add('dealership', 'Sunset Motors', dealer, 0);
+  const dealer2 = pickIn(['downtown', 'harbor']);
+  if (dealer2) add('dealership', 'Prestige Autohaus', dealer2, 0);
+  const hosp = pickIn(['coral', 'heights']);
+  if (hosp) add('hospital', 'Bayview Medical', hosp, 0);
+  const pd = pickIn(['downtown', 'coral', 'harbor']);
+  if (pd) add('police', 'Precinct 6', pd, 0);
+  return { locations: out, cameras };
+}
+
+function roomy(b: Building): boolean {
+  const w = b.box.maxX - b.box.minX;
+  const d = b.box.maxZ - b.box.minZ;
+  return Math.min(w, d) > 9 && footprint(b) > 150;
+}
+
+function footprint(b: Building): number {
+  return (b.box.maxX - b.box.minX) * (b.box.maxZ - b.box.minZ);
+}
+
+export const ARMOR_PRICE = 900;
+export const ARMOR_AMOUNT = 100;

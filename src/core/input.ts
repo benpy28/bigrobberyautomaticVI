@@ -1,0 +1,156 @@
+/**
+ * Input. `InputFrame` is a plain data snapshot consumed by the simulation, so
+ * tests can drive the game without a browser. `InputManager` is the browser
+ * implementation (keyboard + mouse + pointer lock).
+ */
+export interface InputFrame {
+  moveX: number; // -1 left .. +1 right (A/D)
+  moveZ: number; // -1 back .. +1 forward (W/S)
+  sprint: boolean; // Shift (on foot)
+  jump: boolean; // Space pressed this step (on foot) / held = handbrake (driving)
+  handbrake: boolean; // Space held
+  boost: boolean; // Shift held while driving (nitro)
+  fire: boolean; // Left mouse held
+  aim: boolean; // Right mouse held (aim down sights / scope)
+  firePressed: boolean; // Left mouse pressed this step
+  interact: boolean; // F pressed this step
+  horn: boolean; // H held
+  rob: boolean; // E held (hold up a store while standing in its marker)
+  digit: number; // number key pressed this step: 0 for '1' .. 8 for '9', 9 for '0', -1 none (weapon select / shop menu)
+  cycleWeapon: boolean; // Q pressed this step
+  cameraYaw: number; // radians, from the camera rig
+  cameraPitch: number; // radians, used for aiming elevation when aimPitch is absent
+  /** Direction from the player's hand to whatever is under the crosshair (defaults to cameraYaw/cameraPitch). */
+  aimYaw?: number;
+  aimPitch?: number;
+}
+
+export function emptyInput(): InputFrame {
+  return {
+    moveX: 0,
+    moveZ: 0,
+    sprint: false,
+    jump: false,
+    handbrake: false,
+    boost: false,
+    fire: false,
+    aim: false,
+    firePressed: false,
+    interact: false,
+    horn: false,
+    rob: false,
+    digit: -1,
+    cycleWeapon: false,
+    cameraYaw: 0,
+    cameraPitch: 0,
+  };
+}
+
+const DIGITS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0'];
+
+export class InputManager {
+  private down = new Set<string>();
+  private pressed = new Set<string>();
+  private mouseDown = false;
+  rightDown = false;
+  private mousePressed = false;
+  mouseDX = 0;
+  mouseDY = 0;
+  wheel = 0;
+  locked = false;
+
+  constructor(readonly target: HTMLElement) {
+    window.addEventListener('keydown', (e) => {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+      if (!this.down.has(e.code)) this.pressed.add(e.code);
+      this.down.add(e.code);
+    });
+    window.addEventListener('keyup', (e) => this.down.delete(e.code));
+    window.addEventListener('blur', () => {
+      this.down.clear();
+      this.mouseDown = false;
+    });
+    target.addEventListener('mousedown', (e) => {
+      if (!this.locked) {
+        target.requestPointerLock?.();
+        return;
+      }
+      if (e.button === 0) {
+        this.mouseDown = true;
+        this.mousePressed = true;
+      }
+      if (e.button === 2) this.rightDown = true;
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.mouseDown = false;
+      if (e.button === 2) this.rightDown = false;
+    });
+    target.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === target;
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!this.locked) return;
+      this.mouseDX += e.movementX;
+      this.mouseDY += e.movementY;
+    });
+    window.addEventListener('wheel', (e) => {
+      this.wheel += Math.sign(e.deltaY);
+    });
+  }
+
+  isDown(code: string): boolean {
+    return this.down.has(code);
+  }
+
+  wasPressed(code: string): boolean {
+    return this.pressed.has(code);
+  }
+
+  /** Build a frame snapshot. Call once per simulation step; edge flags are consumed. */
+  sample(cameraYaw: number, cameraPitch = 0, aimYaw = cameraYaw, aimPitch = cameraPitch): InputFrame {
+    const k = (c: string) => this.down.has(c);
+    const f: InputFrame = {
+      moveX: (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0),
+      moveZ: (k('KeyW') || k('ArrowUp') ? 1 : 0) - (k('KeyS') || k('ArrowDown') ? 1 : 0),
+      sprint: k('ShiftLeft') || k('ShiftRight'),
+      jump: this.pressed.has('Space'),
+      handbrake: k('Space'),
+      boost: k('ShiftLeft') || k('ShiftRight'),
+      fire: this.mouseDown || k('KeyJ'),
+      aim: this.rightDown || k('KeyK'),
+      firePressed: this.mousePressed || this.pressed.has('KeyJ'),
+      interact: this.pressed.has('KeyF') || this.pressed.has('Enter'),
+      horn: k('KeyH'),
+      rob: k('KeyE'),
+      digit: DIGITS.findIndex((d) => this.pressed.has(d)),
+      cycleWeapon: this.pressed.has('KeyQ'),
+      cameraYaw,
+      cameraPitch,
+      aimYaw,
+      aimPitch,
+    };
+    for (const c of [...DIGITS, 'KeyQ']) this.pressed.delete(c);
+    this.pressed.delete('Space');
+    this.pressed.delete('KeyF');
+    this.pressed.delete('Enter');
+    this.pressed.delete('KeyJ');
+    this.mousePressed = false;
+    return f;
+  }
+
+  /** Consume non-simulation key presses (UI toggles). */
+  consumePressed(code: string): boolean {
+    const had = this.pressed.has(code);
+    this.pressed.delete(code);
+    return had;
+  }
+
+  consumeMouse(): { dx: number; dy: number; wheel: number } {
+    const r = { dx: this.mouseDX, dy: this.mouseDY, wheel: this.wheel };
+    this.mouseDX = 0;
+    this.mouseDY = 0;
+    this.wheel = 0;
+    return r;
+  }
+}

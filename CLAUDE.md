@@ -1,0 +1,89 @@
+# CLAUDE.md — Big Robbery Automatic VI
+
+Browser 3D open-world crime sandbox (TypeScript + Vite + Three.js). Pure gameplay: on-foot movement,
+carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a perception-based
+0–6 star wanted system. No story, no cutscenes, no external assets (everything is procedural).
+
+## Commands
+
+- `npm install` — install (plain npm; no flags needed)
+- `npm run dev` — dev server (http://localhost:5173)
+- `npm run build` — `tsc --noEmit` + production build into `dist/`
+- `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
+- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?time=0..1` (time of day, 0.5 = noon)
+- Browser console: `window.game.sim` / `window.game.view` for debugging
+
+## Architecture: simulation vs. rendering (the one hard rule)
+
+Everything that affects gameplay lives in **pure TypeScript with no Three.js and no DOM**, so it runs
+in Node under Vitest. Rendering, HUD and audio only *read* simulation state.
+
+```
+InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, deterministic]
+                                        |
+                       GameRenderer / Hud / AudioFx read state each frame
+```
+
+- Fixed timestep: `STEP = 1/60` (`src/core/loop.ts`). `main.ts` samples one `InputFrame` per step.
+- Determinism: never use `Math.random` in simulation code — use the seeded `Rng` (`src/core/rng.ts`).
+  Renderer-only effects may use `Math.random`.
+- Coordinates: XZ ground plane, +Y up. Heading 0 faces +Z; positive heading turns LEFT (matches
+  `Object3D.rotation.y`). `forward(h) = (sin h, cos h)`, `right(h) = (-cos h, sin h)`.
+  Steering input +1 = turn right = heading decreases.
+
+## Source layout
+
+- `src/core/` — math (AABB, slab ray tests, cones), seeded RNG, fixed-step loop, input
+  (`InputFrame` snapshot + browser `InputManager`), player mode state machine
+  (`onFoot → entering → driving → exiting`), typed event bus.
+- `src/world/`
+  - `city.ts` — procedural grid city: roads (every 3rd is a 4-lane avenue), blocks, 5 colour-coded
+    districts, beach/ocean, ramps, props, traffic graph (intersections) + pedestrian graph
+    (sidewalk corners), traffic-light timing, loot spots, pickups. Everything collidable is a `Solid`.
+  - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
+    the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
+    furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,
+    office, apartment, warehouse, boutique). Invisible `doorway` solids block only vehicles.
+  - `locations.ts` — picks buildings for stores, the bank, gun stores, dealerships, hospital and
+    police station; CCTV cameras mounted inside.
+  - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids).
+- `src/player/player.ts` — on-foot controller (walk/sprint/jump, collision), 13 weapons with distinct
+  damage/rate/spread/pellets/explosive/zoom/mobility, buffs (speed/jump/disguise/adrenaline).
+- `src/vehicle/` — `specs.ts` (20 vehicle kinds incl. bike, bus, armored van, 3 police kinds) and
+  `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
+  body (slip), handbrake drift, nitro, ramps/airtime, sub-stepped building collision with damage,
+  vehicle–vehicle impulses (PIT spin), visual pitch/roll.
+- `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick),
+  `peds.ts` (wander/flee/cower/watch/call, clerks), `police.ts` (patrol / pursue / search /
+  roadblock / leave, PIT aim, drive-by fire, cops on foot, helicopter with spotlight).
+- `src/systems/` — `wanted.ts` (0–6 stars, heat, escape timer), `detection.ts` (witness / CCTV /
+  police reporting), `shop.ts` (catalogues), `hud.ts`, `minimap.ts`, `audio.ts` (DOM/WebAudio).
+- `src/game/simulation.ts` — the orchestrator: owns all state, crimes, interactions (rob, mug, loot,
+  shop), spawning/despawning, scoring, death/arrest/respawn.
+- `src/render/` — Three.js only: instanced city (`cityMesh.ts`, window shader), vehicle models,
+  instanced people, sky + day/night cycle, effects (tracers, explosions, skids, smoke), camera rig
+  with spring arm.
+- `tests/` — Vitest: wanted escalation/decay, detection fairness, enter/exit state machine, traffic
+  routing & lights, vehicle physics, city generation (walk-in doors), end-to-end simulation.
+
+## Crime detection rules (keep these fair)
+
+Police never react to a crime they could not know about:
+1. **Police saw it** (car/foot cop view cone + 3D line of sight, or heli spotlight) → instant report and
+   a live fix (pursuit).
+2. **CCTV** camera cone + line of sight → report after 1.5 s unless the camera is shot first.
+3. **Civilian witnesses** (view cone + LOS; gunshots are heard within 26 m) stare to identify the player
+   (awareness meter), then flee and phone it in after 4–7.5 s. Killing or intimidating them (aim
+   close) stops the call; breaking LOS early drains awareness.
+4. A witness/CCTV report gives stars but only a **search area** at the crime location, not a live fix.
+Disguise kit makes the player look 1.7× further away to witnesses and to police without a live fix.
+
+## Conventions
+
+- Strict TS (`noUnusedLocals/Parameters`). Prefix intentionally unused params with `_`.
+- New gameplay = pure code + a Vitest test. Renderer changes must not mutate sim state.
+- Keep the map/vehicles/weapons/brands original — no names, logos, characters or UI copied from
+  existing games.
+- `npm install`, `npm run build` and `npx vitest run` must all pass before committing.
+- Debug tip: the camera/aim yaw is passed as `InputFrame.cameraYaw` (movement basis) and
+  `aimYaw/aimPitch` (bullet direction from the hand to the crosshair target).

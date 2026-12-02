@@ -1,0 +1,151 @@
+/**
+ * Wanted level state machine (0-6 stars).
+ *
+ *  - Police only learn about a crime when it is REPORTED (see witness.ts):
+ *    a cop sees it, CCTV records it, or a civilian witness survives long
+ *    enough to phone it in. `commit` here means "the police now know".
+ *  - Crimes add heat; stars are derived from heat thresholds and never drop
+ *    while a chase is on.
+ *  - While police have line of sight, heat keeps creeping up (long chases
+ *    escalate) and the escape timer is reset.
+ *  - Out of sight, an escape timer runs ("searching" - stars flash in the HUD).
+ *    When it reaches cooldownFor(stars) the wanted level clears and the player
+ *    is rewarded for evading.
+ */
+export type Crime =
+  | 'gunfire'
+  | 'assault'
+  | 'carjack'
+  | 'pedHit'
+  | 'pedKilled'
+  | 'vehicleDestroyed'
+  | 'recklessCollision'
+  | 'assaultPolice'
+  | 'policeKilled'
+  | 'policeVehicleDestroyed'
+  | 'policeRammed'
+  | 'storeRobbery'
+  | 'bankRobbery'
+  | 'mugging'
+  | 'theft'
+  | 'safeCracking';
+
+export const CRIME_HEAT: Record<Crime, number> = {
+  gunfire: 8,
+  assault: 12,
+  carjack: 15,
+  pedHit: 18,
+  pedKilled: 30,
+  vehicleDestroyed: 28,
+  recklessCollision: 3,
+  assaultPolice: 45,
+  policeKilled: 90,
+  policeVehicleDestroyed: 70,
+  policeRammed: 25,
+  storeRobbery: 45,
+  bankRobbery: 110,
+  mugging: 14,
+  theft: 11,
+  safeCracking: 22,
+};
+
+/** Heat needed for each star: index = stars. */
+export const STAR_THRESHOLDS = [0, 10, 40, 100, 200, 350, 550];
+export const MAX_STARS = 6;
+/** Heat gained per second while police can see you. */
+export const SEEN_HEAT_RATE = 1.2;
+export const HEAT_CAP = 800;
+
+export function starsForHeat(heat: number): number {
+  let s = 0;
+  for (let i = 1; i <= MAX_STARS; i++) if (heat >= STAR_THRESHOLDS[i]) s = i;
+  return s;
+}
+
+/** Seconds out of sight needed to lose the cops. */
+export function cooldownFor(stars: number): number {
+  return stars <= 0 ? 0 : 6 + stars * 4;
+}
+
+export function evadeReward(stars: number): number {
+  return stars * stars * 250;
+}
+
+export interface WantedListener {
+  onStarsChanged?(stars: number, previous: number): void;
+  onEvaded?(stars: number, reward: number): void;
+}
+
+export class WantedSystem {
+  heat = 0;
+  stars = 0;
+  /** Seconds since police last had line of sight. */
+  unseenTime = 0;
+  seen = false;
+  /** Total time with stars > 0 (for scoring). */
+  chaseTime = 0;
+
+  constructor(private readonly listener: WantedListener = {}) {}
+
+  get searching(): boolean {
+    return this.stars > 0 && !this.seen;
+  }
+
+  /** 0..1 progress towards losing the cops. */
+  get escapeProgress(): number {
+    return this.stars === 0 ? 0 : Math.min(1, this.unseenTime / cooldownFor(this.stars));
+  }
+
+  commit(crime: Crime): void {
+    this.addHeat(CRIME_HEAT[crime]);
+    // Any new crime resets the escape timer - the cops know where you are.
+    this.unseenTime = 0;
+  }
+
+  private addHeat(amount: number): void {
+    this.heat = Math.min(HEAT_CAP, this.heat + amount);
+    const next = Math.max(this.stars, starsForHeat(this.heat));
+    if (next !== this.stars) {
+      const prev = this.stars;
+      this.stars = next;
+      this.listener.onStarsChanged?.(next, prev);
+    }
+  }
+
+  /** Force a minimum star level (e.g. a scripted alarm). */
+  setMinimum(stars: number): void {
+    if (stars > this.stars) this.addHeat(Math.max(0, STAR_THRESHOLDS[Math.min(stars, MAX_STARS)] - this.heat));
+  }
+
+  update(dt: number, policeHasLineOfSight: boolean): void {
+    if (this.stars === 0) {
+      this.seen = false;
+      this.unseenTime = 0;
+      // Minor heat (below one star) fades away.
+      this.heat = Math.max(0, this.heat - dt * 2);
+      return;
+    }
+    this.chaseTime += dt;
+    this.seen = policeHasLineOfSight;
+    if (policeHasLineOfSight) {
+      this.unseenTime = 0;
+      this.addHeat(SEEN_HEAT_RATE * dt);
+      return;
+    }
+    this.unseenTime += dt;
+    if (this.unseenTime >= cooldownFor(this.stars)) {
+      const stars = this.stars;
+      this.clear();
+      this.listener.onStarsChanged?.(0, stars);
+      this.listener.onEvaded?.(stars, evadeReward(stars));
+    }
+  }
+
+  clear(): void {
+    this.heat = 0;
+    this.stars = 0;
+    this.unseenTime = 0;
+    this.seen = false;
+    this.chaseTime = 0;
+  }
+}

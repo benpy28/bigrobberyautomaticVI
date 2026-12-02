@@ -1,0 +1,1638 @@
+/**
+ * The whole game world as pure simulation state. No Three.js, no DOM.
+ * `step(input, dt)` advances everything by one fixed timestep; the renderer
+ * and HUD only read from this object.
+ */
+import { EventBus } from '../core/events';
+import { emptyInput, InputFrame } from '../core/input';
+import { dist, dist2, forward, rayCircle, rayVsBox3, right } from '../core/math';
+import { Rng } from '../core/rng';
+import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
+import { City } from '../world/city';
+import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
+import type { LootSpot } from '../world/city';
+import {
+  PlayerState, createPlayer, damagePlayer, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS,
+} from '../player/player';
+import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
+import {
+  collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, speed, stepVehicle, VehicleInput, VehicleState,
+} from '../vehicle/vehicle';
+import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import type { AiContext } from '../ai/context';
+import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
+import { hurtPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
+import {
+  CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
+  PoliceUnit, searchRadius, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
+} from '../ai/police';
+import { Crime, WantedSystem } from '../systems/wanted';
+import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
+
+export const TRAFFIC_TARGET = 26;
+export const PED_TARGET = 48;
+export const TRAFFIC_SPAWN_MIN = 90;
+export const TRAFFIC_SPAWN_MAX = 210;
+export const TRAFFIC_DESPAWN = 250;
+export const PED_DESPAWN = 150;
+const ALARM_CAMERA = -1;
+
+export interface Tracer {
+  ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
+}
+export interface Explosion { x: number; y: number; z: number; t: number }
+export interface Spark { x: number; y: number; z: number; t: number; big: boolean }
+
+export interface DeathState {
+  kind: 'flatlined' | 'cuffed';
+  timer: number;
+}
+
+export interface Stats {
+  robberies: number;
+  kills: number;
+  carsJacked: number;
+  maxStars: number;
+  collectibles: number;
+  mugged: number;
+  safes: number;
+}
+
+export interface Pickup {
+  id: number;
+  kind: 'cash' | 'collectible' | 'health' | 'armor';
+  x: number;
+  z: number;
+  amount: number;
+  /** Respawn timer for fixed pickups; -1 = one-off (removed when taken). */
+  respawn: number;
+  taken: number;
+  spawnIndex: number;
+}
+
+export const COLLECTIBLE_VALUE = 500;
+export const COLLECTIBLE_BONUS = 25000;
+
+export class Simulation {
+  readonly bus = new EventBus();
+  readonly city: City;
+  readonly rng: Rng;
+  readonly locations: GameLocation[];
+  readonly cameras: Camera[];
+  time = 0;
+
+  vehicles: VehicleState[] = [];
+  readonly traffic = new Map<number, TrafficBrain>();
+  readonly police = new Map<number, PoliceUnit>();
+  peds: PedState[] = [];
+  heli: Helicopter | null = null;
+
+  player: PlayerState;
+  mode: ModeState = initialModeState();
+  readonly wanted: WantedSystem;
+  readonly detection: DetectionSystem;
+  /** Last known / reported player position (police search centre). */
+  knownX = 0;
+  knownZ = 0;
+  liveFix = false;
+  cash = 500;
+  stats: Stats = { robberies: 0, kills: 0, carsJacked: 0, maxStars: 0, collectibles: 0, mugged: 0, safes: 0 };
+  pickups: Pickup[] = [];
+  /** Monotonic counters for audio/visual listeners. */
+  counters = { shots: 0, copShots: 0, explosions: 0 };
+  /** Shop menu page (Q cycles). */
+  shopPage = 0;
+  /** Loot spot (register / safe) the player is at. */
+  nearLoot: LootSpot | null = null;
+  /** Ped the player is currently holding up. */
+  muggingTarget: PedState | null = null;
+  private nextPickupId = 1;
+  private armoredTimer = 30;
+  death: DeathState | null = null;
+
+  tracers: Tracer[] = [];
+  explosions: Explosion[] = [];
+  sparks: Spark[] = [];
+
+  /** Location the player is standing in (for HUD prompts). */
+  nearLocation: GameLocation | null = null;
+  robbing: GameLocation | null = null;
+  /** Closest enterable vehicle (for the HUD prompt). */
+  enterHint: VehicleState | null = null;
+  lastVehicleId: number | null = null;
+
+  private nextVehicleId = 1;
+  private nextPedId = 1;
+  private perceptionTimer = 0;
+  private spawnTimer = 0;
+  private policeSpawnTimer = 0;
+  private roadblockTimer = 10;
+  private gunfireTimer = 0;
+  private arrestTimer = 0;
+  private drift = { time: 0, points: 0, idle: 0 };
+  private nearMiss = new Map<number, number>();
+  private lastPlayerHit = new Map<number, number>();
+  private copsSeeing = new Set<number>();
+  private cameraHits = new Set<number>();
+  private intimidated = new Set<number>();
+  private lastInput: InputFrame = emptyInput();
+
+  constructor(seed = 1337) {
+    this.rng = new Rng(seed);
+    this.city = new City(seed);
+    this.locations = this.city.locations;
+    this.cameras = this.city.cameras;
+    this.detection = new DetectionSystem(() => this.rng.next());
+    this.wanted = new WantedSystem({
+      onStarsChanged: (stars, previous) => {
+        this.stats.maxStars = Math.max(this.stats.maxStars, stars);
+        this.bus.emit('wantedChanged', { stars, previous });
+      },
+      onEvaded: (stars, reward) => {
+        this.addCash(reward, `Lost the cops (${stars}★)`);
+        this.bus.emit('evaded', { stars, reward });
+        this.detection.clear();
+        for (const u of this.police.values()) if (u.mode !== 'patrol') u.mode = 'leave';
+      },
+    });
+    // Start on the beach at the end of the Neon Strip, looking back at the skyline.
+    const lastRoad = this.city.roadsX[this.city.roadsX.length - 1];
+    const startZ = (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2;
+    this.player = createPlayer(this.city.beach.minX + 4, startZ, -Math.PI / 2);
+    this.knownX = this.player.x;
+    this.knownZ = this.player.z;
+    // A getaway car parked right next to the player.
+    const car = this.spawnVehicle('sports', lastRoad.c + lastRoad.lane, startZ + 5, 0, 0xff2fa8);
+    car.driver = 'none';
+    // Clerks behind every shop counter.
+    for (const l of this.locations) this.spawnClerk(l.building);
+    this.city.pickupSpawns.forEach((sp, i) => {
+      this.pickups.push({ id: this.nextPickupId++, kind: sp.kind, x: sp.x, z: sp.z, amount: sp.kind === 'collectible' ? COLLECTIBLE_VALUE : sp.kind === 'health' ? 50 : 50, respawn: sp.kind === 'collectible' ? -1 : 60, taken: 0, spawnIndex: i });
+    });
+    this.populate(true);
+  }
+
+  private spawnClerk(b: import('../world/city').Building): PedState | null {
+    if (!b.clerk) return null;
+    const p = this.spawnPed(b.clerk.x, b.clerk.z);
+    p.fixed = { ...b.clerk };
+    p.mode = 'idle';
+    p.heading = b.clerk.facing;
+    p.wallet = 40;
+    return p;
+  }
+
+  dropCash(x: number, z: number, amount: number): void {
+    this.pickups.push({ id: this.nextPickupId++, kind: 'cash', x, z, amount: Math.round(amount), respawn: -1, taken: 0, spawnIndex: -1 });
+  }
+
+  // ---------------------------------------------------------------- helpers
+
+  vehicleById(id: number | null): VehicleState | null {
+    if (id === null) return null;
+    return this.vehicles.find((v) => v.id === id) ?? null;
+  }
+
+  get playerVehicle(): VehicleState | null {
+    return this.mode.mode === 'driving' || this.mode.mode === 'exiting' ? this.vehicleById(this.mode.vehicleId) : null;
+  }
+
+  get playerOnFoot(): boolean {
+    return this.mode.mode === 'onFoot' || this.mode.mode === 'entering';
+  }
+
+  /** Player position (follows the vehicle while driving). */
+  get px(): number {
+    return this.player.x;
+  }
+  get pz(): number {
+    return this.player.z;
+  }
+
+  playerSpeed(): number {
+    const v = this.playerVehicle;
+    return v ? speed(v) : Math.hypot(this.player.vx, this.player.vz);
+  }
+
+  playerVelocity(): { vx: number; vz: number } {
+    const v = this.playerVehicle;
+    return v ? { vx: v.vx, vz: v.vz } : { vx: this.player.vx, vz: this.player.vz };
+  }
+
+  addCash(amount: number, reason: string): void {
+    this.cash = Math.max(0, Math.round(this.cash + amount));
+    this.bus.emit('cash', { amount: Math.round(amount), reason });
+  }
+
+  notify(text: string): void {
+    this.bus.emit('notify', { text });
+  }
+
+  spawnVehicle(kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
+    const spec = SPECS[kind];
+    const v = createVehicle(this.nextVehicleId++, kind, x, z, heading, color ?? this.rng.pick(spec.colors));
+    this.vehicles.push(v);
+    return v;
+  }
+
+  private removeVehicle(id: number): void {
+    this.vehicles = this.vehicles.filter((v) => v.id !== id);
+    this.traffic.delete(id);
+    this.police.delete(id);
+    this.nearMiss.delete(id);
+    this.lastPlayerHit.delete(id);
+  }
+
+  spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
+    const node = this.city.peds.nearest(x, z);
+    const p: PedState = {
+      id: this.nextPedId++, role, x, z, y: 0, vx: 0, vz: 0, heading: this.rng.range(-Math.PI, Math.PI),
+      from: node, to: this.city.peds.neighbours(node)[0] ?? node, mode: role === 'cop' ? 'cop' : 'walk', timer: 0,
+      threatX: x, threatZ: z, health: role === 'cop' ? 90 : 60, alive: true, deadTime: 0,
+      shirt: role === 'cop' ? 0x1e3a8a : this.rng.pick(SHIRTS), pants: role === 'cop' ? 0x0f172a : this.rng.pick(PANTS),
+      skin: this.rng.pick(SKINS), phase: this.rng.range(0, 6), walkSpeed: this.rng.range(1.2, 1.8), fireCooldown: 1, muzzle: 0,
+      wallet: role === 'cop' ? this.rng.int(40, 200) : this.rng.chance(0.15) ? this.rng.int(150, 600) : this.rng.int(5, 120),
+      fixed: null, mugged: 0,
+    };
+    this.peds.push(p);
+    return p;
+  }
+
+  private aiContext(): AiContext {
+    const v = this.playerVehicle;
+    const vel = this.playerVelocity();
+    return {
+      city: this.city,
+      time: this.time,
+      rng: this.rng,
+      vehicles: this.vehicles,
+      peds: this.peds,
+      player: {
+        x: this.player.x, z: this.player.z, vx: vel.vx, vz: vel.vz,
+        heading: v ? v.heading : this.player.heading, vehicleId: v ? v.id : null,
+        onFoot: this.playerOnFoot, alive: this.death === null,
+      },
+    };
+  }
+
+  private intel(): PoliceIntel {
+    const vel = this.playerVelocity();
+    const v = this.playerVehicle;
+    return {
+      stars: this.wanted.stars, liveFix: this.liveFix, knownX: this.knownX, knownZ: this.knownZ,
+      playerSpeed: this.playerSpeed(), playerVx: vel.vx, playerVz: vel.vz, playerHeading: v ? v.heading : this.player.heading,
+    };
+  }
+
+  // ---------------------------------------------------------- perception
+
+  /** Exact 3D line-of-sight against building boxes. */
+  clearShot(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    let blocked = false;
+    this.city.grid.forEachIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), (b) => {
+      if (blocked) return;
+      if (!b.collide || b.kind === 'furniture' || b.kind === 'doorway') return;
+      const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, 1);
+      if (t >= 0 && t < 1) blocked = true;
+    });
+    return !blocked;
+  }
+
+  private policeCarSees(u: PoliceUnit, v: VehicleState): boolean {
+    if (!v.alive || u.crewOut) return false;
+    const d = dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
+    if (d > CAR_SIGHT) return false;
+    if (d > CLOSE_SENSE && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
+    return this.clearShot(v.x, 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
+  }
+
+  private copSees(p: PedState): boolean {
+    if (!p.alive) return false;
+    const d = dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale());
+    if (d > FOOT_SIGHT) return false;
+    if (d > CLOSE_SENSE && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
+    return this.clearShot(p.x, 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
+  }
+
+  private cameraSees(c: Camera): boolean {
+    if (!c.alive) return false;
+    if (!inViewCone(c.x, c.z, c.heading, c.fov, c.range, this.px, this.pz)) return false;
+    return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
+  }
+
+  /** Disguised players look further away to witnesses (slower ID, shorter range). */
+  private disguiseScale(): number {
+    return this.player.buffs.disguise > 0 ? 1.7 : 1;
+  }
+
+  private civSees(p: PedState, ignoreCone: boolean): number {
+    if (!p.alive || p.role !== 'civ') return -1;
+    const d = dist(p.x, p.z, this.px, this.pz) * this.disguiseScale();
+    if (d > WITNESS_RANGE) return -1;
+    if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
+    return this.clearShot(p.x, 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
+  }
+
+  /** Does any police officer / helicopter see the player right now? */
+  private computePoliceSight(): boolean {
+    let any = false;
+    this.copsSeeing.clear();
+    for (const [id, u] of this.police) {
+      const v = this.vehicleById(id);
+      u.seesPlayer = !!v && this.policeCarSees(u, v);
+      if (u.seesPlayer) {
+        u.lastSawAt = this.time;
+        any = true;
+      }
+    }
+    for (const p of this.peds) {
+      if (p.role === 'cop' && this.copSees(p)) {
+        this.copsSeeing.add(p.id);
+        any = true;
+      }
+    }
+    if (this.heli?.alive && this.heli.seesPlayer) any = true;
+    return any;
+  }
+
+  // ---------------------------------------------------------------- crimes
+
+  /** A crime happened. Works out who saw it; police only react to what they know. */
+  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[] } = {}): void {
+    if (this.death) return;
+    const policeSaw = this.computePoliceSight();
+    const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed';
+    const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
+    if (extra.alarm) cameras.push(ALARM_CAMERA);
+    const peds: { id: number; dist: number }[] = [];
+    for (const p of this.peds) {
+      if (p.role !== 'civ' || !p.alive) continue;
+      const d0 = dist(p.x, p.z, this.px, this.pz);
+      const isVictim = extra.victims?.includes(p.id) ?? false;
+      const d = this.civSees(p, isVictim || (audible && d0 < HEARING_RANGE));
+      if (d >= 0) {
+        peds.push({ id: p.id, dist: d });
+        p.threatX = this.px;
+        p.threatZ = this.pz;
+        if (p.mode !== 'call') p.mode = 'watch';
+      }
+    }
+    this.bus.emit('crime', { crime: c, x, z });
+    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds });
+    if (report) this.applyReport(report);
+    // Scare everyone nearby (sound travels further than sight).
+    const scareR = audible ? 55 : 18;
+    for (const p of this.peds) {
+      if (p.mode === 'watch' || p.mode === 'call') continue;
+      const d = dist(p.x, p.z, x, z);
+      if (d < scareR) scare(p, x, z, this.rng.next());
+    }
+    if (audible) {
+      for (const b of this.traffic.values()) {
+        const v = this.vehicleById(b.vehicleId);
+        if (v && dist(v.x, v.z, x, z) < 70) b.panic = 10;
+      }
+    }
+  }
+
+  private applyReport(r: Report): void {
+    const before = this.wanted.stars;
+    for (const inc of r.incidents) this.wanted.commit(inc.crime);
+    if (r.source === 'police') {
+      this.liveFix = true;
+      this.knownX = this.px;
+      this.knownZ = this.pz;
+    } else {
+      this.knownX = r.x;
+      this.knownZ = r.z;
+      for (const u of this.police.values()) {
+        if (u.mode === 'pursue' || u.mode === 'roadblock') continue;
+        u.mode = 'search';
+        u.searchX = r.x;
+        u.searchZ = r.z;
+        u.repath = 0;
+      }
+    }
+    const what = r.incidents.map((i) => CRIME_LABEL[i.crime]).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+    const who = r.source === 'police' ? 'Police saw' : r.source === 'cctv' ? 'CCTV caught' : 'A witness reported';
+    if (this.wanted.stars > before || r.source !== 'police') this.notify(`${who}: ${what}`);
+  }
+
+  // ----------------------------------------------------------------- step
+
+  step(input: InputFrame, dt: number): void {
+    this.time += dt;
+    this.lastInput = input;
+    const ctx = this.aiContext();
+
+    if (this.death) {
+      this.death.timer -= dt;
+      if (this.death.timer <= 0) this.respawn();
+    } else {
+      this.stepPlayer(input, dt);
+    }
+
+    this.stepAi(ctx, dt);
+    this.stepVehicles(dt);
+    this.stepImpacts(dt);
+    this.stepPerception(dt);
+    this.stepLocations(input, dt);
+    this.stepScoring(dt);
+    this.stepPopulation(dt);
+    this.stepEffects(dt);
+    this.checkDeath(dt);
+  }
+
+  private stepPlayer(input: InputFrame, dt: number): void {
+    const p = this.player;
+    const cur = this.vehicleById(this.mode.vehicleId);
+    const candidates: EnterCandidate[] = [];
+    this.enterHint = null;
+    if (this.mode.mode === 'onFoot') {
+      let best = ENTER_RADIUS * ENTER_RADIUS;
+      for (const v of this.vehicles) {
+        const d = dist2(v.x, v.z, p.x, p.z);
+        if (d > 36) continue;
+        candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: v.driver === 'npc' || v.driver === 'police', alive: v.alive });
+        if (v.alive && d < best) {
+          best = d;
+          this.enterHint = v;
+        }
+      }
+    }
+    const events = stepMode(this.mode, dt, input.interact && !this.inShopMenu(), p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
+    for (const e of events) {
+      if (e.type === 'startEnter') {
+        const v = this.vehicleById(e.vehicleId)!;
+        if (e.jacking) this.ejectDriver(v);
+      } else if (e.type === 'entered') {
+        const v = this.vehicleById(e.vehicleId)!;
+        v.driver = 'player';
+        v.siren = false;
+        this.lastVehicleId = v.id;
+        this.bus.emit('vehicleEntered', { vehicleId: v.id, jacked: e.jacking });
+      } else if (e.type === 'exited') {
+        const v = this.vehicleById(e.vehicleId);
+        if (v) {
+          if (v.driver === 'player') v.driver = 'none';
+          const l = right(v.heading);
+          p.x = v.x - l.x * (v.spec.width / 2 + 0.9);
+          p.z = v.z - l.z * (v.spec.width / 2 + 0.9);
+          p.y = v.y;
+          p.heading = v.heading;
+          p.vx = v.vx * 0.3;
+          p.vz = v.vz * 0.3;
+          this.bus.emit('vehicleExited', { vehicleId: v.id });
+        }
+      }
+    }
+
+    const v = this.vehicleById(this.mode.vehicleId);
+    switch (this.mode.mode) {
+      case 'onFoot': {
+        if (!this.inShopMenu()) {
+          if (input.digit >= 0) selectWeapon(p, input.digit);
+          if (input.cycleWeapon) selectWeapon(p, -2);
+        }
+        stepPlayerOnFoot(p, input, dt, this.city);
+        const shots = updateWeapon(p, input, () => this.rng.next());
+        if (shots.length) this.resolvePlayerAttack(shots);
+        this.updateIntimidation(input);
+        break;
+      }
+      case 'entering': {
+        if (v) {
+          const l = right(v.heading);
+          const dx = v.x - l.x * (v.spec.width / 2 + 0.5);
+          const dz = v.z - l.z * (v.spec.width / 2 + 0.5);
+          p.x += (dx - p.x) * Math.min(1, dt * 8);
+          p.z += (dz - p.z) * Math.min(1, dt * 8);
+          p.heading = v.heading;
+        }
+        regen(p, dt);
+        break;
+      }
+      case 'driving':
+      case 'exiting': {
+        if (v) {
+          p.x = v.x;
+          p.z = v.z;
+          p.y = v.y;
+          p.heading = v.heading;
+        }
+        regen(p, dt);
+        tickBuffs(p, dt);
+        break;
+      }
+    }
+  }
+
+  /** Driver input for the player's vehicle. */
+  private playerDriveInput(input: InputFrame): VehicleInput {
+    if (this.mode.mode === 'exiting') return { throttle: 0, steer: 0, handbrake: true, boost: false };
+    return { throttle: input.moveZ, steer: input.moveX, handbrake: input.handbrake, boost: input.boost };
+  }
+
+  private ejectDriver(v: VehicleState): void {
+    const wasPolice = v.driver === 'police';
+    this.traffic.delete(v.id);
+    const unit = this.police.get(v.id);
+    this.police.delete(v.id);
+    const l = right(v.heading);
+    const ex = v.x + l.x * (v.spec.width / 2 + 1.2);
+    const ez = v.z + l.z * (v.spec.width / 2 + 1.2);
+    const ped = this.spawnPed(ex, ez, wasPolice ? 'cop' : 'civ');
+    v.driver = 'none';
+    v.siren = false;
+    this.stats.carsJacked++;
+    this.bus.emit('driverEjected', { vehicleId: v.id, x: ex, z: ez });
+    if (wasPolice) {
+      if (unit && !unit.crewOut) this.spawnPed(ex + l.x, ez + l.z, 'cop');
+      this.crime('assaultPolice', v.x, v.z);
+    } else {
+      ped.heading = Math.atan2(this.px - ex, this.pz - ez);
+      this.crime('carjack', v.x, v.z, { victims: [ped.id] });
+    }
+  }
+
+  private resolvePlayerAttack(shots: ShotRequest[]): void {
+    const w = shots[0].weapon;
+    if (w.melee) {
+      const f = forward(this.player.heading);
+      let target: PedState | null = null;
+      let best = w.range;
+      for (const p of this.peds) {
+        if (!p.alive) continue;
+        const dx = p.x - this.player.x;
+        const dz = p.z - this.player.z;
+        const d = Math.hypot(dx, dz);
+        if (d < best && (dx * f.x + dz * f.z) / (d || 1) > 0.4) {
+          best = d;
+          target = p;
+        }
+      }
+      if (target) this.hitPed(target, w.damage * this.damageMult(), f.x * w.knockback, f.z * w.knockback);
+      // Knives are quiet; fists and bats only alarm people who see it.
+      return;
+    }
+    if (this.gunfireTimer <= 0) {
+      this.gunfireTimer = 2;
+      this.crime('gunfire');
+    }
+    for (const s of shots) this.hitscan(s);
+  }
+
+  private hitscan(s: ShotRequest): void {
+    this.counters.shots++;
+    const max = s.weapon.range;
+    // World geometry.
+    let tMax = max;
+    const ex = s.ox + s.dx * max;
+    const ez = s.oz + s.dz * max;
+    this.city.grid.forEachIn(Math.min(s.ox, ex), Math.min(s.oz, ez), Math.max(s.ox, ex), Math.max(s.oz, ez), (b) => {
+      if (!b.collide || b.kind === 'doorway') return;
+      const t = rayVsBox3(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, tMax);
+      if (t >= 0 && t < tMax) tMax = t;
+    });
+    if (s.dy < -1e-3) tMax = Math.min(tMax, (s.oy - 0.02) / -s.dy);
+    const h = Math.hypot(s.dx, s.dz) || 1e-6;
+    const hx = s.dx / h;
+    const hz = s.dz / h;
+    type Hit = { t: number; apply: () => void };
+    let hit: Hit | null = null;
+    const consider = (t: number, apply: () => void) => {
+      if (t >= 0 && t < tMax && (!hit || t < hit.t)) hit = { t, apply };
+    };
+    for (const p of this.peds) {
+      if (!p.alive) continue;
+      const t2 = rayCircle(s.ox, s.oz, hx, hz, p.x, p.z, 0.5);
+      if (t2 < 0) continue;
+      const t = t2 / h;
+      const y = s.oy + s.dy * t;
+      if (y < p.y || y > p.y + 1.9) continue;
+      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * (y > p.y + 1.55 ? 2.5 : 1), hx * s.weapon.knockback, hz * s.weapon.knockback));
+    }
+    for (const v of this.vehicles) {
+      if (v.driver === 'player') continue;
+      for (const c of collisionCircles(v)) {
+        const t2 = rayCircle(s.ox, s.oz, hx, hz, c.x, c.z, c.r);
+        if (t2 < 0) continue;
+        const t = t2 / h;
+        const y = s.oy + s.dy * t;
+        if (y < v.y || y > v.y + v.spec.height) continue;
+        consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.45 * this.damageMult()));
+      }
+    }
+    for (const c of this.cameras) {
+      if (!c.alive) continue;
+      const t2 = rayCircle(s.ox, s.oz, hx, hz, c.x, c.z, 0.55);
+      if (t2 < 0) continue;
+      const t = t2 / h;
+      const y = s.oy + s.dy * t;
+      if (Math.abs(y - c.y) > 0.7) continue;
+      consider(t, () => {
+        c.alive = false;
+        this.cameraHits.add(c.id);
+        this.sparks.push({ x: c.x, y: c.y, z: c.z, t: 0.4, big: true });
+        this.notify('CCTV camera destroyed');
+      });
+    }
+    const heli = this.heli;
+    if (heli?.alive) {
+      const t2 = rayCircle(s.ox, s.oz, hx, hz, heli.x, heli.z, 4);
+      if (t2 >= 0) {
+        const t = t2 / h;
+        const y = s.oy + s.dy * t;
+        if (Math.abs(y - heli.y) < 3) consider(t, () => {
+          heli.health -= s.weapon.damage * this.damageMult();
+          this.sparks.push({ x: heli.x, y: heli.y, z: heli.z, t: 0.2, big: false });
+          if (heli.health <= 0) {
+            heli.alive = false;
+            this.addCash(2500, 'Chopper down');
+            this.crime('policeVehicleDestroyed', heli.x, heli.z);
+          }
+        });
+      }
+    }
+    const res = hit as Hit | null;
+    const tEnd = res ? res.t : tMax;
+    const ex2 = s.ox + s.dx * tEnd;
+    const ey2 = s.oy + s.dy * tEnd;
+    const ez2 = s.oz + s.dz * tEnd;
+    this.tracers.push({
+      ax: s.ox + s.dx * 0.6, ay: s.oy - 0.1, az: s.oz + s.dz * 0.6,
+      bx: ex2, by: ey2, bz: ez2, ttl: s.weapon.explosive ? 0.25 : 0.06, police: false, color: s.weapon.tracer,
+    });
+    if (res) res.apply();
+    else if (tMax < max) this.sparks.push({ x: ex2, y: ey2, z: ez2, t: 0.15, big: false });
+    if (s.weapon.explosive && (res || tMax < max)) this.explode(ex2, Math.max(0.5, ey2), ez2, s.weapon.explosive, s.weapon.damage * this.damageMult(), true);
+  }
+
+  damageMult(): number {
+    return this.player.buffs.damage > 0 ? 1.5 : 1;
+  }
+
+  /** Damage the player, honouring the adrenaline buff. */
+  hurtPlayer(amount: number): void {
+    damagePlayer(this.player, amount * (this.player.buffs.damage > 0 ? 0.7 : 1));
+  }
+
+  /** Area blast: people, cars, the helicopter, and the player. */
+  explode(x: number, y: number, z: number, radius: number, power: number, byPlayer: boolean): void {
+    this.explosions.push({ x, y, z, t: 0 });
+    this.counters.explosions++;
+    for (const p of this.peds) {
+      const d = dist(p.x, p.z, x, z);
+      if (d > radius || !p.alive) continue;
+      const k = 1 - d / radius;
+      const killed = hurtPed(p, power * k, ((p.x - x) / (d || 1)) * 12 * k, ((p.z - z) / (d || 1)) * 12 * k);
+      if (killed && byPlayer) {
+        this.stats.kills++;
+        this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
+      }
+    }
+    for (const v of this.vehicles) {
+      const d = dist(v.x, v.z, x, z);
+      if (d > radius + 1) continue;
+      const k = 1 - Math.min(1, d / (radius + 1));
+      const was = v.alive;
+      if (byPlayer) this.lastPlayerHit.set(v.id, this.time);
+      damage(v, power * 1.3 * k);
+      v.vx += ((v.x - x) / (d || 1)) * 10 * k;
+      v.vz += ((v.z - z) / (d || 1)) * 10 * k;
+      v.vy += 6 * k;
+      v.airborne = v.airborne || k > 0.4;
+      if (was && !v.alive) this.onVehicleDestroyed(v);
+    }
+    const h = this.heli;
+    if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
+      h.health -= power * 1.5;
+      if (h.health <= 0) {
+        h.alive = false;
+        if (byPlayer) {
+          this.addCash(2500, 'Chopper down');
+          this.crime('policeVehicleDestroyed', h.x, h.z);
+        }
+      }
+    }
+    const pd = dist(this.px, this.pz, x, z);
+    if (pd < radius && !this.death) this.hurtPlayer(power * 0.6 * (1 - pd / radius));
+  }
+
+  private hitPed(p: PedState, amount: number, kx: number, kz: number): void {
+    const cop = p.role === 'cop';
+    const killed = hurtPed(p, amount, kx, kz);
+    if (killed) {
+      this.stats.kills++;
+      this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
+      this.crime(cop ? 'policeKilled' : 'pedKilled', p.x, p.z);
+    } else {
+      if (!cop) {
+        p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
+        this.crime('assault', p.x, p.z, { victims: [p.id] });
+        if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
+      } else this.crime('assaultPolice', p.x, p.z);
+    }
+  }
+
+  private hitVehicle(v: VehicleState, amount: number): void {
+    const was = v.alive;
+    damage(v, amount);
+    this.lastPlayerHit.set(v.id, this.time);
+    this.sparks.push({ x: v.x, y: v.y + 1, z: v.z, t: 0.12, big: false });
+    if (v.driver === 'npc') {
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 10;
+    }
+    if (was && !v.alive) this.onVehicleDestroyed(v);
+  }
+
+  private onVehicleDestroyed(v: VehicleState): void {
+    this.explosions.push({ x: v.x, y: v.y + 1, z: v.z, t: 0 });
+    this.counters.explosions++;
+    this.bus.emit('vehicleDestroyed', { vehicleId: v.id, x: v.x, z: v.z });
+    const byPlayer = this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 8 || v.driver === 'player';
+    const wasPolice = this.police.has(v.id);
+    // Blast damage.
+    for (const p of this.peds) {
+      const d = dist(p.x, p.z, v.x, v.z);
+      if (d < 8) hurtPed(p, (8 - d) * 20, (p.x - v.x) * 2, (p.z - v.z) * 2);
+    }
+    for (const o of this.vehicles) {
+      if (o === v) continue;
+      const d = dist(o.x, o.z, v.x, v.z);
+      if (d < 9) {
+        const wasAlive = o.alive;
+        damage(o, (9 - d) * 9);
+        o.vx += ((o.x - v.x) / (d || 1)) * (9 - d);
+        o.vz += ((o.z - v.z) / (d || 1)) * (9 - d);
+        if (byPlayer) this.lastPlayerHit.set(o.id, this.time);
+        if (wasAlive && !o.alive) this.explosions.push({ x: o.x, y: o.y + 1, z: o.z, t: -0.3 });
+      }
+    }
+    const pd = dist(this.px, this.pz, v.x, v.z);
+    if (pd < 8 && !this.death) this.hurtPlayer((8 - pd) * 14);
+    if (byPlayer && v.driver !== 'player') {
+      this.addCash(wasPolice ? 400 : 150, wasPolice ? 'Cop car wrecked' : 'Wrecked');
+      this.crime(wasPolice ? 'policeVehicleDestroyed' : 'vehicleDestroyed', v.x, v.z);
+    }
+    // Armored cash vans burst open.
+    if (v.spec.kind === 'armored') {
+      const total = this.rng.range(3000, 7000);
+      for (let i = 0; i < 6; i++) this.dropCash(v.x + this.rng.range(-3, 3), v.z + this.rng.range(-3, 3), total / 6);
+      this.notify('The armored van burst open - grab the cash!');
+    }
+    // Occupants bail out burning... in this slice they simply die with the car.
+    this.traffic.delete(v.id);
+    const u = this.police.get(v.id);
+    if (u) u.mode = 'leave';
+    if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /** Witnesses on the phone drop it when the player aims at them up close. */
+  private updateIntimidation(input: InputFrame): void {
+    this.intimidated.clear();
+    const w = WEAPONS[this.player.weapon];
+    if (w.melee) return;
+    const aiming = this.player.aimTimer > 0 || input.fire;
+    if (!aiming) return;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ') continue;
+      const d = dist(p.x, p.z, this.px, this.pz);
+      if (d > INTIMIDATE_RANGE) continue;
+      if (!inViewCone(this.px, this.pz, input.aimYaw ?? input.cameraYaw, 0.5, INTIMIDATE_RANGE, p.x, p.z)) continue;
+      if (!this.clearShot(this.px, 1.4, this.pz, p.x, 1.4, p.z)) continue;
+      this.intimidated.add(p.id);
+      if (p.mode === 'call') {
+        p.mode = 'cower';
+        p.timer = 6;
+        this.notify('Witness dropped the phone');
+      }
+    }
+  }
+
+  private stepAi(ctx: AiContext, dt: number): void {
+    const intel = this.intel();
+    this.inputs.clear();
+    for (const [id, b] of this.traffic) {
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'npc') continue;
+      this.inputs.set(id, stepTraffic(b, v, ctx, dt));
+    }
+    for (const [id, u] of this.police) {
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'police') continue;
+      if (u.crewOut && u.mode !== 'leave' && u.mode !== 'patrol') {
+        this.inputs.set(id, { throttle: 0, steer: 0, handbrake: true, boost: false });
+        continue;
+      }
+      const act = stepPoliceUnit(u, v, ctx, intel, dt);
+      this.inputs.set(id, act.input);
+      if (act.shoot > 0) this.policeShot(v.x, 1.3, v.z, act.shoot);
+      if (act.dismount && !u.crewOut && this.wanted.stars > 0) {
+        u.crewOut = true;
+        const l = right(v.heading);
+        for (const side of [-1, 1]) {
+          const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
+          cop.heading = v.heading;
+        }
+      }
+    }
+    for (const p of this.peds) {
+      if (p.role === 'cop') {
+        const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
+        if (act.shoot > 0) this.policeShot(p.x, 1.4, p.z, act.shoot);
+        if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
+      } else stepCivilian(p, ctx, dt);
+    }
+    if (this.heli) {
+      const shoot = stepHelicopter(this.heli, ctx, intel, dt);
+      if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot);
+    }
+  }
+
+  private inputs = new Map<number, VehicleInput>();
+
+  private policeShot(x: number, y: number, z: number, chance: number): void {
+    if (this.death) return;
+    this.counters.copShots++;
+    const hit = this.rng.next() < chance;
+    const ty = this.player.y + 1.1;
+    const ox = hit ? 0 : this.rng.range(-2.5, 2.5);
+    const oz = hit ? 0 : this.rng.range(-2.5, 2.5);
+    this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
+    if (!hit) return;
+    const v = this.playerVehicle;
+    if (v) {
+      damage(v, 4);
+      this.hurtPlayer(3);
+      if (!v.alive) this.onVehicleDestroyed(v);
+    } else this.hurtPlayer(this.rng.range(7, 12));
+  }
+
+  private stepVehicles(dt: number): void {
+    const pv = this.playerVehicle;
+    for (const v of this.vehicles) {
+      let input: VehicleInput = NO_INPUT;
+      if (v === pv) input = this.playerDriveInput(this.lastInput);
+      else if (this.mode.mode === 'entering' && v.id === this.mode.vehicleId) input = { throttle: 0, steer: 0, handbrake: true, boost: false };
+      else if (v.driver === 'none') input = { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
+      else input = this.inputs.get(v.id) ?? NO_INPUT;
+      const wasAlive = v.alive;
+      stepVehicle(v, input, dt, this.city);
+      if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
+    }
+  }
+
+  private stepImpacts(dt: number): void {
+    const pv = this.playerVehicle;
+    const vs = this.vehicles;
+    for (let i = 0; i < vs.length; i++) {
+      for (let j = i + 1; j < vs.length; j++) {
+        const a = vs[i];
+        const b = vs[j];
+        if (dist2(a.x, a.z, b.x, b.z) > 49) continue;
+        const aAlive = a.alive;
+        const bAlive = b.alive;
+        const impact = collideVehicles(a, b);
+        if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
+        if (impact > 0 && pv && (a === pv || b === pv)) {
+          const other = a === pv ? b : a;
+          this.lastPlayerHit.set(other.id, this.time);
+          this.drift.time = 0;
+          this.drift.points = 0;
+          if (impact > 5) {
+            const t = this.traffic.get(other.id);
+            if (t) t.panic = 8;
+            if (this.police.has(other.id) && impact > 8) this.crime('policeRammed', other.x, other.z);
+            else if (impact > 9 && other.driver === 'npc') this.crime('recklessCollision', other.x, other.z);
+          }
+        }
+        if (aAlive && !a.alive) this.onVehicleDestroyed(a);
+        if (bAlive && !b.alive) this.onVehicleDestroyed(b);
+      }
+    }
+    // Vehicles vs pedestrians and the on-foot player.
+    for (const v of vs) {
+      const sp = speed(v);
+      if (sp < 2.5) continue;
+      for (const p of this.peds) {
+        if (!p.alive) continue;
+        if (dist2(p.x, p.z, v.x, v.z) > 16) continue;
+        for (const c of collisionCircles(v)) {
+          if (dist2(p.x, p.z, c.x, c.z) > (c.r + PED_RADIUS) ** 2) continue;
+          const killed = hurtPed(p, sp * 6, v.vx * 0.7, v.vz * 0.7);
+          if (v === pv) {
+            this.lastPlayerHit.set(v.id, this.time);
+            if (killed) {
+              this.stats.kills++;
+              this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
+            } else this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
+          }
+          break;
+        }
+      }
+      if (v !== pv && this.playerOnFoot && !this.death && this.mode.mode === 'onFoot') {
+        for (const c of collisionCircles(v)) {
+          if (dist2(this.px, this.pz, c.x, c.z) > (c.r + 0.45) ** 2) continue;
+          this.hurtPlayer(sp * 2.2);
+          this.player.vx += v.vx * 0.6;
+          this.player.vz += v.vz * 0.6;
+          this.player.vy = Math.min(6, sp * 0.3);
+          this.player.onGround = false;
+          break;
+        }
+      }
+    }
+    void dt;
+  }
+
+  private stepPerception(dt: number): void {
+    this.gunfireTimer -= dt;
+    this.perceptionTimer -= dt;
+    if (this.perceptionTimer <= 0) {
+      this.perceptionTimer = 0.15;
+      const sees = this.computePoliceSight() && !this.death;
+      this.liveFix = sees && this.wanted.stars > 0;
+    }
+    if (this.liveFix) {
+      this.knownX = this.px;
+      this.knownZ = this.pz;
+    }
+    if (!this.death) this.wanted.update(dt, this.liveFix);
+
+    const stars = this.wanted.stars;
+    for (const u of this.police.values()) {
+      if (u.mode === 'leave' || u.mode === 'roadblock') continue;
+      if (stars === 0) {
+        if (u.mode !== 'patrol') u.mode = 'leave';
+        continue;
+      }
+      if (this.liveFix) u.mode = 'pursue';
+      else if (u.mode === 'pursue' || u.mode === 'patrol') {
+        u.mode = 'search';
+        u.searchX = this.knownX;
+        u.searchZ = this.knownZ;
+        u.repath = 0;
+      }
+    }
+
+    // Witnesses and CCTV.
+    const reports = this.detection.update(dt, {
+      pedSeesPlayer: (id) => {
+        const p = this.peds.find((q) => q.id === id);
+        return p && !this.death ? this.civSees(p, true) : -1;
+      },
+      pedAlive: (id) => this.peds.some((q) => q.id === id && q.alive),
+      pedIntimidated: (id) => this.intimidated.has(id),
+      cameraAlive: (id) => id === ALARM_CAMERA || (this.cameras[id]?.alive ?? false),
+    });
+    for (const r of reports) if (!this.death) this.applyReport(r);
+    // Sync ped behaviour with witness state.
+    for (const p of this.peds) {
+      if (p.role !== 'civ' || !p.alive) continue;
+      const w = this.detection.witnesses.get(p.id);
+      if (w) {
+        if (w.state === 'noticing') {
+          p.mode = 'watch';
+          p.threatX = this.px;
+          p.threatZ = this.pz;
+        } else if (p.mode !== 'call' && p.mode !== 'cower') {
+          p.mode = 'call';
+          p.timer = 999;
+          p.threatX = this.px;
+          p.threatZ = this.pz;
+        }
+      } else if (p.mode === 'watch' || p.mode === 'call') {
+        scare(p, p.threatX, p.threatZ, 1);
+        if (p.mode === 'watch' || p.mode === 'call') {
+          p.mode = 'flee';
+          p.timer = 6;
+        }
+      }
+    }
+  }
+
+  /** Catalogue for the shop the player is standing in (empty if none). */
+  shopEntries(): ShopEntry[] {
+    const l = this.nearLocation;
+    if (!l || this.mode.mode !== 'onFoot') return [];
+    return shopEntries(l.kind, l.name);
+  }
+
+  shopPageEntries(): { entries: ShopEntry[]; page: number; pages: number } {
+    const all = this.shopEntries();
+    const pages = pageCount(all);
+    const page = ((this.shopPage % pages) + pages) % pages;
+    return { entries: pageOf(all, page), page, pages };
+  }
+
+  inShopMenu(): boolean {
+    return this.shopEntries().length > 0;
+  }
+
+  private stepLocations(input: InputFrame, dt: number): void {
+    const prevLoc = this.nearLocation;
+    this.nearLocation = null;
+    this.nearLoot = null;
+    for (const l of this.locations) {
+      l.cooldown = Math.max(0, l.cooldown - dt);
+      if (this.mode.mode === 'onFoot' && !this.death && dist(l.x, l.z, this.px, this.pz) < l.radius) this.nearLocation = l;
+    }
+    for (const t of this.city.loot) {
+      t.cooldown = Math.max(0, t.cooldown - dt);
+      if (this.mode.mode === 'onFoot' && !this.death && dist(t.x, t.z, this.px, this.pz) < 1.3) this.nearLoot = t;
+    }
+    if (this.nearLocation !== prevLoc) this.shopPage = 0;
+    this.stepPickups();
+    if (this.mode.mode !== 'onFoot' || this.death) {
+      this.muggingTarget = null;
+      return;
+    }
+    const l = this.nearLocation;
+    if (this.robbing && this.robbing !== l) {
+      this.robbing.progress = 0;
+      this.notify('Robbery abandoned');
+      this.robbing = null;
+    }
+
+    // Shop menus.
+    if (l && this.inShopMenu()) {
+      if (input.cycleWeapon) this.shopPage++;
+      if (input.digit >= 0 && input.digit < 9) {
+        const item = this.shopPageEntries().entries[input.digit];
+        if (item) this.buy(item, l);
+      }
+    }
+
+    const armed = !WEAPONS[this.player.weapon].melee;
+    // 1) Robbing a store / the bank at the counter marker.
+    if (l && (l.kind === 'store' || l.kind === 'bank')) {
+      if (this.stepRobbery(l, input, dt, armed)) return;
+    }
+    // 2) Emptying a register / cracking a safe.
+    if (this.nearLoot && this.stepLoot(this.nearLoot, input, dt)) return;
+    // 3) Mugging someone at gunpoint.
+    this.stepMugging(input, dt, armed);
+  }
+
+  private stepRobbery(l: GameLocation, input: InputFrame, dt: number, armed: boolean): boolean {
+    if (!input.rob || l.cooldown > 0) {
+      if (this.robbing === l && !input.rob) {
+        l.progress = Math.max(0, l.progress - dt * 0.5);
+        if (l.progress === 0) this.robbing = null;
+      }
+      if (input.rob && l.cooldown > 0 && this.time % 2 < dt) this.notify('The till is empty. Come back later');
+      return input.rob;
+    }
+    if (!armed) {
+      if (this.time % 2 < dt) this.notify('You need a gun out to rob this place');
+      return true;
+    }
+    if (this.robbing !== l) {
+      this.robbing = l;
+      if (l.kind === 'bank') {
+        this.notify('Silent alarm tripped! Crack the vault and get out.');
+        this.crime('bankRobbery', l.x, l.z, { alarm: true, victims: this.clerksIn(l.building) });
+      } else this.notify(`Hands up! Robbing ${l.name}...`);
+    }
+    // Clerks freeze with their hands up while you hold them at gunpoint.
+    for (const id of this.clerksIn(l.building)) {
+      const c = this.peds.find((p) => p.id === id);
+      if (c && c.mode !== 'call') {
+        c.mode = 'cower';
+        c.timer = 8;
+      }
+    }
+    this.player.aimTimer = 0.5;
+    l.progress += dt / (ROB_TIME[l.kind] ?? 3);
+    if (l.progress >= 1) {
+      const [lo, hi] = ROB_PAYOUT[l.kind] ?? [100, 200];
+      const take = Math.round(this.rng.range(lo, hi) / 10) * 10;
+      this.addCash(take, l.kind === 'bank' ? 'Vault cracked!' : `Robbed ${l.name}`);
+      this.stats.robberies++;
+      l.progress = 0;
+      l.cooldown = ROB_COOLDOWN[l.kind] ?? 60;
+      this.robbing = null;
+      if (l.kind === 'store') this.crime('storeRobbery', l.x, l.z, { victims: this.clerksIn(l.building) });
+    }
+    return true;
+  }
+
+  private clerksIn(building: import('../world/city').Building): number[] {
+    if (!building.clerk) return [];
+    const c = building.clerk;
+    return this.peds.filter((p) => p.fixed && p.alive && dist(p.fixed.x, p.fixed.z, c.x, c.z) < 0.5).map((p) => p.id);
+  }
+
+  private stepLoot(t: LootSpot, input: InputFrame, dt: number): boolean {
+    if (!input.rob) {
+      t.progress = Math.max(0, t.progress - dt);
+      return false;
+    }
+    if (t.cooldown > 0) {
+      if (this.time % 2 < dt) this.notify(t.kind === 'safe' ? 'Already cleaned out' : 'Register is empty');
+      return true;
+    }
+    t.progress += dt / t.time;
+    if (t.progress >= 1) {
+      t.progress = 0;
+      t.cooldown = 240;
+      const amount = Math.round(this.rng.range(t.min, t.max) / 5) * 5;
+      this.addCash(amount, t.kind === 'safe' ? 'Safe cracked' : 'Emptied the register');
+      if (t.kind === 'safe') this.stats.safes++;
+      const b = this.city.buildings[t.building];
+      this.crime(t.kind === 'safe' ? 'safeCracking' : 'theft', t.x, t.z, { victims: this.clerksIn(b) });
+    }
+    return true;
+  }
+
+  private stepMugging(input: InputFrame, dt: number, armed: boolean): void {
+    const m = this.muggingTarget;
+    if (!input.rob || !armed) {
+      if (m) m.mugged = 0;
+      this.muggingTarget = null;
+      return;
+    }
+    if (!m || !m.alive || dist(m.x, m.z, this.px, this.pz) > 4.5) {
+      // Pick the closest civilian in front of the gun.
+      let best: PedState | null = null;
+      let bd = 4;
+      for (const p of this.peds) {
+        if (!p.alive || p.role !== 'civ' || p.wallet <= 0) continue;
+        const d = dist(p.x, p.z, this.px, this.pz);
+        if (d < bd && inViewCone(this.px, this.pz, input.aimYaw ?? input.cameraYaw, 1.0, 4, p.x, p.z)) {
+          bd = d;
+          best = p;
+        }
+      }
+      if (m) m.mugged = 0;
+      this.muggingTarget = best;
+      if (!best) return;
+    }
+    const t = this.muggingTarget!;
+    this.player.aimTimer = 0.5;
+    if (t.mode !== 'call') {
+      t.mode = 'cower';
+      t.timer = 6;
+    }
+    t.heading = Math.atan2(this.px - t.x, this.pz - t.z);
+    t.mugged += dt / 1.3;
+    if (t.mugged >= 1) {
+      const amount = t.wallet;
+      t.wallet = 0;
+      t.mugged = 0;
+      this.stats.mugged++;
+      this.addCash(amount, 'Mugged');
+      this.crime('mugging', t.x, t.z, { victims: [t.id] });
+      scare(t, this.px, this.pz, 1);
+      this.muggingTarget = null;
+    }
+  }
+
+  private stepPickups(): void {
+    if (this.death) return;
+    const r = this.playerVehicle ? 3 : 1.4;
+    for (const pk of this.pickups) {
+      if (pk.taken > 0) {
+        pk.taken -= 1 / 60;
+        continue;
+      }
+      if (dist(pk.x, pk.z, this.px, this.pz) > r) continue;
+      if (pk.kind === 'health' && this.player.health >= PLAYER_MAX_HEALTH) continue;
+      if (pk.kind === 'armor' && this.player.armor >= ARMOR_AMOUNT) continue;
+      switch (pk.kind) {
+        case 'cash':
+          this.addCash(pk.amount, 'Picked up cash');
+          break;
+        case 'collectible':
+          this.stats.collectibles++;
+          this.addCash(pk.amount, `Neon Flamingo ${this.stats.collectibles}/${this.city.pickupSpawns.filter((q) => q.kind === 'collectible').length}`);
+          if (this.stats.collectibles === this.city.pickupSpawns.filter((q) => q.kind === 'collectible').length) this.addCash(COLLECTIBLE_BONUS, 'ALL FLAMINGOS FOUND!');
+          break;
+        case 'health':
+          this.player.health = Math.min(PLAYER_MAX_HEALTH, this.player.health + pk.amount);
+          this.notify('+Health');
+          break;
+        case 'armor':
+          this.player.armor = Math.min(ARMOR_AMOUNT, this.player.armor + pk.amount);
+          this.notify('+Armor');
+          break;
+      }
+      pk.taken = pk.respawn < 0 ? Infinity : pk.respawn;
+    }
+    this.pickups = this.pickups.filter((pk) => pk.taken !== Infinity || pk.kind === 'collectible');
+    // Loot wallets from bodies.
+    if (this.mode.mode === 'onFoot') {
+      for (const p of this.peds) {
+        if (p.alive || p.wallet <= 0) continue;
+        if (dist(p.x, p.z, this.px, this.pz) < 1.5) {
+          this.addCash(p.wallet, p.role === 'cop' ? 'Looted a cop' : 'Looted a wallet');
+          p.wallet = 0;
+        }
+      }
+    }
+  }
+
+  private buy(item: ShopEntry, l: GameLocation): void {
+    if (this.wanted.stars > 0) {
+      this.notify("\"Get out! I'm calling the cops!\" - nobody sells to the wanted");
+      return;
+    }
+    if (this.clerksIn(l.building).length === 0) {
+      this.notify('Nobody is behind the counter...');
+      return;
+    }
+    const [kind, arg] = item.id.split(':');
+    if (kind === 'w' && this.player.owned[Number(arg)]) {
+      this.player.weapon = Number(arg);
+      this.notify(`You already own the ${item.label}`);
+      return;
+    }
+    if (kind === 'item' && arg === 'scanner' && this.player.scanner) {
+      this.notify('You already have a scanner');
+      return;
+    }
+    if (this.cash < item.price) {
+      this.notify(`Need $${item.price.toLocaleString()} for the ${item.label}`);
+      return;
+    }
+    this.addCash(-item.price, `Bought ${item.label}`);
+    if (kind === 'w') {
+      this.player.owned[Number(arg)] = true;
+      this.player.weapon = Number(arg);
+    } else if (kind === 'armor') {
+      this.player.armor = ARMOR_AMOUNT;
+    } else if (kind === 'car') {
+      const k = arg as VehicleKind;
+      const f = forward(l.building.door.facing);
+      const d = l.building.door;
+      const v = this.spawnVehicle(k, d.x + f.x * 8, d.z + f.z * 8, d.facing + Math.PI / 2);
+      v.driver = 'none';
+      this.lastVehicleId = v.id;
+      this.notify(`Your ${SPECS[k].label} is parked out front`);
+    } else if (kind === 'item') {
+      this.useItem(arg as StoreItemId);
+    }
+  }
+
+  private useItem(id: StoreItemId): void {
+    const p = this.player;
+    const last = this.vehicleById(this.lastVehicleId);
+    switch (id) {
+      case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); break;
+      case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); break;
+      case 'hotdog': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 25); break;
+      case 'donut': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 40); p.buffs.speed = Math.max(p.buffs.speed, 15); break;
+      case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
+      case 'disguise': p.buffs.disguise = 180; break;
+      case 'adrenaline': p.buffs.damage = 45; break;
+      case 'scanner': p.scanner = true; break;
+      case 'scratcher': {
+        const prize = scratcherPrize(this.rng.next());
+        if (prize > 0) this.addCash(prize, prize >= 1000 ? 'JACKPOT scratcher!' : 'Scratcher win');
+        else this.notify('Scratcher: nothing. Of course');
+        break;
+      }
+      case 'repair':
+        if (last && last.alive) {
+          last.health = last.spec.maxHealth;
+          last.burning = 0;
+          this.notify(`${last.spec.label} repaired`);
+        } else this.notify('No car to repair. Money well spent');
+        break;
+      case 'nitro':
+        if (last && last.alive) last.nitro = 1;
+        break;
+      case 'cigars': this.notify('You look incredible'); break;
+    }
+  }
+
+  private stepScoring(dt: number): void {
+    const v = this.playerVehicle;
+    if (!v || !v.alive) {
+      this.drift.time = 0;
+      this.drift.points = 0;
+      return;
+    }
+    const sp = speed(v);
+    // Drift.
+    if (v.skidding && sp > 10 && !v.airborne) {
+      this.drift.time += dt;
+      this.drift.points += sp * dt * 3;
+      this.drift.idle = 0;
+    } else {
+      this.drift.idle += dt;
+      if (this.drift.idle > 0.5) {
+        if (this.drift.time > 1.2) this.addCash(this.drift.points, `Drift ${this.drift.time.toFixed(1)}s`);
+        this.drift.time = 0;
+        this.drift.points = 0;
+      }
+    }
+    // Airtime: paid out on landing.
+    if (!v.airborne && v.airTime > 0.7) {
+      this.addCash(v.airTime * 220, `Big air ${v.airTime.toFixed(1)}s`);
+      v.airTime = 0;
+    } else if (!v.airborne) v.airTime = 0;
+    // Near misses.
+    if (sp > 18) {
+      for (const o of this.vehicles) {
+        if (o === v || !o.alive || o.driver === 'none') continue;
+        const d = dist(o.x, o.z, v.x, v.z);
+        if (d < 4.2 && d > 2.4 && o.impact === 0 && v.impact === 0 && this.time - (this.nearMiss.get(o.id) ?? -99) > 5) {
+          this.nearMiss.set(o.id, this.time);
+          this.addCash(40, 'Near miss');
+        }
+      }
+    }
+  }
+
+  private stepPopulation(dt: number): void {
+    this.spawnTimer -= dt;
+    this.policeSpawnTimer -= dt;
+    this.roadblockTimer -= dt;
+    if (this.spawnTimer <= 0) {
+      this.spawnTimer = 0.4;
+      this.populate(false);
+    }
+    // Armored cash van roams the streets now and then.
+    this.armoredTimer -= dt;
+    if (this.armoredTimer <= 0) {
+      this.armoredTimer = 45;
+      if (!this.vehicles.some((v) => v.spec.kind === 'armored')) this.spawnTrafficCar('armored');
+    }
+    // Clerks come back once you are far away.
+    for (const l of this.locations) {
+      const b = l.building;
+      if (!b.clerk || dist(b.clerk.x, b.clerk.z, this.px, this.pz) < 120) continue;
+      if (this.clerksIn(b).length === 0) {
+        this.peds = this.peds.filter((p) => !(p.fixed && dist(p.fixed.x, p.fixed.z, b.clerk!.x, b.clerk!.z) < 0.5));
+        this.spawnClerk(b);
+      }
+    }
+    // Police.
+    const stars = this.wanted.stars;
+    const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock');
+    const want = UNITS_FOR_STARS[stars];
+    if (this.policeSpawnTimer <= 0 && active.length < want) {
+      this.policeSpawnTimer = stars === 0 ? 4 : Math.max(0.8, 2.2 - stars * 0.25);
+      this.spawnPoliceUnit();
+    }
+    if (stars >= 4 && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle) {
+      this.roadblockTimer = 22;
+      this.spawnRoadblock();
+    }
+    // Helicopter.
+    if (stars >= 4 && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
+      const a = this.rng.range(0, Math.PI * 2);
+      this.heli = createHelicopter(this.px + Math.sin(a) * 220, this.pz + Math.cos(a) * 220);
+      this.notify('Police chopper inbound');
+    }
+    if (stars === 0 && this.heli) {
+      if (this.heli.alive) {
+        this.heli.x += dt * 30;
+        this.heli.y += dt * 5;
+      }
+      if (dist(this.heli.x, this.heli.z, this.px, this.pz) > 300 || this.heli.y > 120 || (!this.heli.alive && this.heli.y <= 0)) this.heli = null;
+    }
+    // Despawn.
+    const pv = this.playerVehicle;
+    for (const v of [...this.vehicles]) {
+      if (v === pv || v.id === this.mode.vehicleId) continue;
+      const d = dist(v.x, v.z, this.px, this.pz);
+      const u = this.police.get(v.id);
+      const limit = u ? (u.mode === 'leave' || !v.alive ? 150 : u.mode === 'roadblock' ? 220 : 320) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      if (d > limit) this.removeVehicle(v.id);
+    }
+    this.peds = this.peds.filter((p) => {
+      const d = dist(p.x, p.z, this.px, this.pz);
+      if (this.detection.witnesses.has(p.id)) return true;
+      if (p.fixed) return true;
+      if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, 1.5, p.z, this.px, 1.5, this.pz) ? true : false;
+      if (!p.alive) return p.deadTime < 90 && d < PED_DESPAWN;
+      return d < PED_DESPAWN;
+    });
+  }
+
+  /** Spawn one traffic car of a given kind at a valid spot out of view. Returns null if none found. */
+  spawnTrafficCar(kind: VehicleKind): VehicleState | null {
+    const nodes = this.city.traffic.nodes;
+    for (let n = 0; n < 40; n++) {
+      const a = this.rng.int(0, nodes.length - 1);
+      const nb = this.city.traffic.neighbours(a);
+      const b = nb[this.rng.int(0, nb.length - 1)];
+      const pose = spawnPose(this.city, a, b, this.rng.range(0.25, 0.7));
+      const d = dist(pose.x, pose.z, this.px, this.pz);
+      if (d < TRAFFIC_SPAWN_MIN || d > TRAFFIC_SPAWN_MAX) continue;
+      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 144)) continue;
+      const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
+      v.driver = 'npc';
+      this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
+      return v;
+    }
+    return null;
+  }
+
+  /** Keep traffic and pedestrians topped up around the player. */
+  populate(initial: boolean): void {
+    const nodes = this.city.traffic.nodes;
+    let budget = initial ? TRAFFIC_TARGET : 2;
+    for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < TRAFFIC_TARGET; n++) {
+      const a = this.rng.int(0, nodes.length - 1);
+      const nb = this.city.traffic.neighbours(a);
+      const b = nb[this.rng.int(0, nb.length - 1)];
+      const pose = spawnPose(this.city, a, b, this.rng.range(0.25, 0.7));
+      const d = dist(pose.x, pose.z, this.px, this.pz);
+      if (d < (initial ? 25 : TRAFFIC_SPAWN_MIN) || d > TRAFFIC_SPAWN_MAX) continue;
+      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 100)) continue;
+      const v = this.spawnVehicle(this.rng.pick(CIVILIAN_KINDS), pose.x, pose.z, pose.heading);
+      v.driver = 'npc';
+      if (!initial) {
+        const fwd = forward(v.heading);
+        v.vx = fwd.x * 10;
+        v.vz = fwd.z * 10;
+      }
+      this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
+      budget--;
+    }
+    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive).length;
+    let pb = initial ? PED_TARGET : 3;
+    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < PED_TARGET; n++) {
+      const id = this.rng.int(0, this.city.peds.nodes.length - 1);
+      const node = this.city.peds.nodes[id];
+      const d = dist(node.x, node.z, this.px, this.pz);
+      if (d > 130 || d < (initial ? 6 : 55)) continue;
+      const p = this.spawnPed(node.x + this.rng.range(-1, 1), node.z + this.rng.range(-1, 1));
+      const nb = this.city.peds.neighbours(id);
+      p.from = id;
+      p.to = nb[this.rng.int(0, nb.length - 1)];
+      pb--;
+    }
+  }
+
+  private spawnPoliceUnit(): void {
+    const stars = this.wanted.stars;
+    const nodes = this.city.traffic.nodes;
+    for (let n = 0; n < 30; n++) {
+      const a = this.rng.int(0, nodes.length - 1);
+      const na = nodes[a];
+      const d = dist(na.x, na.z, this.px, this.pz);
+      const minD = stars === 0 ? 120 : 130;
+      if (d < minD || d > 240) continue;
+      if (stars > 0 && this.city.lineOfSight(na.x, na.z, this.px, this.pz) && d < 180) continue;
+      // Head along the edge that points most toward the player.
+      const nb = this.city.traffic.neighbours(a);
+      let b = nb[0];
+      let best = -Infinity;
+      for (const c of nb) {
+        const nc = nodes[c];
+        const score = stars === 0 ? this.rng.next() : -dist(nc.x, nc.z, this.px, this.pz);
+        if (score > best) {
+          best = score;
+          b = c;
+        }
+      }
+      const pose = spawnPose(this.city, a, b, 0.15);
+      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 100)) continue;
+      const r = this.rng.next();
+      const kind: VehicleKind =
+        stars >= 6 ? (r < 0.5 ? 'swat' : 'interceptor')
+        : stars >= 5 ? (r < 0.25 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
+        : stars >= 3 && r < 0.45 ? 'interceptor' : 'cruiser';
+      const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
+      v.driver = 'police';
+      const mode = stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
+      const u = createPoliceUnit(v.id, mode, a, b, this.rng.chance(0.5) ? 1 : -1);
+      u.searchX = this.knownX;
+      u.searchZ = this.knownZ;
+      if (mode !== 'patrol') {
+        const f = forward(v.heading);
+        v.vx = f.x * 15;
+        v.vz = f.z * 15;
+      }
+      this.police.set(v.id, u);
+      return;
+    }
+  }
+
+  private spawnRoadblock(): void {
+    const vel = this.playerVelocity();
+    const sp = Math.hypot(vel.vx, vel.vz);
+    if (sp < 12) return;
+    const ax = this.px + (vel.vx / sp) * 130;
+    const az = this.pz + (vel.vz / sp) * 130;
+    const id = this.city.traffic.nearest(ax, az);
+    const n = this.city.traffic.nodes[id];
+    const d = dist(n.x, n.z, this.px, this.pz);
+    if (d < 70 || d > 190) return;
+    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return;
+    // Park across the player's approach direction.
+    const approach = Math.abs(vel.vx) > Math.abs(vel.vz) ? 'x' : 'z';
+    const heading = approach === 'x' ? 0 : Math.PI / 2;
+    for (const off of [-3.2, 3.2]) {
+      const x = n.x + (approach === 'x' ? 0 : off);
+      const z = n.z + (approach === 'x' ? off : 0);
+      if (this.vehicles.some((v) => dist2(v.x, v.z, x, z) < 9)) continue;
+      const v = this.spawnVehicle('cruiser', x, z, heading + (off > 0 ? 0.25 : -0.25));
+      v.driver = 'police';
+      v.siren = true;
+      const u = createPoliceUnit(v.id, 'roadblock', id, id, 1);
+      this.police.set(v.id, u);
+    }
+    this.notify('Roadblock ahead!');
+  }
+
+  private stepEffects(dt: number): void {
+    for (const t of this.tracers) t.ttl -= dt;
+    this.tracers = this.tracers.filter((t) => t.ttl > 0);
+    for (const e of this.explosions) e.t += dt;
+    this.explosions = this.explosions.filter((e) => e.t < 1.6);
+    for (const s of this.sparks) s.t -= dt;
+    this.sparks = this.sparks.filter((s) => s.t > 0);
+  }
+
+  private checkDeath(dt: number): void {
+    if (this.death) return;
+    if (this.player.health <= 0) {
+      this.death = { kind: 'flatlined', timer: 4 };
+      this.bus.emit('playerWasted', {});
+      this.bailOut();
+      return;
+    }
+    // Arrest: cops in contact with an on-foot player, or a car pinned with cops beside it.
+    const pv = this.playerVehicle;
+    if (pv && this.wanted.stars > 0 && speed(pv) < 1.5) {
+      const near = this.peds.some((p) => p.role === 'cop' && p.alive && dist(p.x, p.z, pv.x, pv.z) < 3.4);
+      if (near) this.arrestTimer += dt;
+    }
+    if (this.arrestTimer > 0 && this.arrestTimer === this.lastArrest) this.arrestTimer = Math.max(0, this.arrestTimer - dt * 2);
+    this.lastArrest = this.arrestTimer;
+    if (this.arrestTimer > 1.6) {
+      this.death = { kind: 'cuffed', timer: 4 };
+      this.bus.emit('playerBusted', {});
+      this.bailOut();
+    }
+  }
+
+  private lastArrest = 0;
+
+  private bailOut(): void {
+    const v = this.playerVehicle;
+    if (v) v.driver = 'none';
+    this.mode = initialModeState();
+    this.robbing = null;
+  }
+
+  private respawn(): void {
+    const kind = this.death?.kind ?? 'flatlined';
+    const loc = this.locations.find((l) => l.kind === (kind === 'flatlined' ? 'hospital' : 'police')) ?? this.locations[0];
+    const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
+    this.player = { ...createPlayer(loc.x, loc.z, loc.facing), owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned, scanner: this.player.scanner };
+    this.player.health = PLAYER_MAX_HEALTH;
+    this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
+    this.wanted.clear();
+    this.detection.clear();
+    this.liveFix = false;
+    this.arrestTimer = 0;
+    this.death = null;
+    for (const u of this.police.values()) if (u.mode !== 'patrol') u.mode = 'leave';
+    this.peds = this.peds.filter((p) => p.role !== 'cop');
+    this.bus.emit('wantedChanged', { stars: 0, previous: 0 });
+  }
+
+  /** Short descriptive state for the HUD's detection panel. */
+  detectionSummary(): { noticing: number; calling: number; cctv: number; nextCall: number } {
+    let next = Infinity;
+    for (const w of this.detection.witnesses.values()) if (w.state === 'calling') next = Math.min(next, w.callTimer);
+    for (const c of this.detection.cctv) next = Math.min(next, c.timer);
+    return { noticing: this.detection.noticing, calling: this.detection.callers, cctv: this.detection.pendingCctv, nextCall: next };
+  }
+
+  searchRadius(): number {
+    return searchRadius(this.wanted.stars);
+  }
+}
+
+export const CRIME_LABEL: Record<Crime, string> = {
+  gunfire: 'shots fired',
+  assault: 'assault',
+  carjack: 'carjacking',
+  pedHit: 'hit and run',
+  pedKilled: 'murder',
+  vehicleDestroyed: 'arson',
+  recklessCollision: 'reckless driving',
+  assaultPolice: 'assaulting an officer',
+  policeKilled: 'killing a cop',
+  policeVehicleDestroyed: 'destroying police property',
+  policeRammed: 'ramming police',
+  storeRobbery: 'armed robbery',
+  bankRobbery: 'bank robbery',
+  mugging: 'mugging',
+  theft: 'theft',
+  safeCracking: 'safe cracking',
+};
+
+

@@ -1,0 +1,258 @@
+/**
+ * Third-person on-foot character controller (pure simulation).
+ * Movement is camera-relative; the character turns to face its movement
+ * direction, or the camera direction while shooting.
+ */
+import { circleVsAABB, clamp, damp, forward, right, wrapAngle } from '../core/math';
+import type { InputFrame } from '../core/input';
+import type { City } from '../world/city';
+
+export const WALK_SPEED = 4.2;
+export const SPRINT_SPEED = 7.8;
+export const JUMP_SPEED = 8.5;
+export const PLAYER_GRAVITY = 24;
+export const PLAYER_RADIUS = 0.42;
+export const PLAYER_MAX_HEALTH = 100;
+
+export type WeaponId =
+  | 'fists' | 'bat' | 'knife' | 'pistol' | 'revolver' | 'smg' | 'shotgun' | 'autoshotgun' | 'rifle' | 'lmg' | 'sniper' | 'launcher' | 'minigun';
+
+export interface WeaponSpec {
+  id: WeaponId;
+  label: string;
+  damage: number;
+  cooldown: number;
+  range: number;
+  spread: number; // radians
+  automatic: boolean;
+  melee: boolean;
+  pellets: number;
+  price: number;
+  /** Explosion radius at impact (0 = none). */
+  explosive: number;
+  /** Camera kick per shot (radians), sold to the renderer as recoil. */
+  recoil: number;
+  /** Aim-down-sights zoom factor (right mouse). */
+  zoom: number;
+  /** Knockback impulse on people hit. */
+  knockback: number;
+  /** Walk speed multiplier while carried. */
+  mobility: number;
+  tracer: number;
+  blurb: string;
+}
+
+type W = Omit<WeaponSpec, 'id'>;
+const w = (id: WeaponId, x: W): WeaponSpec => ({ id, ...x });
+
+export const WEAPONS: WeaponSpec[] = [
+  w('fists', { label: 'Fists', damage: 22, cooldown: 0.38, range: 1.9, spread: 0, automatic: false, melee: true, pellets: 1, price: 0, explosive: 0, recoil: 0, zoom: 1, knockback: 3, mobility: 1, tracer: 0, blurb: '' }),
+  w('bat', { label: 'Baseball Bat', damage: 45, cooldown: 0.7, range: 2.4, spread: 0, automatic: false, melee: true, pellets: 1, price: 150, explosive: 0, recoil: 0, zoom: 1, knockback: 9, mobility: 1, tracer: 0, blurb: 'Home run. Sends people flying' }),
+  w('knife', { label: 'Switchblade', damage: 70, cooldown: 0.45, range: 1.7, spread: 0, automatic: false, melee: true, pellets: 1, price: 300, explosive: 0, recoil: 0, zoom: 1, knockback: 1, mobility: 1.05, tracer: 0, blurb: 'Silent. Gunfire alerts everyone, this does not' }),
+  w('pistol', { label: 'Pistol', damage: 34, cooldown: 0.22, range: 80, spread: 0.012, automatic: false, melee: false, pellets: 1, price: 600, explosive: 0, recoil: 0.025, zoom: 1.3, knockback: 1.5, mobility: 1, tracer: 0xfff1a8, blurb: 'Reliable sidearm' }),
+  w('revolver', { label: 'Hand Cannon', damage: 95, cooldown: 0.75, range: 100, spread: 0.006, automatic: false, melee: false, pellets: 1, price: 2200, explosive: 0, recoil: 0.09, zoom: 1.4, knockback: 6, mobility: 1, tracer: 0xffc070, blurb: 'One shot, one problem solved' }),
+  w('smg', { label: 'Buzzsaw SMG', damage: 15, cooldown: 0.065, range: 55, spread: 0.05, automatic: true, melee: false, pellets: 1, price: 2500, explosive: 0, recoil: 0.012, zoom: 1.2, knockback: 1, mobility: 1, tracer: 0xfff1a8, blurb: 'Sprays like a garden hose. Great drive-by energy' }),
+  w('shotgun', { label: 'Pump Shotgun', damage: 14, cooldown: 0.85, range: 26, spread: 0.11, automatic: false, melee: false, pellets: 9, price: 3500, explosive: 0, recoil: 0.11, zoom: 1.15, knockback: 4, mobility: 0.97, tracer: 0xffd08a, blurb: 'Point blank devastation' }),
+  w('autoshotgun', { label: 'Street Sweeper', damage: 11, cooldown: 0.24, range: 22, spread: 0.13, automatic: true, melee: false, pellets: 7, price: 8500, explosive: 0, recoil: 0.06, zoom: 1.1, knockback: 3, mobility: 0.95, tracer: 0xffd08a, blurb: 'Fully automatic shotgun. Clears rooms' }),
+  w('rifle', { label: 'Assault Rifle', damage: 27, cooldown: 0.1, range: 120, spread: 0.018, automatic: true, melee: false, pellets: 1, price: 9000, explosive: 0, recoil: 0.018, zoom: 1.6, knockback: 2, mobility: 0.95, tracer: 0xfff1a8, blurb: 'Accurate, punchy, the all-rounder' }),
+  w('lmg', { label: 'Thunder LMG', damage: 24, cooldown: 0.075, range: 110, spread: 0.04, automatic: true, melee: false, pellets: 1, price: 16000, explosive: 0, recoil: 0.02, zoom: 1.4, knockback: 2.5, mobility: 0.85, tracer: 0xff9a5a, blurb: 'Endless belt. Chews through cop cars' }),
+  w('sniper', { label: 'Longshot .50', damage: 260, cooldown: 1.4, range: 400, spread: 0, automatic: false, melee: false, pellets: 1, price: 14000, explosive: 0, recoil: 0.16, zoom: 4, knockback: 8, mobility: 0.9, tracer: 0xbfe8ff, blurb: 'Hold right mouse to scope. Takes down choppers' }),
+  w('launcher', { label: 'Boom Tube', damage: 120, cooldown: 1.6, range: 160, spread: 0.01, automatic: false, melee: false, pellets: 1, price: 28000, explosive: 7, recoil: 0.2, zoom: 1.5, knockback: 10, mobility: 0.85, tracer: 0xff6b35, blurb: 'Rocket launcher. Explosions on impact' }),
+  w('minigun', { label: 'Whirlwind Minigun', damage: 18, cooldown: 0.035, range: 90, spread: 0.06, automatic: true, melee: false, pellets: 1, price: 45000, explosive: 0, recoil: 0.008, zoom: 1.1, knockback: 2, mobility: 0.7, tracer: 0xffe08a, blurb: 'Six barrels of nonsense' }),
+];
+
+export function weaponIndex(id: WeaponId): number {
+  return WEAPONS.findIndex((x) => x.id === id);
+}
+
+export interface PlayerState {
+  x: number;
+  z: number;
+  y: number;
+  vx: number;
+  vz: number;
+  vy: number;
+  heading: number;
+  onGround: boolean;
+  health: number;
+  armor: number;
+  weapon: number; // index into WEAPONS
+  owned: boolean[]; // per WEAPONS index
+  fireCooldown: number;
+  /** Seconds since last shot/punch: the character faces the camera while > 0. */
+  aimTimer: number;
+  punchAnim: number;
+  muzzleFlash: number;
+  sprinting: boolean;
+  walkPhase: number;
+  regenDelay: number;
+  /** Timed consumable effects (seconds remaining). */
+  buffs: { speed: number; jump: number; disguise: number; damage: number };
+  /** Police scanner owned: reveals police vision cones. */
+  scanner: boolean;
+}
+
+export function createPlayer(x: number, z: number, heading = 0): PlayerState {
+  return {
+    x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
+    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('pistol'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
+    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, fireCooldown: 0, aimTimer: 0,
+    punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
+  };
+}
+
+export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, city: City | null): void {
+  const cf = forward(input.cameraYaw);
+  const cr = right(input.cameraYaw);
+  let mx = cf.x * input.moveZ + cr.x * input.moveX;
+  let mz = cf.z * input.moveZ + cr.z * input.moveX;
+  const mag = Math.hypot(mx, mz);
+  if (mag > 1) {
+    mx /= mag;
+    mz /= mag;
+  }
+  p.sprinting = input.sprint && mag > 0.1;
+  const buff = (p.buffs.speed > 0 ? 1.3 : 1) * WEAPONS[p.weapon].mobility;
+  const spd = (p.sprinting ? SPRINT_SPEED : WALK_SPEED) * buff;
+  const accel = p.onGround ? 14 : 3;
+  p.vx = damp(p.vx, mx * spd, accel, dt);
+  p.vz = damp(p.vz, mz * spd, accel, dt);
+
+  // Facing.
+  p.aimTimer = Math.max(0, p.aimTimer - dt);
+  if (p.aimTimer > 0) {
+    const aimYaw = input.aimYaw ?? input.cameraYaw;
+    p.heading = wrapAngle(p.heading + wrapAngle(aimYaw - p.heading) * Math.min(1, dt * 20));
+  } else if (mag > 0.1) {
+    const target = Math.atan2(mx, mz);
+    p.heading = wrapAngle(p.heading + wrapAngle(target - p.heading) * Math.min(1, dt * 12));
+  }
+  const hs = Math.hypot(p.vx, p.vz);
+  p.walkPhase += hs * dt * 1.6;
+
+  // Jump & gravity.
+  if (input.jump && p.onGround) {
+    p.vy = JUMP_SPEED * (p.buffs.jump > 0 ? 1.45 : 1);
+    p.onGround = false;
+  }
+  p.x += p.vx * dt;
+  p.z += p.vz * dt;
+  const g = city ? city.groundHeight(p.x, p.z) : 0;
+  if (p.onGround) {
+    if (g >= p.y - 0.4) p.y = g;
+    else p.onGround = false;
+  }
+  if (!p.onGround) {
+    p.vy -= PLAYER_GRAVITY * dt;
+    p.y += p.vy * dt;
+    if (p.y <= g) {
+      p.y = g;
+      p.vy = 0;
+      p.onGround = true;
+    }
+  }
+  if (city) collidePlayer(p, city);
+
+  tickBuffs(p, dt);
+  p.punchAnim = Math.max(0, p.punchAnim - dt);
+  p.muzzleFlash = Math.max(0, p.muzzleFlash - dt);
+  p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+  regen(p, dt);
+}
+
+export function tickBuffs(p: PlayerState, dt: number): void {
+  const b = p.buffs;
+  b.speed = Math.max(0, b.speed - dt);
+  b.jump = Math.max(0, b.jump - dt);
+  b.disguise = Math.max(0, b.disguise - dt);
+  b.damage = Math.max(0, b.damage - dt);
+}
+
+export function regen(p: PlayerState, dt: number): void {
+  p.regenDelay = Math.max(0, p.regenDelay - dt);
+  if (p.regenDelay === 0 && p.health < PLAYER_MAX_HEALTH * 0.5) p.health = Math.min(PLAYER_MAX_HEALTH * 0.5, p.health + dt * 3);
+}
+
+export function collidePlayer(p: PlayerState, city: City): void {
+  const c = city.clampToBounds(p.x, p.z, PLAYER_RADIUS);
+  p.x = c.x;
+  p.z = c.z;
+  city.forEachSolidNear(p.x, p.z, 1.5, p.y + 0.3, p.y + 1.8, (b) => {
+    const hit = circleVsAABB(p.x, p.z, PLAYER_RADIUS, b.box);
+    if (!hit.hit) return;
+    p.x += hit.px;
+    p.z += hit.pz;
+    const vn = p.vx * hit.nx + p.vz * hit.nz;
+    if (vn < 0) {
+      p.vx -= vn * hit.nx;
+      p.vz -= vn * hit.nz;
+    }
+  });
+}
+
+export function damagePlayer(p: PlayerState, amount: number): void {
+  const absorbed = Math.min(p.armor, amount * 0.7);
+  p.armor -= absorbed;
+  p.health = clamp(p.health - (amount - absorbed), 0, PLAYER_MAX_HEALTH);
+  p.regenDelay = 5;
+}
+
+export interface ShotRequest {
+  weapon: WeaponSpec;
+  ox: number;
+  oy: number;
+  oz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+/** Select an owned weapon by index, or cycle with index -2. Returns true if changed. */
+export function selectWeapon(p: PlayerState, index: number): boolean {
+  if (index === -2) {
+    for (let k = 1; k <= WEAPONS.length; k++) {
+      const i = (p.weapon + k) % WEAPONS.length;
+      if (p.owned[i]) {
+        const changed = i !== p.weapon;
+        p.weapon = i;
+        return changed;
+      }
+    }
+    return false;
+  }
+  if (index >= 0 && index < WEAPONS.length && p.owned[index] && index !== p.weapon) {
+    p.weapon = index;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Trigger handling. Returns shot rays (one per pellet) when the weapon fires
+ * this step. `rand` returns [0,1) (deterministic RNG).
+ */
+export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number): ShotRequest[] {
+  const w = WEAPONS[p.weapon];
+  const trigger = w.automatic ? input.fire : input.firePressed;
+  if (!trigger || p.fireCooldown > 0) return [];
+  p.fireCooldown = w.cooldown;
+  p.aimTimer = 1.2;
+  if (w.melee) p.punchAnim = 0.3;
+  else p.muzzleFlash = 0.05;
+  const shots: ShotRequest[] = [];
+  for (let i = 0; i < w.pellets; i++) {
+    const yaw = (input.aimYaw ?? input.cameraYaw) + (rand() * 2 - 1) * w.spread;
+    const pitch = clamp((input.aimPitch ?? input.cameraPitch) + (rand() * 2 - 1) * w.spread * 0.5, -0.9, 0.9);
+    const cp = Math.cos(pitch);
+    shots.push({
+      weapon: w,
+      ox: p.x,
+      oy: p.y + 1.45,
+      oz: p.z,
+      dx: Math.sin(yaw) * cp,
+      dy: Math.sin(pitch),
+      dz: Math.cos(yaw) * cp,
+    });
+  }
+  return shots;
+}

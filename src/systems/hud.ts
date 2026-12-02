@@ -1,0 +1,270 @@
+/**
+ * DOM HUD overlay: wanted stars, cash, detection panel (witnesses / CCTV /
+ * police), health + armor, weapon / speedometer, contextual prompts, shop
+ * menus, notifications, death screens, district toasts and world-space
+ * witness icons.
+ */
+import type { Simulation } from '../game/simulation';
+import { MAX_STARS } from './wanted';
+import { WEAPONS } from '../player/player';
+import { forwardSpeed, speed } from '../vehicle/vehicle';
+import { Minimap } from './minimap';
+import { PLAYER_MAX_HEALTH } from '../player/player';
+import { ARMOR_AMOUNT } from '../world/locations';
+
+export interface Projector {
+  project(x: number, y: number, z: number): { x: number; y: number } | null;
+}
+
+const el = (tag: string, cls: string, parent: HTMLElement, html = ''): HTMLElement => {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (html) e.innerHTML = html;
+  parent.appendChild(e);
+  return e;
+};
+
+export class Hud {
+  private root: HTMLElement;
+  private stars: HTMLElement[] = [];
+  private starRow: HTMLElement;
+  private wantedText: HTMLElement;
+  private escapeBar: HTMLElement;
+  private cash: HTMLElement;
+  private detect: HTMLElement;
+  private health: HTMLElement;
+  private armor: HTMLElement;
+  private weapon: HTMLElement;
+  private speedo: HTMLElement;
+  private prompt: HTMLElement;
+  private shop: HTMLElement;
+  private feed: HTMLElement;
+  private popups: HTMLElement;
+  private big: HTMLElement;
+  private district: HTMLElement;
+  private crosshair: HTMLElement;
+  private buffs: HTMLElement;
+  private icons: HTMLElement;
+  private iconPool: HTMLElement[] = [];
+  private flamingos: HTMLElement;
+  readonly minimap: Minimap;
+  private lastDistrict = '';
+  private displayedCash = 0;
+
+  constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly projector: Projector) {
+    this.root = el('div', 'hud', parent);
+    this.icons = el('div', 'icons', this.root);
+    const tr = el('div', 'top-right', this.root);
+    this.cash = el('div', 'cash', tr, '$0');
+    this.starRow = el('div', 'stars', tr);
+    for (let i = 0; i < MAX_STARS; i++) this.stars.push(el('span', 'star', this.starRow, '★'));
+    this.wantedText = el('div', 'wanted-text', tr);
+    const eb = el('div', 'escape', tr);
+    this.escapeBar = el('div', 'escape-fill', eb);
+    this.detect = el('div', 'detect', tr);
+    this.flamingos = el('div', 'flamingos', tr);
+
+    const bl = el('div', 'bottom-left', this.root);
+    this.minimap = new Minimap(sim);
+    bl.appendChild(this.minimap.canvas);
+    const bars = el('div', 'bars', bl);
+    const hb = el('div', 'bar health', bars);
+    this.health = el('div', 'fill', hb);
+    const ab = el('div', 'bar armor', bars);
+    this.armor = el('div', 'fill', ab);
+    this.buffs = el('div', 'buffs', bl);
+
+    const br = el('div', 'bottom-right', this.root);
+    this.weapon = el('div', 'weapon', br);
+    this.speedo = el('div', 'speedo', br);
+
+    this.crosshair = el('div', 'crosshair', this.root);
+    this.prompt = el('div', 'prompt', this.root);
+    this.shop = el('div', 'shop', this.root);
+    this.feed = el('div', 'feed', this.root);
+    this.popups = el('div', 'popups', this.root);
+    this.big = el('div', 'big', this.root);
+    this.district = el('div', 'district', this.root);
+
+    sim.bus.on('notify', ({ text }) => this.toast(text));
+    sim.bus.on('cash', ({ amount, reason }) => this.popup(amount, reason));
+    sim.bus.on('wantedChanged', ({ stars, previous }) => {
+      if (stars > previous) this.starRow.classList.remove('bump'), void this.starRow.offsetWidth, this.starRow.classList.add('bump');
+    });
+    sim.bus.on('evaded', ({ stars }) => this.toast(`You lost the cops (${stars}★)`));
+    sim.bus.on('playerWasted', () => this.showBig('FLATLINED', '#ff3355'));
+    sim.bus.on('playerBusted', () => this.showBig('CUFFED', '#37b6ff'));
+    this.displayedCash = sim.cash;
+  }
+
+  private toast(text: string): void {
+    const t = el('div', 'toast', this.feed, text);
+    setTimeout(() => t.classList.add('out'), 3800);
+    setTimeout(() => t.remove(), 4400);
+    while (this.feed.children.length > 6) this.feed.firstChild!.remove();
+  }
+
+  private popup(amount: number, reason: string): void {
+    if (amount === 0) return;
+    const t = el('div', `cash-pop ${amount < 0 ? 'neg' : ''}`, this.popups, `${amount > 0 ? '+' : '-'}$${Math.abs(amount).toLocaleString()} <small>${reason}</small>`);
+    setTimeout(() => t.remove(), 2400);
+    while (this.popups.children.length > 4) this.popups.firstChild!.remove();
+  }
+
+  private showBig(text: string, color: string): void {
+    this.big.textContent = text;
+    this.big.style.color = color;
+    this.big.classList.add('show');
+    setTimeout(() => this.big.classList.remove('show'), 3800);
+  }
+
+  update(cameraYaw: number, dt: number): void {
+    const sim = this.sim;
+    const p = sim.player;
+    // Cash counts up smoothly.
+    this.displayedCash += (sim.cash - this.displayedCash) * Math.min(1, dt * 6);
+    if (Math.abs(sim.cash - this.displayedCash) < 1) this.displayedCash = sim.cash;
+    this.cash.textContent = `$${Math.round(this.displayedCash).toLocaleString()}`;
+
+    // Stars.
+    const w = sim.wanted;
+    const blink = w.searching && Math.floor(performance.now() / 350) % 2 === 0;
+    this.stars.forEach((s, i) => {
+      s.classList.toggle('on', i < w.stars && !blink);
+      s.classList.toggle('dim', i < w.stars && blink);
+    });
+    this.starRow.classList.toggle('hidden', w.stars === 0 && w.heat < 1);
+    this.wantedText.textContent = w.stars === 0 ? '' : sim.liveFix ? (w.stars >= 6 ? 'MANHUNT' : 'PURSUIT') : 'SEARCHING - stay out of sight';
+    this.wantedText.className = `wanted-text ${sim.liveFix ? 'hot' : 'cool'}`;
+    (this.escapeBar.parentElement as HTMLElement).style.display = w.stars > 0 && !sim.liveFix ? 'block' : 'none';
+    this.escapeBar.style.width = `${w.escapeProgress * 100}%`;
+
+    // Detection panel.
+    const d = sim.detectionSummary();
+    const parts: string[] = [];
+    if (d.noticing) parts.push(`<span class="eye">👁 ${d.noticing} watching</span>`);
+    if (d.calling) parts.push(`<span class="phone">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
+    if (d.cctv) parts.push(`<span class="cctv">● REC CCTV sending footage</span>`);
+    this.detect.innerHTML = parts.join('');
+    const totalFl = sim.city.pickupSpawns.filter((q) => q.kind === 'collectible').length;
+    this.flamingos.textContent = sim.stats.collectibles > 0 ? `🦩 ${sim.stats.collectibles}/${totalFl}` : '';
+
+    // Health / armor.
+    this.health.style.width = `${(p.health / PLAYER_MAX_HEALTH) * 100}%`;
+    this.armor.style.width = `${(p.armor / ARMOR_AMOUNT) * 100}%`;
+    this.health.parentElement!.classList.toggle('low', p.health < 30);
+    const b = p.buffs;
+    const bl: string[] = [];
+    if (b.speed > 0) bl.push(`⚡ ${Math.ceil(b.speed)}s`);
+    if (b.jump > 0) bl.push(`🦘 ${Math.ceil(b.jump)}s`);
+    if (b.disguise > 0) bl.push(`🕶 ${Math.ceil(b.disguise)}s`);
+    if (b.damage > 0) bl.push(`💉 ${Math.ceil(b.damage)}s`);
+    if (p.scanner) bl.push('📡');
+    this.buffs.textContent = bl.join('  ');
+
+    // Weapon / vehicle.
+    const v = sim.playerVehicle;
+    const wpn = WEAPONS[p.weapon];
+    if (v) {
+      const kmh = Math.round(Math.abs(forwardSpeed(v)) * 3.6);
+      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small></div><div class="vname">${v.spec.label}</div>
+        <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
+        <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>`;
+      this.speedo.style.display = 'block';
+      this.weapon.style.display = 'none';
+    } else {
+      this.speedo.style.display = 'none';
+      this.weapon.style.display = 'block';
+      const owned = WEAPONS.map((_x, i) => (p.owned[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
+      this.weapon.innerHTML = `<div class="wname">${wpn.label}</div><div class="wslots">${owned}</div>`;
+    }
+    this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
+    this.crosshair.classList.toggle('scope', wpn.zoom > 2);
+
+    // Context prompt.
+    this.prompt.innerHTML = this.promptText();
+    this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';
+
+    // Shop menu.
+    if (sim.inShopMenu()) {
+      const { entries, page, pages } = sim.shopPageEntries();
+      const l = sim.nearLocation!;
+      this.shop.innerHTML = `<div class="shop-title">${l.name}</div>${entries
+        .map((e, i) => {
+          const owned = e.id.startsWith('w:') && p.owned[Number(e.id.slice(2))];
+          const afford = sim.cash >= e.price;
+          return `<div class="item ${owned ? 'owned' : afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${owned ? 'OWNED' : `$${e.price.toLocaleString()}`}</span><em>${e.detail}</em></div>`;
+        })
+        .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`;
+      this.shop.style.display = 'block';
+    } else this.shop.style.display = 'none';
+
+    // District toast.
+    const dist = sim.city.districtAt(sim.px, sim.pz).name;
+    if (dist !== this.lastDistrict) {
+      this.lastDistrict = dist;
+      this.district.textContent = dist;
+      this.district.classList.remove('show');
+      void this.district.offsetWidth;
+      this.district.classList.add('show');
+    }
+
+    this.minimap.draw(cameraYaw);
+    this.drawIcons();
+  }
+
+  private promptText(): string {
+    const sim = this.sim;
+    if (sim.death) return '';
+    const key = (k: string) => `<kbd>${k}</kbd>`;
+    const armed = !WEAPONS[sim.player.weapon].melee;
+    if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
+    if (sim.mode.mode !== 'onFoot') return '';
+    const l = sim.nearLocation;
+    if (sim.robbing) return `Robbing… ${Math.round(sim.robbing.progress * 100)}% — keep holding ${key('E')}`;
+    if (l && (l.kind === 'store' || l.kind === 'bank')) {
+      if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;
+      return armed ? `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}` : 'Draw a gun to rob this place';
+    }
+    const t = sim.nearLoot;
+    if (t) {
+      if (t.cooldown > 0) return t.kind === 'safe' ? 'Safe: empty' : 'Register: empty';
+      return `Hold ${key('E')} to ${t.kind === 'safe' ? 'crack the safe' : 'empty the register'}${t.progress > 0 ? ` ${Math.round(t.progress * 100)}%` : ''}`;
+    }
+    if (sim.muggingTarget) return `Mugging… ${Math.round(sim.muggingTarget.mugged * 100)}%`;
+    const v = sim.enterHint;
+    if (v) return `${key('F')} ${v.driver === 'npc' || v.driver === 'police' ? 'Jack' : 'Enter'} ${v.spec.label}`;
+    if (armed && sim.player.aimTimer > 0) return `Aim at someone close + hold ${key('E')} to mug them`;
+    return '';
+  }
+
+  /** Eye / phone icons over witnesses' heads. */
+  private drawIcons(): void {
+    const sim = this.sim;
+    let n = 0;
+    for (const [id, w] of sim.detection.witnesses) {
+      const p = sim.peds.find((q) => q.id === id);
+      if (!p) continue;
+      const s = this.projector.project(p.x, p.y + 2.4, p.z);
+      if (!s) continue;
+      let icon = this.iconPool[n];
+      if (!icon) {
+        icon = el('div', 'wicon', this.icons);
+        this.iconPool.push(icon);
+      }
+      n++;
+      icon.style.display = 'flex';
+      icon.style.transform = `translate(${s.x - 16}px, ${s.y - 16}px)`;
+      if (w.state === 'noticing') {
+        icon.className = 'wicon noticing';
+        icon.style.setProperty('--fill', `${Math.round(w.awareness * 100)}%`);
+        icon.textContent = '👁';
+      } else {
+        icon.className = 'wicon calling';
+        icon.style.setProperty('--fill', `${Math.round((1 - w.callTimer / w.callDuration) * 100)}%`);
+        icon.textContent = '📞';
+      }
+    }
+    for (let i = n; i < this.iconPool.length; i++) this.iconPool[i].style.display = 'none';
+  }
+}

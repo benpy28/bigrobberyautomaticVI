@@ -1,0 +1,466 @@
+/**
+ * Three.js view of the Simulation. Reads sim state every frame; never writes
+ * gameplay state. Owns the scene, lighting/day cycle, entity models, effects
+ * and the third-person / chase camera rig with a wall-collision spring arm.
+ */
+import * as THREE from 'three';
+import type { Simulation } from '../game/simulation';
+import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
+import { speed, forwardSpeed } from '../vehicle/vehicle';
+import { WEAPONS } from '../player/player';
+import { buildCity, CityView } from './cityMesh';
+import { PeopleRenderer, Pose } from './people';
+import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
+import { Effects } from './effects';
+import { Sky } from './sky';
+import { BOX, CONE, CYL, glow, mat, SPHERE } from './materials';
+
+const SIREN_RED = glow(0xff1030);
+const SIREN_BLUE = glow(0x2050ff);
+const SIREN_OFF_R = mat(0x440000);
+const SIREN_OFF_B = mat(0x000044);
+const BURNT = mat(0x1c1a1a, { rough: 1 });
+
+/** Length of a full in-game day in real seconds. */
+export const DAY_LENGTH = 16 * 60;
+
+export class GameRenderer {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 2400);
+  private sky: Sky;
+  private cityView: CityView;
+  private people = new PeopleRenderer();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean }>();
+  private effects = new Effects();
+  private heli: THREE.Group;
+  private heliRotor: THREE.Mesh;
+  private heliTail: THREE.Mesh;
+  private spot: THREE.SpotLight;
+  private spotCone: THREE.Mesh;
+  private pickups = new Map<number, THREE.Object3D>();
+  private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh }[] = [];
+  private searchRing: THREE.Mesh;
+  private elapsed = 0;
+  timeOfDay = 0.66; // start at golden hour
+
+  // Camera rig state.
+  yaw = 0;
+  pitch = 0.28;
+  private camPos = new THREE.Vector3();
+  private lastMouse = 0;
+  private recoil = 0;
+  private aimBlend = 0;
+  aimYaw = 0;
+  aimPitch = 0;
+  private lastShotCooldown = 0;
+
+  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.scene.fog = new THREE.Fog(0x7a4a7a, 140, 620);
+    this.sky = new Sky(this.scene);
+    this.cityView = buildCity(sim.city);
+    this.scene.add(this.cityView.group, this.people.group, this.effects.group);
+
+    // Police helicopter.
+    this.heli = new THREE.Group();
+    const hb = new THREE.Mesh(SPHERE, mat(0x1f2937, { metal: 0.5, rough: 0.4 }));
+    hb.scale.set(1.6, 1.4, 2.6);
+    this.heli.add(hb);
+    const glassH = new THREE.Mesh(SPHERE, new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.1, metalness: 0.7 }));
+    glassH.scale.set(1.3, 1.0, 1.4);
+    glassH.position.set(0, 0.2, 1.4);
+    this.heli.add(glassH);
+    this.heliTail = new THREE.Mesh(BOX, mat(0x1f2937));
+    this.heliTail.scale.set(0.35, 0.35, 5);
+    this.heliTail.position.set(0, 0.3, -4);
+    this.heli.add(this.heliTail);
+    this.heliRotor = new THREE.Mesh(BOX, mat(0x111111));
+    this.heliRotor.scale.set(11, 0.06, 0.4);
+    this.heliRotor.position.y = 1.6;
+    this.heli.add(this.heliRotor);
+    for (const s of [-1, 1]) {
+      const skid = new THREE.Mesh(BOX, mat(0x111111));
+      skid.scale.set(0.12, 0.12, 3.4);
+      skid.position.set(s * 1.1, -1.5, 0);
+      this.heli.add(skid);
+    }
+    const beacon = new THREE.Mesh(BOX, SIREN_RED);
+    beacon.scale.setScalar(0.3);
+    beacon.position.set(0, 1.4, -1);
+    this.heli.add(beacon);
+    this.heli.visible = false;
+    this.scene.add(this.heli);
+    this.spot = new THREE.SpotLight(0xe8f4ff, 0, 160, 0.22, 0.4, 1.2);
+    this.scene.add(this.spot, this.spot.target);
+    this.spotCone = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
+    this.scene.add(this.spotCone);
+
+    // CCTV cameras.
+    for (const c of sim.cameras) {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(BOX, mat(0xe5e7eb));
+      body.scale.set(0.22, 0.2, 0.45);
+      g.add(body);
+      const lens = new THREE.Mesh(CYL, mat(0x111111));
+      lens.rotation.x = Math.PI / 2;
+      lens.scale.set(0.08, 0.1, 0.08);
+      lens.position.z = 0.26;
+      g.add(lens);
+      const led = new THREE.Mesh(BOX, glow(0xff2030));
+      led.scale.setScalar(0.05);
+      led.position.set(0.08, 0.1, 0.18);
+      g.add(led);
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(Math.tan(c.fov / 2) * c.range, c.range, 24, 1, true).translate(0, -c.range / 2, 0).rotateX(-Math.PI / 2 + 0.0),
+        new THREE.MeshBasicMaterial({ color: 0xff3050, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+      );
+      cone.rotation.x = Math.PI;
+      cone.visible = false;
+      g.add(cone);
+      g.position.set(c.x, c.y, c.z);
+      g.rotation.order = 'YXZ';
+      g.rotation.y = c.heading;
+      g.rotation.x = 0.35;
+      this.scene.add(g);
+      this.cams.push({ group: g, led, cone });
+    }
+
+    // Police search-area ring (visible in-world when searching).
+    this.searchRing = new THREE.Mesh(new THREE.RingGeometry(0.96, 1, 64).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xff4060, transparent: true, opacity: 0.35, toneMapped: false, depthWrite: false }));
+    this.searchRing.visible = false;
+    this.scene.add(this.searchRing);
+
+    this.yaw = sim.player.heading;
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  }
+
+  resize(): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Mouse look input (pixels). */
+  look(dx: number, dy: number): void {
+    const sens = 0.0023 / (this.aimBlend > 0.5 ? Math.max(1, this.zoom()) * 0.8 : 1);
+    this.yaw = wrapAngle(this.yaw - dx * sens);
+    this.pitch = clamp(this.pitch + dy * sens, -0.5, 1.25);
+    if (dx !== 0 || dy !== 0) this.lastMouse = this.elapsed;
+  }
+
+  private zoom(): number {
+    return WEAPONS[this.sim.player.weapon].zoom;
+  }
+
+  /** Spring arm: shorten the boom if a wall is between pivot and camera. */
+  private boom(px: number, py: number, pz: number, dx: number, dy: number, dz: number, len: number): number {
+    let best = len;
+    const ex = px + dx * len;
+    const ez = pz + dz * len;
+    this.sim.city.grid.forEachIn(Math.min(px, ex) - 0.5, Math.min(pz, ez) - 0.5, Math.max(px, ex) + 0.5, Math.max(pz, ez) + 0.5, (s) => {
+      if (!s.collide || s.kind === 'doorway' || s.kind === 'furniture') return;
+      const t = rayVsBox3(px, py, pz, dx, dy, dz, s.box.minX - 0.25, s.minY - 0.25, s.box.minZ - 0.25, s.box.maxX + 0.25, s.maxY + 0.25, s.box.maxZ + 0.25, best);
+      if (t >= 0 && t < best) best = t;
+    });
+    return Math.max(0.35, best - 0.15);
+  }
+
+  private updateCamera(dt: number, aiming: boolean): void {
+    const sim = this.sim;
+    const v = sim.playerVehicle;
+    const p = sim.player;
+    this.aimBlend = damp(this.aimBlend, aiming && !v ? 1 : 0, 12, dt);
+    let pivot: THREE.Vector3;
+    let dist: number;
+    let fov = 70;
+    if (v) {
+      const sp = speed(v);
+      // Chase cam: drift back behind the car when the mouse is idle.
+      if (this.elapsed - this.lastMouse > 1.0 && sp > 2) {
+        const fs = forwardSpeed(v);
+        const target = fs < -2 ? v.heading + Math.PI : Math.atan2(v.vx, v.vz) * 0.35 + v.heading * 0.65;
+        this.yaw = wrapAngle(this.yaw + wrapAngle(target - this.yaw) * Math.min(1, dt * 3.2));
+        this.pitch = damp(this.pitch, 0.2, 2, dt);
+      }
+      pivot = new THREE.Vector3(v.x, v.y + v.spec.height * 0.75 + 0.6, v.z);
+      dist = v.spec.length * 0.9 + 4 + Math.min(4, sp * 0.06);
+      fov = 68 + Math.min(18, sp * 0.3) + (v.boosting ? 8 : 0);
+    } else {
+      const r = right(this.yaw);
+      const shoulder = 0.45 + this.aimBlend * 0.25;
+      pivot = new THREE.Vector3(p.x + r.x * shoulder, p.y + 1.6, p.z + r.z * shoulder);
+      dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
+      fov = 70 / (1 + this.aimBlend * (this.zoom() - 1));
+    }
+    const cp = Math.cos(this.pitch);
+    const dir = new THREE.Vector3(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    const len = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
+    const desired = pivot.clone().addScaledVector(dir, len);
+    desired.y = Math.max(desired.y, 0.4);
+    if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * 14));
+    else this.camPos.copy(desired);
+    // Recoil & shake.
+    const shake = this.effects.shake;
+    const sx = (Math.random() - 0.5) * shake * 0.5;
+    const sy = (Math.random() - 0.5) * shake * 0.5;
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this.yaw + Math.PI;
+    this.camera.rotation.x = -this.pitch + this.recoil;
+    this.camera.rotation.z = 0;
+    this.recoil = damp(this.recoil, 0, 10, dt);
+    this.camera.fov = damp(this.camera.fov, fov, 8, dt);
+    this.camera.updateProjectionMatrix();
+
+    // Aim solution: what is under the crosshair? Fire from the player's hand towards it.
+    const look = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const o = this.camera.position;
+    let t = 120;
+    this.sim.city.grid.forEachIn(Math.min(o.x, o.x + look.x * t), Math.min(o.z, o.z + look.z * t), Math.max(o.x, o.x + look.x * t), Math.max(o.z, o.z + look.z * t), (s) => {
+      if (!s.collide || s.kind === 'doorway') return;
+      const h = rayVsBox3(o.x, o.y, o.z, look.x, look.y, look.z, s.box.minX, s.minY, s.box.minZ, s.box.maxX, s.maxY, s.box.maxZ, t);
+      if (h >= 0 && h < t) t = h;
+    });
+    if (look.y < -1e-3) t = Math.min(t, -o.y / look.y);
+    t = Math.max(t, 3);
+    const aim = o.clone().addScaledVector(look, t);
+    const hx = aim.x - p.x;
+    const hz = aim.z - p.z;
+    this.aimYaw = Math.atan2(hx, hz);
+    this.aimPitch = Math.atan2(aim.y - (p.y + 1.45), Math.hypot(hx, hz));
+  }
+
+  render(frameDt: number, aiming: boolean): void {
+    const sim = this.sim;
+    this.elapsed += frameDt;
+    this.timeOfDay = (this.timeOfDay + frameDt / DAY_LENGTH) % 1;
+    const p = sim.player;
+    // Recoil kick when a new shot fires.
+    if (p.fireCooldown > this.lastShotCooldown + 0.01 && !WEAPONS[p.weapon].melee) this.recoil += WEAPONS[p.weapon].recoil;
+    this.lastShotCooldown = p.fireCooldown;
+
+    this.updateCamera(frameDt, aiming);
+    const focus = new THREE.Vector3(p.x, 0, p.z);
+    this.sky.update(this.timeOfDay, focus, this.scene);
+    this.cityView.update(this.elapsed, sim.time, this.sky.night);
+    this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
+
+    this.drawVehicles();
+    this.drawPeople();
+    this.drawHeli();
+    this.drawPickups();
+    this.drawCameras();
+    this.effects.update(sim, frameDt, this.camera.position);
+
+    // Search area ring.
+    const searching = sim.wanted.stars > 0 && !sim.liveFix;
+    this.searchRing.visible = searching;
+    if (searching) {
+      const r = sim.searchRadius();
+      this.searchRing.position.set(sim.knownX, 0.3, sim.knownZ);
+      this.searchRing.scale.set(r, 1, r);
+      (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private drawVehicles(): void {
+    const sim = this.sim;
+    const seen = new Set<number>();
+    const flash = Math.floor(this.elapsed * 6) % 2 === 0;
+    for (const v of sim.vehicles) {
+      seen.add(v.id);
+      let m = this.vehicles.get(v.id);
+      if (!m) {
+        m = { ...buildVehicle(v.spec, v.color), burnt: false };
+        this.vehicles.set(v.id, m);
+        this.scene.add(m.root);
+      }
+      m.root.position.set(v.x, v.y, v.z);
+      m.root.rotation.y = v.heading;
+      m.body.rotation.x = v.pitch;
+      m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
+      for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;
+      for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
+      const braking = (v.throttle < -0.1 && forwardSpeed(v) > 0.5) || v.handbrake;
+      for (const b of m.brake) b.material = braking ? BRAKE_ON : BRAKE_OFF;
+      const sirenOn = v.siren && v.alive;
+      for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
+      for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
+      if (m.rider) m.rider.visible = v.driver !== 'none';
+      if (!v.alive && !m.burnt) {
+        m.burnt = true;
+        for (const pm of m.paint) pm.material = BURNT;
+        if (m.underglow) m.underglow.visible = false;
+      }
+    }
+    for (const [id, m] of this.vehicles) {
+      if (seen.has(id)) continue;
+      this.scene.remove(m.root);
+      this.vehicles.delete(id);
+    }
+  }
+
+  private drawPeople(): void {
+    const sim = this.sim;
+    const pr = this.people;
+    pr.begin();
+    const p = sim.player;
+    const w = WEAPONS[p.weapon];
+    if (sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) {
+      let pose: Pose = 'walk';
+      if (sim.death?.kind === 'flatlined') pose = 'dead';
+      else if (sim.death?.kind === 'cuffed') pose = 'cower';
+      else if (p.punchAnim > 0) pose = 'punch';
+      else if (p.aimTimer > 0 && !w.melee) pose = 'aim';
+      pr.add({
+        x: p.x, y: p.y, z: p.z, heading: p.heading, phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
+        shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
+        gun: !w.melee || w.id !== 'fists', gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
+      });
+    }
+    for (const q of sim.peds) {
+      if (Math.abs(q.x - p.x) > 160 || Math.abs(q.z - p.z) > 160) continue;
+      let pose: Pose = 'walk';
+      if (!q.alive) pose = 'dead';
+      else if (q.mode === 'cower') pose = 'cower';
+      else if (q.mode === 'call') pose = 'phone';
+      else if (q.mode === 'watch') pose = 'watch';
+      else if (q.role === 'cop' && q.muzzle > 0) pose = 'aim';
+      else if (q.role === 'cop' && sim.wanted.stars >= 2) pose = 'aim';
+      pr.add({
+        x: q.x, y: q.y, z: q.z, heading: q.heading, phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
+        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop', gunSize: 1, deadTime: q.deadTime,
+      });
+    }
+    pr.end();
+  }
+
+  private drawHeli(): void {
+    const h = this.sim.heli;
+    this.heli.visible = !!h;
+    if (!h) {
+      this.spot.intensity = 0;
+      this.spotCone.visible = false;
+      return;
+    }
+    this.heli.position.set(h.x, h.y, h.z);
+    this.heli.rotation.y = h.heading;
+    this.heli.rotation.x = h.alive ? 0.1 : 0.6;
+    this.heliRotor.rotation.y = h.rotor;
+    const on = h.alive;
+    this.spot.intensity = on ? 3000 : 0;
+    this.spot.position.set(h.x, h.y - 1.5, h.z);
+    this.spot.target.position.set(h.lightX, 0, h.lightZ);
+    this.spotCone.visible = on;
+    if (on) {
+      const from = new THREE.Vector3(h.x, h.y - 1.5, h.z);
+      const to = new THREE.Vector3(h.lightX, 0, h.lightZ);
+      const len = from.distanceTo(to);
+      this.spotCone.position.copy(from);
+      this.spotCone.scale.set(15, len, 15);
+      this.spotCone.lookAt(to);
+      this.spotCone.rotateX(-Math.PI / 2);
+      (this.spotCone.material as THREE.MeshBasicMaterial).color.setHex(h.seesPlayer ? 0xff8090 : 0xcfe8ff);
+    }
+  }
+
+  private drawPickups(): void {
+    const seen = new Set<number>();
+    for (const pk of this.sim.pickups) {
+      seen.add(pk.id);
+      let o = this.pickups.get(pk.id);
+      if (!o) {
+        o = makePickup(pk.kind);
+        this.pickups.set(pk.id, o);
+        this.scene.add(o);
+      }
+      o.visible = pk.taken <= 0;
+      o.position.set(pk.x, 0.7 + Math.sin(this.elapsed * 2 + pk.id) * 0.15, pk.z);
+      o.rotation.y = this.elapsed * 1.5 + pk.id;
+    }
+    for (const [id, o] of this.pickups) if (!seen.has(id)) {
+      this.scene.remove(o);
+      this.pickups.delete(id);
+    }
+  }
+
+  private drawCameras(): void {
+    const scanner = this.sim.player.scanner;
+    this.sim.cameras.forEach((c, i) => {
+      const v = this.cams[i];
+      v.led.visible = c.alive && Math.floor(this.elapsed * 2) % 2 === 0;
+      v.group.rotation.x = c.alive ? 0.35 : 1.2;
+      v.group.rotation.z = c.alive ? 0 : 0.6;
+      v.cone.visible = scanner && c.alive;
+    });
+  }
+
+  /** Project a world point to screen pixels (null if behind the camera). */
+  project(x: number, y: number, z: number): { x: number; y: number } | null {
+    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    if (v.z > 1) return null;
+    return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight };
+  }
+
+  get night(): number {
+    return this.sky.night;
+  }
+}
+
+function makePickup(kind: string): THREE.Object3D {
+  const g = new THREE.Group();
+  if (kind === 'collectible') {
+    // Neon flamingo.
+    const pink = glow(0xff5fb8);
+    const body = new THREE.Mesh(SPHERE, pink);
+    body.scale.set(0.35, 0.28, 0.5);
+    g.add(body);
+    const neck = new THREE.Mesh(BOX, pink);
+    neck.scale.set(0.08, 0.6, 0.08);
+    neck.position.set(0, 0.35, 0.35);
+    neck.rotation.x = 0.3;
+    g.add(neck);
+    const head = new THREE.Mesh(SPHERE, pink);
+    head.scale.setScalar(0.13);
+    head.position.set(0, 0.68, 0.45);
+    g.add(head);
+    const leg = new THREE.Mesh(BOX, pink);
+    leg.scale.set(0.04, 0.7, 0.04);
+    leg.position.y = -0.5;
+    g.add(leg);
+    const halo = new THREE.PointLight(0xff5fb8, 6, 8, 2);
+    g.add(halo);
+  } else if (kind === 'cash') {
+    for (let i = 0; i < 3; i++) {
+      const bill = new THREE.Mesh(BOX, glow(0x5dff8a));
+      bill.scale.set(0.6, 0.08, 0.3);
+      bill.position.y = i * 0.09;
+      bill.rotation.y = i * 0.4;
+      g.add(bill);
+    }
+  } else if (kind === 'health') {
+    const r = glow(0xff3355);
+    const a = new THREE.Mesh(BOX, r);
+    a.scale.set(0.6, 0.2, 0.2);
+    const b = new THREE.Mesh(BOX, r);
+    b.scale.set(0.2, 0.6, 0.2);
+    g.add(a, b);
+  } else {
+    const s = new THREE.Mesh(CONE, glow(0x37b6ff));
+    s.scale.set(0.35, 0.6, 0.35);
+    s.rotation.x = Math.PI;
+    g.add(s);
+  }
+  return g;
+}

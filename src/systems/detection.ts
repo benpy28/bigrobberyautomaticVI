@@ -1,0 +1,226 @@
+/**
+ * Crime detection: how the police find out. Nothing is instant unless a cop
+ * personally sees it. Pure logic - the simulation answers perception queries.
+ *
+ *  Incident   - a crime at a place and time. Reported at most once.
+ *
+ *  Police     - a cop (car, foot, helicopter) with the player in its view cone
+ *               and line of sight: reported instantly AND police get a live fix.
+ *
+ *  CCTV       - a working camera whose cone contains the player: reported after
+ *               CCTV_DELAY. Cameras can be shot out beforehand.
+ *
+ *  Witnesses  - civilians who saw the crime (view cone + line of sight) start
+ *               NOTICING: an awareness meter fills while they can see the
+ *               player (faster when close) and drains when they can't. At 1.0
+ *               they have identified the player and start CALLING (fleeing,
+ *               phone out). The call lands after their call timer unless they
+ *               are killed or intimidated (player aims at them up close).
+ *
+ *  A report gives the police the incident location only (a search area), not
+ *  the player's live position.
+ */
+import type { Crime } from './wanted';
+
+export const WITNESS_RANGE = 40; // m, max distance a civilian can witness from
+export const WITNESS_FOV = (150 * Math.PI) / 180; // full cone angle
+export const HEARING_RANGE = 26; // gunshots this close turn a civilian's head
+export const CALL_DELAY_MIN = 4;
+export const CALL_DELAY_MAX = 7.5;
+export const CCTV_DELAY = 1.5;
+export const AWARENESS_DRAIN = 0.3; // per second without line of sight
+export const INTIMIDATE_RANGE = 12;
+
+export interface Incident {
+  id: number;
+  crime: Crime;
+  x: number;
+  z: number;
+  time: number;
+  reported: boolean;
+}
+
+export type WitnessState = 'noticing' | 'calling';
+
+export interface WitnessRecord {
+  pedId: number;
+  incidents: number[];
+  awareness: number; // 0..1
+  state: WitnessState;
+  callTimer: number;
+  callDuration: number;
+}
+
+export interface CctvRecord {
+  incidentId: number;
+  cameraId: number;
+  timer: number;
+}
+
+export type ReportSource = 'police' | 'cctv' | 'witness';
+
+export interface Report {
+  source: ReportSource;
+  incidents: Incident[];
+  /** Where the police will search (the most recent incident location). */
+  x: number;
+  z: number;
+}
+
+export interface Observers {
+  policeSaw: boolean;
+  /** Camera ids whose cone currently contains the player. */
+  cameras: readonly number[];
+  /** Civilians who saw the crime, with their distance to the player. */
+  peds: readonly { id: number; dist: number }[];
+}
+
+export interface PerceptionQuery {
+  /** Distance to the player if this ped can currently see them, else -1. */
+  pedSeesPlayer(pedId: number): number;
+  pedAlive(pedId: number): boolean;
+  /** True if the player is aiming a weapon at this ped from close range. */
+  pedIntimidated(pedId: number): boolean;
+  cameraAlive(cameraId: number): boolean;
+}
+
+/** Starting awareness when the crime is witnessed at distance d. */
+export function initialAwareness(d: number): number {
+  return Math.max(0.1, 0.85 * (1 - d / WITNESS_RANGE));
+}
+
+/** Awareness gain per second while the witness can see the player at distance d. */
+export function awarenessRate(d: number): number {
+  return Math.max(0.15, 1.6 * (1 - d / WITNESS_RANGE));
+}
+
+export class DetectionSystem {
+  readonly incidents = new Map<number, Incident>();
+  readonly witnesses = new Map<number, WitnessRecord>();
+  cctv: CctvRecord[] = [];
+  private nextId = 1;
+
+  constructor(private readonly random: () => number) {}
+
+  /**
+   * Record a crime. Returns a report immediately if police saw it, otherwise
+   * null (witnesses / CCTV may report it later).
+   */
+  register(crime: Crime, x: number, z: number, time: number, obs: Observers): Report | null {
+    const inc: Incident = { id: this.nextId++, crime, x, z, time, reported: false };
+    this.incidents.set(inc.id, inc);
+    if (obs.policeSaw) {
+      inc.reported = true;
+      return { source: 'police', incidents: [inc], x, z };
+    }
+    for (const cam of obs.cameras) this.cctv.push({ incidentId: inc.id, cameraId: cam, timer: CCTV_DELAY });
+    for (const p of obs.peds) {
+      let w = this.witnesses.get(p.id);
+      if (!w) {
+        w = { pedId: p.id, incidents: [], awareness: 0, state: 'noticing', callTimer: 0, callDuration: 0 };
+        this.witnesses.set(p.id, w);
+      }
+      w.incidents.push(inc.id);
+      if (w.state === 'noticing') w.awareness = Math.min(1, Math.max(w.awareness, initialAwareness(p.dist)));
+    }
+    return null;
+  }
+
+  update(dt: number, q: PerceptionQuery): Report[] {
+    const reports: Report[] = [];
+
+    // CCTV.
+    const keep: CctvRecord[] = [];
+    for (const c of this.cctv) {
+      const inc = this.incidents.get(c.incidentId);
+      if (!inc || inc.reported) continue;
+      // A camera destroyed before the footage is sent never reports.
+      if (!q.cameraAlive(c.cameraId)) continue;
+      c.timer -= dt;
+      if (c.timer <= 0) {
+        inc.reported = true;
+        reports.push({ source: 'cctv', incidents: [inc], x: inc.x, z: inc.z });
+      } else keep.push(c);
+    }
+    this.cctv = keep;
+
+    // Witnesses.
+    for (const [id, w] of this.witnesses) {
+      const open = w.incidents.filter((i) => !this.incidents.get(i)?.reported);
+      if (!q.pedAlive(id) || open.length === 0) {
+        this.witnesses.delete(id);
+        continue;
+      }
+      if (w.state === 'noticing') {
+        const d = q.pedSeesPlayer(id);
+        if (d >= 0) w.awareness += awarenessRate(d) * dt;
+        else w.awareness -= AWARENESS_DRAIN * dt;
+        if (w.awareness <= 0) {
+          this.witnesses.delete(id); // lost track of the player: no ID, no call
+          continue;
+        }
+        if (w.awareness >= 1) {
+          w.awareness = 1;
+          w.state = 'calling';
+          w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
+          w.callTimer = w.callDuration;
+        }
+      } else {
+        if (q.pedIntimidated(id)) {
+          this.witnesses.delete(id); // dropped the phone
+          continue;
+        }
+        w.callTimer -= dt;
+        if (w.callTimer <= 0) {
+          const incs = open.map((i) => this.incidents.get(i)!);
+          for (const inc of incs) inc.reported = true;
+          const last = incs[incs.length - 1];
+          reports.push({ source: 'witness', incidents: incs, x: last.x, z: last.z });
+          this.witnesses.delete(id);
+        }
+      }
+    }
+
+    // Forget old, settled incidents.
+    for (const [id, inc] of this.incidents) {
+      if (inc.reported && !this.cctv.some((c) => c.incidentId === id)) this.incidents.delete(id);
+    }
+    return reports;
+  }
+
+  /** Everything known to police is now moot (wanted cleared, player died, etc.). */
+  clear(): void {
+    this.incidents.clear();
+    this.witnesses.clear();
+    this.cctv = [];
+  }
+
+  get callers(): number {
+    let n = 0;
+    for (const w of this.witnesses.values()) if (w.state === 'calling') n++;
+    return n;
+  }
+
+  get noticing(): number {
+    let n = 0;
+    for (const w of this.witnesses.values()) if (w.state === 'noticing') n++;
+    return n;
+  }
+
+  get pendingCctv(): number {
+    return this.cctv.length;
+  }
+}
+
+/** Is target inside a view cone (heading, full fov angle, range)? Pure geometry. */
+export function inViewCone(ox: number, oz: number, heading: number, fov: number, range: number, tx: number, tz: number): boolean {
+  const dx = tx - ox;
+  const dz = tz - oz;
+  const d2 = dx * dx + dz * dz;
+  if (d2 > range * range) return false;
+  if (d2 < 1e-6) return true;
+  const fx = Math.sin(heading);
+  const fz = Math.cos(heading);
+  const cos = (dx * fx + dz * fz) / Math.sqrt(d2);
+  return cos >= Math.cos(fov / 2);
+}
