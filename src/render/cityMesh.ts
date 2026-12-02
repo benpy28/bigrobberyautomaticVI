@@ -291,10 +291,15 @@ export function buildCity(city: City): CityView {
     back.scale.set(1.9, 1, 0.08);
     back.position.set(0, 0.5, -1.5);
     g.add(back);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: textTexture('M ' + st.name.toUpperCase(), '#18f0ff'), toneMapped: false, side: THREE.DoubleSide }));
-    sign.scale.set(2.6, 0.65, 1);
-    sign.position.set(0, 2.4, -1.5);
-    g.add(sign);
+    // Two single-sided signs back to back, so the text reads correctly from both sides.
+    const signMat = new THREE.MeshBasicMaterial({ map: textTexture('M ' + st.name.toUpperCase(), '#18f0ff'), toneMapped: false });
+    for (const flip of [0, Math.PI]) {
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), signMat);
+      sign.scale.set(2.6, 0.65, 1);
+      sign.position.set(0, 2.4, -1.5 + (flip ? -0.01 : 0.01));
+      sign.rotation.y = flip;
+      g.add(sign);
+    }
     const post = new THREE.Mesh(BOX, rail);
     post.scale.set(0.08, 2.1, 0.08);
     post.position.set(0, 1.05, -1.5);

@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
@@ -229,6 +230,15 @@ export class Simulation {
       cc.driver = 'npc';
       this.cableCars.set(cc.id, { dir, stopT: 0, lastStopZ: z });
     }
+    // Boats moored just off the beach by the pier (keys aboard).
+    const pierZ = (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2;
+    ([['speedboat', -14], ['speedboat', -26], ['fishingboat', 16], ['speedboat', 28]] as [VehicleKind, number][]).forEach(([k, dz]) => {
+      const b = this.spawnVehicle(k, this.city.beach.maxX + 2.4, pierZ + dz, Math.PI / 2);
+      b.driver = 'none';
+      b.y = WATER_Y;
+      this.keyed.add(b.id);
+      this.moored.add(b.id);
+    });
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
     this.populate(true);
@@ -427,6 +437,8 @@ export class Simulation {
       }
     }
     if (this.heli?.alive && this.heli.seesPlayer) any = true;
+    const pb = this.vehicleById(this.patrolBoat);
+    if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
     return any;
   }
 
@@ -628,6 +640,11 @@ export class Simulation {
       if (this.metro) interact = false;
     }
     if (this.riding) candidates.length = 0;
+    // Out on the water you can only get off near the shore.
+    if (interact && this.mode.mode === 'driving' && cur && isBoat(cur) && cur.x > this.city.beach.maxX + 8) {
+      interact = false;
+      this.notify('Get closer to the shore to get off');
+    }
     const events = stepMode(this.mode, dt, interact, p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
     for (const e of events) {
       if (e.type === 'startEnter') {
@@ -643,6 +660,16 @@ export class Simulation {
         if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: v.spec.kind === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME };
         this.parked.delete(v.id);
         this.bus.emit('vehicleEntered', { vehicleId: v.id, jacked: e.jacking });
+      } else if (e.type === 'exited' && this.vehicleById(e.vehicleId) && isBoat(this.vehicleById(e.vehicleId)!)) {
+        const v = this.vehicleById(e.vehicleId)!;
+        this.hotwire = null;
+        if (v.driver === 'player') v.driver = 'none';
+        p.x = this.city.beach.maxX - 1;
+        p.z = Math.max(this.city.beach.minZ + 1, Math.min(this.city.beach.maxZ - 1, v.z));
+        p.y = this.city.groundHeight(p.x, p.z);
+        p.vx = p.vz = 0;
+        p.heading = -Math.PI / 2;
+        this.bus.emit('vehicleExited', { vehicleId: v.id });
       } else if (e.type === 'exited') {
         const v = this.vehicleById(e.vehicleId);
         this.hotwire = null;
@@ -847,7 +874,7 @@ export class Simulation {
       const pz = s.oz + s.dz * t - v.z;
       const lf = px * Math.sin(v.heading) + pz * Math.cos(v.heading);
       const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
-      const tyre = v.spec.body !== 'cablecar' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
+      const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
       if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
       else if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
       else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
@@ -1145,6 +1172,7 @@ export class Simulation {
         if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
+    this.stepHarbourPatrol(dt);
     if (this.heli) {
       const shoot = stepHelicopter(this.heli, ctx, intel, dt);
       if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot);
@@ -1184,7 +1212,8 @@ export class Simulation {
         continue;
       }
       const wasAlive = v.alive;
-      stepVehicle(v, input, dt, this.city);
+      if (isBoat(v)) stepBoat(v, input, dt, this.city, this.time);
+      else stepVehicle(v, input, dt, this.city);
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
     }
   }
@@ -1930,6 +1959,60 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ the bay
+
+  /** Moored boats never despawn. */
+  readonly moored = new Set<number>();
+  /** Harbour patrol boat id, if one is out. */
+  private patrolBoat = -1;
+  private patrolShootCd = 0;
+
+  /** The marina where the harbour patrol is based (off the pier). */
+  private get marina(): { x: number; z: number } {
+    return { x: this.city.beach.maxX + 40, z: (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2 + 60 };
+  }
+
+  private stepHarbourPatrol(dt: number): void {
+    const pv = this.playerVehicle;
+    const onWater = !!pv && isBoat(pv);
+    let boat = this.vehicleById(this.patrolBoat);
+    if (boat && !boat.alive) boat = null;
+    if (!boat && onWater && this.wanted.stars >= 3) {
+      const m = this.marina;
+      const b = this.spawnVehicle('policeboat', m.x, m.z, Math.PI / 2);
+      b.driver = 'police';
+      b.siren = true;
+      this.patrolBoat = b.id;
+      this.notify('Harbour patrol launched');
+      return;
+    }
+    if (!boat) return;
+    const input: VehicleInput = { throttle: 0, steer: 0, handbrake: false, boost: false };
+    const chase = this.wanted.stars > 0 && onWater && pv;
+    const tx = chase ? pv.x + pv.vx * 1.2 : this.marina.x;
+    const tz = chase ? pv.z + pv.vz * 1.2 : this.marina.z;
+    const d = dist(boat.x, boat.z, tx, tz);
+    const want = Math.atan2(tx - boat.x, tz - boat.z);
+    let err = want - boat.heading;
+    while (err > Math.PI) err -= Math.PI * 2;
+    while (err < -Math.PI) err += Math.PI * 2;
+    input.steer = Math.max(-1, Math.min(1, -err * 2));
+    input.throttle = chase ? (d > 12 ? 1 : 0.2) : d > 8 ? 0.6 : 0;
+    this.inputs.set(boat.id, input);
+    boat.siren = !!chase;
+    // Officers aboard return fire at 3+ stars.
+    this.patrolShootCd = Math.max(0, this.patrolShootCd - dt);
+    if (chase && d < 45 && this.patrolShootCd === 0 && this.clearShot(boat.x, boat.y + 1.6, boat.z, this.px, this.player.y + 1.2, this.pz)) {
+      this.patrolShootCd = this.rng.range(0.7, 1.3);
+      this.policeShot(boat.x, boat.y + 1.6, boat.z, 0.25);
+    }
+    // Back at the marina with nothing to do: tie up.
+    if (!chase && d < 10) {
+      this.removeVehicle(boat.id);
+      this.patrolBoat = -1;
+    }
+  }
 
   // ------------------------------------------------------------ the underground
 
@@ -3433,7 +3516,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat) continue;
       const d = dist(v.x, v.z, this.px, this.pz);
       const u = this.police.get(v.id);
       if (u && u.home && u.mode === 'leave' && dist(v.x, v.z, u.home.x, u.home.z) < 12) {

@@ -131,6 +131,26 @@ persona, district, time of day and your state (hurt, armed, wanted, notorious). 
 back off / retort / fists / (if armed) a gun. Officers warn twice then charge disorderly conduct.
 Shown as a single subtitle line. All lines are original; add more freely (keep them in this file).
 
+## Getting around and hiding
+
+- `src/world/transit.ts`: bus stops (with shelters) mid-block on the avenues; buses pull in and wait.
+  Board a stopped bus or the cable car with F (gun away, small fare), ride as a passenger
+  (`sim.riding`; not "on foot" for traffic/arrests), F to get off when it stops. Gun out, F hijacks.
+- `src/world/metro.ts`: one station per district; F at an entrance rides to the next station. Underground
+  nobody can see you; police who saw you go down search that entrance and send a car ahead.
+- `src/world/roofs.ts`: fire escapes on low/mid-rise buildings (hold E to climb, release between climbs);
+  roofs are walkable via `city.surfaceAt(x, z, y)`; falling off hurts.
+- `src/vehicle/boat.ts`: boats (speedboat, fishing boat, police boat) moored off the beach. Own water
+  physics (thrust, rudder needs flow, sideways slide, swell); the shoreline is a hard edge; get off only
+  within 8 m of the beach. Harbour patrol launches from the marina at 3+ stars if you're on the water.
+
+## Gangs
+
+`src/world/gangs.ts`: Rust Crew (Dogpatch Yards) and Verde 24 (Mission Flats) hold a few blocks each
+(tinted on the minimap). Members hang out on a corner, many armed, never report crimes to the police.
+Heat builds if you're on their turf with a gun out, loiter on their corner or mouth off; hurting one makes
+them hostile at once. At `GANG_HOSTILE` anyone from the crew who can see you comes for you.
+
 ## Weather, crowds, hours
 
 `src/world/weather.ts` (pure): clear / fog / rain on its own seeded stream. Rain wets the roads (tyre grip

@@ -229,6 +229,36 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       }
       break;
     }
+    case 'boat': {
+      // Hull: a deep box with a tapered bow, a deck, a windscreen and an outboard.
+      const hullMat = paintMat;
+      const hull = new THREE.Mesh(BOX, hullMat);
+      hull.scale.set(W, H * 0.55, L * 0.72);
+      hull.position.set(0, H * 0.18, -L * 0.1);
+      hull.castShadow = true;
+      body.add(hull);
+      paint.push(hull);
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(W * 0.55, L * 0.32, 4), hullMat);
+      bow.rotation.set(Math.PI / 2, Math.PI / 4, 0);
+      bow.scale.set(1, 1, 0.55);
+      bow.position.set(0, H * 0.22, L * 0.38);
+      body.add(bow);
+      box(body, mat(0xf3efe6, { rough: 0.6 }), 0, H * 0.47, -L * 0.1, W * 0.92, 0.06, L * 0.68, false); // deck
+      box(body, GLASS, 0, H * 0.7, L * 0.05, W * 0.8, H * 0.35, 0.08, false); // windscreen
+      if (spec.kind === 'fishingboat') {
+        box(body, mat(0xf3efe6), 0, H * 0.85, -L * 0.05, W * 0.7, H * 0.7, L * 0.25); // wheelhouse
+        box(body, DARK, 0, H * 1.5, -L * 0.3, 0.08, H * 1.2, 0.08, false); // mast
+      }
+      if (spec.kind === 'policeboat') {
+        sirenRed.push(box(body, mat(0x550000), -0.3, H * 1.0, 0, 0.4, 0.14, 0.2, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.3, H * 1.0, 0, 0.4, 0.14, 0.2, false));
+        box(body, mat(0xffffff), 0, H * 0.32, -L * 0.1, W + 0.02, 0.16, L * 0.6, false); // stripe
+      }
+      box(body, DARK, 0, H * 0.35, -L * 0.47, 0.45, H * 0.6, 0.35); // outboard motor
+      seat = { x: W * 0.18, y: H * 0.47, z: -L * 0.05, scale: 1 };
+      lights(H * 0.5, L * 0.5, -L * 0.46, W * 0.6);
+      break;
+    }
     case 'buggy': {
       P(0, base + 0.25, 0, W * 0.8, 0.2, L * 0.9);
       const tube = mat(color, { rough: 0.3, metal: 0.7 });
@@ -283,6 +313,7 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
   const axles = spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
   const sides = spec.body === 'bike' ? [0] : [-1, 1];
   const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : 0.28;
+  if (spec.body === 'boat') axles.length = 0;
   axles.forEach((z, ai) => {
     for (const sdx of sides) {
       const g = new THREE.Group();

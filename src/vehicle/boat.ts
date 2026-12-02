@@ -1,0 +1,83 @@
+/**
+ * Boats: a hull on water, not wheels on tarmac. Pure: no Three.js, no DOM.
+ *
+ * Thrust pushes along the hull; the rudder only bites with water flowing
+ * past it (no turning on the spot); the hull slides sideways and slows
+ * through drag; waves rock it. The shoreline is a hard edge.
+ */
+import { clamp, forward, right, wrapAngle } from '../core/math';
+import type { City } from '../world/city';
+import type { VehicleInput, VehicleState } from './vehicle';
+
+export const WATER_Y = -0.25;
+
+export function isBoat(v: VehicleState): boolean {
+  return v.spec.body === 'boat';
+}
+
+/** The open water off the beach (west edge is the shore). */
+export function waterBounds(city: City): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  return { minX: city.beach.maxX + 1.5, maxX: city.beach.maxX + 420, minZ: city.bounds.minZ - 150, maxZ: city.bounds.maxZ + 150 };
+}
+
+export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city: City, time: number): void {
+  v.impact = 0;
+  v.jolt = 0;
+  const s = v.spec;
+  if (!v.alive) {
+    // Sinking.
+    v.vx *= Math.exp(-1.5 * dt);
+    v.vz *= Math.exp(-1.5 * dt);
+    v.y = Math.max(WATER_Y - 3, v.y - dt * 0.5);
+    return;
+  }
+  v.throttle = clamp(input.throttle, -1, 1);
+  v.steer += (clamp(input.steer, -1, 1) - v.steer) * Math.min(1, dt * 4);
+  const f = forward(v.heading);
+  const r = right(v.heading);
+  let vF = v.vx * f.x + v.vz * f.z;
+  let vR = v.vx * r.x + v.vz * r.z;
+  // Thrust and drag along the hull, strong drag sideways.
+  const thrust = v.throttle > 0 ? s.accel * v.throttle * (1 - Math.max(0, vF) / s.maxSpeed) : v.throttle * (vF > 0 ? s.brake + 2 : s.accel * 0.5);
+  if (!(v.fuel <= 0)) vF += thrust * dt;
+  vF -= vF * 0.18 * dt;
+  if (v.throttle < 0 && vF < -s.reverseMax) vF = -s.reverseMax;
+  vR -= vR * 2.2 * dt;
+  // Rudder: turning needs water flowing past it. Steer +1 = right = heading down.
+  const flow = clamp(Math.abs(vF) / 6, 0, 1);
+  v.yawRate = -v.steer * s.steerMax * flow * Math.sign(vF || 1) * 1.1;
+  v.heading = wrapAngle(v.heading + v.yawRate * dt);
+  // The stern kicks out a little in a turn.
+  vR += -v.yawRate * vF * 0.08 * dt;
+  const f2 = forward(v.heading);
+  const r2 = right(v.heading);
+  v.vx = f2.x * vF + r2.x * vR;
+  v.vz = f2.z * vF + r2.z * vR;
+  v.x += v.vx * dt;
+  v.z += v.vz * dt;
+  // The shore and the edge of the bay.
+  const w = waterBounds(city);
+  const sp = Math.hypot(v.vx, v.vz);
+  if (v.x < w.minX || v.x > w.maxX || v.z < w.minZ || v.z > w.maxZ) {
+    v.x = clamp(v.x, w.minX, w.maxX);
+    v.z = clamp(v.z, w.minZ, w.maxZ);
+    if (sp > 6) {
+      v.impact = sp;
+      v.health = Math.max(0, v.health - (sp - 6) * 3);
+    }
+    v.vx *= -0.2;
+    v.vz *= -0.2;
+  }
+  // Riding the swell.
+  v.y = WATER_Y + Math.sin(time * 1.3 + v.x * 0.05) * 0.12;
+  v.pitch = Math.sin(time * 1.1 + v.z * 0.07) * 0.04 - clamp(vF / s.maxSpeed, -0.2, 1) * 0.08;
+  v.roll = Math.sin(time * 0.9 + v.x * 0.03) * 0.05 + clamp(v.yawRate * vF * 0.02, -0.15, 0.15);
+  v.slopeF = 0;
+  v.slopeR = 0;
+  v.airborne = false;
+  v.skidding = false;
+  v.wheelSpin += vF * dt;
+  v.rpm = 900 + Math.abs(v.throttle) * 4500;
+  v.gear = vF < -0.5 ? -1 : 1;
+  if (v.driver === 'player') v.fuel = Math.max(0, v.fuel - dt * (0.05 + Math.abs(v.throttle)) / 600);
+}
