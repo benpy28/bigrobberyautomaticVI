@@ -30,11 +30,13 @@ describe('WantedSystem escalation', () => {
     expect(w.stars).toBe(6);
   });
 
-  it('heat creeps up while seen so long chases escalate', () => {
+  it('heat creeps up while seen, but only one star past the crimes', () => {
     const w = new WantedSystem();
     w.commit('carjack'); // 15 heat, 1 star
-    for (let i = 0; i < 60 * 30; i++) w.update(1 / 60, true); // 30s in view
-    expect(w.heat).toBeCloseTo(15 + 30 * 1.2, 1);
+    for (let i = 0; i < 60 * 10; i++) w.update(1 / 60, true); // 10s in view
+    expect(w.heat).toBeCloseTo(15 + 10 * 1.2, 1);
+    for (let i = 0; i < 60 * 120; i++) w.update(1 / 60, true);
+    expect(w.heat).toBe(STAR_THRESHOLDS[2]);
     expect(w.stars).toBe(2);
   });
 
@@ -110,5 +112,17 @@ describe('search clock', () => {
     expect(w.stars).toBeGreaterThan(0); // nobody looking yet: still wanted
     for (let i = 0; i < 60 * 200 && w.stars > 0; i++) w.update(1 / 60, false, true);
     expect(w.stars).toBe(0);
+  });
+});
+
+describe('proportionate response', () => {
+  it('a hit-and-run is 1-2 stars, and being watched adds at most one star', () => {
+    const w = new WantedSystem();
+    w.commit('vehicularManslaughter');
+    expect(w.stars).toBe(1);
+    for (let i = 0; i < 60 * 120; i++) w.update(1 / 60, true, true); // two minutes in plain sight
+    expect(w.stars).toBe(2);
+    w.commit('pedHit');
+    expect(w.stars).toBeLessThanOrEqual(2);
   });
 });

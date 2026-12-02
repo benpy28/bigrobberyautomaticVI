@@ -42,7 +42,7 @@ export const CRIME_HEAT: Record<Crime, number> = {
   gunfire: 8,
   assault: 12,
   carjack: 15,
-  pedHit: 18,
+  pedHit: 14,
   pedKilled: 30,
   vehicleDestroyed: 28,
   recklessCollision: 3,
@@ -57,7 +57,8 @@ export const CRIME_HEAT: Record<Crime, number> = {
   safeCracking: 22,
   /** Someone reported a person with a gun: enough for one star. */
   brandishing: 10,
-  vehicularManslaughter: 32,
+  /** Hit-and-run death: one star, two if they also saw the hit (see Simulation). */
+  vehicularManslaughter: 28,
   /** Ignoring a traffic stop: two stars straight away. */
   evadingPolice: 40,
   /** Speeding / red light / phone at the wheel: a ticket, no stars. */
@@ -125,6 +126,7 @@ export class WantedSystem {
 
   commit(crime: Crime): void {
     this.addHeat(CRIME_HEAT[crime] * this.heatMult);
+    this.crimeHeat = Math.max(this.crimeHeat, this.heat);
     // Any new crime resets the escape timer - the cops know where you are.
     this.unseenTime = 0;
   }
@@ -142,7 +144,11 @@ export class WantedSystem {
   /** Force a minimum star level (e.g. a scripted alarm). */
   setMinimum(stars: number): void {
     if (stars > this.stars) this.addHeat(Math.max(0, STAR_THRESHOLDS[Math.min(stars, MAX_STARS)] - this.heat));
+    this.crimeHeat = Math.max(this.crimeHeat, this.heat);
   }
+
+  /** Heat from actual crimes (being watched can only add one star on top of this). */
+  private crimeHeat = 0;
 
   /**
    * `searching` = officers are actually out looking in the search area. While
@@ -161,7 +167,9 @@ export class WantedSystem {
     this.seen = policeHasLineOfSight;
     if (policeHasLineOfSight) {
       this.unseenTime = 0;
-      this.addHeat(SEEN_HEAT_RATE * dt);
+      // Staying in sight of the police escalates things, but only one star past what you did.
+      const cap = STAR_THRESHOLDS[Math.min(MAX_STARS, starsForHeat(this.crimeHeat) + 1)];
+      if (this.heat < cap) this.addHeat(Math.min(SEEN_HEAT_RATE * dt, cap - this.heat));
       return;
     }
     if (searching) this.unseenTime += dt;
@@ -175,6 +183,7 @@ export class WantedSystem {
 
   clear(): void {
     this.heat = 0;
+    this.crimeHeat = 0;
     this.stars = 0;
     this.unseenTime = 0;
     this.seen = false;

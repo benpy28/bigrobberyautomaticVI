@@ -1101,8 +1101,13 @@ export class Simulation {
             if (killed) {
               this.stats.kills++;
               this.lastVehicularKill = p.id;
+              // Already counted as a hit a moment ago? The death replaces it rather than stacking.
+              if (p.role !== 'cop' && this.recentlyHit.get(p.id) !== undefined && this.time - this.recentlyHit.get(p.id)! < 6) this.wanted.heat = Math.max(0, this.wanted.heat - CRIME_HEAT.pedHit * this.wanted.heatMult);
               this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
-            } else this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
+            } else {
+              if (p.role !== 'cop') this.recentlyHit.set(p.id, this.time);
+              this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
+            }
           }
           break;
         }
@@ -1793,6 +1798,8 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+  /** Pedestrians you hit with a car, and when (so a death replaces the hit, not stacks on it). */
+  private recentlyHit = new Map<number, number>();
 
   // ------------------------------------------------------------ services
 
