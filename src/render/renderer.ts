@@ -206,7 +206,7 @@ export class GameRenderer {
     const dir = new THREE.Vector3(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
     const len = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
     const desired = pivot.clone().addScaledVector(dir, len);
-    desired.y = Math.max(desired.y, 0.4);
+    desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
     if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * 14));
     else this.camPos.copy(desired);
     // Recoil & shake.
@@ -231,7 +231,13 @@ export class GameRenderer {
       const h = rayVsBox3(o.x, o.y, o.z, look.x, look.y, look.z, s.box.minX, s.minY, s.box.minZ, s.box.maxX, s.maxY, s.box.maxZ, t);
       if (h >= 0 && h < t) t = h;
     });
-    if (look.y < -1e-3) t = Math.min(t, -o.y / look.y);
+    // The crosshair ray hits the hillside.
+    for (let k = 2; k < t; k += 2) {
+      if (o.y + look.y * k < this.sim.city.groundHeight(o.x + look.x * k, o.z + look.z * k)) {
+        t = k;
+        break;
+      }
+    }
     t = Math.max(t, 3);
     const aim = o.clone().addScaledVector(look, t);
     const hx = aim.x - p.x;
@@ -251,8 +257,17 @@ export class GameRenderer {
 
     this.effects.shake = Math.max(this.effects.shake, sim.effectsShake);
     this.updateCamera(frameDt, aiming);
-    const focus = new THREE.Vector3(p.x, 0, p.z);
+    const focus = new THREE.Vector3(p.x, p.y, p.z);
     this.sky.update(this.timeOfDay, focus, this.scene);
+    // Fog rolls in off the bay in the mornings and thins out by afternoon.
+    const fog = this.scene.fog as THREE.Fog;
+    const t = this.timeOfDay;
+    const morning = Math.max(0, 1 - Math.abs(t - 0.32) / 0.12);
+    const evening = Math.max(0, 1 - Math.abs(t - 0.8) / 0.1) * 0.4;
+    const thick = Math.max(morning, evening);
+    fog.near = 150 - thick * 125;
+    fog.far = 760 - thick * 520;
+    fog.color.lerp(new THREE.Color(0xc9ced6), thick * 0.7);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
@@ -269,7 +284,7 @@ export class GameRenderer {
     if (searching) {
       const r = sim.searchRadius();
       const sc = sim.searchCentre();
-      this.searchRing.position.set(sc.x, 0.3, sc.z);
+      this.searchRing.position.set(sc.x, this.sim.city.terrain(sc.x, sc.z) + 0.5, sc.z);
       this.searchRing.scale.set(r, 1, r);
       (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
     }
@@ -395,7 +410,7 @@ export class GameRenderer {
         this.scene.add(o);
       }
       o.visible = pk.taken <= 0;
-      o.position.set(pk.x, 0.7 + Math.sin(this.elapsed * 2 + pk.id) * 0.15, pk.z);
+      o.position.set(pk.x, this.sim.city.groundHeight(pk.x, pk.z) + 0.7 + Math.sin(this.elapsed * 2 + pk.id) * 0.15, pk.z);
       o.rotation.y = this.elapsed * 1.5 + pk.id;
     }
     for (const [id, o] of this.pickups) if (!seen.has(id)) {

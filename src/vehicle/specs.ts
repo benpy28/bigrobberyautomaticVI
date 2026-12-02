@@ -2,10 +2,10 @@
 export type VehicleKind =
   | 'compact' | 'hatch' | 'sedan' | 'taxi' | 'muscle' | 'sports' | 'supercar' | 'suv' | 'pickup' | 'van'
   | 'bus' | 'truck' | 'armored' | 'bike' | 'buggy' | 'limo' | 'lowrider'
-  | 'cruiser' | 'interceptor' | 'swat';
+  | 'cruiser' | 'interceptor' | 'swat' | 'cablecar';
 
 /** Silhouette family used by the renderer. */
-export type BodyStyle = 'car' | 'hatch' | 'coupe' | 'super' | 'suv' | 'pickup' | 'van' | 'bus' | 'truck' | 'bike' | 'buggy' | 'limo';
+export type BodyStyle = 'car' | 'hatch' | 'coupe' | 'super' | 'suv' | 'pickup' | 'van' | 'bus' | 'truck' | 'bike' | 'buggy' | 'limo' | 'cablecar';
 
 export interface VehicleSpec {
   kind: VehicleKind;
@@ -55,6 +55,7 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
   bike: S('bike', { label: 'Razorback 900', body: 'bike', length: 2.2, width: 0.8, height: 1.3, mass: 230, maxSpeed: 58, accel: 22, brake: 30, reverseMax: 4, steerMax: 0.6, wheelBase: 1.5, grip: 12, driftGrip: 2.5, boostAccel: 16, maxHealth: 45, colors: [0xff2fa8, 0x111111, 0x18f0ff, 0xfff04f], price: 11000, blurb: 'Fits through alleys and doorways. Zero protection' }),
   cruiser: S('cruiser', { label: 'Patrol Cruiser', body: 'car', length: 4.9, width: 2.0, height: 1.5, mass: 1800, maxSpeed: 47, accel: 15, brake: 28, reverseMax: 11, steerMax: 0.58, wheelBase: 2.9, grip: 10, driftGrip: 1.8, boostAccel: 12, maxHealth: 150, colors: [0xf5f5f5], price: 0, blurb: '' }),
   interceptor: S('interceptor', { label: 'Pursuit Interceptor', body: 'coupe', length: 4.8, width: 2.0, height: 1.3, mass: 1700, maxSpeed: 58, accel: 20, brake: 32, reverseMax: 12, steerMax: 0.6, wheelBase: 2.8, grip: 11, driftGrip: 1.8, boostAccel: 16, maxHealth: 160, colors: [0x111111], price: 0, blurb: '' }),
+  cablecar: S('cablecar', { label: 'Cable Car', body: 'cablecar', length: 8.4, width: 2.5, height: 3.3, mass: 7500, maxSpeed: 4.5, accel: 2, brake: 6, reverseMax: 0, steerMax: 0, wheelBase: 5, grip: 10, driftGrip: 10, boostAccel: 0, maxHealth: 900, colors: [0xa4161a], price: 0, blurb: '' }),
   swat: S('swat', { label: 'Bulwark Tactical', body: 'suv', length: 5.6, width: 2.4, height: 2.5, mass: 5000, maxSpeed: 44, accel: 13, brake: 24, reverseMax: 9, steerMax: 0.5, wheelBase: 3.5, grip: 9.5, driftGrip: 2.5, boostAccel: 12, maxHealth: 450, colors: [0x1f2937], price: 0, blurb: '' }),
 };
 

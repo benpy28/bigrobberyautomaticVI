@@ -70,6 +70,24 @@ export class Minimap {
       g.lineTo(X(c.roadsX[c.roadsX.length - 1].c), Z(r.c));
       g.stroke();
     }
+    // Hill shading: light from the north-west, so the hills read at a glance.
+    for (let x = b.minX; x < c.beach.minX; x += 4) {
+      for (let z = b.minZ; z < b.maxZ; z += 4) {
+        const gr = c.gradient(x, z);
+        const shade = (-gr.gx + gr.gz) * 2.2;
+        if (Math.abs(shade) < 0.04) continue;
+        g.fillStyle = shade > 0 ? `rgba(255,255,255,${Math.min(0.28, shade)})` : `rgba(0,0,0,${Math.min(0.3, -shade)})`;
+        g.fillRect(X(x), Z(z + 4), 4 * SCALE, 4 * SCALE);
+      }
+    }
+    // Cable car line.
+    g.strokeStyle = '#a4161a';
+    g.lineWidth = 2;
+    const cr = c.roadsX[3];
+    g.beginPath();
+    g.moveTo(X(cr.c), Z(b.minZ));
+    g.lineTo(X(cr.c), Z(b.maxZ));
+    g.stroke();
     g.fillStyle = '#ffa200';
     for (const r of c.ramps) g.fillRect(X(r.box.minX), Z(r.box.maxZ), (r.box.maxX - r.box.minX) * SCALE, (r.box.maxZ - r.box.minZ) * SCALE);
   }

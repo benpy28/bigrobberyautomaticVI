@@ -192,6 +192,27 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       body.add(rider);
       break;
     }
+    case 'cablecar': {
+      // Red lower body, cream upper with open sides, slatted roof and running boards.
+      P(0, base + 0.7, 0, W, 1.0, L);
+      const cream = mat(0xf3e9d2);
+      box(body, cream, 0, base + 2.0, 0, W * 0.96, 1.6, L * 0.62);
+      box(body, GLASS, 0, base + 2.15, 0, W * 0.98, 0.9, L * 0.58, false);
+      for (const sgn of [-1, 1]) {
+        box(body, mat(0x6b4a2b), sgn * (W / 2 + 0.25), base + 0.35, 0, 0.5, 0.08, L * 0.9); // running boards
+        for (let k = 0; k < 4; k++) box(body, mat(0x6b4a2b), sgn * (W / 2 - 0.05), base + 2.0, -L * 0.42 + k * 0.28 + (sgn > 0 ? L * 0.62 : 0) * 0, 0.08, 1.6, 0.08);
+      }
+      for (const end of [-1, 1]) box(body, mat(0x6b4a2b), 0, base + 2.0, end * (L / 2 - 0.6), W * 0.9, 1.6, 0.1); // end bulkheads
+      box(body, mat(0x2b2b2b), 0, base + 2.95, 0, W * 1.05, 0.2, L * 1.02); // roof
+      box(body, glow(0xfff2c0), 0, base + 3.2, L / 2 - 0.4, 0.5, 0.3, 0.3, false); // headlamp
+      box(body, glow(0xfff2c0), 0, base + 3.2, -L / 2 + 0.4, 0.5, 0.3, 0.3, false);
+      // A few passengers hanging on the outside, as one does.
+      for (const [sx, sz, c] of [[1, 1.6, 0x1e6091], [1, -0.8, 0xe9c46a], [-1, 0.6, 0x2a9d8f]] as const) {
+        box(body, mat(c), sx * (W / 2 + 0.3), base + 1.5, sz, 0.4, 1.2, 0.35);
+        box(body, mat(0xe0ac69), sx * (W / 2 + 0.3), base + 2.3, sz, 0.3, 0.32, 0.3);
+      }
+      break;
+    }
     case 'buggy': {
       P(0, base + 0.25, 0, W * 0.8, 0.2, L * 0.9);
       const tube = mat(color, { rough: 0.3, metal: 0.7 });

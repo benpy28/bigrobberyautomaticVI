@@ -28,6 +28,7 @@ import {
 } from '../ai/police';
 import { Crime, WantedSystem } from '../systems/wanted';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
+import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 export const TRAFFIC_TARGET = 26;
@@ -113,6 +114,8 @@ export class Simulation {
   /** Ped the player is currently holding up. */
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
+  /** Cable cars run on rails: vehicle id -> direction (+1 north / -1 south) and stop timer. */
+  readonly cableCars = new Map<number, { dir: number; stopT: number; lastStopZ: number }>();
   readonly search: SearchCoordinator;
   /** Where the police last had eyes on the player, and how they were moving. */
   searchState: SearchState = { lastX: 0, lastZ: 0, lastVx: 0, lastVz: 0, lostFor: 0 };
@@ -177,6 +180,14 @@ export class Simulation {
     // A getaway car parked right next to the player.
     const car = this.spawnVehicle('sports', lastRoad.c + lastRoad.lane, startZ + 5, 0, 0xff2fa8);
     car.driver = 'none';
+    // Two cable cars on the hill avenue, one in each direction.
+    const cr = this.city.roadsX[CABLE_CAR_ROAD];
+    for (const [lane, z, dir] of [[-cr.lane, this.city.bounds.minZ + 40, 1], [cr.lane, this.city.bounds.maxZ - 40, -1]] as const) {
+      const cc = this.spawnVehicle('cablecar', cr.c + (dir > 0 ? -lane : lane) * -1, z, dir > 0 ? 0 : Math.PI, 0xa4161a);
+      cc.x = cr.c + (dir > 0 ? -cr.lane : cr.lane);
+      cc.driver = 'npc';
+      this.cableCars.set(cc.id, { dir, stopT: 0, lastStopZ: z });
+    }
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
     this.city.pickupSpawns.forEach((sp, i) => {
@@ -497,6 +508,7 @@ export class Simulation {
       for (const v of this.vehicles) {
         const d = dist2(v.x, v.z, p.x, p.z);
         if (d > 36) continue;
+        if (this.cableCars.has(v.id)) continue;
         candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: v.driver === 'npc' || v.driver === 'police', alive: v.alive });
         if (v.alive && d < best) {
           best = d;
@@ -968,6 +980,11 @@ export class Simulation {
       else if (this.mode.mode === 'entering' && v.id === this.mode.vehicleId) input = { throttle: 0, steer: 0, handbrake: true, boost: false };
       else if (v.driver === 'none') input = { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
       else input = this.inputs.get(v.id) ?? NO_INPUT;
+      const cc = this.cableCars.get(v.id);
+      if (cc && v.alive) {
+        this.stepCableCar(v, cc, dt);
+        continue;
+      }
       const wasAlive = v.alive;
       stepVehicle(v, input, dt, this.city);
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
@@ -1567,6 +1584,53 @@ export class Simulation {
     }
   }
 
+  /**
+   * Cable cars: on rails up and down the hill avenue at ~16 km/h, a stop at
+   * every corner, turned around at each end of the line.
+   */
+  private stepCableCar(v: VehicleState, cc: { dir: number; stopT: number; lastStopZ: number }, dt: number): void {
+    const cr = this.city.roadsX[CABLE_CAR_ROAD];
+    const b = this.city.bounds;
+    // Stay on the rails even after being shunted.
+    v.x = cr.c + (cc.dir > 0 ? -cr.lane : cr.lane);
+    v.heading = cc.dir > 0 ? 0 : Math.PI;
+    v.yawRate = 0;
+    let sp = v.spec.maxSpeed;
+    if (cc.stopT > 0) {
+      cc.stopT -= dt;
+      sp = 0;
+    } else {
+      // Stop at each intersection we reach.
+      for (const r of this.city.roadsZ) {
+        const stopZ = r.c - cc.dir * (r.width / 2 + 4);
+        if (Math.abs(v.z - stopZ) < 0.3 && Math.abs(stopZ - cc.lastStopZ) > 5) {
+          cc.stopT = 7;
+          cc.lastStopZ = stopZ;
+        }
+      }
+      // Something in the way on the rails? Wait.
+      for (const o of this.vehicles) {
+        if (o === v) continue;
+        const ahead = (o.z - v.z) * cc.dir;
+        if (ahead > 0 && ahead < v.spec.length / 2 + o.spec.length / 2 + 3 && Math.abs(o.x - v.x) < 2.2) sp = 0;
+      }
+    }
+    v.vx = 0;
+    v.vz = cc.dir * sp;
+    v.z += v.vz * dt;
+    if ((cc.dir > 0 && v.z > b.maxZ - 30) || (cc.dir < 0 && v.z < b.minZ + 30)) {
+      // End of the line: turn around.
+      cc.dir = -cc.dir;
+      cc.stopT = 12;
+      cc.lastStopZ = v.z;
+    }
+    v.y = this.city.groundHeight(v.x, v.z);
+    const g = this.city.gradient(v.x, v.z);
+    v.slopeF = g.gz * (cc.dir > 0 ? 1 : -1);
+    v.slopeR = -g.gx * (cc.dir > 0 ? 1 : -1);
+    v.wheelSpin += (sp * dt) / 0.4;
+  }
+
   /** Make a civilian fight someone: `target` is a ped id or -1 for the player. */
   startFight(p: PedState, target: number): void {
     if (!p.alive || p.fixed) return;
@@ -1941,7 +2005,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id)) continue;
       const d = dist(v.x, v.z, this.px, this.pz);
       const u = this.police.get(v.id);
       const limit = u ? (u.mode === 'leave' || !v.alive ? 150 : u.mode === 'roadblock' ? 220 : 320) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;

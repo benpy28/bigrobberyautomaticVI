@@ -76,3 +76,27 @@ describe('procedural city', () => {
     }
   });
 });
+
+describe('cable cars', () => {
+  it('run on their rails up and down the hill, stopping at corners', async () => {
+    const { Simulation } = await import('../src/game/simulation');
+    const { emptyInput } = await import('../src/core/input');
+    const sim = new Simulation(5);
+    const ids = [...sim.cableCars.keys()];
+    expect(ids.length).toBe(2);
+    const v = sim.vehicleById(ids[0])!;
+    const x0 = v.x;
+    const z0 = v.z;
+    let stopped = 0;
+    let maxY = v.y;
+    for (let i = 0; i < 60 * 90; i++) {
+      sim.step(emptyInput(), 1 / 60);
+      if (Math.abs(v.vz) < 0.01) stopped++;
+      maxY = Math.max(maxY, v.y);
+    }
+    expect(Math.abs(v.x - x0)).toBeLessThan(0.01); // on the rails
+    expect(Math.abs(v.z - z0)).toBeGreaterThan(100); // travelled
+    expect(stopped).toBeGreaterThan(60 * 7); // made stops
+    expect(maxY).toBeGreaterThan(10); // climbed the hill
+  }, 60000);
+});

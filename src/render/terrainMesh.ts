@@ -1,0 +1,182 @@
+/**
+ * The ground: one sculpted terrain mesh following the hills, with the whole
+ * street plan painted onto a single canvas texture (asphalt, sidewalks, parks,
+ * lane lines, crosswalks, cable-car tracks, sand). This replaces hundreds of
+ * flat boxes and lets roads climb the hills naturally.
+ */
+import * as THREE from 'three';
+import { City, DISTRICTS } from '../world/city';
+
+import { CABLE_CAR_ROAD } from '../world/terrainConstants';
+
+export interface TerrainView {
+  mesh: THREE.Mesh;
+  /** World extent covered by the mesh/texture. */
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export function buildTerrain(city: City): TerrainView {
+  const b = city.bounds;
+  const margin = 170;
+  const minX = b.minX - margin;
+  const maxX = city.beach.maxX + 30;
+  const minZ = b.minZ - margin;
+  const maxZ = b.maxZ + margin;
+  const W = maxX - minX;
+  const D = maxZ - minZ;
+  const step = 3;
+  const geo = new THREE.PlaneGeometry(W, D, Math.round(W / step), Math.round(D / step));
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(minX + W / 2, 0, minZ + D / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    let h = city.terrain(x, z);
+    // Push the ground below building floors so hills never poke into rooms.
+    const bi = city.buildingAt(x, z);
+    if (bi >= 0) h = Math.min(h, city.buildings[bi].base - 0.2);
+    // Shore slopes down under the bay.
+    if (x > city.beach.maxX - 6) h = -Math.min(4, (x - (city.beach.maxX - 6)) * 0.4);
+    pos.setY(i, h);
+  }
+  geo.computeVertexNormals();
+
+  const tex = paintGround(city, minX, maxX, minZ, maxZ);
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  return { mesh, minX, maxX, minZ, maxZ };
+}
+
+function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
+  const S = 2048;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  const sx = S / (maxX - minX);
+  const sz = S / (maxZ - minZ);
+  const X = (x: number) => (x - minX) * sx;
+  const Z = (z: number) => (z - minZ) * sz;
+  const rect = (x0: number, z0: number, x1: number, z1: number, color: string) => {
+    g.fillStyle = color;
+    g.fillRect(X(x0), Z(z0), (x1 - x0) * sx, (z1 - z0) * sz);
+  };
+
+  // Hillsides beyond the city: dry golden grass with scrub.
+  g.fillStyle = '#9c9a62';
+  g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 2500; i++) {
+    g.fillStyle = i % 3 ? 'rgba(80,100,50,0.25)' : 'rgba(180,160,90,0.25)';
+    const r = 2 + (i % 7);
+    g.beginPath();
+    g.arc((i * 997) % S, (i * 571) % S, r, 0, Math.PI * 2);
+    g.fill();
+  }
+  const bd = city.bounds;
+  // Asphalt everywhere inside the city; blocks painted on top.
+  rect(bd.minX, bd.minZ, city.beach.minX, bd.maxZ, '#34343b');
+  // Sand + wet sand along the bay.
+  rect(city.beach.minX, bd.minZ - 200, city.beach.maxX + 30, bd.maxZ + 200, '#e8d4a6');
+  rect(city.beach.maxX - 10, bd.minZ - 200, city.beach.maxX + 30, bd.maxZ + 200, '#c9b17f');
+
+  for (const k of city.blocks) {
+    const tint = new THREE.Color(0xbdb8b0).lerp(new THREE.Color(DISTRICTS[k.district].mapColor), 0.1);
+    rect(k.box.minX, k.box.minZ, k.box.maxX, k.box.maxZ, `#${tint.getHexString()}`);
+    // Curb line.
+    g.strokeStyle = '#8f8a84';
+    g.lineWidth = Math.max(1, 0.3 * sx);
+    g.strokeRect(X(k.box.minX), Z(k.box.minZ), (k.box.maxX - k.box.minX) * sx, (k.box.maxZ - k.box.minZ) * sz);
+    if (k.park) {
+      rect(k.box.minX + 3, k.box.minZ + 3, k.box.maxX - 3, k.box.maxZ - 3, '#5a9a4a');
+      g.strokeStyle = '#cbbf9a';
+      g.lineWidth = 2.2 * sx;
+      g.beginPath();
+      g.moveTo(X(k.box.minX + 3), Z(k.box.minZ + 3));
+      g.lineTo(X(k.box.maxX - 3), Z(k.box.maxZ - 3));
+      g.moveTo(X(k.box.maxX - 3), Z(k.box.minZ + 3));
+      g.lineTo(X(k.box.minX + 3), Z(k.box.maxZ - 3));
+      g.stroke();
+    }
+  }
+
+  // Lane markings.
+  const line = (x0: number, z0: number, x1: number, z1: number, color: string, w: number, dash: number[] = []) => {
+    g.strokeStyle = color;
+    g.lineWidth = Math.max(1, w * sx);
+    g.setLineDash(dash.map((d) => d * sx));
+    g.beginPath();
+    g.moveTo(X(x0), Z(z0));
+    g.lineTo(X(x1), Z(z1));
+    g.stroke();
+    g.setLineDash([]);
+  };
+  const lastRoadEdge = city.roadsX[city.roadsX.length - 1].c + city.roadsX[city.roadsX.length - 1].width / 2;
+  const paintRoads = (roads: typeof city.roadsX, cross: typeof city.roadsZ, alongZ: boolean) => {
+    for (const r of roads) {
+      for (let j = 0; j < cross.length - 1; j++) {
+        const a = cross[j].c + cross[j].width / 2;
+        const b = cross[j + 1].c - cross[j + 1].width / 2;
+        const L = (off: number, color: string, w: number, dash: number[] = []) =>
+          alongZ ? line(r.c + off, a, r.c + off, b, color, w, dash) : line(a, r.c + off, b, r.c + off, color, w, dash);
+        if (r.avenue) {
+          L(-0.2, '#f2c230', 0.15);
+          L(0.2, '#f2c230', 0.15);
+          L(-r.width / 4, '#eeeeee', 0.15, [3, 3]);
+          L(r.width / 4, '#eeeeee', 0.15, [3, 3]);
+        } else L(0, '#eeeeee', 0.15, [3, 3]);
+        L(-r.width / 2 + 0.6, '#dddddd', 0.12);
+        L(r.width / 2 - 0.6, '#dddddd', 0.12);
+        // Zebra crossings and stop lines at both ends.
+        for (const [end, dir] of [[a, 1], [b, -1]] as const) {
+          for (let k = -r.width / 2 + 1; k < r.width / 2 - 0.5; k += 1.3) {
+            if (alongZ) rect(r.c + k, end + dir * 0.5 - (dir < 0 ? 2.6 : 0), r.c + k + 0.65, end + dir * 0.5 + (dir > 0 ? 2.6 : 0), '#e8e8e8');
+            else rect(end + dir * 0.5 - (dir < 0 ? 2.6 : 0), r.c + k, end + dir * 0.5 + (dir > 0 ? 2.6 : 0), r.c + k + 0.65, '#e8e8e8');
+          }
+          const sl = end + dir * 3.6;
+          if (alongZ) line(r.c - r.width / 2 + 0.5, sl, r.c + r.width / 2 - 0.5, sl, '#f4f4f4', 0.35);
+          else line(sl, r.c - r.width / 2 + 0.5, sl, r.c + r.width / 2 - 0.5, '#f4f4f4', 0.35);
+        }
+      }
+    }
+  };
+  paintRoads(city.roadsX, city.roadsZ, true);
+  paintRoads(city.roadsZ, city.roadsX, false);
+  void lastRoadEdge;
+
+  // Cable-car tracks up the hill avenue: two pairs of rails with the cable slot between.
+  const cr = city.roadsX[CABLE_CAR_ROAD];
+  for (const lane of [-cr.lane, cr.lane]) {
+    for (const off of [-0.75, 0, 0.75]) {
+      line(cr.c + lane + off, bd.minZ, cr.c + lane + off, bd.maxZ, off === 0 ? '#1a1a1a' : '#8b8f96', off === 0 ? 0.08 : 0.12);
+    }
+  }
+
+  // Grime: oil spots and patched asphalt.
+  for (let i = 0; i < 1800; i++) {
+    const x = bd.minX + ((i * 7919) % 1000) / 1000 * (city.beach.minX - bd.minX);
+    const z = bd.minZ + ((i * 104729) % 1000) / 1000 * (bd.maxZ - bd.minZ);
+    if (!city.isOnRoad(x, z)) continue;
+    g.fillStyle = i % 5 ? 'rgba(20,20,24,0.35)' : 'rgba(70,70,76,0.4)';
+    g.beginPath();
+    g.ellipse(X(x), Z(z), (0.5 + (i % 4) * 0.4) * sx, (0.4 + (i % 3) * 0.3) * sz, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Glass from smashed car windows near curbs (it's that kind of city).
+  for (let i = 0; i < 160; i++) {
+    const k = city.blocks[(i * 31) % city.blocks.length];
+    const x = k.box.minX - 1 - (i % 3);
+    const z = k.box.minZ + ((i * 37) % 100) / 100 * (k.box.maxZ - k.box.minZ);
+    g.fillStyle = 'rgba(200,235,255,0.7)';
+    for (let j = 0; j < 6; j++) g.fillRect(X(x + Math.sin(i * 3 + j) * 0.6), Z(z + Math.cos(i * 5 + j) * 0.6), 1.2, 1.2);
+  }
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}

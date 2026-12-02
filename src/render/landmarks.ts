@@ -1,0 +1,302 @@
+/**
+ * District architecture and city landmarks (original designs in the spirit of
+ * a hilly bay city): Victorian gables and bay windows, flared lantern-district
+ * roofs, the pyramid tower, murals, warehouse roll-up doors, waterfront
+ * canopies, a red suspension bridge, a pier, harbour cranes, lantern strings
+ * and a district gate.
+ */
+import * as THREE from 'three';
+import type { City } from '../world/city';
+import { forward, right } from '../core/math';
+import { BOX, CYL, glow, mat, SPHERE, textTexture } from './materials';
+
+/** Triangular prism, base 1x1 on the XZ plane, apex ridge along Z at y = 1. */
+function prismGeometry(): THREE.BufferGeometry {
+  const v = [
+    [-0.5, 0, -0.5], [0.5, 0, -0.5], [0, 1, -0.5],
+    [-0.5, 0, 0.5], [0.5, 0, 0.5], [0, 1, 0.5],
+  ];
+  const tri = (a: number, b: number, c: number) => [...v[a], ...v[b], ...v[c]];
+  const pos = [
+    ...tri(0, 2, 1), ...tri(3, 4, 5), // gable ends
+    ...tri(0, 3, 5), ...tri(0, 5, 2), // left slope
+    ...tri(1, 2, 5), ...tri(1, 5, 4), // right slope
+    ...tri(0, 1, 4), ...tri(0, 4, 3), // bottom
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+class Batch {
+  private m: THREE.Matrix4[] = [];
+  private c: THREE.Color[] = [];
+  private tmp = new THREE.Object3D();
+  add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0): void {
+    this.tmp.position.set(x, y, z);
+    this.tmp.rotation.set(rx, ry, 0, 'YXZ');
+    this.tmp.scale.set(sx, sy, sz);
+    this.tmp.updateMatrix();
+    this.m.push(this.tmp.matrix.clone());
+    this.c.push(new THREE.Color(color));
+  }
+  build(geo: THREE.BufferGeometry, material: THREE.Material, cast = true): THREE.InstancedMesh {
+    const mesh = new THREE.InstancedMesh(geo, material, Math.max(1, this.m.length));
+    this.m.forEach((m, i) => {
+      mesh.setMatrixAt(i, m);
+      mesh.setColorAt(i, this.c[i]);
+    });
+    mesh.count = this.m.length;
+    mesh.castShadow = cast;
+    mesh.receiveShadow = true;
+    mesh.computeBoundingSphere();
+    return mesh;
+  }
+}
+
+const shade = (c: number, k: number) => new THREE.Color(c).multiplyScalar(k).getHex();
+
+/** Per-district building dressing. */
+export function dressBuildings(city: City): THREE.Group {
+  const group = new THREE.Group();
+  const roofs = new Batch();
+  const boxes = new Batch();
+  const glows = new Batch();
+  const cones = new Batch();
+  for (const b of city.buildings) {
+    const d = b.door;
+    const f = forward(d.facing);
+    const r = right(d.facing);
+    const bx = (b.box.minX + b.box.maxX) / 2;
+    const bz = (b.box.minZ + b.box.maxZ) / 2;
+    const bw = b.box.maxX - b.box.minX;
+    const bd = b.box.maxZ - b.box.minZ;
+    // Facade width (along the street) and depth.
+    const fw = d.side === 'x-' || d.side === 'x+' ? bd : bw;
+    const fd = d.side === 'x-' || d.side === 'x+' ? bw : bd;
+    const top = b.base + b.height;
+    switch (b.style) {
+      case 'victorian': {
+        // Steep gable roof running back from the street, painted trim, a two-storey bay window.
+        roofs.add(bx, top, bz, fw + 0.4, Math.min(5, fw * 0.5), fd + 0.4, shade(b.color, 0.55), d.facing + Math.PI / 2 * 0 + (d.side === 'x-' || d.side === 'x+' ? 0 : 0));
+        for (const y of [b.base + 4.3, top - 0.25]) boxes.add(d.x + f.x * 0.12, y, d.z + f.z * 0.12, fw, 0.25, 0.2, 0xffffff, d.facing);
+        const bwx = d.x + f.x * 0.55 - r.x * fw * 0.22;
+        const bwz = d.z + f.z * 0.55 - r.z * fw * 0.22;
+        boxes.add(bwx, b.base + 4.4 + (b.height - 4.4) / 2, bwz, Math.min(2.6, fw * 0.4), b.height - 5, 1.0, shade(b.color, 1.08), d.facing);
+        glows.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, 0xffe2a8, d.facing);
+        break;
+      }
+      case 'pagoda': {
+        // Flared tiled roof in two tiers, red columns and a lantern at the door.
+        const s = Math.max(fw, fd) * 0.82;
+        cones.add(bx, top + 1.6, bz, s, 3.2, s, 0x2e7d32, Math.PI / 4);
+        cones.add(bx, top + 4.4, bz, s * 0.55, 2.6, s * 0.55, 0xb22222, Math.PI / 4);
+        for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 0.9 + r.x * sgn * 1.4, b.base + 1.8, d.z + f.z * 0.9 + r.z * sgn * 1.4, 0.35, 3.6, 0.35, 0xb22222, d.facing);
+        glows.add(d.x + f.x * 1.2, b.base + 3.1, d.z + f.z * 1.2, 0.6, 0.8, 0.6, 0xff3020, d.facing);
+        break;
+      }
+      case 'pyramid': {
+        // The landmark: a tall white pyramid spire.
+        const s = Math.min(bw, bd) * 0.95;
+        cones.add(bx, top + b.height * 0.25, bz, s * 0.72, b.height * 0.5, s * 0.72, 0xf0efe9, Math.PI / 4);
+        glows.add(bx, top + b.height * 0.5 + 1.5, bz, 0.8, 3, 0.8, 0xff2a2a);
+        break;
+      }
+      case 'mural': {
+        // Big painted murals on the blank side walls.
+        const palette = [0xe63946, 0xffb703, 0x219ebc, 0x8338ec, 0x06d6a0, 0xfb5607];
+        const sideW = fd * 0.8;
+        for (const sgn of [-1, 1]) {
+          const sx = bx + r.x * sgn * (fw / 2 + 0.03);
+          const sz = bz + r.z * sgn * (fw / 2 + 0.03);
+          const h = Math.min(b.height - 1, 7);
+          for (let k = 0; k < 3; k++) {
+            boxes.add(sx, b.base + 1 + h * (0.2 + k * 0.28), sz, sideW * (0.9 - k * 0.2), h * 0.26, 0.04, palette[(Math.floor(b.pick * 97) + k + sgn) % palette.length], d.facing + Math.PI / 2);
+          }
+        }
+        break;
+      }
+      case 'warehouse': {
+        boxes.add(d.x + f.x * 0.1 + r.x * fw * 0.25, b.base + 2.2, d.z + f.z * 0.1 + r.z * fw * 0.25, Math.min(5, fw * 0.35), 4.2, 0.15, 0x5a5f66, d.facing);
+        for (let k = 0; k < 3; k++) {
+          const t = (k - 1) / 3;
+          roofs.add(bx - f.x * fd * t, top, bz - f.z * fd * t, fw, 2.2, fd / 3.2, 0x7d8590, d.facing + Math.PI / 2, 0);
+        }
+        break;
+      }
+      case 'waterfront': {
+        // Striped canopy over the door and a nautical flag.
+        for (let k = 0; k < 5; k++) {
+          const off = (k - 2) * 0.7;
+          boxes.add(d.x + f.x * 1.1 + r.x * off, b.base + 3.1, d.z + f.z * 1.1 + r.z * off, 0.7, 0.08, 2.2, k % 2 ? 0xffffff : 0xc0392b, d.facing, -0.25);
+        }
+        boxes.add(bx, top + 3, bz, 0.12, 6, 0.12, 0xdddddd);
+        boxes.add(bx + 0.9, top + 5.4, bz, 1.6, 0.9, 0.05, 0x1d4e89);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  const std = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+  group.add(roofs.build(prismGeometry(), std));
+  group.add(boxes.build(BOX, std));
+  group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
+  group.add(glows.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  return group;
+}
+
+/** Landmarks around the city. */
+export function buildLandmarks(city: City): THREE.Group {
+  const group = new THREE.Group();
+  const b = city.bounds;
+  const cz = (b.minZ + b.maxZ) / 2;
+  const orange = mat(0xc0362c, { rough: 0.5, metal: 0.3 });
+
+  // ---- Red suspension bridge across the bay (runs off into the fog).
+  const bridgeX = city.beach.maxX + 240;
+  const deckY = 42;
+  const z0 = b.minZ - 250;
+  const z1 = b.maxZ + 950;
+  const deck = new THREE.Mesh(BOX, mat(0x6b2a24, { rough: 0.6 }));
+  deck.scale.set(26, 3, z1 - z0);
+  deck.position.set(bridgeX, deckY, (z0 + z1) / 2);
+  deck.castShadow = true;
+  group.add(deck);
+  const towerZ = [cz - 160, cz + 420];
+  const towerTop = deckY + 140;
+  for (const tz of towerZ) {
+    for (const sx of [-11, 11]) {
+      const leg = new THREE.Mesh(BOX, orange);
+      leg.scale.set(5, towerTop + 20, 6);
+      leg.position.set(bridgeX + sx, (towerTop - 20) / 2, tz);
+      leg.castShadow = true;
+      group.add(leg);
+    }
+    for (const y of [deckY + 30, deckY + 75, towerTop - 8]) {
+      const bar = new THREE.Mesh(BOX, orange);
+      bar.scale.set(22, 6, 4);
+      bar.position.set(bridgeX, y, tz);
+      group.add(bar);
+    }
+  }
+  // Main cables (catenaries) and suspenders.
+  const cableMat = mat(0xc0362c, { rough: 0.4, metal: 0.4 });
+  const spans: [number, number, number, number][] = [
+    [z0, deckY + 8, towerZ[0], towerTop],
+    [towerZ[0], towerTop, towerZ[1], towerTop],
+    [towerZ[1], towerTop, z1, deckY + 8],
+  ];
+  const susp = new Batch();
+  for (const sx of [-11, 11]) {
+    for (const [za, ya, zb, yb] of spans) {
+      const pts: THREE.Vector3[] = [];
+      const sag = za === towerZ[0] && zb === towerZ[1] ? 120 : 40;
+      for (let i = 0; i <= 40; i++) {
+        const t = i / 40;
+        const y = ya + (yb - ya) * t - sag * 4 * t * (1 - t);
+        pts.push(new THREE.Vector3(bridgeX + sx, Math.max(deckY + 3, y), za + (zb - za) * t));
+      }
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 60, 0.9, 6), cableMat);
+      group.add(tube);
+      for (let i = 1; i < 40; i++) {
+        const p = pts[i];
+        if (p.y - deckY > 4) susp.add(p.x, (p.y + deckY) / 2, p.z, 0.25, p.y - deckY, 0.25, 0xc0362c);
+      }
+    }
+  }
+  group.add(susp.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }), false));
+  // Aircraft warning lights on the towers.
+  for (const tz of towerZ) {
+    const l = new THREE.Mesh(SPHERE, glow(0xff2020));
+    l.scale.setScalar(1.2);
+    l.position.set(bridgeX, towerTop + 11, tz);
+    group.add(l);
+  }
+
+  // ---- Pier at the wharf, with a neon arch.
+  const pierZ = (city.roadsZ[4].c + city.roadsZ[5].c) / 2;
+  const pierX0 = city.beach.maxX - 20;
+  const pierLen = 130;
+  const pier = new THREE.Mesh(BOX, mat(0x8b6b4a, { rough: 0.95 }));
+  pier.scale.set(pierLen, 0.6, 18);
+  pier.position.set(pierX0 + pierLen / 2, 1.6, pierZ);
+  pier.receiveShadow = true;
+  group.add(pier);
+  const piles = new Batch();
+  for (let x = pierX0 + 4; x < pierX0 + pierLen; x += 8) for (const s of [-8, 8]) piles.add(x, -1, pierZ + s, 0.5, 5, 0.5, 0x4a3b2a);
+  group.add(piles.build(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 })));
+  const shed = new THREE.Mesh(BOX, mat(0xe9e4d8));
+  shed.scale.set(40, 9, 14);
+  shed.position.set(pierX0 + pierLen - 30, 6.4, pierZ);
+  shed.castShadow = true;
+  group.add(shed);
+  const archTex = textTexture('PIER 7', '#ff3b30', 'rgba(20,10,30,0.95)');
+  const arch = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), new THREE.MeshBasicMaterial({ map: archTex, toneMapped: false, side: THREE.DoubleSide }));
+  arch.position.set(pierX0 + 8, 8.5, pierZ);
+  arch.rotation.y = Math.PI / 2;
+  group.add(arch);
+  for (const s of [-6.5, 6.5]) {
+    const post = new THREE.Mesh(BOX, mat(0x222222));
+    post.scale.set(0.5, 8, 0.5);
+    post.position.set(pierX0 + 8, 5.6, pierZ + s);
+    group.add(post);
+  }
+
+  // ---- Harbour cranes and container stacks at the south end of the waterfront.
+  const craneZ = [b.minZ + 40, b.minZ + 85];
+  const stacks = new Batch();
+  for (const z of craneZ) {
+    const x = city.beach.maxX - 12;
+    for (const [dx, dz] of [[-6, -5], [6, -5], [-6, 5], [6, 5]]) stacks.add(x + dx, 15, z + dz, 1.2, 30, 1.2, 0xd63031);
+    stacks.add(x, 30, z, 14, 2.5, 12, 0xd63031);
+    stacks.add(x + 18, 29, z, 50, 2, 2.5, 0xf5f6fa);
+  }
+  const containerColors = [0x1e6091, 0xd62828, 0x2a9d8f, 0xf77f00, 0x6c757d];
+  for (let i = 0; i < 40; i++) {
+    const x = city.beach.minX + 8 + (i % 5) * 7;
+    const z = b.minZ + 20 + Math.floor(i / 5) * 3.2;
+    const tier = (i * 7) % 3;
+    stacks.add(x, 1.3 + tier * 2.6, z, 6, 2.5, 2.8, containerColors[i % containerColors.length]);
+  }
+  group.add(stacks.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.2 })));
+
+  // ---- Lantern strings across the streets of Lantern Row, and its gate.
+  const lanterns = new Batch();
+  for (const blk of city.blocks.filter((k) => k.district === 'lantern')) {
+    for (let z = blk.box.minZ + 8; z < blk.box.maxZ - 4; z += 11) {
+      // Strings across the N-S street on the block's east side.
+      const road = city.roadsX.find((r) => Math.abs(r.c - r.width / 2 - blk.box.maxX) < 1);
+      if (!road) continue;
+      const xa = blk.box.maxX - 1;
+      const xb = road.c + road.width / 2 + 1;
+      for (let i = 0; i <= 8; i++) {
+        const t = i / 8;
+        const x = xa + (xb - xa) * t;
+        const y = city.terrain(x, z) + 7 - 1.6 * 4 * t * (1 - t);
+        lanterns.add(x, y, z, 0.45, 0.55, 0.45, i % 3 === 1 ? 0xffd166 : 0xff2a1a);
+      }
+    }
+  }
+  group.add(lanterns.build(SPHERE, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  const lantBlocks = city.blocks.filter((k) => k.district === 'lantern');
+  if (lantBlocks.length) {
+    const k = lantBlocks[Math.floor(lantBlocks.length / 2)];
+    const road = city.roadsX.find((r) => Math.abs(r.c + r.width / 2 - k.box.minX) < 1);
+    if (road) {
+      const gz = (k.box.minZ + k.box.maxZ) / 2;
+      const gy = city.terrain(road.c, gz);
+      const gate = new Batch();
+      for (const s of [-1, 1]) gate.add(road.c + s * (road.width / 2 + 0.8), gy + 4.5, gz, 0.9, 9, 0.9, 0xb22222);
+      gate.add(road.c, gy + 8.4, gz, road.width + 4, 1.2, 1.6, 0xb22222);
+      gate.add(road.c, gy + 9.6, gz, road.width + 6, 0.5, 3, 0x2e7d32);
+      group.add(gate.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 })));
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(6, 1.4), new THREE.MeshBasicMaterial({ map: textTexture('LANTERN ROW', '#ffd166', 'rgba(120,10,10,0.95)'), toneMapped: false, side: THREE.DoubleSide }));
+      sign.position.set(road.c, gy + 7.2, gz);
+      sign.rotation.y = Math.PI / 2;
+      group.add(sign);
+    }
+  }
+  return group;
+}
