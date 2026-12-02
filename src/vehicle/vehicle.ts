@@ -100,6 +100,8 @@ export interface VehicleState {
   fuel: number;
   /** A dead driver slumped at the wheel (pulled out when someone gets in). */
   deadDriver?: 'civ' | 'cop';
+  /** Burst tyres, bit mask: 1 front-left, 2 front-right, 4 rear-left, 8 rear-right. */
+  flats: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -109,7 +111,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     vx: 0, vz: 0, yawRate: 0, steer: 0, throttle: 0, health: spec.maxHealth, nitro: 1,
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
-    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1,
+    wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
   };
 }
 
@@ -373,10 +375,13 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   } else {
     const af = Math.atan2(vL + w * a, Math.abs(vF)) - delta * Math.sign(vF);
     const ar = Math.atan2(vL - w * b, Math.abs(vF));
-    const Cf = Nf * 7;
-    const Cr = Nr * 7.5;
-    const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF));
-    let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR));
+    // Burst tyres: a rim on the road has little grip and a soft, vague response.
+    const flatF = (v.flats & 1 ? 1 : 0) + (v.flats & 2 ? 1 : 0);
+    const flatR = (v.flats & 4 ? 1 : 0) + (v.flats & 8 ? 1 : 0);
+    const Cf = Nf * 7 * (1 - 0.3 * flatF);
+    const Cr = Nr * 7.5 * (1 - 0.3 * flatR);
+    const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF)) * (1 - 0.32 * flatF);
+    let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR)) * (1 - 0.32 * flatR);
     if (v.handbrake) maxR *= 0.45; // a sliding tyre has little side grip
     if (wheelspin && dt !== 'fwd') maxR *= 0.55;
     FyF = clamp(-Cf * af, -maxF, maxF);
@@ -385,7 +390,11 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
 
   // ---- Resistances.
   const drag = dragPerKg(s) * m;
-  const Fres = -drag * vF * Math.abs(vF) - ROLLING * m * GRAVITY * Math.sign(vF) * Math.min(1, Math.abs(vF));
+  const nFlat = (v.flats & 1 ? 1 : 0) + (v.flats & 2 ? 1 : 0) + (v.flats & 4 ? 1 : 0) + (v.flats & 8 ? 1 : 0);
+  const Fres = -drag * vF * Math.abs(vF) - (ROLLING + 0.07 * nFlat) * m * GRAVITY * Math.sign(vF) * Math.min(1, Math.abs(vF));
+  // A flat on one side drags the car towards it.
+  const flatPull = (v.flats & 1 ? 1 : 0) + (v.flats & 4 ? 0.5 : 0) - (v.flats & 2 ? 1 : 0) - (v.flats & 8 ? 0.5 : 0);
+  if (flatPull !== 0) w += flatPull * 0.35 * Math.min(1, Math.abs(vF) / 12) * Math.sign(vF) * h;
 
   // ---- Integrate in the body frame (with rotating-frame terms).
   const cd = Math.cos(delta);

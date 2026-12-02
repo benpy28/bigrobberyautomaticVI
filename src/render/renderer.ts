@@ -377,6 +377,15 @@ export class GameRenderer {
       m.body.rotation.x = v.pitch;
       m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
       for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;
+      // Burst tyres sag (wheels are built front then rear, right side (-x) then left).
+      if (v.flats && m.wheels.length >= 4) {
+        const bits = [2, 1, 8, 4];
+        for (let i = 0; i < 4; i++) {
+          const flat = (v.flats & bits[i]) !== 0;
+          m.wheels[i].scale.y = flat ? 0.7 : 1;
+          m.wheels[i].position.y = m.wheelRadius * (flat ? 0.7 : 1);
+        }
+      }
       for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
       const braking = (v.throttle < -0.1 && forwardSpeed(v) > 0.5) || v.handbrake;
       const alarmFlash = v.alarm > 0 && Math.floor(this.elapsed * 3) % 2 === 0;

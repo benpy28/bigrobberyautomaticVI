@@ -767,7 +767,10 @@ export class Simulation {
       const t = t2 / h;
       const y = s.oy + s.dy * t;
       if (y < p.y || y > p.y + 1.9) continue;
-      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * (y > p.y + 1.55 ? 2.5 : 1), hx * s.weapon.knockback, hz * s.weapon.knockback));
+      // Where it hit: head, torso, an arm (off to the side) or a leg.
+      const side = Math.abs((p.x - s.ox) * hz - (p.z - s.oz) * hx);
+      const part = y > p.y + 1.55 ? 'head' : y < p.y + 0.9 ? 'leg' : side > 0.24 ? 'arm' : 'torso';
+      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * (part === 'head' ? 2.5 : part === 'torso' ? 1 : 0.6), hx * s.weapon.knockback, hz * s.weapon.knockback, part));
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
@@ -777,7 +780,14 @@ export class Simulation {
       // Above the beltline is glass: the round goes through to whoever is inside.
       const window = y > v.y + v.spec.height * 0.55 && v.driver !== 'none' && v.spec.body !== 'bike';
       const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
-      if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
+      // Tyres: low down, at an axle, at the edge of the car.
+      const px = s.ox + s.dx * t - v.x;
+      const pz = s.oz + s.dz * t - v.z;
+      const lf = px * Math.sin(v.heading) + pz * Math.cos(v.heading);
+      const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
+      const tyre = v.spec.body !== 'cablecar' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
+      if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
+      else if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
       else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
     }
     for (const c of this.cameras) {
@@ -880,8 +890,29 @@ export class Simulation {
     }
   }
 
-  private hitPed(p: PedState, amount: number, kx: number, kz: number): void {
+  /** A round in the tyre: it bursts. No damage to the car itself. */
+  private hitTyre(v: VehicleState, front: boolean, left: boolean): void {
+    const bit = (front ? 0 : 2) + (left ? 0 : 1);
+    v.flats |= 1 << bit;
+    this.lastPlayerHit.set(v.id, this.time);
+    this.sparks.push({ x: v.x, y: v.y + 0.35, z: v.z, t: 0.2, big: false });
+    if (v.driver === 'npc') {
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 8;
+    }
+  }
+
+  private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
     const cop = p.role === 'cop';
+    if (part === 'arm' || part === 'leg') {
+      // Arms and legs hurt (and slow them down) but never kill.
+      amount = Math.min(amount, Math.max(0, p.health - 1));
+      if (part === 'leg') p.limp = Math.min(0.6, (p.limp ?? 0) + 0.3);
+      else if (p.role === 'civ' && p.armed && this.rng.chance(0.5)) {
+        p.armed = false; // drops the gun
+        if (p.mode === 'fight') p.fists = true;
+      }
+    }
     const killed = hurtPed(p, amount, kx, kz);
     if (killed) {
       this.stats.kills++;
@@ -948,6 +979,9 @@ export class Simulation {
 
   private hitVehicle(v: VehicleState, amount: number): void {
     const was = v.alive;
+    // Gunfire can wreck a car (smoking, barely running) but never makes it explode.
+    const floor = v.spec.maxHealth * 0.16; // just above the 15% where fires start
+    if (v.health - amount < floor) amount = Math.max(0, v.health - floor);
     damage(v, amount);
     this.lastPlayerHit.set(v.id, this.time);
     this.sparks.push({ x: v.x, y: v.y + 1, z: v.z, t: 0.12, big: false });

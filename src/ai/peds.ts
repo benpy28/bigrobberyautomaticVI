@@ -72,6 +72,8 @@ export interface PedState {
   armed: boolean;
   /** Armed, but this is a fist fight (they keep the gun in their pocket). */
   fists?: boolean;
+  /** 0..0.6: leg wounds slow them down (they limp). */
+  limp?: number;
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
 }
@@ -220,6 +222,10 @@ export const PED_ACCEL = 3.2;
 export const PED_DECEL = 7;
 
 export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
+  if (p.limp) {
+    tvx *= 1 - p.limp;
+    tvz *= 1 - p.limp;
+  }
   // Velocity moves towards the target at human rates (no instant sprints).
   const dvx = tvx - p.vx;
   const dvz = tvz - p.vz;
