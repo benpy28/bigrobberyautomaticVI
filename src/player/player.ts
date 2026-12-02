@@ -125,7 +125,7 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     p.vz *= fr;
     p.x += p.vx * dt;
     p.z += p.vz * dt;
-    const g = city ? city.groundHeight(p.x, p.z) : 0;
+    const g = city ? city.surfaceAt(p.x, p.z, p.y) : 0;
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= g) {
@@ -175,7 +175,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   }
   p.x += p.vx * dt;
   p.z += p.vz * dt;
-  const g = city ? city.groundHeight(p.x, p.z) : 0;
+  // Roofs are walkable once you're up there.
+  const g = city ? city.surfaceAt(p.x, p.z, p.y) : 0;
   if (p.onGround) {
     if (g >= p.y - 0.4) p.y = g;
     else p.onGround = false;

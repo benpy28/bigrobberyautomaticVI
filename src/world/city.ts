@@ -550,6 +550,23 @@ export class City {
     return -1;
   }
 
+  /** Roof height of the building whose footprint (walls included) covers the point, or -Infinity. */
+  roofAt(x: number, z: number): number {
+    const list = this.blockBuildings.get(this.blockKeyAt(x, z));
+    if (!list) return -Infinity;
+    for (const i of list) {
+      const b = this.buildings[i].box;
+      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return this.buildings[i].base + this.buildings[i].height;
+    }
+    return -Infinity;
+  }
+
+  /** Where someone on foot at height y stands: on a roof if they're up there, else the ground. */
+  surfaceAt(x: number, z: number, y: number): number {
+    const roof = this.roofAt(x, z);
+    return roof > -Infinity && y >= roof - 0.6 ? roof : this.groundHeight(x, z);
+  }
+
   private blockBuildings = new Map<number, number[]>();
 
   private blockKeyAt(x: number, z: number): number {

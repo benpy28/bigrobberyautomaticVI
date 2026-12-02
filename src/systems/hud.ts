@@ -246,6 +246,8 @@ export class Hud {
     const armed = !WEAPONS[sim.player.weapon].melee;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
+    if (sim.climbing) return sim.climbing.up ? 'Climbing…' : 'Climbing down…';
+    if (sim.nearLadder) return `Hold ${key('E')} to climb ${sim.nearLadder.up ? 'the fire escape' : 'down'}`;
     if (sim.riding) return `Riding the ${sim.riding.kind === 'bus' ? 'bus' : 'cable car'} · ${key('F')} get off when it stops`;
     if (sim.mode.mode === 'onFoot' && !sim.gunDrawn()) {
       const tn = sim.transitNear();

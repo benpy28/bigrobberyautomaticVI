@@ -4,6 +4,7 @@
  * walls and furnished interiors, road markings, traffic lights, lamps, palms,
  * beach and an animated ocean.
  */
+import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
@@ -240,6 +241,34 @@ export function buildCity(city: City): CityView {
       pump.add(hose);
       group.add(pump);
     }
+  }
+
+  // ---- Fire escapes: rails, rungs and a landing every floor.
+  const escMat = new THREE.MeshStandardMaterial({ color: 0x2b2b30, roughness: 0.6, metalness: 0.5 });
+  for (const e of fireEscapes(city)) {
+    const g = new THREE.Group();
+    const h = e.y1 - e.y0;
+    for (const side of [-0.32, 0.32]) {
+      const rail = new THREE.Mesh(BOX, escMat);
+      rail.scale.set(0.06, h + 1, 0.06);
+      rail.position.set(side, h / 2 + 0.5, 0);
+      g.add(rail);
+    }
+    for (let y = 0.4; y < h; y += 0.45) {
+      const rung = new THREE.Mesh(BOX, escMat);
+      rung.scale.set(0.64, 0.04, 0.04);
+      rung.position.set(0, y, 0);
+      g.add(rung);
+    }
+    for (let y = 4.2; y < h - 1; y += 4.2) {
+      const landing = new THREE.Mesh(BOX, escMat);
+      landing.scale.set(1.8, 0.06, 0.9);
+      landing.position.set(0, y, 0.1);
+      g.add(landing);
+    }
+    g.position.set(e.x, e.y0, e.z);
+    g.rotation.y = e.facing;
+    group.add(g);
   }
 
   // ---- Bus stop shelters.

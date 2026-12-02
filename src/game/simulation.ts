@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
@@ -190,6 +191,7 @@ export class Simulation {
     this.search = new SearchCoordinator(this.city);
     this.turf = turfOf(this.city);
     this.busStops = busStops(this.city);
+    this.fireEscapes = fireEscapes(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
@@ -555,6 +557,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTalk(input, dt);
+    this.stepLadders(input, dt);
     this.stepGangs(dt);
     this.stepCrashedDrivers();
     this.stepServices(input, dt);
@@ -648,6 +651,11 @@ export class Simulation {
     const v = this.vehicleById(this.mode.vehicleId);
     switch (this.mode.mode) {
       case 'onFoot': {
+        if (this.climbing) {
+          this.stepClimb(dt);
+          regen(p, dt);
+          break;
+        }
         if (this.riding) {
           // Sitting on the bus: you go where it goes.
           const rv = this.vehicleById(this.riding.vehicleId);
@@ -1906,6 +1914,57 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ rooftops
+
+  readonly fireEscapes: FireEscape[];
+  /** Ladder you can climb from here (bottom or top), for the HUD. */
+  nearLadder: { esc: FireEscape; up: boolean } | null = null;
+  climbing: { esc: FireEscape; up: boolean } | null = null;
+  private climbHold = 0;
+
+  /** Hold E at the foot of a fire escape to climb, or at the top to climb down. */
+  private stepLadders(input: InputFrame, dt: number): void {
+    this.nearLadder = null;
+    if (this.mode.mode !== 'onFoot' || this.riding || this.climbing || this.death) return;
+    const p = this.player;
+    for (const e of this.fireEscapes) {
+      if (Math.abs(p.y - e.y0) < 1 && dist(p.x, p.z, e.x, e.z) < 1.3) this.nearLadder = { esc: e, up: true };
+      else if (Math.abs(p.y - e.y1) < 0.8 && dist(p.x, p.z, e.topX, e.topZ) < 1.6) this.nearLadder = { esc: e, up: false };
+      if (this.nearLadder) break;
+    }
+    // Let go of E between climbs (so holding it at the top doesn't send you straight back down).
+    if (!input.rob) this.climbHold = 0;
+    else if (this.nearLadder && this.climbHold >= 0) {
+      this.climbHold += dt;
+      if (this.climbHold > 0.25) {
+        this.climbing = this.nearLadder;
+        this.climbHold = -1;
+      }
+    }
+  }
+
+  private stepClimb(dt: number): void {
+    const c = this.climbing!;
+    const p = this.player;
+    const e = c.esc;
+    p.vx = p.vz = p.vy = 0;
+    p.heading = e.facing + Math.PI; // facing the wall
+    p.x = e.x;
+    p.z = e.z;
+    p.y += (c.up ? 1 : -1) * CLIMB_SPEED * dt;
+    if (c.up && p.y >= e.y1) {
+      p.y = e.y1;
+      p.x = e.topX;
+      p.z = e.topZ;
+      p.onGround = true;
+      this.climbing = null;
+    } else if (!c.up && p.y <= e.y0) {
+      p.y = e.y0;
+      p.onGround = true;
+      this.climbing = null;
+    }
+  }
   private busTimer = 2;
 
   // ------------------------------------------------------------ public transport
@@ -1973,6 +2032,7 @@ export class Simulation {
   private getOff(thrown: boolean): void {
     const rv = this.riding ? this.vehicleById(this.riding.vehicleId) : null;
     this.riding = null;
+    this.climbing = null;
     if (!rv) return;
     // Step off onto the kerb side.
     const r = right(rv.heading);
