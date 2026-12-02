@@ -1,0 +1,384 @@
+/**
+ * The phone (P to toggle). It keeps information off the HUD: the criminal
+ * record, stats and apps live here. While it is open the ARROW keys go to the
+ * phone (WASD still walks / drives - using it while driving is a real
+ * challenge), Enter / → opens, Backspace / ← goes back.
+ *
+ * Apps:
+ *  - Record:    your permanent criminal record and police threat level
+ *  - Stats
+ *  - Loopr:     short-video feed. ↑/↓ scroll, L like. Witnesses post your crimes.
+ *  - Rail Dash: endless runner. ←/→ lanes, ↑ jump, ↓ slide, Enter restart.
+ *
+ * Purely UI: it reads the simulation and never changes gameplay state.
+ */
+import type { Simulation } from '../game/simulation';
+import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
+import { CRIME_LABEL } from '../game/simulation';
+
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail';
+
+interface Post {
+  handle: string;
+  caption: string;
+  likes: number;
+  liked: boolean;
+  hue: number;
+  shape: number;
+  you: boolean;
+}
+
+const HANDLES = ['@karl.the.fog', '@sourdough_sam', '@hillbomber', '@cablecar_kate', '@missionburrito', '@techbro_tyler', '@wharf_rat', '@lanternrow_eats', '@nob_hill_nana', '@bay_bridge_bro'];
+const CAPTIONS = [
+  'the fog really said not today 🌫️', 'third coffee and it is 9am', 'this hill is a leg day fr', 'rate my burrito 1-10',
+  'someone parked ON the cable car tracks again', 'sunset from the pier hits different', 'my rent went up again lol',
+  'POV: you tried to parallel park on a 22% grade', 'found a neon flamingo?? anyone know what these are', 'sea lions are LOUD today',
+  'tech interview went great (it did not)', 'who keeps smashing car windows on my street', 'night market in lantern row 🏮',
+];
+const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
+  { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
+  { id: 'stats', name: 'Stats', color: '#7dffa6', glyph: '★' },
+  { id: 'loopr', name: 'Loopr', color: '#ff2fa8', glyph: '∞' },
+  { id: 'rail', name: 'Rail Dash', color: '#ffb703', glyph: '⇶' },
+];
+
+export class Phone {
+  readonly el: HTMLElement;
+  private screen: HTMLElement;
+  open = false;
+  private app: AppId = 'home';
+  private sel = 0;
+  private scroll = 0;
+  private posts: Post[] = [];
+  private feedIdx = 0;
+  private game: RailDash | null = null;
+  private seed = 7;
+
+  constructor(private readonly sim: Simulation, parent: HTMLElement) {
+    this.el = document.createElement('div');
+    this.el.className = 'phone';
+    this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div>`;
+    parent.appendChild(this.el);
+    this.screen = this.el.querySelector('.phone-screen')!;
+    for (let i = 0; i < 12; i++) this.posts.push(this.randomPost());
+    // Your crimes go viral: witnesses post about what they saw.
+    sim.bus.on('crime', ({ crime }) => {
+      if (crime === 'gunfire' || crime === 'brandishing' || this.rand() < 0.5) return;
+      const where = sim.city.districtAt(sim.px, sim.pz).name;
+      this.posts.splice(this.feedIdx + 1 + Math.floor(this.rand() * 3), 0, {
+        handle: HANDLES[Math.floor(this.rand() * HANDLES.length)],
+        caption: `just saw ${CRIME_LABEL[crime]} in ${where}?!?! 😳 #${where.replace(/\s/g, '')} #sf`,
+        likes: Math.floor(this.rand() * 40),
+        liked: false,
+        hue: 0,
+        shape: 3,
+        you: true,
+      });
+    });
+    window.addEventListener('keydown', (e) => this.key(e));
+  }
+
+  private rand(): number {
+    this.seed = (this.seed * 16807) % 2147483647;
+    return this.seed / 2147483647;
+  }
+
+  private randomPost(): Post {
+    return {
+      handle: HANDLES[Math.floor(this.rand() * HANDLES.length)],
+      caption: CAPTIONS[Math.floor(this.rand() * CAPTIONS.length)],
+      likes: Math.floor(this.rand() * 9000),
+      liked: false,
+      hue: Math.floor(this.rand() * 360),
+      shape: Math.floor(this.rand() * 3),
+      you: false,
+    };
+  }
+
+  toggle(): void {
+    this.open = !this.open;
+    this.el.classList.toggle('open', this.open);
+    if (!this.open) this.app = 'home';
+  }
+
+  private key(e: KeyboardEvent): void {
+    if (!this.open) return;
+    const k = e.code;
+    if (this.app === 'rail' && this.game) {
+      if (k === 'ArrowLeft') this.game.lane(-1);
+      if (k === 'ArrowRight') this.game.lane(1);
+      if (k === 'ArrowUp') this.game.jump();
+      if (k === 'ArrowDown') this.game.slide();
+      if (k === 'Enter' && this.game.over) this.game.reset();
+      if (k === 'Backspace') this.app = 'home';
+      return;
+    }
+    if (k === 'Backspace' || (k === 'ArrowLeft' && this.app !== 'home')) {
+      this.app = 'home';
+      return;
+    }
+    if (this.app === 'home') {
+      if (k === 'ArrowUp' || k === 'ArrowLeft') this.sel = (this.sel + APPS.length - 1) % APPS.length;
+      if (k === 'ArrowDown' || (k === 'ArrowRight' && false)) this.sel = (this.sel + 1) % APPS.length;
+      if (k === 'Enter' || k === 'ArrowRight') {
+        this.app = APPS[this.sel].id;
+        this.scroll = 0;
+        if (this.app === 'rail') this.game = this.game ?? new RailDash();
+      }
+      return;
+    }
+    if (this.app === 'loopr') {
+      if (k === 'ArrowDown') {
+        this.feedIdx++;
+        if (this.feedIdx >= this.posts.length - 3) for (let i = 0; i < 6; i++) this.posts.push(this.randomPost());
+      }
+      if (k === 'ArrowUp') this.feedIdx = Math.max(0, this.feedIdx - 1);
+      if (k === 'KeyL') {
+        const p = this.posts[this.feedIdx];
+        p.liked = !p.liked;
+        p.likes += p.liked ? 1 : -1;
+      }
+      return;
+    }
+    if (k === 'ArrowDown') this.scroll++;
+    if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+  }
+
+  update(dt: number, timeOfDay: number): void {
+    if (!this.open) return;
+    const hours = Math.floor(timeOfDay * 24);
+    const mins = Math.floor((timeOfDay * 24 * 60) % 60);
+    (this.el.querySelector('.ph-time') as HTMLElement).textContent = `${hours}:${String(mins).padStart(2, '0')}`;
+    const hint = this.el.querySelector('.phone-hint') as HTMLElement;
+    switch (this.app) {
+      case 'home':
+        this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
+        hint.textContent = '↑↓ choose · Enter open · P close';
+        break;
+      case 'record':
+        this.screen.innerHTML = this.recordHtml();
+        hint.textContent = '↑↓ scroll · ⌫ back';
+        break;
+      case 'stats': {
+        const s = this.sim.stats;
+        this.screen.innerHTML = `<div class="ph-title">Stats</div><div class="ph-rows">${[
+          ['Cash', `$${this.sim.cash.toLocaleString()}`], ['Robberies', s.robberies], ['People mugged', s.mugged], ['Safes cracked', s.safes],
+          ['Cars jacked', s.carsJacked], ['Kills', s.kills], ['Highest wanted', `${s.maxStars}★`], ['Flamingos', `${s.collectibles}/30`],
+        ].map(([a, b]) => `<div><span>${a}</span><b>${b}</b></div>`).join('')}</div>`;
+        hint.textContent = '⌫ back';
+        break;
+      }
+      case 'loopr':
+        this.screen.innerHTML = this.looprHtml(performance.now() / 1000);
+        hint.textContent = '↑↓ scroll · L like · ⌫ back';
+        break;
+      case 'rail':
+        if (this.game) {
+          this.game.step(Math.min(dt, 0.05));
+          if (!this.screen.contains(this.game.canvas)) {
+            this.screen.innerHTML = '';
+            this.screen.appendChild(this.game.canvas);
+          }
+          this.game.draw();
+        }
+        hint.textContent = this.game?.over ? 'Enter: run again · ⌫ back' : '←→ lane · ↑ jump · ↓ slide';
+        break;
+    }
+  }
+
+  private recordHtml(): string {
+    const r = this.sim.record;
+    const lvl = threatLevel(r);
+    const score = threatScore(r);
+    const next = THREAT_TIERS[lvl + 1];
+    const pct = next ? Math.min(100, ((score - THREAT_TIERS[lvl].min) / (next.min - THREAT_TIERS[lvl].min)) * 100) : 100;
+    const rows = recordRows(r);
+    const shown = rows.slice(this.scroll, this.scroll + 9);
+    return `<div class="ph-title">Criminal record</div>
+      <div class="ph-threat t${lvl}">${THREAT_TIERS[lvl].name}</div>
+      <div class="ph-bar"><div style="width:${pct}%"></div></div>
+      <div class="ph-sub">Police threat level ${lvl}/5 · arrests ${r.arrests} · deaths ${r.deaths}</div>
+      <div class="ph-table"><div class="ph-th"><span>Charge</span><span>Known</span><span>Unsolved</span></div>
+      ${shown.length ? shown.map((x) => `<div><span>${x.charge}</span><b>${x.known}x</b><i>${x.unsolved}x</i></div>`).join('') : '<div class="ph-empty">Spotless. For now.</div>'}</div>`;
+  }
+
+  private looprHtml(t: number): string {
+    const p = this.posts[this.feedIdx];
+    // A "video": animated abstract shapes, or a shaky street clip for posts about you.
+    const shapes = p.you
+      ? `<div class="lp-clip"><div class="lp-shake" style="transform:translate(${Math.sin(t * 13) * 4}px,${Math.cos(t * 11) * 3}px)">🚨</div><div class="lp-rec">● REC</div></div>`
+      : `<div class="lp-art" style="background:linear-gradient(${(t * 40) % 360}deg,hsl(${p.hue},80%,55%),hsl(${(p.hue + 80) % 360},80%,35%))"><div class="lp-blob s${p.shape}" style="transform:rotate(${t * 60}deg) scale(${1 + Math.sin(t * 2) * 0.15})"></div></div>`;
+    return `<div class="lp-post">${shapes}
+      <div class="lp-side"><div class="lp-heart ${p.liked ? 'on' : ''}">♥</div><small>${p.likes.toLocaleString()}</small></div>
+      <div class="lp-cap"><b>${p.handle}</b> ${p.caption.replace(/[<>]/g, '')}</div></div>`;
+  }
+}
+
+/** Endless runner on train tracks. */
+class RailDash {
+  readonly canvas: HTMLCanvasElement;
+  private g: CanvasRenderingContext2D;
+  private laneIdx = 1;
+  private laneX = 1;
+  private y = 0; // jump height
+  private vy = 0;
+  private sliding = 0;
+  private obstacles: { lane: number; z: number; kind: 'train' | 'low' | 'high' | 'coin' }[] = [];
+  private speed = 9;
+  private dist = 0;
+  private coins = 0;
+  private spawn = 0;
+  over = false;
+  best = 0;
+
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = 260;
+    this.canvas.height = 420;
+    this.canvas.className = 'rd-canvas';
+    this.g = this.canvas.getContext('2d')!;
+  }
+
+  reset(): void {
+    this.laneIdx = 1;
+    this.laneX = 1;
+    this.y = 0;
+    this.vy = 0;
+    this.obstacles = [];
+    this.speed = 9;
+    this.dist = 0;
+    this.coins = 0;
+    this.over = false;
+  }
+
+  lane(d: number): void {
+    if (!this.over) this.laneIdx = Math.max(0, Math.min(2, this.laneIdx + d));
+  }
+  jump(): void {
+    if (!this.over && this.y === 0) this.vy = 9;
+  }
+  slide(): void {
+    if (!this.over) {
+      this.sliding = 0.6;
+      this.vy = Math.min(this.vy, -8);
+    }
+  }
+
+  step(dt: number): void {
+    if (this.over) return;
+    this.speed += dt * 0.25;
+    this.dist += this.speed * dt;
+    this.laneX += (this.laneIdx - this.laneX) * Math.min(1, dt * 14);
+    this.vy -= 28 * dt;
+    this.y = Math.max(0, this.y + this.vy * dt);
+    if (this.y === 0) this.vy = 0;
+    this.sliding = Math.max(0, this.sliding - dt);
+    this.spawn -= dt * this.speed;
+    if (this.spawn <= 0) {
+      this.spawn = 9 + Math.random() * 8;
+      const r = Math.random();
+      const lane = Math.floor(Math.random() * 3);
+      this.obstacles.push({ lane, z: 60, kind: r < 0.35 ? 'train' : r < 0.6 ? 'low' : r < 0.8 ? 'high' : 'coin' });
+      if (r > 0.5) for (let k = 0; k < 3; k++) this.obstacles.push({ lane: (lane + 1) % 3, z: 60 + k * 2.5, kind: 'coin' });
+    }
+    for (const o of this.obstacles) o.z -= this.speed * dt;
+    for (const o of this.obstacles) {
+      if (o.z > 1 || o.z < -1 || Math.round(this.laneX) !== o.lane) continue;
+      if (o.kind === 'coin') {
+        this.coins++;
+        o.z = -99;
+      } else if (o.kind === 'train' || (o.kind === 'low' && this.y < 1.2) || (o.kind === 'high' && this.sliding === 0)) {
+        this.over = true;
+        this.best = Math.max(this.best, Math.floor(this.dist));
+      }
+    }
+    this.obstacles = this.obstacles.filter((o) => o.z > -3);
+  }
+
+  draw(): void {
+    const g = this.g;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const sky = g.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#ff9a8b');
+    sky.addColorStop(0.45, '#ffcf88');
+    sky.addColorStop(0.46, '#5b5f66');
+    sky.addColorStop(1, '#2b2d31');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, W, H);
+    const horizon = H * 0.45;
+    const proj = (lane: number, z: number) => {
+      const p = 1 / (1 + z * 0.12);
+      return { x: W / 2 + (lane - 1) * 70 * p, y: horizon + (H - horizon) * p * 0.95, s: p };
+    };
+    // Rails and sleepers.
+    for (let l = 0; l < 3; l++) {
+      for (const off of [-0.32, 0.32]) {
+        const a = proj(l + off, 60);
+        const b = proj(l + off, 0);
+        g.strokeStyle = '#a7adb5';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(a.x, a.y);
+        g.lineTo(b.x, b.y);
+        g.stroke();
+      }
+    }
+    for (let z = 60 - (this.dist % 3); z > 0; z -= 3) {
+      const a = proj(-0.5, z);
+      const b = proj(2.5, z);
+      g.strokeStyle = 'rgba(120,90,60,0.6)';
+      g.lineWidth = 3 * a.s;
+      g.beginPath();
+      g.moveTo(a.x, a.y);
+      g.lineTo(b.x, b.y);
+      g.stroke();
+    }
+    // Obstacles, far to near.
+    for (const o of [...this.obstacles].sort((a, b) => b.z - a.z)) {
+      const p = proj(o.lane, Math.max(0, o.z));
+      const w = 60 * p.s;
+      if (o.kind === 'train') {
+        g.fillStyle = '#c1121f';
+        g.fillRect(p.x - w / 2, p.y - 90 * p.s, w, 90 * p.s);
+        g.fillStyle = '#ffe8a3';
+        g.fillRect(p.x - w * 0.35, p.y - 75 * p.s, w * 0.7, 18 * p.s);
+      } else if (o.kind === 'low') {
+        g.fillStyle = '#f4a261';
+        g.fillRect(p.x - w / 2, p.y - 20 * p.s, w, 20 * p.s);
+      } else if (o.kind === 'high') {
+        g.fillStyle = '#2a9d8f';
+        g.fillRect(p.x - w / 2, p.y - 80 * p.s, w, 30 * p.s);
+        g.fillRect(p.x - w / 2, p.y - 80 * p.s, 5 * p.s, 80 * p.s);
+        g.fillRect(p.x + w / 2 - 5 * p.s, p.y - 80 * p.s, 5 * p.s, 80 * p.s);
+      } else {
+        g.fillStyle = '#ffd60a';
+        g.beginPath();
+        g.arc(p.x, p.y - 25 * p.s, 9 * p.s, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    // Runner.
+    const me = proj(this.laneX, 0);
+    const h = this.sliding > 0 ? 22 : 48;
+    g.fillStyle = '#ff2fa8';
+    g.fillRect(me.x - 12, me.y - h - this.y * 14, 24, h);
+    g.fillStyle = '#e0ac69';
+    g.fillRect(me.x - 9, me.y - h - 16 - this.y * 14, 18, 16);
+    g.fillStyle = '#fff';
+    g.font = 'bold 16px system-ui';
+    g.fillText(`${Math.floor(this.dist)} m`, 10, 24);
+    g.fillText(`● ${this.coins}`, W - 60, 24);
+    if (this.over) {
+      g.fillStyle = 'rgba(0,0,0,0.6)';
+      g.fillRect(0, H / 2 - 50, W, 100);
+      g.fillStyle = '#fff';
+      g.font = 'bold 26px system-ui';
+      g.textAlign = 'center';
+      g.fillText('WIPED OUT', W / 2, H / 2 - 8);
+      g.font = '14px system-ui';
+      g.fillText(`best ${this.best} m · Enter to run`, W / 2, H / 2 + 20);
+      g.textAlign = 'left';
+    }
+  }
+}

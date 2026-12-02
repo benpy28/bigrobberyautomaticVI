@@ -27,6 +27,7 @@ import {
   PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
 } from '../ai/police';
 import { Crime, WantedSystem } from '../systems/wanted';
+import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
@@ -72,6 +73,18 @@ export interface Pickup {
   spawnIndex: number;
 }
 
+export interface SaveData {
+  version: 1;
+  seed: number;
+  cash: number;
+  owned: boolean[];
+  armor: number;
+  scanner: boolean;
+  record: CrimeRecord;
+  stats: Stats;
+  flamingosTaken: number[];
+}
+
 export const COLLECTIBLE_VALUE = 500;
 /** How close you must be to hold someone up, and how long they take to comply. */
 export const MUG_RANGE = 6;
@@ -104,6 +117,8 @@ export class Simulation {
   liveFix = false;
   cash = 500;
   stats: Stats = { robberies: 0, kills: 0, carsJacked: 0, maxStars: 0, collectibles: 0, mugged: 0, safes: 0 };
+  /** Permanent criminal record (only a new save clears it). */
+  record: CrimeRecord = emptyRecord();
   pickups: Pickup[] = [];
   /** Monotonic counters for audio/visual listeners. */
   counters = { shots: 0, copShots: 0, explosions: 0 };
@@ -309,6 +324,7 @@ export class Simulation {
       knownX: this.liveFix || this.wanted.stars === 0 ? this.knownX : this.searchCentre().x,
       knownZ: this.liveFix || this.wanted.stars === 0 ? this.knownZ : this.searchCentre().z,
       playerSpeed: this.playerSpeed(), playerVx: vel.vx, playerVz: vel.vz, playerHeading: v ? v.heading : this.player.heading,
+      lethalFrom: this.threat().lethalFrom,
     };
   }
 
@@ -424,6 +440,7 @@ export class Simulation {
       }
     }
     this.bus.emit('crime', { crime: c, x, z });
+    addCrime(this.record, c, false);
     const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds });
     if (report) this.applyReport(report);
     // Scare everyone nearby (sound travels further than sight).
@@ -446,7 +463,13 @@ export class Simulation {
 
   private applyReport(r: Report): void {
     const before = this.wanted.stars;
-    for (const inc of r.incidents) this.wanted.commit(inc.crime);
+    const fx = this.threat();
+    this.wanted.heatMult = fx.heatMult;
+    this.wanted.extraCooldown = fx.extraCooldown;
+    for (const inc of r.incidents) {
+      markKnown(this.record, inc.crime);
+      this.wanted.commit(inc.crime);
+    }
     if (r.source === 'police') {
       this.liveFix = true;
       this.knownX = this.px;
@@ -491,6 +514,7 @@ export class Simulation {
     this.stepFighters(dt);
     this.stepDodging();
     this.stepAmbientEvents(dt);
+    this.stepRecognition(dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
     this.stepPopulation(dt);
@@ -1631,6 +1655,59 @@ export class Simulation {
     v.wheelSpin += (sp * dt) / 0.4;
   }
 
+  /** Current police threat level effects, from the criminal record. */
+  threat(): ThreatEffects {
+    return threatEffects(threatLevel(this.record));
+  }
+
+  /** Top-tier offenders get recognised by any officer who gets a good look at them. */
+  private stepRecognition(dt: number): void {
+    this.recogniseCd = Math.max(0, this.recogniseCd - dt);
+    if (this.wanted.stars > 0 || this.death || this.recogniseCd > 0 || !this.threat().recognised) return;
+    if (this.player.buffs.disguise > 0) return;
+    for (const [id, u] of this.police) {
+      const v = this.vehicleById(id);
+      if (!v || !u.seesPlayer || dist(v.x, v.z, this.px, this.pz) > 35) continue;
+      this.recogniseCd = 20;
+      this.wanted.setMinimum(1);
+      this.liveFix = true;
+      this.knownX = this.px;
+      this.knownZ = this.pz;
+      this.notify('An officer recognised you from your record!');
+      return;
+    }
+  }
+
+  private recogniseCd = 0;
+
+  /** Everything worth keeping between sessions (the world itself regenerates from the seed). */
+  exportSave(): SaveData {
+    return {
+      version: 1,
+      seed: this.city.seed,
+      cash: this.cash,
+      owned: [...this.player.owned],
+      armor: this.player.armor,
+      scanner: this.player.scanner,
+      record: JSON.parse(JSON.stringify(this.record)),
+      stats: { ...this.stats },
+      flamingosTaken: this.pickups.filter((p) => p.kind === 'collectible' && p.taken > 0).map((p) => p.spawnIndex),
+    };
+  }
+
+  importSave(d: SaveData): void {
+    if (d.version !== 1) return;
+    this.cash = d.cash;
+    d.owned.forEach((o, i) => {
+      if (i < this.player.owned.length) this.player.owned[i] = o;
+    });
+    this.player.armor = d.armor;
+    this.player.scanner = d.scanner;
+    this.record = d.record;
+    this.stats = { ...this.stats, ...d.stats };
+    for (const pk of this.pickups) if (pk.kind === 'collectible' && d.flamingosTaken.includes(pk.spawnIndex)) pk.taken = Infinity;
+  }
+
   /** Make a civilian fight someone: `target` is a ped id or -1 for the player. */
   startFight(p: PedState, target: number): void {
     if (!p.alive || p.fixed) return;
@@ -1980,7 +2057,7 @@ export class Simulation {
     // Police.
     const stars = this.wanted.stars;
     const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock');
-    const want = UNITS_FOR_STARS[stars];
+    const want = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0);
     if (this.policeSpawnTimer <= 0 && active.length < want) {
       this.policeSpawnTimer = stars === 0 ? 4 : Math.max(0.8, 2.2 - stars * 0.25);
       this.spawnPoliceUnit();
@@ -2193,6 +2270,8 @@ export class Simulation {
 
   private respawn(): void {
     const kind = this.death?.kind ?? 'flatlined';
+    if (kind === 'flatlined') this.record.deaths++;
+    else this.record.arrests++;
     const loc = this.locations.find((l) => l.kind === (kind === 'flatlined' ? 'hospital' : 'police')) ?? this.locations[0];
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = { ...createPlayer(loc.x, loc.z, loc.facing), owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned, scanner: this.player.scanner };

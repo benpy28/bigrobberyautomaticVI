@@ -9,6 +9,8 @@ import { FixedStepper, startLoop, STEP } from './core/loop';
 import { GameRenderer } from './render/renderer';
 import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
+import { Phone } from './systems/phone';
+import type { SaveData } from './game/simulation';
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed') ?? 1337) || 1337;
@@ -24,6 +26,47 @@ const view = new GameRenderer(sim, canvas);
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
+const phone = new Phone(sim, ui);
+
+// ---- Saves: autosaved in this browser; only "New save" wipes the record.
+const SAVE_KEY = 'bra6-save-v1';
+const storage = (() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+})();
+try {
+  const raw = storage?.getItem(SAVE_KEY);
+  if (raw) sim.importSave(JSON.parse(raw) as SaveData);
+} catch {
+  /* corrupt or blocked storage: start fresh */
+}
+const save = () => {
+  try {
+    storage?.setItem(SAVE_KEY, JSON.stringify(sim.exportSave()));
+  } catch {
+    /* storage unavailable */
+  }
+};
+setInterval(save, 20000);
+window.addEventListener('pagehide', save);
+const newSaveBtn = document.getElementById('newsave');
+let confirmNew = false;
+newSaveBtn?.addEventListener('click', () => {
+  if (!confirmNew) {
+    confirmNew = true;
+    newSaveBtn.textContent = 'Click again to wipe everything';
+    return;
+  }
+  try {
+    storage?.removeItem(SAVE_KEY);
+  } catch {
+    /* ignore */
+  }
+  location.reload();
+});
 
 let paused = true;
 let errorShown = false;
@@ -52,6 +95,7 @@ const showOverlay = (show: boolean) => {
         ? `Cash $${sim.cash.toLocaleString()} · Robberies ${s.robberies} · Mugged ${s.mugged} · Safes ${s.safes} · Cars jacked ${s.carsJacked} · Kills ${s.kills} · Max ★${s.maxStars} · Flamingos ${s.collectibles}`
         : '';
     playBtn.textContent = sim.time > 1 ? 'RESUME' : 'CLICK TO PLAY';
+    save();
   }
 };
 
@@ -73,11 +117,14 @@ startLoop(stepper, (_alpha, frameDt) => {
   if (!paused) {
     view.look(m.dx, m.dy);
     if (input.consumePressed('KeyM')) audio.toggleMute();
+    if (input.consumePressed('KeyP')) phone.toggle();
+    input.phoneOpen = phone.open;
     stepper.advance(frameDt);
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
   view.render(paused ? 0 : frameDt, aiming);
   hud.update(view.yaw, frameDt);
+  phone.update(frameDt, view.timeOfDay);
   audio.update();
 }, reportError);
 
@@ -88,4 +135,4 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 // Exposed for debugging in the browser console.
-(window as unknown as { game: unknown }).game = { sim, view };
+(window as unknown as { game: unknown }).game = { sim, view, phone };

@@ -89,6 +89,8 @@ export interface PoliceIntel {
   playerVx: number;
   playerVz: number;
   playerHeading: number;
+  /** Star level from which officers open fire (lower for known violent offenders). */
+  lethalFrom?: number;
 }
 
 export interface PoliceAction {
@@ -207,7 +209,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     act.input.boost = intel.stars >= 4 && d > 60 && Math.abs(act.input.steer) < 0.3;
     if (intel.playerSpeed < 4 && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
-    if (u.seesPlayer && intel.stars >= 3 && d < 38 && u.shootCd === 0) {
+    if (u.seesPlayer && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0) {
       u.shootCd = ctx.rng.range(0.8, 1.4);
       act.shoot = clamp(0.5 - d / 90 - intel.playerSpeed / 120 + intel.stars * 0.04, 0.05, 0.55);
     }
@@ -245,7 +247,7 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   const tx = sees || intel.liveFix ? player.x : searching ? p.coverX! : intel.knownX;
   const tz = sees || intel.liveFix ? player.z : searching ? p.coverZ! : intel.knownZ;
   const d = dist(p.x, p.z, tx, tz);
-  const lethal = intel.stars >= 2;
+  const lethal = intel.stars >= (intel.lethalFrom ?? 2);
   // Keep a firing distance when shooting; close in to cuff otherwise.
   const keep = lethal && sees ? 8 : searching ? 0.5 : 0.9;
   let tvx = 0;

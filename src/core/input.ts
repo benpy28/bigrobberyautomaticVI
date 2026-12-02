@@ -20,6 +20,8 @@ export interface InputFrame {
   cycleWeapon: boolean; // Q pressed this step
   cameraYaw: number; // radians, from the camera rig
   cameraPitch: number; // radians, used for aiming elevation when aimPitch is absent
+  /** Phone is out (distracted driving / walking). */
+  phoneOut?: boolean;
   /** Direction from the player's hand to whatever is under the crosshair (defaults to cameraYaw/cameraPitch). */
   aimYaw?: number;
   aimPitch?: number;
@@ -53,6 +55,8 @@ export class InputManager {
   private pressed = new Set<string>();
   private mouseDown = false;
   rightDown = false;
+  /** While the phone is open, arrow keys and Enter belong to the phone. */
+  phoneOpen = false;
   private mousePressed = false;
   mouseDX = 0;
   mouseDY = 0;
@@ -110,9 +114,10 @@ export class InputManager {
   /** Build a frame snapshot. Call once per simulation step; edge flags are consumed. */
   sample(cameraYaw: number, cameraPitch = 0, aimYaw = cameraYaw, aimPitch = cameraPitch): InputFrame {
     const k = (c: string) => this.down.has(c);
+    const arrows = !this.phoneOpen;
     const f: InputFrame = {
-      moveX: (k('KeyD') || k('ArrowRight') ? 1 : 0) - (k('KeyA') || k('ArrowLeft') ? 1 : 0),
-      moveZ: (k('KeyW') || k('ArrowUp') ? 1 : 0) - (k('KeyS') || k('ArrowDown') ? 1 : 0),
+      moveX: (k('KeyD') || (arrows && k('ArrowRight')) ? 1 : 0) - (k('KeyA') || (arrows && k('ArrowLeft')) ? 1 : 0),
+      moveZ: (k('KeyW') || (arrows && k('ArrowUp')) ? 1 : 0) - (k('KeyS') || (arrows && k('ArrowDown')) ? 1 : 0),
       sprint: k('ShiftLeft') || k('ShiftRight'),
       jump: this.pressed.has('Space'),
       handbrake: k('Space'),
@@ -120,7 +125,8 @@ export class InputManager {
       fire: this.mouseDown || k('KeyJ'),
       aim: this.rightDown || k('KeyK'),
       firePressed: this.mousePressed || this.pressed.has('KeyJ'),
-      interact: this.pressed.has('KeyF') || this.pressed.has('Enter'),
+      interact: this.pressed.has('KeyF') || (!this.phoneOpen && this.pressed.has('Enter')),
+      phoneOut: this.phoneOpen,
       horn: k('KeyH'),
       rob: k('KeyE'),
       digit: DIGITS.findIndex((d) => this.pressed.has(d)),

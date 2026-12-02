@@ -86,6 +86,9 @@ export class WantedSystem {
   seen = false;
   /** Total time with stars > 0 (for scoring). */
   chaseTime = 0;
+  /** From the criminal record: known offenders draw more heat and take longer to lose. */
+  heatMult = 1;
+  extraCooldown = 0;
 
   constructor(private readonly listener: WantedListener = {}) {}
 
@@ -95,11 +98,11 @@ export class WantedSystem {
 
   /** 0..1 progress towards losing the cops. */
   get escapeProgress(): number {
-    return this.stars === 0 ? 0 : Math.min(1, this.unseenTime / cooldownFor(this.stars));
+    return this.stars === 0 ? 0 : Math.min(1, this.unseenTime / (cooldownFor(this.stars) + this.extraCooldown));
   }
 
   commit(crime: Crime): void {
-    this.addHeat(CRIME_HEAT[crime]);
+    this.addHeat(CRIME_HEAT[crime] * this.heatMult);
     // Any new crime resets the escape timer - the cops know where you are.
     this.unseenTime = 0;
   }
@@ -135,7 +138,7 @@ export class WantedSystem {
       return;
     }
     this.unseenTime += dt;
-    if (this.unseenTime >= cooldownFor(this.stars)) {
+    if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
       this.clear();
       this.listener.onStarsChanged?.(0, stars);
