@@ -27,7 +27,7 @@ describe('daily life', () => {
     expect(sim.clock - c0).toBeCloseTo(10 / DAY_LENGTH, 4);
   });
 
-  it('hunger and energy drain, food refills, starving hurts but never kills', () => {
+  it('hunger and energy drain; starving does no damage but slows sprinting by 20%', () => {
     const sim = freshSim();
     const h0 = sim.player.hunger;
     for (let i = 0; i < 60 * 30; i++) step(sim);
@@ -36,9 +36,22 @@ describe('daily life', () => {
     sim.player.hunger = 0;
     const hp = sim.player.health;
     for (let i = 0; i < 60 * 10; i++) step(sim);
-    expect(sim.player.health).toBeLessThan(hp);
-    expect(sim.player.health).toBeGreaterThanOrEqual(1);
+    expect(sim.player.health).toBe(hp);
     expect(sim.death).toBeFalsy();
+
+    // Sprint distance over 2 s on open ground: fed vs starving.
+    const run = (hunger: number) => {
+      const s = freshSim();
+      s.player.hunger = hunger;
+      s.player.energy = 100;
+      for (let i = 0; i < 20; i++) step(s, { moveZ: 1, sprint: true, cameraYaw: s.player.heading });
+      const x0 = s.player.x, z0 = s.player.z;
+      for (let i = 0; i < 60; i++) step(s, { moveZ: 1, sprint: true, cameraYaw: s.player.heading });
+      return Math.hypot(s.player.x - x0, s.player.z - z0);
+    };
+    const fed = run(80);
+    const starving = run(0);
+    expect(starving / fed).toBeCloseTo(0.8, 1);
   });
 
   it('exhausted players cannot sprint', () => {

@@ -1780,11 +1780,9 @@ export class Simulation {
     const p = this.player;
     if (!this.death) {
       p.hunger = Math.max(0, p.hunger - dt * (100 / 1500));
-      p.energy = Math.max(0, p.energy - dt * (100 / 2400) * (p.sprinting ? 2.5 : 1));
-      if (p.hunger <= 0) {
-        p.health = Math.max(1, p.health - dt * 0.6);
-        p.regenDelay = 5;
-      }
+      // Starving never hurts you: stamina just drains 20% faster and sprinting is 20% slower.
+      const starving = p.hunger <= 0 ? 1.2 : 1;
+      p.energy = Math.max(0, p.energy - dt * (100 / 2400) * (p.sprinting ? 2.5 : 1) * starving);
     }
     // Phone actions: bank transfers and buying homes.
     const a = input.action;

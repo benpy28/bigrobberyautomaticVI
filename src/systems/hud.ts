@@ -165,7 +165,7 @@ export class Hud {
     if (b.damage > 0) bl.push(`💉 ${Math.ceil(b.damage)}s`);
     if (p.scanner) bl.push('📡');
     // Needs only show up when they matter.
-    if (p.hunger < 30) bl.push(p.hunger <= 0 ? '🍔 starving' : '🍔 hungry');
+    if (p.hunger < 30) bl.push(p.hunger <= 0 ? '🍔 starving (slower)' : '🍔 hungry');
     if (p.energy < 25) bl.push(p.energy <= 12 ? '😴 exhausted' : '😴 tired');
     this.buffs.textContent = bl.join('  ');
 

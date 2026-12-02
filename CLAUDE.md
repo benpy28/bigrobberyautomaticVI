@@ -102,7 +102,8 @@ only when relevant. Menus, stats, the criminal record, jobs, bank and homes live
 ## Daily life
 
 `sim.clock` (0..1, `DAY_LENGTH` real seconds per day) is simulation state; the renderer reads it.
-Hunger and energy drain over time (starving hurts down to 1 HP, exhaustion blocks sprinting). Bank
+Hunger and energy drain over time. Starving never does damage: sprint is 20% slower and energy drains 20%
+faster. Exhaustion blocks sprinting. Bank
 money is safe from death/arrest; transfers need an ATM (inside a store or the bank). Owned homes have a
 bed: hold E beside it to sleep 8 hours, heal and save (not while wanted).
 

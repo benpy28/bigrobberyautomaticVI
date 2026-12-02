@@ -150,7 +150,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   // Exhausted: no sprinting.
   p.sprinting = input.sprint && mag > 0.1 && p.energy > 12;
   const buff = (p.buffs.speed > 0 ? 1.3 : 1) * WEAPONS[p.weapon].mobility;
-  const spd = (p.sprinting ? SPRINT_SPEED : WALK_SPEED) * buff;
+  // Starving: sprinting is 20% slower (no damage).
+  const spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff;
   const accel = p.onGround ? 14 : 3;
   p.vx = damp(p.vx, mx * spd, accel, dt);
   p.vz = damp(p.vz, mz * spd, accel, dt);
