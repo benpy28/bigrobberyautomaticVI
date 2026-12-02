@@ -85,6 +85,8 @@ export interface PoliceUnit {
   home?: { x: number; z: number };
   /** Dispatched to set up a roadblock here. */
   roadblockAt?: { x: number; z: number };
+  /** Canvassing the streets around a body (no suspect yet). */
+  investigating?: boolean;
 }
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {

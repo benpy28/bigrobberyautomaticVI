@@ -80,6 +80,13 @@ Police never react to a crime they could not know about:
    close) stops the call; breaking LOS early drains awareness.
 4. A witness/CCTV report gives stars but only a **search area** at the crime location, not a live fix.
 Disguise kit makes the player look 1.7× further away to witnesses and to police without a live fix.
+6. **Bodies get found.** An unwitnessed killing gives no stars, but the body stays (up to ~6 min) until a
+   passer-by phones it in (4–7.5 s later, unless something happens to them) or an officer sees it. Police
+   then canvass the area for 3 min with no suspect: an officer who sees you with a gun out, or hanging
+   around the body, makes you the murder suspect (2+ stars, live fix).
+7. **Descriptions.** If anyone reported you during a chase, the police keep your description for 4 min
+   after you escape: an officer who gets a good look (cars 30 m, on foot 22 m) recognises you. A
+   disguise kit clears it.
 5. **A drawn gun is itself noticed** (`brandishing`, one star if reported). The player starts holstered
    (`Unarmed`, key 1). People who see a gun stare, back off, cower or run.
 

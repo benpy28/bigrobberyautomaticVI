@@ -189,6 +189,9 @@ export class Simulation {
       onEvaded: (stars) => {
         // Getting away is its own reward: no cash for it.
         this.bus.emit('evaded', { stars, reward: 0 });
+        // If anyone got a look at you, the police keep your description for a while.
+        if (this.describedThisChase) this.description = { until: this.time + 240, stars: Math.max(1, stars - 1) };
+        this.describedThisChase = false;
         this.detection.clear();
         for (const u of this.police.values()) if (u.mode !== 'patrol') u.mode = 'leave';
       },
@@ -445,6 +448,13 @@ export class Simulation {
     }
     this.bus.emit('crime', { crime: c, x, z });
     addCrime(this.record, c, false);
+    if (c === 'pedKilled' || c === 'policeKilled' || c === 'vehicularManslaughter') {
+      // Someone will find the body eventually, unless they already saw it happen.
+      const seen = policeSaw || cameras.length > 0 || peds.length > 0;
+      for (const p of this.peds) {
+        if (!p.alive && p.deadTime < 0.5 && dist(p.x, p.z, x, z) < 5 && !this.bodies.has(p.id)) this.bodies.set(p.id, { crime: c, found: seen, callT: -1, finder: -1 });
+      }
+    }
     const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds });
     if (report) this.applyReport(report);
     // Scare everyone nearby (sound travels further than sight).
@@ -467,6 +477,7 @@ export class Simulation {
 
   private applyReport(r: Report): void {
     const before = this.wanted.stars;
+    this.describedThisChase = true;
     const fx = this.threat();
     this.wanted.heatMult = fx.heatMult;
     this.wanted.extraCooldown = fx.extraCooldown;
@@ -516,6 +527,9 @@ export class Simulation {
     this.stepImpacts(dt);
     this.stepCrashInjuries();
     this.stepPerception(dt);
+    // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
+    this.stepBodies(dt);
+    this.stepInvestigation(dt);
     this.stepBrandishing(input, dt);
     this.stepFighters(dt);
     this.stepDodging(dt);
@@ -1718,6 +1732,26 @@ export class Simulation {
   /** Top-tier offenders get recognised by any officer who gets a good look at them. */
   private stepRecognition(dt: number): void {
     this.recogniseCd = Math.max(0, this.recogniseCd - dt);
+    // They have your description from a recent chase: officers who get a good look know it's you.
+    const desc = this.description;
+    if (desc && (this.time > desc.until || this.wanted.stars > 0)) this.description = null;
+    else if (desc && !this.death && this.player.buffs.disguise <= 0) {
+      let spotted = false;
+      for (const [id, u] of this.police) {
+        const v = this.vehicleById(id);
+        if (v && u.seesPlayer && dist(v.x, v.z, this.px, this.pz) < 30) spotted = true;
+      }
+      for (const p of this.peds) if (this.copsSeeing.has(p.id) && dist(p.x, p.z, this.px, this.pz) < 22) spotted = true;
+      if (spotted) {
+        this.description = null;
+        this.wanted.setMinimum(desc.stars);
+        this.liveFix = true;
+        this.knownX = this.px;
+        this.knownZ = this.pz;
+        this.notify('An officer matched you to the description!');
+        return;
+      }
+    }
     if (this.wanted.stars > 0 || this.death || this.recogniseCd > 0 || !this.threat().recognised) return;
     if (this.player.buffs.disguise > 0) return;
     for (const [id, u] of this.police) {
@@ -1734,6 +1768,142 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ investigations
+
+  /** Bodies you left behind, and whether anyone has found them yet. */
+  readonly bodies = new Map<number, { crime: Crime; found: boolean; callT: number; finder: number }>();
+  /** Police canvassing an area around a body, with no suspect yet. */
+  investigation: { x: number; z: number; t: number; crime: Crime } | null = null;
+  /** The police know what you look like (from a recent chase), until `until`. */
+  description: { until: number; stars: number } | null = null;
+  private describedThisChase = false;
+  private bodyScan = 0;
+
+  /**
+   * Bodies get found: an officer who sees one reacts at once; a passer-by runs
+   * off and phones it in a few seconds later (unless something happens to them
+   * first). With no description of the killer, the police canvass the area.
+   */
+  private stepBodies(dt: number): void {
+    this.bodyScan -= dt;
+    const scan = this.bodyScan <= 0;
+    if (scan) this.bodyScan = 0.4;
+    for (const [id, b] of this.bodies) {
+      if (b.found) continue;
+      const body = this.peds.find((p) => p.id === id);
+      if (!body) {
+        this.bodies.delete(id);
+        continue;
+      }
+      if (b.callT >= 0) {
+        const finder = this.peds.find((p) => p.id === b.finder);
+        if (!finder || !finder.alive) {
+          b.callT = -1; // they never made the call
+          continue;
+        }
+        b.callT -= dt;
+        if (b.callT <= 0) {
+          b.found = true;
+          this.bodyFound(body.x, body.z, b.crime, false);
+        }
+        continue;
+      }
+      if (!scan || body.deadTime < 3) continue;
+      const sees = (x: number, y: number, z: number, r: number) => dist(x, z, body.x, body.z) < r && this.clearShot(x, y, z, body.x, body.y + 0.3, body.z);
+      let copFound = false;
+      for (const [vid] of this.police) {
+        const v = this.vehicleById(vid);
+        if (v && v.alive && sees(v.x, v.y + 1.4, v.z, 25)) copFound = true;
+      }
+      for (const p of this.peds) if (p.role === 'cop' && p.alive && sees(p.x, p.y + 1.6, p.z, 25)) copFound = true;
+      if (copFound) {
+        b.found = true;
+        this.bodyFound(body.x, body.z, b.crime, true);
+        continue;
+      }
+      for (const p of this.peds) {
+        if (p.role !== 'civ' || !p.alive || p.fixed || (p.mode !== 'walk' && p.mode !== 'idle')) continue;
+        if (!sees(p.x, p.y + 1.6, p.z, 14)) continue;
+        b.callT = this.rng.range(4, 7.5);
+        b.finder = p.id;
+        scare(p, body.x, body.z, 1, 10);
+        break;
+      }
+    }
+  }
+
+  private bodyFound(x: number, z: number, crime: Crime, byPolice: boolean): void {
+    if (this.wanted.stars > 0) return; // they're already after you
+    this.notify(byPolice ? 'Police found a body. They are searching the area.' : 'Someone found a body and called it in. Police are searching the area.');
+    if (this.investigation) {
+      this.investigation.x = x;
+      this.investigation.z = z;
+      this.investigation.t = 0;
+      return;
+    }
+    this.investigation = { x, z, t: 0, crime };
+    // Nearby patrols head over; two more units come from the station.
+    for (const [id, u] of this.police) {
+      const v = this.vehicleById(id);
+      if (!v || u.mode !== 'patrol' || dist(v.x, v.z, x, z) > 300) continue;
+      u.mode = 'respond';
+      u.searchX = x;
+      u.searchZ = z;
+      u.onScene = 0;
+      u.route = null;
+      u.investigating = true;
+    }
+    for (let k = 0; k < 2; k++) {
+      const v = this.spawnPoliceUnit({ x, z });
+      if (v) this.police.get(v.id)!.investigating = true;
+    }
+  }
+
+  /** Units canvass the streets around the scene; anyone acting suspicious gets stopped. */
+  private stepInvestigation(dt: number): void {
+    const inv = this.investigation;
+    if (!inv) return;
+    inv.t += dt;
+    if (this.wanted.stars > 0 || inv.t > 180) {
+      for (const u of this.police.values()) if (u.investigating) {
+        u.investigating = false;
+        if (this.wanted.stars === 0) u.mode = 'leave';
+      }
+      this.investigation = null;
+      return;
+    }
+    // Keep the units moving between junctions near the scene.
+    const nodes = this.city.traffic.nodes;
+    for (const u of this.police.values()) {
+      if (!u.investigating || u.mode !== 'respond' || u.onScene < 8) continue;
+      for (let n = 0; n < 12; n++) {
+        const c = nodes[this.rng.int(0, nodes.length - 1)];
+        if (dist(c.x, c.z, inv.x, inv.z) > 160) continue;
+        u.searchX = c.x;
+        u.searchZ = c.z;
+        u.onScene = 0;
+        u.route = null;
+        break;
+      }
+    }
+    // Who looks like the killer? A gun in hand, or hanging around the body.
+    if (this.death || dist(this.px, this.pz, inv.x, inv.z) > 260) return;
+    const watched = [...this.police.values()].some((u) => u.seesPlayer) || this.copsSeeing.size > 0;
+    if (!watched) return;
+    const nearScene = dist(this.px, this.pz, inv.x, inv.z) < 12;
+    if (this.gunDrawn() || nearScene) {
+      this.investigation = null;
+      markKnown(this.record, inv.crime);
+      this.wanted.commit(inv.crime);
+      this.wanted.setMinimum(2);
+      this.liveFix = true;
+      this.knownX = this.px;
+      this.knownZ = this.pz;
+      this.describedThisChase = true;
+      this.notify(this.gunDrawn() ? 'Police: armed suspect near the murder scene!' : 'Police: suspect at the scene!');
+    }
+  }
 
   /** Everything worth keeping between sessions (the world itself regenerates from the seed). */
   exportSave(): SaveData {
@@ -2494,7 +2664,7 @@ export class Simulation {
       case 'sandwich': p.hunger = Math.min(100, p.hunger + 55); break;
       case 'coffee': p.energy = Math.min(100, p.energy + 30); break;
       case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
-      case 'disguise': p.buffs.disguise = 180; break;
+      case 'disguise': p.buffs.disguise = 180; this.description = null; break;
       case 'adrenaline': p.buffs.damage = 45; break;
       case 'scanner': p.scanner = true; break;
       case 'scratcher': {
@@ -2597,7 +2767,12 @@ export class Simulation {
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
       if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
-      if (!p.alive) return p.deadTime < 90 && d < PED_DESPAWN;
+      if (!p.alive) {
+        const body = this.bodies.get(p.id);
+        if (body && !body.found) return p.deadTime < 400; // lies there until someone finds it
+        if (p.deadTime >= 90 || d >= PED_DESPAWN) this.bodies.delete(p.id);
+        return p.deadTime < 90 && d < PED_DESPAWN;
+      }
       return d < PED_DESPAWN;
     });
   }
@@ -2829,6 +3004,8 @@ export class Simulation {
       this.contraband = false;
     }
     const loc = (kind === 'flatlined' ? this.locations.find((l) => l.kind === 'hospital') : this.nearestStation(this.px, this.pz)) ?? this.locations[0];
+    this.description = null;
+    this.investigation = null;
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
