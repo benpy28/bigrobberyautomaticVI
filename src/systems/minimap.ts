@@ -4,6 +4,7 @@
  * live blips: police with vision cones, the helicopter spotlight, witnesses,
  * the search area, shops and your last car.
  */
+import { GANGS, turfOf } from '../world/gangs';
 import type { Simulation } from '../game/simulation';
 import { DISTRICTS } from '../world/city';
 import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../ai/police';
@@ -48,6 +49,14 @@ export class Minimap {
       const col = DISTRICTS[k.district].mapColor;
       g.fillStyle = k.park ? '#3d8a48' : `rgb(${(col >> 16) & 255},${(col >> 8) & 255},${col & 255})`;
       g.globalAlpha = k.park ? 0.9 : 0.35;
+      g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
+    }
+    // Crew turf: a tint in their colours.
+    for (const t of turfOf(c)) {
+      const col = GANGS[t.gang].color;
+      g.fillStyle = `rgb(${(col >> 16) & 255},${(col >> 8) & 255},${col & 255})`;
+      g.globalAlpha = 0.45;
+      const k = t.block;
       g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
     }
     g.globalAlpha = 1;

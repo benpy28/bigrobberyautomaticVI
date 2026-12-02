@@ -74,6 +74,9 @@ export interface PedState {
   fists?: boolean;
   /** 0..0.6: leg wounds slow them down (they limp). */
   limp?: number;
+  /** Crew member (index into GANGS) and the corner they hang out on. */
+  gang?: number;
+  post?: { x: number; z: number };
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
 }
@@ -91,7 +94,16 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
   }
   let tvx = 0;
   let tvz = 0;
-  if (p.mode === 'idle') {
+  if (p.mode === 'idle' && p.post && !p.fixed) {
+    // Crew members hang around their corner.
+    const dx = p.post.x - p.x;
+    const dz = p.post.z - p.z;
+    const d = Math.hypot(dx, dz);
+    if (d > 3) {
+      tvx = (dx / d) * 1.2;
+      tvz = (dz / d) * 1.2;
+    }
+  } else if (p.mode === 'idle') {
     if (p.fixed) {
       const dx = p.fixed.x - p.x;
       const dz = p.fixed.z - p.z;
@@ -141,8 +153,14 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
     }
     p.heading = Math.atan2(dx, dz);
     if (p.timer <= 0) {
-      p.mode = 'flee';
-      p.timer = 5;
+      if (p.post) {
+        // Crew members go back to their corner.
+        p.mode = 'idle';
+        p.timer = 1e9;
+      } else {
+        p.mode = 'flee';
+        p.timer = 5;
+      }
     }
   } else if (p.mode === 'watch') {
     // Stand and stare, backing away slowly if the threat is close.

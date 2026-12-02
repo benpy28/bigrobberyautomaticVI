@@ -372,6 +372,22 @@ const CLERK_TALK = [
   "Camera's always on, by the way. Just so you know. For everyone.",
 ];
 
+/** Crew members on their corner. */
+const GANG_TALK = [
+  "You lost?",
+  "This ain't a tour, friend.",
+  "Keep walking. Nothing to see on this block.",
+  "You buying or just looking? 'Cause we don't do looking.",
+  "Who sent you?",
+  "Nice night. Be a shame if you hung around for it.",
+  "Cops don't come down here much. You'd do well to remember why.",
+  "You know whose corner this is, right?",
+  "Move along, man. Seriously.",
+  "Don't make me ask twice.",
+];
+const GANG_WARN = ["Say that again. Go on.", "You've got about three seconds.", "Wrong block to run your mouth on.", "Boys, you hear this guy?"];
+const GANG_ATTACK = ["That's it.", "Get him!", "You done now.", "Should've kept walking."];
+
 /** Officers: polite, short, watching you. */
 const COP_TALK = [
   "Evening. Keep it moving, please.",
@@ -480,7 +496,7 @@ export interface TalkContext {
   tired: boolean;
   hungry: boolean;
   /** Their side. */
-  role: 'civ' | 'cop' | 'clerk';
+  role: 'civ' | 'cop' | 'clerk' | 'gang';
   armed: boolean;
   brave: boolean;
 }
@@ -526,6 +542,10 @@ export function talkTo(p: Persona, c: TalkContext, rng: Rng): Exchange {
     if (c.gunOut) return { them: 'Drop it! Hands where I can see them!', reaction: 'warn' };
     return { them: rng.pick(COP_TALK), reaction: c.talks >= 3 ? 'leave' : 'chat' };
   }
+  if (c.role === 'gang') {
+    if (c.gunOut) return { them: rng.pick(GANG_ATTACK), reaction: c.armed ? 'gun' : 'fight' };
+    return { them: rng.pick(c.talks >= 2 ? GANG_WARN : GANG_TALK), reaction: c.talks >= 3 ? (c.armed ? 'gun' : 'fight') : 'warn' };
+  }
   // Things about you come first: a gun, being wanted, being notorious.
   if (c.gunOut) return { them: rng.pick(ABOUT_YOU.gun), reaction: 'flee' };
   if (c.wanted > 0 && rng.chance(0.7)) return { them: rng.pick(ABOUT_YOU.wanted), reaction: 'flee' };
@@ -556,6 +576,11 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng): Exchange {
     if (c.provokes >= 2) return { you, them: rng.pick(COP_ARREST), reaction: 'arrest' };
     return { you, them: rng.pick(COP_WARN), reaction: 'warn' };
   }
+  if (c.role === 'gang') {
+    // They don't back down on their own corner.
+    if (c.provokes >= 1 || c.gunOut) return { you, them: rng.pick(GANG_ATTACK), reaction: c.armed ? 'gun' : 'fight' };
+    return { you, them: rng.pick(GANG_WARN), reaction: 'warn' };
+  }
   if (c.role === 'clerk') return { you, them: c.provokes >= 1 ? 'Get out of my store.' : rng.pick(p.archetype.retort), reaction: 'retort' };
   // Nobody squares up to someone holding a gun.
   if (c.gunOut) return { you, them: rng.pick(ABOUT_YOU.gun), reaction: 'flee' };
@@ -569,7 +594,7 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng): Exchange {
 
 /** Rough count of distinct lines available (for the curious). */
 export function lineCount(): number {
-  let n = CLERK_TALK.length + COP_TALK.length + COP_WARN.length + COP_ARREST.length + TIPS.length + BACK_OFF.length + SQUARE_UP.length + PULL_GUN.length + PATIENCE_OUT.length;
+  let n = GANG_TALK.length + GANG_WARN.length + GANG_ATTACK.length + CLERK_TALK.length + COP_TALK.length + COP_WARN.length + COP_ARREST.length + TIPS.length + BACK_OFF.length + SQUARE_UP.length + PULL_GUN.length + PATIENCE_OUT.length;
   for (const a of ARCHETYPES) n += a.talk.length + a.retort.length;
   for (const g of Object.values(GREET)) n += g.length;
   for (const d of Object.values(DISTRICT_TALK)) n += d.length;

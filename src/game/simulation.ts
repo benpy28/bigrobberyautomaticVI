@@ -21,6 +21,7 @@ import {
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
+import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
@@ -186,6 +187,7 @@ export class Simulation {
     this.cameras = this.city.cameras;
     this.detection = new DetectionSystem(() => this.rng.next());
     this.search = new SearchCoordinator(this.city);
+    this.turf = turfOf(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
@@ -429,7 +431,7 @@ export class Simulation {
     // Violence right in front of someone needs no identifying: they run and dial at once.
     const violent = audible || c === 'assault' || c === 'mugging' || c === 'carjack' || c === 'pedHit' || c === 'vehicularManslaughter' || c === 'assaultPolice' || c === 'storeRobbery' || c === 'bankRobbery';
     for (const p of this.peds) {
-      if (p.role !== 'civ' || !p.alive) continue;
+      if (p.role !== 'civ' || !p.alive || p.gang !== undefined) continue; // crews don't talk to the police
       const d0 = dist(p.x, p.z, this.px, this.pz);
       const isVictim = extra.victims?.includes(p.id) ?? false;
       const d = this.civSees(p, isVictim || (audible && d0 < HEARING_RANGE));
@@ -550,6 +552,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTalk(input, dt);
+    this.stepGangs(dt);
     this.stepCrashedDrivers();
     this.stepServices(input, dt);
     this.stepTrafficLaw(input, dt);
@@ -904,6 +907,7 @@ export class Simulation {
 
   private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
     const cop = p.role === 'cop';
+    if (p.gang !== undefined) this.gangHeat[p.gang] = Math.max(this.gangHeat[p.gang], GANG_HOSTILE + 60);
     if (part === 'arm' || part === 'leg') {
       // Arms and legs hurt (and slow them down) but never kill.
       amount = Math.min(amount, Math.max(0, p.health - 1));
@@ -1653,7 +1657,7 @@ export class Simulation {
     const yaw = input.aimYaw ?? input.cameraYaw;
     let seen = false;
     for (const p of this.peds) {
-      if (!p.alive || p.role !== 'civ') continue;
+      if (!p.alive || p.role !== 'civ' || p.gang !== undefined) continue;
       if (p.mode === 'watch' || p.mode === 'call' || p.mode === 'fight' || p.mode === 'flee') continue;
       if (p === this.muggingTarget) continue;
       const d = this.civSees(p, false);
@@ -1865,6 +1869,63 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  // ------------------------------------------------------------ gangs
+
+  readonly turf: Turf[];
+  /** How much each crew wants you gone (>= GANG_HOSTILE: they come for you). */
+  readonly gangHeat = GANGS.map(() => 0);
+  /** Crew whose turf you're on (-1 if none). */
+  onTurf = -1;
+  private gangSpawnT = 0;
+
+  private stepGangs(dt: number): void {
+    // Keep each corner manned while you're nearby (they arrive out of sight).
+    this.gangSpawnT -= dt;
+    if (this.gangSpawnT <= 0) {
+      this.gangSpawnT = 1.5;
+      for (const t of this.turf) {
+        const d = dist(t.spot.x, t.spot.z, this.px, this.pz);
+        if (d > 170) continue;
+        const crew = this.peds.filter((p) => p.alive && p.gang === t.gang && p.post && dist(p.post.x, p.post.z, t.spot.x, t.spot.z) < 1);
+        if (crew.length >= CREW_SIZE) continue;
+        if (d < 60 && this.clearShot(t.spot.x, 1.6, t.spot.z, this.px, this.player.y + 1.6, this.pz)) continue;
+        const g = GANGS[t.gang];
+        const p = this.spawnPed(t.spot.x + this.rng.range(-2.5, 2.5), t.spot.z + this.rng.range(-2.5, 2.5), 'civ');
+        p.gang = t.gang;
+        p.post = { x: t.spot.x, z: t.spot.z };
+        p.shirt = g.color;
+        p.pants = 0x111827;
+        p.armed = this.rng.chance(0.55);
+        p.brave = true;
+        p.wallet = this.rng.int(80, 600);
+        p.mode = 'idle';
+        p.timer = 1e9;
+        p.heading = this.rng.range(-Math.PI, Math.PI);
+      }
+    }
+    // Where are you, and what are you doing there?
+    const was = this.onTurf;
+    this.onTurf = this.mode.mode === 'onFoot' || this.playerVehicle ? turfAt(this.turf, this.px, this.pz) : -1;
+    if (this.onTurf >= 0 && was !== this.onTurf) this.notify(`${GANGS[this.onTurf].name} territory`);
+    for (let g = 0; g < GANGS.length; g++) {
+      let near = false;
+      for (const p of this.peds) if (p.gang === g && p.alive && dist(p.x, p.z, this.px, this.pz) < 8) near = true;
+      if (this.onTurf === g && this.gunDrawn()) this.gangHeat[g] += dt * 9;
+      else if (near && this.mode.mode === 'onFoot') this.gangHeat[g] += dt * 1.4; // loitering on their corner
+      else this.gangHeat[g] = Math.max(0, this.gangHeat[g] - dt * (this.onTurf === g ? 0.3 : 1));
+      this.gangHeat[g] = Math.min(this.gangHeat[g], 200);
+      if (this.gangHeat[g] < GANG_HOSTILE || this.death) continue;
+      // Hostile: anyone from the crew who can see you comes for you.
+      for (const p of this.peds) {
+        if (p.gang !== g || !p.alive || p.mode === 'fight') continue;
+        const d = dist(p.x, p.z, this.px, this.pz);
+        if (d > 45 || !this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) continue;
+        this.startFight(p, -1);
+        p.timer = 30;
+      }
+    }
+  }
   /** Traffic cars you crashed into, and when their driver gets out to deal with you. */
   private crashedDrivers = new Map<number, number>();
 
@@ -1995,6 +2056,7 @@ export class Simulation {
   /** Display name: "Marisol, barista" / "Officer" / "Clerk". */
   speakerName(p: PedState): string {
     if (p.role === 'cop') return 'Officer';
+    if (p.gang !== undefined) return `${this.persona(p).name}, ${GANGS[p.gang].name}`;
     const per = this.persona(p);
     return p.fixed ? `${per.name}, clerk` : `${per.name}, ${per.archetype.label}`;
   }
@@ -2041,11 +2103,12 @@ export class Simulation {
       hurt: this.player.health < 45,
       tired: this.player.energy < 25,
       hungry: this.player.hunger < 30,
-      role: p.role === 'cop' ? 'cop' : p.fixed ? 'clerk' : 'civ',
+      role: p.role === 'cop' ? 'cop' : p.fixed ? 'clerk' : p.gang !== undefined ? 'gang' : 'civ',
       armed: p.armed,
       brave: p.brave,
     };
     const ex = input.provoke ? provokeLine(per, ctx, this.rng) : talkTo(per, ctx, this.rng);
+    if (p.gang !== undefined) this.gangHeat[p.gang] += input.provoke ? 18 : 4;
     if (input.provoke) c.provokes++;
     else c.talks++;
     this.speech = { name: this.speakerName(p), text: ex.them, you: ex.you, t: 3.2 + ex.them.length * 0.045 };
@@ -3187,7 +3250,7 @@ export class Simulation {
       this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
       budget--;
     }
-    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive).length;
+    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive && p.gang === undefined).length;
     let pb = initial ? pedTarget : 3;
     for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget; n++) {
       const id = this.rng.int(0, this.city.peds.nodes.length - 1);
