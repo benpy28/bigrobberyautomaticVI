@@ -9,7 +9,8 @@ import { ARMOR_AMOUNT, ARMOR_PRICE, LocationKind } from '../world/locations';
 export const PAGE_SIZE = 9;
 
 export type StoreItemId =
-  | 'protein' | 'energy' | 'hotdog' | 'medkit' | 'disguise' | 'scratcher' | 'scanner' | 'repair' | 'nitro' | 'adrenaline' | 'donut' | 'cigars';
+  | 'protein' | 'energy' | 'hotdog' | 'medkit' | 'disguise' | 'scratcher' | 'scanner' | 'repair' | 'nitro' | 'adrenaline' | 'donut' | 'cigars'
+  | 'coffee' | 'sandwich';
 
 export interface ShopEntry {
   /** 'w:<weaponIndex>' | 'armor' | 'car:<kind>' | 'item:<StoreItemId>' */
@@ -22,7 +23,9 @@ export interface ShopEntry {
 export const STORE_ITEMS: { id: StoreItemId; label: string; price: number; detail: string }[] = [
   { id: 'protein', label: 'Protein Bar', price: 40, detail: '+30% run speed for 90s' },
   { id: 'energy', label: 'Volt Energy Drink', price: 35, detail: 'Speed + super jump for 30s' },
-  { id: 'hotdog', label: 'Gas Station Hot Dog', price: 15, detail: '+25 health (probably)' },
+  { id: 'sandwich', label: 'Sourdough Sandwich', price: 12, detail: 'Fills you up' },
+  { id: 'coffee', label: 'Coffee', price: 6, detail: 'Wakes you up' },
+  { id: 'hotdog', label: 'Gas Station Hot Dog', price: 15, detail: '+25 health, takes the edge off hunger' },
   { id: 'donut', label: 'Glazed Donut Box', price: 25, detail: '+40 health, sugar rush' },
   { id: 'medkit', label: 'First Aid Kit', price: 250, detail: 'Full health' },
   { id: 'disguise', label: 'Disguise Kit', price: 400, detail: 'Hat + shades: witnesses and cops ID you far slower for 3 min' },

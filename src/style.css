@@ -157,3 +157,6 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .job b { display: block; font-size: 13px; }
 .job span { display: block; color: #bbb; font-size: 11px; margin-top: 2px; }
 .job i { position: absolute; right: 10px; top: 8px; font-style: normal; color: #7dffa6; font-weight: 800; }
+
+.bank-bal { margin: 4px 14px 6px; font: 900 30px var(--font); color: #7dffa6; }
+.bank-bal small { display: block; font: 700 11px var(--font); color: #aaa; }

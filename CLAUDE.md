@@ -93,6 +93,19 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Police must never steer straight through buildings: route on roads, cut direct only through a clear
   car-wide corridor. `tests/police.test.ts` drives random pursuits and fails on any wall crash.
 
+## UI rule: no clutter
+
+New features must not crowd the screen. The HUD shows only what matters right now (money, health,
+stars, one objective line, one context prompt, minimap). Status icons (hunger, tiredness, buffs) appear
+only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P).
+
+## Daily life
+
+`sim.clock` (0..1, `DAY_LENGTH` real seconds per day) is simulation state; the renderer reads it.
+Hunger and energy drain over time (starving hurts down to 1 HP, exhaustion blocks sprinting). Bank
+money is safe from death/arrest; transfers need an ATM (inside a store or the bank). Owned homes have a
+bed: hold E beside it to sleep 8 hours, heal and save (not while wanted).
+
 ## Conventions
 
 - Strict TS (`noUnusedLocals/Parameters`). Prefix intentionally unused params with `_`.

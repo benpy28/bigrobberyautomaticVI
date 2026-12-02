@@ -164,6 +164,9 @@ export class Hud {
     if (b.disguise > 0) bl.push(`🕶 ${Math.ceil(b.disguise)}s`);
     if (b.damage > 0) bl.push(`💉 ${Math.ceil(b.damage)}s`);
     if (p.scanner) bl.push('📡');
+    // Needs only show up when they matter.
+    if (p.hunger < 30) bl.push(p.hunger <= 0 ? '🍔 starving' : '🍔 hungry');
+    if (p.energy < 25) bl.push(p.energy <= 12 ? '😴 exhausted' : '😴 tired');
     this.buffs.textContent = bl.join('  ');
 
     // Weapon / vehicle.
@@ -238,6 +241,7 @@ export class Hud {
       if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;
       return armed ? `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}` : 'Draw a gun to rob this place';
     }
+    if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;
     const t = sim.nearLoot;
     if (t) {
       if (t.cooldown > 0) return t.kind === 'safe' ? 'Safe: empty' : 'Register: empty';

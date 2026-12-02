@@ -22,7 +22,7 @@ const SIREN_OFF_B = mat(0x000044);
 const BURNT = mat(0x1c1a1a, { rough: 1 });
 
 /** Length of a full in-game day in real seconds. */
-export const DAY_LENGTH = 16 * 60;
+export { DAY_LENGTH } from '../game/simulation';
 
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
@@ -43,7 +43,10 @@ export class GameRenderer {
   private searchRing: THREE.Mesh;
   private jobBeam: THREE.Mesh;
   private elapsed = 0;
-  timeOfDay = 0.66; // start at golden hour
+  /** Time of day comes from the simulation clock (sleeping skips it forward). */
+  get timeOfDay(): number {
+    return this.sim.clock;
+  }
 
   // Camera rig state.
   yaw = 0;
@@ -253,7 +256,6 @@ export class GameRenderer {
   render(frameDt: number, aiming: boolean): void {
     const sim = this.sim;
     this.elapsed += frameDt;
-    this.timeOfDay = (this.timeOfDay + frameDt / DAY_LENGTH) % 1;
     const p = sim.player;
     // Recoil kick when a new shot fires.
     if (p.fireCooldown > this.lastShotCooldown + 0.01 && !WEAPONS[p.weapon].melee) this.recoil += WEAPONS[p.weapon].recoil;

@@ -110,7 +110,8 @@ document.addEventListener('pointerlockchange', () => {
 
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
 if (params.has('autoplay')) showOverlay(false);
-if (params.has('time')) view.timeOfDay = Number(params.get('time')) % 1;
+if (params.has('time')) sim.clock = Number(params.get('time')) % 1;
+sim.bus.on('slept', () => save());
 
 startLoop(stepper, (_alpha, frameDt) => {
   const m = input.consumeMouse();

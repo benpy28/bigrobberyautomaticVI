@@ -84,7 +84,15 @@ export interface SaveData {
   record: CrimeRecord;
   stats: Stats;
   flamingosTaken: number[];
+  bank?: number;
+  homes?: number[];
+  clock?: number;
+  hunger?: number;
+  energy?: number;
 }
+
+/** Length of a full in-game day in real seconds. */
+export const DAY_LENGTH = 16 * 60;
 
 export const COLLECTIBLE_VALUE = 500;
 /** How close you must be to hold someone up, and how long they take to comply. */
@@ -519,6 +527,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTrafficLaw(input, dt);
+    this.stepLife(input, dt);
     this.stepJobs(input, dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
@@ -1699,6 +1708,11 @@ export class Simulation {
       record: JSON.parse(JSON.stringify(this.record)),
       stats: { ...this.stats },
       flamingosTaken: this.pickups.filter((p) => p.kind === 'collectible' && p.taken > 0).map((p) => p.spawnIndex),
+      bank: this.bank,
+      homes: [...this.homes],
+      clock: this.clock,
+      hunger: this.player.hunger,
+      energy: this.player.energy,
     };
   }
 
@@ -1713,7 +1727,125 @@ export class Simulation {
     this.record = d.record;
     this.stats = { ...this.stats, ...d.stats };
     for (const pk of this.pickups) if (pk.kind === 'collectible' && d.flamingosTaken.includes(pk.spawnIndex)) pk.taken = Infinity;
+    this.bank = d.bank ?? 0;
+    for (const h of d.homes ?? []) this.homes.add(h);
+    if (d.clock !== undefined) this.clock = d.clock;
+    if (d.hunger !== undefined) this.player.hunger = d.hunger;
+    if (d.energy !== undefined) this.player.energy = d.energy;
   }
+
+  /** Time of day 0..1 (0 = midnight, 0.5 = noon). Starts at golden hour. */
+  clock = 0.66;
+  /** Money in the bank: safe from death and arrest. */
+  bank = 0;
+  /** Buildings the player owns as homes (indices into city.buildings). */
+  readonly homes = new Set<number>();
+  private sleepT = 0;
+
+  /** Apartments for sale, with prices (deterministic per city). */
+  homeListings(): { building: number; name: string; price: number; district: string }[] {
+    const out: { building: number; name: string; price: number; district: string }[] = [];
+    const names = ['Studio', 'Loft', 'Flat', 'Penthouse', 'Garden unit', 'Victorian walk-up'];
+    this.city.buildings.forEach((b, i) => {
+      if (b.interior !== 'apartment' || out.length >= 8) return;
+      const prem = b.district === 'heights' ? 1.6 : b.district === 'strip' ? 1.4 : b.district === 'downtown' ? 2 : 1;
+      out.push({ building: i, name: `${names[i % names.length]}, ${this.city.districtAt(b.door.x, b.door.z).name}`, price: Math.round((12000 + (i % 7) * 4000) * prem / 500) * 500, district: b.district });
+    });
+    return out;
+  }
+
+  /** Where your bed is in a home you own. */
+  bedOf(building: number): { x: number; z: number } {
+    const f = this.city.buildings[building].frame;
+    // Beside the bed (furnish() puts it at u = W/4, d = D - 1.8, 2 m wide), on the room side.
+    const u = f.width / 4 - 1.0 - 0.7;
+    const d = f.depth - 1.8;
+    return { x: f.ox + f.ux * u + f.ix * d, z: f.oz + f.uz * u + f.iz * d };
+  }
+
+  /** Standing at an ATM: inside a store or the bank, or at one of the street ATMs. */
+  atATM(): boolean {
+    if (this.mode.mode !== 'onFoot') return false;
+    for (const l of this.locations) if ((l.kind === 'store' || l.kind === 'bank') && dist(l.x, l.z, this.px, this.pz) < 6) return true;
+    return false;
+  }
+
+  /**
+   * Daily life: hunger and tiredness, the bank and homes. Starving drains
+   * health; exhaustion stops you sprinting. Sleeping at home skips 8 hours,
+   * heals you and saves.
+   */
+  private stepLife(input: InputFrame, dt: number): void {
+    this.clock = (this.clock + dt / DAY_LENGTH) % 1;
+    const p = this.player;
+    if (!this.death) {
+      p.hunger = Math.max(0, p.hunger - dt * (100 / 1500));
+      p.energy = Math.max(0, p.energy - dt * (100 / 2400) * (p.sprinting ? 2.5 : 1));
+      if (p.hunger <= 0) {
+        p.health = Math.max(1, p.health - dt * 0.6);
+        p.regenDelay = 5;
+      }
+    }
+    // Phone actions: bank transfers and buying homes.
+    const a = input.action;
+    if (a?.type === 'bank') {
+      if (!this.atATM()) this.notify('Find an ATM: inside any store or the bank');
+      else if (a.amount > 0) {
+        const amt = Math.min(a.amount, this.cash);
+        this.cash -= amt;
+        this.bank += amt;
+        this.notify(`Deposited $${amt.toLocaleString()}`);
+      } else {
+        const amt = Math.min(-a.amount, this.bank);
+        this.bank -= amt;
+        this.cash += amt;
+        this.notify(`Withdrew $${amt.toLocaleString()}`);
+      }
+    } else if (a?.type === 'service' && a.id.startsWith('buyHome:')) {
+      const b = Number(a.id.slice(8));
+      const listing = this.homeListings().find((l) => l.building === b);
+      if (listing && !this.homes.has(b)) {
+        // Real estate is paid from the bank, then cash.
+        const total = this.bank + this.cash;
+        if (total < listing.price) this.notify(`Need $${listing.price.toLocaleString()} (bank + cash)`);
+        else {
+          const fromBank = Math.min(this.bank, listing.price);
+          this.bank -= fromBank;
+          this.cash -= listing.price - fromBank;
+          this.homes.add(b);
+          this.notify(`You bought: ${listing.name}. Sleep in your bed to save and rest.`);
+        }
+      }
+    }
+    // Sleeping: hold E at your bed.
+    let atBed = false;
+    if (this.mode.mode === 'onFoot' && !this.death) {
+      for (const h of this.homes) {
+        const bed = this.bedOf(h);
+        if (dist(bed.x, bed.z, this.px, this.pz) < 2) atBed = true;
+      }
+    }
+    this.nearBed = atBed;
+    if (atBed && input.rob) {
+      if (this.wanted.stars > 0) {
+        if (this.time % 2 < dt) this.notify("You can't sleep with the police looking for you");
+        return;
+      }
+      this.sleepT += dt;
+      if (this.sleepT > 1.2) {
+        this.sleepT = 0;
+        this.clock = (this.clock + 8 / 24) % 1;
+        p.energy = 100;
+        p.hunger = Math.max(0, p.hunger - 25);
+        p.health = PLAYER_MAX_HEALTH;
+        this.notify('You slept 8 hours. Game saved.');
+        this.bus.emit('slept', {});
+      }
+    } else this.sleepT = 0;
+  }
+
+  /** At the bed in a home you own (for the HUD prompt). */
+  nearBed = false;
 
   /** Phone job board and the job in progress. */
   jobOffers: JobOffer[] = [];
@@ -2217,10 +2349,12 @@ export class Simulation {
     const p = this.player;
     const last = this.vehicleById(this.lastVehicleId);
     switch (id) {
-      case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); break;
-      case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); break;
-      case 'hotdog': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 25); break;
-      case 'donut': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 40); p.buffs.speed = Math.max(p.buffs.speed, 15); break;
+      case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); p.hunger = Math.min(100, p.hunger + 20); break;
+      case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); p.energy = Math.min(100, p.energy + 35); break;
+      case 'hotdog': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 25); p.hunger = Math.min(100, p.hunger + 30); break;
+      case 'donut': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 40); p.buffs.speed = Math.max(p.buffs.speed, 15); p.hunger = Math.min(100, p.hunger + 30); break;
+      case 'sandwich': p.hunger = Math.min(100, p.hunger + 55); break;
+      case 'coffee': p.energy = Math.min(100, p.energy + 30); break;
       case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
       case 'disguise': p.buffs.disguise = 180; break;
       case 'adrenaline': p.buffs.damage = 45; break;
@@ -2535,7 +2669,13 @@ export class Simulation {
     }
     const loc = this.locations.find((l) => l.kind === (kind === 'flatlined' ? 'hospital' : 'police')) ?? this.locations[0];
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
-    this.player = { ...createPlayer(loc.x, loc.z, loc.facing), owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned, scanner: this.player.scanner };
+    this.player = {
+      ...createPlayer(loc.x, loc.z, loc.facing),
+      owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned,
+      scanner: this.player.scanner,
+      hunger: Math.max(40, this.player.hunger),
+      energy: Math.max(40, this.player.energy),
+    };
     this.player.health = PLAYER_MAX_HEALTH;
     this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
     this.wanted.clear();

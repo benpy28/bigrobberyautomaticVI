@@ -92,13 +92,16 @@ export interface PlayerState {
   scanner: boolean;
   /** Seconds left lying on the ground after being knocked down (no control). */
   down: number;
+  /** 100 = full / rested, 0 = starving / exhausted. */
+  hunger: number;
+  energy: number;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
-    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, fireCooldown: 0, aimTimer: 0,
+    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
   };
 }
@@ -144,7 +147,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     mx /= mag;
     mz /= mag;
   }
-  p.sprinting = input.sprint && mag > 0.1;
+  // Exhausted: no sprinting.
+  p.sprinting = input.sprint && mag > 0.1 && p.energy > 12;
   const buff = (p.buffs.speed > 0 ? 1.3 : 1) * WEAPONS[p.weapon].mobility;
   const spd = (p.sprinting ? SPRINT_SPEED : WALK_SPEED) * buff;
   const accel = p.onGround ? 14 : 3;

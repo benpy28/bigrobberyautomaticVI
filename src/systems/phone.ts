@@ -17,7 +17,7 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes';
 
 interface Post {
   handle: string;
@@ -38,6 +38,8 @@ const CAPTIONS = [
 ];
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
   { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
+  { id: 'bank', name: 'Bank', color: '#2a9d8f', glyph: '¤' },
+  { id: 'homes', name: 'Homes', color: '#e76f51', glyph: '⌂' },
   { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
   { id: 'stats', name: 'Stats', color: '#7dffa6', glyph: '★' },
   { id: 'loopr', name: 'Loopr', color: '#ff2fa8', glyph: '∞' },
@@ -129,6 +131,26 @@ export class Phone {
       }
       return;
     }
+    if (this.app === 'bank') {
+      const amounts = [100, 1000, 10000];
+      if (k === 'ArrowDown') this.scroll = Math.min(5, this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      if (k === 'Enter') {
+        const amt = amounts[this.scroll % 3];
+        this.act({ type: 'bank', amount: this.scroll < 3 ? amt : -amt });
+      }
+      return;
+    }
+    if (this.app === 'homes') {
+      const n = this.sim.homeListings().length;
+      if (k === 'ArrowDown') this.scroll = Math.min(n - 1, this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      if (k === 'Enter') {
+        const l = this.sim.homeListings()[this.scroll];
+        if (l) this.act({ type: 'service', id: `buyHome:${l.building}` });
+      }
+      return;
+    }
     if (this.app === 'jobs') {
       const n = this.sim.jobOffers.length;
       if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, n - 1), this.scroll + 1);
@@ -165,6 +187,27 @@ export class Phone {
         this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter open · P close';
         break;
+      case 'bank': {
+        const opts = ['Deposit $100', 'Deposit $1,000', 'Deposit $10,000', 'Withdraw $100', 'Withdraw $1,000', 'Withdraw $10,000'];
+        this.screen.innerHTML = `<div class="ph-title">Bank</div>
+          <div class="bank-bal"><small>Balance</small>$${this.sim.bank.toLocaleString()}</div>
+          <div class="ph-sub">Cash on you: $${this.sim.cash.toLocaleString()} · money in the bank is safe if you're arrested or killed</div>
+          <div class="jobs">${opts.map((o, i) => `<div class="job ${i === this.scroll ? 'sel' : ''}"><b>${o}</b></div>`).join('')}</div>
+          <div class="ph-sub">${this.sim.atATM() ? 'At an ATM ✓' : 'Transfers need an ATM: any store or the bank'}</div>`;
+        hint.textContent = '↑↓ choose · Enter · ⌫ back';
+        break;
+      }
+      case 'homes': {
+        const ls = this.sim.homeListings();
+        this.screen.innerHTML = `<div class="ph-title">Homes</div><div class="ph-sub">Sleep in your own bed to rest, heal and save.</div><div class="jobs">${ls
+          .map((l, i) => {
+            const own = this.sim.homes.has(l.building);
+            return `<div class="job ${i === this.scroll ? 'sel' : ''}"><em>${own ? 'YOURS' : 'FOR SALE'}</em><b>${l.name}</b><i>${own ? '✓' : '$' + l.price.toLocaleString()}</i></div>`;
+          })
+          .join('')}</div>`;
+        hint.textContent = '↑↓ choose · Enter buy · ⌫ back';
+        break;
+      }
       case 'jobs':
         this.screen.innerHTML = this.jobsHtml();
         hint.textContent = this.sim.activeJob ? 'X cancel job · ⌫ back' : '↑↓ choose · Enter accept · ⌫ back';
