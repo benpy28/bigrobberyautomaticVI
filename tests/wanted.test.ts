@@ -100,3 +100,15 @@ describe('WantedSystem decay', () => {
     expect(w.heat).toBe(0);
   });
 });
+
+describe('search clock', () => {
+  it("doesn't run until officers are actually searching the area", () => {
+    const w = new WantedSystem();
+    w.commit('storeRobbery');
+    expect(w.stars).toBeGreaterThan(0);
+    for (let i = 0; i < 60 * 300; i++) w.update(1 / 60, false, false);
+    expect(w.stars).toBeGreaterThan(0); // nobody looking yet: still wanted
+    for (let i = 0; i < 60 * 200 && w.stars > 0; i++) w.update(1 / 60, false, true);
+    expect(w.stars).toBe(0);
+  });
+});

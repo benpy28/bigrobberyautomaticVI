@@ -70,6 +70,10 @@ export interface PoliceUnit {
   /** Set when the assigned point has been checked; the coordinator gives a new one. */
   taskDone: boolean;
   holdT: number;
+  /** The station this unit came from (and goes back to). */
+  home?: { x: number; z: number };
+  /** Dispatched to set up a roadblock here. */
+  roadblockAt?: { x: number; z: number };
 }
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
@@ -131,6 +135,11 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     return act;
   }
 
+  if (u.mode === 'leave' && u.home) {
+    // Head back to the station.
+    act.input = navigateTo(u, v, ctx, u.home.x, u.home.z, v.spec.maxSpeed * 0.45, dt, true);
+    return act;
+  }
   if (u.mode === 'patrol' || u.mode === 'leave') {
     act.input = stepTraffic(u.brain, v, ctx, dt);
     return act;
@@ -150,7 +159,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   }
   if (u.mode === 'respond') {
     const d = dist(v.x, v.z, u.searchX, u.searchZ);
-    if (d > 16 && u.onScene === 0) act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, v.spec.maxSpeed * 0.6, dt, true);
+    if (d > 16 && u.onScene === 0) act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, v.spec.maxSpeed * (u.roadblockAt ? 0.9 : 0.6), dt, true);
     else {
       u.onScene += dt;
       act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };
@@ -323,8 +332,8 @@ export interface Helicopter {
   vy: number;
 }
 
-export function createHelicopter(x: number, z: number): Helicopter {
-  return { x, z, y: 55, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: 450, alive: true, seesPlayer: false, shootCd: 2, sweep: 0, rotor: 0, vy: 0 };
+export function createHelicopter(x: number, z: number, y = 55): Helicopter {
+  return { x, z, y, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: 450, alive: true, seesPlayer: false, shootCd: 2, sweep: 0, rotor: 0, vy: 0 };
 }
 
 /** Helicopter: follows the player when it has a fix, otherwise sweeps the search area with its spotlight. */

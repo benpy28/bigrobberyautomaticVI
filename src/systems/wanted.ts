@@ -82,9 +82,12 @@ export function starsForHeat(heat: number): number {
   return s;
 }
 
-/** Seconds out of sight needed to lose the cops. */
+/**
+ * Seconds of searching (with officers actually in the search area) before
+ * the police give up: 45 s at one star up to two minutes at six.
+ */
 export function cooldownFor(stars: number): number {
-  return stars <= 0 ? 0 : 6 + stars * 4;
+  return stars <= 0 ? 0 : 30 + stars * 15;
 }
 
 
@@ -137,7 +140,12 @@ export class WantedSystem {
     if (stars > this.stars) this.addHeat(Math.max(0, STAR_THRESHOLDS[Math.min(stars, MAX_STARS)] - this.heat));
   }
 
-  update(dt: number, policeHasLineOfSight: boolean): void {
+  /**
+   * `searching` = officers are actually out looking in the search area. While
+   * they're still on their way the clock doesn't run: you can't "escape" a
+   * search that hasn't started.
+   */
+  update(dt: number, policeHasLineOfSight: boolean, searching = true): void {
     if (this.stars === 0) {
       this.seen = false;
       this.unseenTime = 0;
@@ -152,7 +160,7 @@ export class WantedSystem {
       this.addHeat(SEEN_HEAT_RATE * dt);
       return;
     }
-    this.unseenTime += dt;
+    if (searching) this.unseenTime += dt;
     if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
       this.clear();

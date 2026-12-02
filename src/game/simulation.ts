@@ -8,7 +8,7 @@ import { emptyInput, InputFrame } from '../core/input';
 import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
-import { City } from '../world/city';
+import { City, SIDEWALK } from '../world/city';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -1233,7 +1233,7 @@ export class Simulation {
       this.knownX = this.px;
       this.knownZ = this.pz;
     }
-    if (!this.death) this.wanted.update(dt, this.liveFix);
+    if (!this.death) this.wanted.update(dt, this.liveFix, this.policeSearchingArea());
 
     const stars = this.wanted.stars;
     for (const u of this.police.values()) {
@@ -2505,22 +2505,35 @@ export class Simulation {
       this.policeSpawnTimer = stars === 0 ? 4 : Math.max(0.8, 2.2 - stars * 0.25);
       this.spawnPoliceUnit();
     }
+    this.stepRoadblockSetup();
     if (stars >= 4 && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle) {
       this.roadblockTimer = 22;
       this.spawnRoadblock();
     }
     // Helicopter.
     if (stars >= 4 && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
-      const a = this.rng.range(0, Math.PI * 2);
-      this.heli = createHelicopter(this.px + Math.sin(a) * 220, this.pz + Math.cos(a) * 220);
-      this.notify('Police chopper inbound');
-    }
-    if (stars === 0 && this.heli) {
-      if (this.heli.alive) {
-        this.heli.x += dt * 30;
-        this.heli.y += dt * 5;
+      const st = this.nearestStation(this.px, this.pz);
+      if (st) {
+        this.heli = createHelicopter(st.x, st.z, st.building.base + st.building.height + 2);
+        this.notify('Police chopper inbound');
       }
-      if (dist(this.heli.x, this.heli.z, this.px, this.pz) > 300 || this.heli.y > 120 || (!this.heli.alive && this.heli.y <= 0)) this.heli = null;
+    }
+    if (this.heli?.alive && stars > 0) this.heli.y += (55 - this.heli.y) * Math.min(1, dt * 0.6); // climb out
+    if (stars === 0 && this.heli) {
+      // Fly back to the nearest station's roof and land.
+      const st = this.nearestStation(this.heli.x, this.heli.z);
+      if (this.heli.alive && st) {
+        const dx = st.x - this.heli.x;
+        const dz = st.z - this.heli.z;
+        const d = Math.hypot(dx, dz);
+        const sp = Math.min(30, d);
+        this.heli.x += (dx / (d || 1)) * sp * dt;
+        this.heli.z += (dz / (d || 1)) * sp * dt;
+        this.heli.heading = Math.atan2(dx, dz);
+        const roof = st.building.base + st.building.height + 2;
+        if (d < 30) this.heli.y += (roof - this.heli.y) * Math.min(1, dt);
+        if (d < 3 && this.heli.y < roof + 1) this.heli = null;
+      } else if (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 200) this.heli = null;
     }
     // Despawn.
     const pv = this.playerVehicle;
@@ -2528,7 +2541,11 @@ export class Simulation {
       if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id)) continue;
       const d = dist(v.x, v.z, this.px, this.pz);
       const u = this.police.get(v.id);
-      const limit = u ? (u.mode === 'leave' || !v.alive ? 150 : u.mode === 'roadblock' ? 220 : 320) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      if (u && u.home && u.mode === 'leave' && dist(v.x, v.z, u.home.x, u.home.z) < 12) {
+        this.removeVehicle(v.id); // back in the station garage
+        continue;
+      }
+      const limit = u ? (!v.alive ? 150 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
       if (d > limit) this.removeVehicle(v.id);
     }
     this.peds = this.peds.filter((p) => {
@@ -2598,30 +2615,68 @@ export class Simulation {
     }
   }
 
-  private spawnPoliceUnit(respondTo?: { x: number; z: number }): void {
+  /** Police stations: where every unit comes from and goes back to. */
+  get stations(): GameLocation[] {
+    return this.locations.filter((l) => l.kind === 'police');
+  }
+
+  /** The kerb out front of a station, where its cars pull out from and park. */
+  stationKerb(l: GameLocation): { x: number; z: number } {
+    const d = l.building.door;
+    const f = forward(d.facing);
+    return { x: d.x + f.x * (SIDEWALK + 3), z: d.z + f.z * (SIDEWALK + 3) };
+  }
+
+  nearestStation(x: number, z: number): GameLocation | null {
+    let best: GameLocation | null = null;
+    let bd = Infinity;
+    for (const s of this.stations) {
+      const d = dist(s.x, s.z, x, z);
+      if (d < bd) {
+        bd = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Dispatch a car from the station nearest to where it's needed. It pulls
+   * out onto the street in front of the station; nothing appears from thin air.
+   */
+  private spawnPoliceUnit(respondTo?: { x: number; z: number }, roadblockAt?: { x: number; z: number }): VehicleState | null {
     const stars = this.wanted.stars;
     const nodes = this.city.traffic.nodes;
-    for (let n = 0; n < 30; n++) {
-      const a = this.rng.int(0, nodes.length - 1);
+    const target = roadblockAt ?? respondTo ?? (stars > 0 ? { x: this.knownX, z: this.knownZ } : { x: this.px, z: this.pz });
+    // Quiet times: patrols come out of any station.
+    const st = stars === 0 && !respondTo && !roadblockAt ? this.stations[this.rng.int(0, this.stations.length - 1)] : this.nearestStation(target.x, target.z);
+    if (!st) return null;
+    const kerb = this.stationKerb(st);
+    // The street segment in front of the station.
+    const a = this.city.traffic.nearest(kerb.x, kerb.z);
+    let b = this.city.traffic.neighbours(a)[0];
+    let bestOff = Infinity;
+    let bestT = 0.5;
+    for (const c of this.city.traffic.neighbours(a)) {
       const na = nodes[a];
-      const d = dist(na.x, na.z, this.px, this.pz);
-      const minD = stars === 0 ? 120 : 130;
-      if (d < minD || d > 240) continue;
-      if (stars > 0 && this.city.lineOfSight(na.x, na.z, this.px, this.pz) && d < 180) continue;
-      // Head along the edge that points most toward the player.
-      const nb = this.city.traffic.neighbours(a);
-      let b = nb[0];
-      let best = -Infinity;
-      for (const c of nb) {
-        const nc = nodes[c];
-        const score = stars === 0 ? this.rng.next() : -dist(nc.x, nc.z, this.px, this.pz);
-        if (score > best) {
-          best = score;
-          b = c;
-        }
+      const nc = nodes[c];
+      const ex = nc.x - na.x;
+      const ez = nc.z - na.z;
+      const len2 = ex * ex + ez * ez;
+      const t = Math.max(0.12, Math.min(0.88, ((kerb.x - na.x) * ex + (kerb.z - na.z) * ez) / len2));
+      const off = Math.hypot(na.x + ex * t - kerb.x, na.z + ez * t - kerb.z);
+      if (off < bestOff) {
+        bestOff = off;
+        b = c;
+        bestT = t;
       }
-      const pose = spawnPose(this.city, a, b, 0.15);
-      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 100)) continue;
+    }
+    for (let n = 0; n < 4; n++) {
+      // Pull out heading towards the job if possible.
+      const [from, to] = n % 2 === 0 ? [a, b] : [b, a];
+      const t = n % 2 === 0 ? bestT : 1 - bestT;
+      const pose = spawnPose(this.city, from, to, Math.max(0.1, Math.min(0.9, t + (n >= 2 ? 0.08 : 0))));
+      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 64)) continue;
       const r = this.rng.next();
       const kind: VehicleKind =
         stars >= 6 ? (r < 0.5 ? 'swat' : 'interceptor')
@@ -2629,17 +2684,33 @@ export class Simulation {
         : stars >= 3 && r < 0.45 ? 'interceptor' : 'cruiser';
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'police';
-      const mode = respondTo ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
-      const u = createPoliceUnit(v.id, mode, a, b, this.rng.chance(0.5) ? 1 : -1);
-      u.searchX = respondTo ? respondTo.x : this.knownX;
-      u.searchZ = respondTo ? respondTo.z : this.knownZ;
-      if (mode !== 'patrol') {
-        const f = forward(v.heading);
-        v.vx = f.x * 15;
-        v.vz = f.z * 15;
-      }
+      const mode = respondTo || roadblockAt ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
+      const u = createPoliceUnit(v.id, mode, from, to, this.rng.chance(0.5) ? 1 : -1);
+      u.searchX = target.x;
+      u.searchZ = target.z;
+      u.home = kerb;
+      u.roadblockAt = roadblockAt;
       this.police.set(v.id, u);
-      return;
+      return v;
+    }
+    return null;
+  }
+
+  /** Roadblock units park across the road once they reach their junction. */
+  private stepRoadblockSetup(): void {
+    for (const u of this.police.values()) {
+      if (!u.roadblockAt || u.mode !== 'respond') continue;
+      const v = this.vehicleById(u.vehicleId);
+      if (!v) continue;
+      if (this.liveFix && this.wanted.stars < 3) {
+        u.roadblockAt = undefined;
+        u.mode = 'pursue';
+        continue;
+      }
+      if (dist(v.x, v.z, u.roadblockAt.x, u.roadblockAt.z) < 14) {
+        u.mode = 'roadblock';
+        u.roadblockAt = undefined;
+      }
     }
   }
 
@@ -2654,6 +2725,11 @@ export class Simulation {
     const d = dist(n.x, n.z, this.px, this.pz);
     if (d < 70 || d > 190) return;
     if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return;
+    // Only if a car from a station can get there before the suspect does.
+    const st = this.nearestStation(n.x, n.z);
+    if (!st || dist(st.x, st.z, n.x, n.z) / 26 > d / sp) return;
+    for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
+    return;
     // Park across the player's approach direction.
     const approach = Math.abs(vel.vx) > Math.abs(vel.vz) ? 'x' : 'z';
     const heading = approach === 'x' ? 0 : Math.PI / 2;
@@ -2723,7 +2799,7 @@ export class Simulation {
       this.activeJob = null;
       this.contraband = false;
     }
-    const loc = this.locations.find((l) => l.kind === (kind === 'flatlined' ? 'hospital' : 'police')) ?? this.locations[0];
+    const loc = (kind === 'flatlined' ? this.locations.find((l) => l.kind === 'hospital') : this.nearestStation(this.px, this.pz)) ?? this.locations[0];
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
@@ -2754,6 +2830,21 @@ export class Simulation {
 
   searchRadius(): number {
     return searchAreaRadius(this.wanted.stars, this.searchState.lostFor);
+  }
+
+  /** Are any officers (in cars, on foot or in the air) actually in the search area? */
+  policeSearchingArea(): boolean {
+    if (this.wanted.stars === 0) return false;
+    if (this.heli?.alive) return true;
+    const c = this.searchCentre();
+    const r = this.searchRadius() + 40;
+    for (const u of this.police.values()) {
+      if (u.mode === 'leave') continue;
+      const v = this.vehicleById(u.vehicleId);
+      if (v && dist(v.x, v.z, c.x, c.z) < r) return true;
+    }
+    for (const p of this.peds) if (p.role === 'cop' && p.alive && dist(p.x, p.z, c.x, c.z) < r) return true;
+    return false;
   }
 }
 

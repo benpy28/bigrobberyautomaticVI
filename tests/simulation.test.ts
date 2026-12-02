@@ -279,8 +279,9 @@ describe('Simulation realism', () => {
     const sim = new Simulation(6);
     isolate(sim);
     sim.wanted.commit('carjack');
+    sim.policeSearchingArea = () => true; // officers are out looking (the test removes the cars)
     const before = sim.cash;
-    for (let i = 0; i < 60 * 30 && sim.wanted.stars > 0; i++) {
+    for (let i = 0; i < 60 * 60 && sim.wanted.stars > 0; i++) {
       sim.step(emptyInput(), DT);
       isolate(sim);
     }

@@ -101,8 +101,13 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   if (dealer2) add('dealership', 'Prestige Autohaus', dealer2, 0);
   const hosp = pickIn(['coral', 'heights']);
   if (hosp) add('hospital', 'Bayview Medical', hosp, 0);
-  const pd = pickIn(['downtown', 'coral', 'harbor']);
+  // Police stations: every unit is dispatched from one of these.
+  const pd = pickIn(['downtown']) ?? pickIn(['coral', 'harbor']);
   if (pd) add('police', 'Precinct 6', pd, 0);
+  const pd2 = pickIn(['harbor', 'lantern']);
+  if (pd2) add('police', 'Bayside Station', pd2, 0);
+  const pd3 = pickIn(['heights', 'coral', 'strip']);
+  if (pd3) add('police', 'Hillcrest Station', pd3, 0);
   return { locations: out, cameras };
 }
 
