@@ -293,7 +293,7 @@ export class Simulation {
       from: node, to: this.city.peds.neighbours(node)[0] ?? node, mode: role === 'cop' ? 'cop' : 'walk', timer: 0,
       threatX: x, threatZ: z, health: role === 'cop' ? 90 : 60, alive: true, deadTime: 0,
       shirt: role === 'cop' ? 0x1e3a8a : this.rng.pick(SHIRTS), pants: role === 'cop' ? 0x0f172a : this.rng.pick(PANTS),
-      skin: this.rng.pick(SKINS), phase: this.rng.range(0, 6), walkSpeed: this.rng.range(1.2, 1.8), fireCooldown: 1, muzzle: 0,
+      skin: this.rng.pick(SKINS), phase: this.rng.range(0, 6), walkSpeed: this.rng.range(1.2, 1.8), runSpeed: role === 'cop' ? this.rng.range(5.2, 6.4) : this.rng.range(3.8, 6.2), fireCooldown: 1, muzzle: 0,
       wallet: role === 'cop' ? this.rng.int(40, 200) : this.rng.chance(0.15) ? this.rng.int(150, 600) : this.rng.int(5, 120),
       fixed: null, mugged: 0, brave: role === 'civ' && this.rng.chance(0.3), attackCd: 0,
       armed: role === 'civ' && this.rng.chance(0.07), fightTarget: -1,
@@ -518,7 +518,7 @@ export class Simulation {
     this.stepPerception(dt);
     this.stepBrandishing(input, dt);
     this.stepFighters(dt);
-    this.stepDodging();
+    this.stepDodging(dt);
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
     this.stepTrafficLaw(input, dt);
@@ -2321,31 +2321,54 @@ export class Simulation {
     }
   }
 
-  /** People jump out of the way of speeding cars heading at them. */
-  private stepDodging(): void {
+  /**
+   * People get out of the way of cars heading at them - like people do: it
+   * takes them a moment to notice (longer when they're busy or on the phone),
+   * then they run at human speeds, so a fast car can still catch them.
+   */
+  private stepDodging(dt: number): void {
+    for (const p of this.peds) {
+      if (p.dodgeT === undefined) continue;
+      p.dodgeT -= dt;
+      if (p.dodgeT > 0) continue;
+      if (p.alive && p.mode !== 'cower' && p.mode !== 'fight' && p.dodgeX !== undefined && p.dodgeZ !== undefined) {
+        // Run sideways, out of the car's path (flee steers away from the threat point).
+        p.threatX = p.x - p.dodgeX * 5;
+        p.threatZ = p.z - p.dodgeZ * 5;
+        p.coverX = undefined;
+        p.coverZ = undefined;
+        if (p.mode !== 'call') {
+          p.mode = 'flee';
+          p.timer = 2.5;
+        }
+      }
+      p.dodgeT = undefined;
+    }
     for (const v of this.vehicles) {
       const sp = speed(v);
-      if (sp < 7) continue;
+      if (sp < 5) continue;
       const dx = v.vx / sp;
       const dz = v.vz / sp;
       for (const p of this.peds) {
-        if (!p.alive || p.role !== 'civ' || p.mode === 'cower') continue;
+        if (!p.alive || p.role !== 'civ' || p.mode === 'cower' || p.dodgeT !== undefined) continue;
+        if (p.mode === 'flee' && p.timer > 0 && p.threatX !== undefined) {
+          // Already getting out of the way of something.
+          const tx = p.x - p.threatX;
+          const tz = p.z - p.threatZ;
+          if (Math.abs(tx * dx + tz * dz) < 2) continue;
+        }
         const rx = p.x - v.x;
         const rz = p.z - v.z;
         const ahead = rx * dx + rz * dz;
-        if (ahead < 0 || ahead > sp * 1.2 + 4) continue;
+        if (ahead < 0 || ahead > sp * 2 + 4) continue;
         const lat = rx * -dz + rz * dx;
         if (Math.abs(lat) > v.spec.width / 2 + 1.6) continue;
-        // Dive sideways, away from the car's path.
+        // Reaction time: 0.4-0.9 s, slower when standing around or on the phone.
+        const busy = p.mode === 'idle' || p.mode === 'call' || p.mode === 'watch' ? 0.35 : 0;
+        p.dodgeT = this.rng.range(0.4, 0.9) + busy;
         const side = lat >= 0 ? 1 : -1;
-        p.vx = -dz * side * 6.5;
-        p.vz = dx * side * 6.5;
-        p.threatX = p.x - -dz * side * 5;
-        p.threatZ = p.z - dx * side * 5;
-        if (p.mode !== 'call' && p.mode !== 'watch') {
-          p.mode = 'flee';
-          p.timer = 1.6;
-        }
+        p.dodgeX = -dz * side;
+        p.dodgeZ = dx * side;
       }
     }
   }

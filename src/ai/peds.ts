@@ -42,6 +42,13 @@ export interface PedState {
   skin: number;
   phase: number;
   walkSpeed: number;
+  /** Top running speed (m/s): most people manage 4-6, a fit few more. */
+  runSpeed?: number;
+  /** Seconds until they notice an oncoming car and move (reaction time). */
+  dodgeT?: number;
+  /** Which way they'll go when they react (unit vector). */
+  dodgeX?: number;
+  dodgeZ?: number;
   fireCooldown: number;
   muzzle: number;
   /** Cash carried; dropped as loot when killed. */
@@ -157,7 +164,8 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
           p.navT = 0.5;
         }
         const nd = Math.hypot(p.navX - p.x, p.navZ - p.z) || 1;
-        const sp = p.mode === 'call' ? 4.6 : 6;
+        const run = p.runSpeed ?? 5;
+        const sp = p.mode === 'call' ? run * 0.8 : run;
         tvx = ((p.navX - p.x) / nd) * sp;
         tvz = ((p.navZ - p.z) / nd) * sp;
       }
@@ -167,7 +175,7 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
       const d = Math.hypot(dx, dz) || 1;
       dx /= d;
       dz /= d;
-      const s = p.mode === 'call' ? 4.2 : 5.6;
+      const s = (p.runSpeed ?? 5) * (p.mode === 'call' ? 0.75 : 1);
       tvx = dx * s;
       tvz = dz * s;
     }
@@ -205,9 +213,21 @@ export function mayCross(city: City, p: PedState, time: number): boolean {
   return city.lightState(mid, crossX ? 'z' : 'x', time) === 'red';
 }
 
+/** Human acceleration (m/s^2): a few strides to get up to a run, quicker to stop. */
+export const PED_ACCEL = 3.2;
+export const PED_DECEL = 7;
+
 export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
-  p.vx = damp(p.vx, tvx, 8, dt);
-  p.vz = damp(p.vz, tvz, 8, dt);
+  // Velocity moves towards the target at human rates (no instant sprints).
+  const dvx = tvx - p.vx;
+  const dvz = tvz - p.vz;
+  const dv = Math.hypot(dvx, dvz);
+  if (dv > 1e-6) {
+    const speeding = tvx * tvx + tvz * tvz > p.vx * p.vx + p.vz * p.vz;
+    const step = Math.min(dv, (speeding ? PED_ACCEL : PED_DECEL) * dt);
+    p.vx += (dvx / dv) * step;
+    p.vz += (dvz / dv) * step;
+  }
   p.x += p.vx * dt;
   p.z += p.vz * dt;
   const sp = Math.hypot(p.vx, p.vz);
