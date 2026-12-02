@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import { City } from '../src/world/city';
+import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../src/ai/search';
+import { Simulation } from '../src/game/simulation';
+import { emptyInput } from '../src/core/input';
+import { dist } from '../src/core/math';
+
+const city = new City(1337);
+
+describe('SearchCoordinator', () => {
+  const mid = city.traffic.nodes[city.nodeAt[4][4]];
+  const fleeingEast: SearchState = { lastX: mid.x, lastZ: mid.z, lastVx: 15, lastVz: 0, lostFor: 3 };
+
+  it('searches where the suspect was heading, and the area grows over time', () => {
+    const c = searchCentre(fleeingEast);
+    expect(c.x).toBeGreaterThan(mid.x + 30);
+    expect(searchAreaRadius(2, 60)).toBeGreaterThan(searchAreaRadius(2, 5));
+  });
+
+  it('early on, cars are sent to contain the perimeter, mostly ahead of the suspect', () => {
+    const sc = new SearchCoordinator(city);
+    const picks = [];
+    for (let id = 1; id <= 4; id++) picks.push(sc.assign(id, mid.x - 150, mid.z, fleeingEast, 3, false, 0)!);
+    expect(picks.every(Boolean)).toBe(true);
+    expect(new Set(picks.map((p) => p.key)).size).toBe(4); // no two units on the same point
+    expect(picks.filter((p) => p.kind === 'perimeter').length).toBeGreaterThanOrEqual(2);
+    expect(picks.filter((p) => p.x > mid.x).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('checked points are not searched again for a while', () => {
+    const sc = new SearchCoordinator(city);
+    const a = sc.assign(1, mid.x, mid.z, fleeingEast, 2, true, 0)!;
+    sc.markChecked(a.key, 0);
+    const b = sc.assign(1, mid.x, mid.z, fleeingEast, 2, true, 10)!;
+    expect(b.key).not.toBe(a.key);
+  });
+
+  it('officers on foot get alleys and doorways, not junctions', () => {
+    const sc = new SearchCoordinator(city);
+    const p = sc.assign(1, mid.x, mid.z, fleeingEast, 2, true, 0)!;
+    expect(p.kind).toBe('foot');
+    expect(city.isOnRoad(p.x, p.z)).toBe(false);
+  });
+});
+
+describe('Police search in the full simulation', () => {
+  it('police methodically find someone hiding in the open near where they were last seen', () => {
+    const sim = new Simulation(21);
+    // Hide on a sidewalk corner about 60 m from where the police last saw the player.
+    const node = sim.city.peds.nodes[sim.city.peds.nearest(sim.player.x - 140, sim.player.z + 40)];
+    sim.wanted.commit('storeRobbery'); // 2 stars
+    sim.liveFix = false;
+    sim.searchState = { lastX: node.x + 60, lastZ: node.z, lastVx: -6, lastVz: 0, lostFor: 0 };
+    sim.knownX = node.x + 60;
+    sim.knownZ = node.z;
+    let found = -1;
+    for (let i = 0; i < 60 * 150 && found < 0; i++) {
+      sim.player.x = node.x;
+      sim.player.z = node.z;
+      sim.player.health = 100;
+      sim.step(emptyInput(), 1 / 60);
+      if (sim.liveFix) found = i / 60;
+    }
+    expect(found).toBeGreaterThan(0);
+    expect(dist(sim.searchCentre().x, sim.searchCentre().z, node.x, node.z)).toBeLessThan(120);
+  }, 120000);
+});

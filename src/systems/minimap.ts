@@ -104,7 +104,8 @@ export class Minimap {
 
     // Search area.
     if (sim.wanted.stars > 0 && !sim.liveFix) {
-      const [sx, sy] = P(sim.knownX, sim.knownZ);
+      const sc = sim.searchCentre();
+      const [sx, sy] = P(sc.x, sc.z);
       g.fillStyle = 'rgba(255,40,80,0.18)';
       g.strokeStyle = 'rgba(255,60,100,0.7)';
       g.lineWidth = 2 / k;

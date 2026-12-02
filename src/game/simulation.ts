@@ -24,9 +24,10 @@ import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/
 import { hurtPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
-  PoliceUnit, searchRadius, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
+  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS,
 } from '../ai/police';
 import { Crime, WantedSystem } from '../systems/wanted';
+import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 export const TRAFFIC_TARGET = 26;
@@ -112,6 +113,9 @@ export class Simulation {
   /** Ped the player is currently holding up. */
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
+  readonly search: SearchCoordinator;
+  /** Where the police last had eyes on the player, and how they were moving. */
+  searchState: SearchState = { lastX: 0, lastZ: 0, lastVx: 0, lastVz: 0, lostFor: 0 };
   private brandishTimer = 0;
   private lastShotAt = -99;
   private brandishScan = 0;
@@ -151,6 +155,7 @@ export class Simulation {
     this.locations = this.city.locations;
     this.cameras = this.city.cameras;
     this.detection = new DetectionSystem(() => this.rng.next());
+    this.search = new SearchCoordinator(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
@@ -288,7 +293,10 @@ export class Simulation {
     const vel = this.playerVelocity();
     const v = this.playerVehicle;
     return {
-      stars: this.wanted.stars, liveFix: this.liveFix, knownX: this.knownX, knownZ: this.knownZ,
+      // While searching, everyone works the predicted area, not just the last sighting.
+      stars: this.wanted.stars, liveFix: this.liveFix,
+      knownX: this.liveFix || this.wanted.stars === 0 ? this.knownX : this.searchCentre().x,
+      knownZ: this.liveFix || this.wanted.stars === 0 ? this.knownZ : this.searchCentre().z,
       playerSpeed: this.playerSpeed(), playerVx: vel.vx, playerVz: vel.vz, playerHeading: v ? v.heading : this.player.heading,
     };
   }
@@ -435,6 +443,7 @@ export class Simulation {
     } else {
       this.knownX = r.x;
       this.knownZ = r.z;
+      this.knownUpdatedAt = this.time;
       for (const u of this.police.values()) {
         if (u.mode === 'pursue' || u.mode === 'roadblock') continue;
         u.mode = 'search';
@@ -1025,6 +1034,78 @@ export class Simulation {
   }
 
   /**
+   * Keep the search going: track where the player was last seen, check off
+   * points as units reach them, and hand out new ones.
+   */
+  private stepSearch(dt: number): void {
+    const st = this.searchState;
+    if (this.liveFix || this.wanted.stars === 0) {
+      const vel = this.playerVelocity();
+      st.lastX = this.px;
+      st.lastZ = this.pz;
+      st.lastVx = vel.vx;
+      st.lastVz = vel.vz;
+      st.lostFor = 0;
+      if (this.wanted.stars === 0 || this.liveFix) this.search.reset();
+      return;
+    }
+    // A report gives a fresh last-known position.
+    if (dist(this.knownX, this.knownZ, st.lastX, st.lastZ) > 1 && st.lostFor > 0.5 && this.knownUpdatedAt > this.time - dt * 1.5) {
+      st.lastX = this.knownX;
+      st.lastZ = this.knownZ;
+      st.lastVx = 0;
+      st.lastVz = 0;
+      st.lostFor = 0;
+    }
+    st.lostFor += dt;
+    const stars = this.wanted.stars;
+    for (const [id, u] of this.police) {
+      if (u.mode !== 'search' || u.crewOut) continue;
+      const v = this.vehicleById(id);
+      if (!v) continue;
+      if (u.taskDone && u.taskKey) this.search.markChecked(u.taskKey, this.time);
+      if (!u.taskKey || u.taskDone) {
+        const p = this.search.assign(id, v.x, v.z, st, stars, false, this.time);
+        const c = searchCentre(st);
+        u.taskKey = p ? p.key : null;
+        u.taskKind = p ? p.kind : null;
+        u.searchX = p ? p.x : c.x;
+        u.searchZ = p ? p.z : c.z;
+        u.taskDone = false;
+        u.holdT = 0;
+        u.route = null;
+      }
+    }
+    // Officers on foot check alleys, courtyards and doorways.
+    for (const p of this.peds) {
+      if (p.role !== 'cop' || !p.alive || this.copsSeeing.has(p.id)) continue;
+      const arrived = p.coverX !== undefined && p.coverZ !== undefined && dist(p.x, p.z, p.coverX, p.coverZ) < 1.8;
+      if (p.coverX === undefined || arrived) {
+        if (arrived) this.search.markChecked(this.footTasks.get(p.id) ?? '', this.time);
+        const t = this.search.assign(100000 + p.id, p.x, p.z, st, stars, true, this.time);
+        if (t) {
+          p.coverX = t.x;
+          p.coverZ = t.z;
+          this.footTasks.set(p.id, t.key);
+        } else {
+          const c = searchCentre(st);
+          p.coverX = c.x;
+          p.coverZ = c.z;
+        }
+      }
+    }
+  }
+
+  private footTasks = new Map<number, string>();
+  /** Sim time when knownX/knownZ last changed through a report. */
+  private knownUpdatedAt = -99;
+
+  /** Centre of the current police search area (for the HUD / minimap). */
+  searchCentre(): { x: number; z: number } {
+    return this.liveFix ? { x: this.px, z: this.pz } : searchCentre(this.searchState);
+  }
+
+  /**
    * Occupants feel crashes. The jolt is the car's change of velocity in the
    * impact: big ones injure you, a massive frontal hit (or any real hit on a
    * motorbike) throws you out of the vehicle.
@@ -1103,13 +1184,12 @@ export class Simulation {
         continue;
       }
       if (this.liveFix) u.mode = 'pursue';
-      else if (u.mode === 'pursue' || u.mode === 'patrol') {
+      else if (u.mode === 'pursue' || u.mode === 'patrol' || u.mode === 'respond') {
         u.mode = 'search';
-        u.searchX = this.knownX;
-        u.searchZ = this.knownZ;
-        u.repath = 0;
+        u.taskKey = null;
       }
     }
+    this.stepSearch(dt);
 
     // Witnesses and CCTV.
     const reports = this.detection.update(dt, {
@@ -2067,7 +2147,7 @@ export class Simulation {
   }
 
   searchRadius(): number {
-    return searchRadius(this.wanted.stars);
+    return searchAreaRadius(this.wanted.stars, this.searchState.lostFor);
   }
 }
 

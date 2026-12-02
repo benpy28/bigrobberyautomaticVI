@@ -62,12 +62,19 @@ export interface PoliceUnit {
   lastSawAt: number;
   /** Time spent on scene when responding. */
   onScene: number;
+  /** Current search assignment (key from the SearchCoordinator). */
+  taskKey: string | null;
+  taskKind: 'perimeter' | 'interior' | 'foot' | null;
+  /** Set when the assigned point has been checked; the coordinator gives a new one. */
+  taskDone: boolean;
+  holdT: number;
 }
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
   return {
     vehicleId, mode, brain: createTrafficBrain(vehicleId, from, to), route: null, routeX: 0, routeZ: 0, repath: 0,
     searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999, onScene: 0,
+    taskKey: null, taskKind: null, taskDone: false, holdT: 0,
   };
 }
 
@@ -143,17 +150,20 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
 
   const top = v.spec.maxSpeed * clamp(0.62 + intel.stars * 0.06, 0.6, 0.95);
   if (u.mode === 'search') {
+    // Drive to the assigned search point, then hold and look around.
     const d = dist(v.x, v.z, u.searchX, u.searchZ);
-    // Cruise the search area at a careful speed, looking around.
-    act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, d < 60 ? 13 : top * 0.85, dt, true);
-    if (d < 14 || (u.route && u.route.idx >= u.route.pts.length - 1 && forwardSpeed(v) < 2)) {
-      const r = searchRadius(intel.stars);
-      const a = ctx.rng.range(0, Math.PI * 2);
-      const rr = ctx.rng.range(0.2, 1) * r;
-      const n = city.traffic.nodes[city.traffic.nearest(intel.knownX + Math.sin(a) * rr, intel.knownZ + Math.cos(a) * rr)];
-      u.searchX = n.x;
-      u.searchZ = n.z;
-      u.route = null;
+    if (u.holdT > 0) {
+      u.holdT -= dt;
+      act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };
+      if (u.holdT <= 0) u.taskDone = true;
+    } else if (d < 14 || (u.route && u.route.idx >= u.route.pts.length - 1 && forwardSpeed(v) < 2 && d < 40)) {
+      // Perimeter units hold the junction to contain the area; sweepers glance and move on.
+      u.holdT = u.taskKind === 'perimeter' ? 8 : 2.5;
+      act.input = { throttle: -1, steer: 0, handbrake: false, boost: false };
+      // Some crews get out to search alleys and doorways on foot.
+      if (u.taskKind === 'interior' && !u.crewOut && ctx.rng.chance(0.45)) act.dismount = true;
+    } else {
+      act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, d < 60 ? 12 : top * 0.85, dt, true);
     }
   } else {
     // Pursuit.
@@ -163,6 +173,13 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     const lead = intel.stars >= 3 ? clamp(d / 40, 0.2, 0.9) : 0.15;
     let tx = tx0 + (intel.liveFix ? intel.playerVx * lead : 0);
     let tz = tz0 + (intel.liveFix ? intel.playerVz * lead : 0);
+    // Half the units don't tail the suspect: they head for the junction ahead to cut them off.
+    if (intel.liveFix && !u.seesPlayer && u.side > 0 && intel.playerSpeed > 8 && d > 50) {
+      const ahead = clamp(d / 18, 1.5, 5);
+      const n = city.traffic.nodes[city.traffic.nearest(player.x + intel.playerVx * ahead, player.z + intel.playerVz * ahead)];
+      tx = n.x;
+      tz = n.z;
+    }
     const direct = intel.liveFix && d < 45 && corridorClear(city, v.x, v.z, tx, tz, v.spec.width / 2 + 0.4);
     if (direct) {
       // PIT manoeuvre at 3+ stars: aim for the rear quarter of a moving car.
@@ -223,12 +240,14 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     integrate(p, 0, 0, dt, city);
     return res;
   }
-  const tx = sees || intel.liveFix ? player.x : intel.knownX;
-  const tz = sees || intel.liveFix ? player.z : intel.knownZ;
+  // Searching: go to the alley / doorway the coordinator assigned.
+  const searching = !sees && !intel.liveFix && p.coverX !== undefined && p.coverZ !== undefined;
+  const tx = sees || intel.liveFix ? player.x : searching ? p.coverX! : intel.knownX;
+  const tz = sees || intel.liveFix ? player.z : searching ? p.coverZ! : intel.knownZ;
   const d = dist(p.x, p.z, tx, tz);
   const lethal = intel.stars >= 2;
   // Keep a firing distance when shooting; close in to cuff otherwise.
-  const keep = lethal && sees ? 8 : 0.9;
+  const keep = lethal && sees ? 8 : searching ? 0.5 : 0.9;
   let tvx = 0;
   let tvz = 0;
   if (d > keep) {

@@ -268,7 +268,8 @@ export class GameRenderer {
     this.searchRing.visible = searching;
     if (searching) {
       const r = sim.searchRadius();
-      this.searchRing.position.set(sim.knownX, 0.3, sim.knownZ);
+      const sc = sim.searchCentre();
+      this.searchRing.position.set(sc.x, 0.3, sc.z);
       this.searchRing.scale.set(r, 1, r);
       (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
     }
