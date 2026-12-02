@@ -169,7 +169,8 @@ export class Hud {
     const wpn = WEAPONS[p.weapon];
     if (v) {
       const kmh = Math.round(Math.abs(forwardSpeed(v)) * 3.6);
-      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span></div><div class="vname">${v.spec.label}</div>
+      const hot = sim.hotVehicles.has(v.id) ? '<span class="hot">HOT</span>' : '';
+      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
         <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
         <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>`;
       this.speedo.style.display = 'block';
@@ -221,6 +222,8 @@ export class Hud {
     if (sim.death) return '';
     const key = (k: string) => `<kbd>${k}</kbd>`;
     const armed = !WEAPONS[sim.player.weapon].melee;
+    const ts = sim.trafficStop;
+    if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
     if (sim.mode.mode !== 'onFoot') return '';
     const l = sim.nearLocation;

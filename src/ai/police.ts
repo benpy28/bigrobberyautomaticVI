@@ -14,6 +14,8 @@
  *  leave     - wanted level cleared: drive off and despawn out of view.
  *  respond   - answering a 911 call about NPC crime: drive there with lights,
  *              stop, look around, then leave.
+ *  stop      - pulling the player over for a traffic violation: lights on,
+ *              tuck in behind them, park behind when they stop.
  *
  * Cops on foot: dismount near a stopped/on-foot player, chase on foot, arrest
  * at 1-2 stars or shoot at 2+ stars.
@@ -25,7 +27,7 @@ import type { AiContext } from './context';
 import { integrate, PedState } from './peds';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 
-export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond';
+export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond' | 'stop';
 
 export const CAR_FOV = (140 * Math.PI) / 180;
 export const CAR_SIGHT = 75;
@@ -119,7 +121,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   u.shootCd = Math.max(0, u.shootCd - dt);
   const act: PoliceAction = { input: { throttle: 0, steer: 0, handbrake: false, boost: false }, shoot: 0, dismount: false };
   if (!v.alive) return act;
-  v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock' || (u.mode === 'respond' && u.onScene === 0);
+  v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock' || u.mode === 'stop' || (u.mode === 'respond' && u.onScene === 0);
 
   // Recovering from a crash: back out with opposite lock, then re-plan.
   if (u.reverse > 0) {
@@ -131,6 +133,19 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
 
   if (u.mode === 'patrol' || u.mode === 'leave') {
     act.input = stepTraffic(u.brain, v, ctx, dt);
+    return act;
+  }
+  if (u.mode === 'stop') {
+    // Tuck in ~9 m behind the player's car and match speed; park when they stop.
+    const pf = forward(intel.playerHeading);
+    const tx = player.x - pf.x * 9;
+    const tz = player.z - pf.z * 9;
+    const d = dist(v.x, v.z, tx, tz);
+    if (intel.playerSpeed < 1.5 && d < 6) act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };
+    else if (corridorClear(city, v.x, v.z, tx, tz, v.spec.width / 2 + 0.3)) {
+      act.input = steerTowards(v, tx, tz, Math.min(intel.playerSpeed + d * 0.6, v.spec.maxSpeed * 0.8, Math.sqrt(2 * brakeDecel(v.spec) * 0.6 * Math.max(0, d - 1)) + intel.playerSpeed));
+      avoidWalls(city, v, act.input);
+    } else act.input = navigateTo(u, v, ctx, tx, tz, v.spec.maxSpeed * 0.75, dt, true);
     return act;
   }
   if (u.mode === 'respond') {

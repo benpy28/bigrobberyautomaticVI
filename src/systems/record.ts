@@ -42,6 +42,9 @@ export const CHARGE_NAME: Record<Crime, string> = {
   recklessCollision: 'Reckless driving',
   gunfire: 'Discharging a firearm',
   brandishing: 'Brandishing a weapon',
+  evadingPolice: 'Evading police',
+  trafficViolation: 'Traffic violation',
+  stolenVehicle: 'Possession of a stolen vehicle',
 };
 
 /** Seriousness of each charge for the threat score. */
@@ -49,6 +52,7 @@ const WEIGHT: Record<Crime, number> = {
   pedKilled: 12, policeKilled: 25, vehicularManslaughter: 8, pedHit: 3, assault: 2, assaultPolice: 5,
   bankRobbery: 15, storeRobbery: 6, mugging: 2, carjack: 3, theft: 1, safeCracking: 3,
   vehicleDestroyed: 2, policeVehicleDestroyed: 6, policeRammed: 3, recklessCollision: 0.5, gunfire: 1, brandishing: 0.5,
+  evadingPolice: 3, trafficViolation: 0.2, stolenVehicle: 2,
 };
 
 export const THREAT_TIERS = [

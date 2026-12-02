@@ -469,6 +469,8 @@ export class Simulation {
     for (const inc of r.incidents) {
       markKnown(this.record, inc.crime);
       this.wanted.commit(inc.crime);
+      // A reported carjacking puts that car's plate on every patrol's list.
+      if (inc.crime === 'carjack' && this.lastCarjack.vehicleId >= 0) this.hotVehicles.add(this.lastCarjack.vehicleId);
     }
     if (r.source === 'police') {
       this.liveFix = true;
@@ -515,6 +517,7 @@ export class Simulation {
     this.stepDodging();
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
+    this.stepTrafficLaw(input, dt);
     this.stepLocations(input, dt);
     this.stepScoring(dt);
     this.stepPopulation(dt);
@@ -631,6 +634,7 @@ export class Simulation {
       this.crime('assaultPolice', v.x, v.z);
     } else {
       ped.heading = Math.atan2(this.px - ex, this.pz - ez);
+      this.lastCarjack = { vehicleId: v.id, time: this.time };
       this.crime('carjack', v.x, v.z, { victims: [ped.id] });
     }
   }
@@ -1227,11 +1231,11 @@ export class Simulation {
     for (const u of this.police.values()) {
       if (u.mode === 'leave' || u.mode === 'roadblock') continue;
       if (stars === 0) {
-        if (u.mode !== 'patrol' && u.mode !== 'respond') u.mode = 'leave';
+        if (u.mode !== 'patrol' && u.mode !== 'respond' && u.mode !== 'stop') u.mode = 'leave';
         continue;
       }
       if (this.liveFix) u.mode = 'pursue';
-      else if (u.mode === 'pursue' || u.mode === 'patrol' || u.mode === 'respond') {
+      else if (u.mode === 'pursue' || u.mode === 'patrol' || u.mode === 'respond' || u.mode === 'stop') {
         u.mode = 'search';
         u.taskKey = null;
       }
@@ -1706,6 +1710,125 @@ export class Simulation {
     this.record = d.record;
     this.stats = { ...this.stats, ...d.stats };
     for (const pk of this.pickups) if (pk.kind === 'collectible' && d.flamingosTaken.includes(pk.spawnIndex)) pk.taken = Infinity;
+  }
+
+  /** Cars the police have a plate for (reported stolen / seen in a chase). */
+  readonly hotVehicles = new Set<number>();
+  /** Active traffic stop, if a patrol is pulling the player over. */
+  trafficStop: { unitId: number; t: number; stillT: number; parkedT: number; phase: 'signal' | 'stopped'; reason: string } | null = null;
+  private lastCarjack = { vehicleId: -1, time: -99 };
+  private wasInIntersection = false;
+
+  /** A crime an officer knows about first-hand (fleeing a stop, plate check): straight on file. */
+  private reportedByPolice(c: Crime): void {
+    this.bus.emit('crime', { crime: c, x: this.px, z: this.pz });
+    addCrime(this.record, c, false);
+    const report = this.detection.register(c, this.px, this.pz, this.time, { policeSaw: true, cameras: [], peds: [] });
+    if (report) this.applyReport(report);
+  }
+
+  /** Speed limit (m/s) on the road at a point: 30 mph on streets, 40 mph on avenues. */
+  speedLimitAt(x: number, z: number): number {
+    for (const r of this.city.roadsX) if (Math.abs(x - r.c) <= r.width / 2) return r.avenue ? 17.9 : 13.4;
+    for (const r of this.city.roadsZ) if (Math.abs(z - r.c) <= r.width / 2) return r.avenue ? 17.9 : 13.4;
+    return 13.4;
+  }
+
+  /**
+   * Traffic law: patrols pull you over for speeding, running reds or using your
+   * phone at the wheel. Stop and you get a ticket; run and it's a chase. Cars the
+   * police have a plate for get you stopped (or chased) on sight.
+   */
+  private stepTrafficLaw(input: InputFrame, dt: number): void {
+    const v = this.playerVehicle;
+    const stars = this.wanted.stars;
+    if (v && stars > 0 && this.liveFix) this.hotVehicles.add(v.id); // they've seen you in it
+    if (this.death) {
+      this.trafficStop = null;
+      return;
+    }
+    // Hot car spotted by a patrol.
+    if (v && stars === 0 && this.hotVehicles.has(v.id) && !this.trafficStop) {
+      for (const [id, u] of this.police) {
+        const pv = this.vehicleById(id);
+        if (pv && u.seesPlayer && dist(pv.x, pv.z, v.x, v.z) < 45) {
+          this.notify('Patrol ran your plates: this car is reported stolen!');
+          this.reportedByPolice('stolenVehicle');
+          break;
+        }
+      }
+    }
+    const stop = this.trafficStop;
+    if (stop) {
+      const unit = this.police.get(stop.unitId);
+      const uv = this.vehicleById(stop.unitId);
+      if (!unit || !uv || !uv.alive || stars > 0 || unit.mode !== 'stop') {
+        this.trafficStop = null;
+        if (unit && unit.mode === 'stop') unit.mode = 'patrol';
+        return;
+      }
+      stop.t += dt;
+      const d = dist(uv.x, uv.z, this.px, this.pz);
+      const evade = () => {
+        this.notify('You ran from a traffic stop!');
+        this.trafficStop = null;
+        this.reportedByPolice('evadingPolice');
+      };
+      if (stop.phase === 'signal') {
+        const still = !v || speed(v) < 1.5;
+        stop.stillT = still && d < 30 ? stop.stillT + dt : 0;
+        if (stop.stillT > 1.5) stop.phase = 'stopped';
+        else if (stop.t > 25 || d > 120) evade();
+      } else {
+        if ((v && speed(v) > 3) || (!v && d > 40)) {
+          evade();
+          return;
+        }
+        stop.parkedT += dt;
+        if (stop.parkedT > 6) {
+          this.trafficStop = null;
+          unit.mode = 'patrol';
+          if ((v && this.hotVehicles.has(v.id)) || this.threat().recognised) {
+            this.notify('The officer ran your plates and your name. Hands on the wheel!');
+            this.reportedByPolice('stolenVehicle');
+            this.wanted.setMinimum(2);
+          } else {
+            const fine = stop.reason.startsWith('Speeding') ? 250 : stop.reason.startsWith('Running') ? 300 : 200;
+            this.addCash(-fine, `Ticket: ${stop.reason}`);
+            addCrime(this.record, 'trafficViolation', true);
+          }
+        }
+      }
+      return;
+    }
+    if (!v || stars > 0) {
+      this.wasInIntersection = false;
+      return;
+    }
+    // Spot violations.
+    let reason = '';
+    const sp = speed(v);
+    if (sp > this.speedLimitAt(v.x, v.z) * 1.3) reason = `Speeding (${Math.round(sp * 3.6)} km/h)`;
+    const node = this.city.traffic.nodes[this.city.traffic.nearest(v.x, v.z)];
+    const rx = this.city.roadsX[node.gx];
+    const rz = this.city.roadsZ[node.gz];
+    const inside = Math.abs(v.x - node.x) < rx.width / 2 && Math.abs(v.z - node.z) < rz.width / 2;
+    if (inside && !this.wasInIntersection && sp > 3) {
+      const axis: 'x' | 'z' = Math.abs(v.vx) > Math.abs(v.vz) ? 'x' : 'z';
+      if (this.city.lightState(node.id, axis, this.time) === 'red') reason = 'Running a red light';
+    }
+    this.wasInIntersection = inside;
+    if (input.phoneOut && sp > 3) reason = reason || 'Using a phone while driving';
+    if (!reason) return;
+    for (const [id, u] of this.police) {
+      const pv = this.vehicleById(id);
+      if (!pv || u.mode !== 'patrol' || !u.seesPlayer || dist(pv.x, pv.z, v.x, v.z) > 60) continue;
+      u.mode = 'stop';
+      u.route = null;
+      this.trafficStop = { unitId: id, t: 0, stillT: 0, parkedT: 0, phase: 'signal', reason };
+      this.notify(`Lights behind you: ${reason}. Pull over and wait - or run.`);
+      return;
+    }
   }
 
   /** Make a civilian fight someone: `target` is a ped id or -1 for the player. */
@@ -2319,6 +2442,9 @@ export const CRIME_LABEL: Record<Crime, string> = {
   safeCracking: 'safe cracking',
   brandishing: 'a person with a gun',
   vehicularManslaughter: 'vehicular manslaughter',
+  evadingPolice: 'evading police',
+  trafficViolation: 'a traffic violation',
+  stolenVehicle: 'a stolen vehicle',
 };
 
 
