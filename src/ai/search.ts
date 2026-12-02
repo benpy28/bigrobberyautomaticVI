@@ -14,7 +14,7 @@
  *
  * Pure logic; deterministic.
  */
-import { dist } from '../core/math';
+import { circleVsAABB, dist } from '../core/math';
 import type { City } from '../world/city';
 
 export type SearchKind = 'perimeter' | 'interior' | 'foot';
@@ -34,6 +34,8 @@ export interface SearchState {
   lastVz: number;
   /** Seconds since police last had eyes on the suspect. */
   lostFor: number;
+  /** Building the suspect was in (or ducking into) when they were lost; -1 if none. */
+  building?: number;
 }
 
 /** How long a checked point stays "clear" before it is worth checking again. */
@@ -55,6 +57,7 @@ export class SearchCoordinator {
   /** key -> unit / officer id that is heading there. */
   readonly claimed = new Map<string, number>();
   private footSpots: SearchPoint[] = [];
+  private rooms = new Map<number, SearchPoint[]>();
 
   constructor(private readonly city: City) {
     // Pre-compute places someone on foot could hide: open ground inside blocks
@@ -65,7 +68,9 @@ export class SearchCoordinator {
           if (city.buildingAt(x, z) >= 0) continue;
           let blocked = false;
           const gy = city.groundHeight(x, z);
-          city.forEachSolidNear(x, z, 1.2, gy + 0.2, gy + 1.8, () => (blocked = true));
+          city.forEachSolidNear(x, z, 1.2, gy + 0.2, gy + 1.8, (sd) => {
+            if (circleVsAABB(x, z, 1.2, sd.box).hit) blocked = true;
+          });
           if (!blocked && !city.isOnRoad(x, z)) this.footSpots.push({ key: `f${Math.round(x)},${Math.round(z)}`, kind: 'foot', x, z });
         }
       }
@@ -90,12 +95,42 @@ export class SearchCoordinator {
     for (const [k, o] of this.claimed) if (o === owner) this.claimed.delete(k);
   }
 
+  /**
+   * Spots to check inside a building: a grid across the ground floor, clear of
+   * furniture, from the door to the back wall.
+   */
+  roomPoints(building: number): SearchPoint[] {
+    const cached = this.rooms.get(building);
+    if (cached) return cached;
+    const f = this.city.buildings[building].frame;
+    const base = this.city.buildings[building].base;
+    const out: SearchPoint[] = [];
+    let k = 0;
+    for (const dd of [0.3, 0.6, 0.88]) {
+      for (const uu of [-0.32, 0, 0.32]) {
+        const d = Math.max(1.5, Math.min(f.depth - 1.2, f.depth * dd));
+        const u = f.width * uu;
+        const x = f.ox + f.ix * d + f.ux * u;
+        const z = f.oz + f.iz * d + f.uz * u;
+        let blocked = false;
+        this.city.forEachSolidNear(x, z, 0.6, base + 0.2, base + 1.8, (b) => {
+          if (circleVsAABB(x, z, 0.6, b.box).hit) blocked = true;
+        });
+        if (!blocked) out.push({ key: `b${building}:${k++}`, kind: 'foot', x, z });
+      }
+    }
+    this.rooms.set(building, out);
+    return out;
+  }
+
   /** Points worth checking right now. */
   points(s: SearchState, stars: number, forFoot: boolean): SearchPoint[] {
     const c = searchCentre(s);
     const r = searchAreaRadius(stars, s.lostFor);
     const out: SearchPoint[] = [];
     if (forFoot) {
+      // The building they were last seen going into comes first.
+      if (s.building !== undefined && s.building >= 0) out.push(...this.roomPoints(s.building));
       for (const p of this.footSpots) if (dist(p.x, p.z, c.x, c.z) < r * 0.7) out.push(p);
       return out;
     }
@@ -129,6 +164,8 @@ export class SearchCoordinator {
       const toC = dist(p.x, p.z, c.x, c.z);
       const ahead = ((p.x - s.lastX) * dx + (p.z - s.lastZ) * dz) / Math.max(1, dist(p.x, p.z, s.lastX, s.lastZ));
       let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * 40;
+      // Clear the building they ran into before anything else.
+      if (forFoot && s.building !== undefined && s.building >= 0 && p.key.startsWith(`b${s.building}:`)) score += 400 - dist(ux, uz, p.x, p.z);
       if (!forFoot) score += p.kind === 'perimeter' ? (s.lostFor < 25 ? 30 : 0) : s.lostFor < 25 ? 0 : 20;
       if (toC > r) score -= 40;
       if (score > bestScore) {

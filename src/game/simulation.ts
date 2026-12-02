@@ -968,24 +968,7 @@ export class Simulation {
       const act = stepPoliceUnit(u, v, ctx, intel, dt);
       this.inputs.set(id, act.input);
       if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot);
-      if (act.dismount && !u.crewOut && this.wanted.stars > 0) {
-        u.crewOut = true;
-        const l = right(v.heading);
-        for (const side of [-1, 1]) {
-          const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
-          cop.heading = v.heading;
-          // SWAT in black, soldiers in olive; both better protected.
-          if (v.spec.kind === 'swat') {
-            cop.shirt = 0x1f2937;
-            cop.pants = 0x111827;
-            cop.health = 130;
-          } else if (v.spec.kind === 'guard') {
-            cop.shirt = 0x4b5320;
-            cop.pants = 0x3b4220;
-            cop.health = 140;
-          }
-        }
-      }
+      if (act.dismount && !u.crewOut && this.wanted.stars > 0) this.dismountCrew(u, v);
     }
     for (const p of this.peds) {
       if (p.role === 'cop') {
@@ -1115,6 +1098,7 @@ export class Simulation {
       st.lastVx = vel.vx;
       st.lastVz = vel.vz;
       st.lostFor = 0;
+      st.building = this.buildingNearPlayer();
       if (this.wanted.stars === 0 || this.liveFix) this.search.reset();
       return;
     }
@@ -1145,6 +1129,16 @@ export class Simulation {
         u.route = null;
       }
     }
+    // Lost them going into a building: nearby crews get out and go in after them.
+    if (st.building !== undefined && st.building >= 0 && st.lostFor < 150) {
+      const d = this.city.buildings[st.building].door;
+      for (const [id, u] of this.police) {
+        if (u.crewOut || u.mode === 'leave' || u.mode === 'roadblock' || u.mode === 'patrol') continue;
+        const v = this.vehicleById(id);
+        if (!v || !v.alive || dist(v.x, v.z, d.x, d.z) > 45 || speed(v) > 6) continue;
+        this.dismountCrew(u, v);
+      }
+    }
     // Officers on foot check alleys, courtyards and doorways.
     for (const p of this.peds) {
       if (p.role !== 'cop' || !p.alive || this.copsSeeing.has(p.id)) continue;
@@ -1166,6 +1160,45 @@ export class Simulation {
   }
 
   private footTasks = new Map<number, string>();
+
+  /** The crew gets out (two officers, dressed for the unit they came in). */
+  private dismountCrew(u: PoliceUnit, v: VehicleState): void {
+    if (u.crewOut) return;
+    u.crewOut = true;
+    const l = right(v.heading);
+    for (const side of [-1, 1]) {
+      const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
+      cop.heading = v.heading;
+      // SWAT in black, soldiers in olive; both better protected.
+      if (v.spec.kind === 'swat') {
+        cop.shirt = 0x1f2937;
+        cop.pants = 0x111827;
+        cop.health = 130;
+      } else if (v.spec.kind === 'guard') {
+        cop.shirt = 0x4b5320;
+        cop.pants = 0x3b4220;
+        cop.health = 140;
+      }
+    }
+  }
+
+  /** The building the player is in, or right at the door of (-1 if none). */
+  private buildingNearPlayer(): number {
+    const b = this.city.buildingAt(this.px, this.pz);
+    if (b >= 0) return b;
+    let best = -1;
+    let bd = 7;
+    for (const l of this.city.buildings.keys()) {
+      const d = this.city.buildings[l].door;
+      const dd = dist(d.x, d.z, this.px, this.pz);
+      if (dd < bd) {
+        bd = dd;
+        best = l;
+      }
+    }
+    return best;
+  }
+
   /** Sim time when knownX/knownZ last changed through a report. */
   private knownUpdatedAt = -99;
 
