@@ -373,6 +373,9 @@ describe('Simulation combat regressions', () => {
     };
     for (let i = 0; i < 120 && cop.alive; i++) sim.step({ ...emptyInput(), ...aimAt(cop.x, cop.y + 1.2, cop.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
     expect(cop.alive).toBe(false);
+    // The body has to actually fall (the renderer animates from deadTime).
+    for (let i = 0; i < 60; i++) sim.step(emptyInput(), DT);
+    expect(cop.deadTime).toBeGreaterThan(0.5);
 
     const car = sim.spawnVehicle('cruiser', sim.player.x + 10, sim.player.z, 0);
     car.driver = 'police';

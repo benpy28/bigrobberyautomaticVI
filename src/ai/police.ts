@@ -24,7 +24,7 @@ import { clamp, dist, forward, right } from '../core/math';
 import { brakeDecel, forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 import { avoidWalls, corridorClear, crestSpeed, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
-import { integrate, PedState } from './peds';
+import { integrate, PedState, stepCorpse } from './peds';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 
 export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond' | 'stop';
@@ -249,7 +249,11 @@ export interface CopFootAction {
 /** Cops on foot. `sees` = this cop currently has line of sight. Paths around buildings and through doors. */
 export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, sees: boolean, dt: number): CopFootAction {
   const res: CopFootAction = { shoot: 0, arresting: false };
-  if (!p.alive) return res;
+  if (!p.alive) {
+    // Fall down and stay down (the renderer animates the fall from deadTime).
+    stepCorpse(p, dt, ctx.city);
+    return res;
+  }
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
   p.muzzle = Math.max(0, p.muzzle - dt);
   const { player, city } = ctx;

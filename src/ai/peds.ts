@@ -232,7 +232,7 @@ export function integrate(p: PedState, tvx: number, tvz: number, dt: number, cit
   });
 }
 
-function stepCorpse(p: PedState, dt: number, city: City): void {
+export function stepCorpse(p: PedState, dt: number, city: City): void {
   p.deadTime += dt;
   p.vx = damp(p.vx, 0, 3, dt);
   p.vz = damp(p.vz, 0, 3, dt);
