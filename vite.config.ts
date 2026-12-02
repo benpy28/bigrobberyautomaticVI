@@ -9,5 +9,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    // Simulation tests step thousands of frames; give them room when the suite runs in parallel.
+    testTimeout: 30000,
   },
 });
