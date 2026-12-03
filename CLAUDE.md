@@ -89,6 +89,13 @@ Police never react to a crime they could not know about:
 3. **Civilian witnesses** (view cone + LOS; gunshots are heard within 26 m) stare to identify the player
    (awareness meter), then flee and phone it in after 4–7.5 s. Killing or intimidating them (aim
    close) stops the call; breaking LOS early drains awareness.
+3b. **Ear witnesses**: up to 3 people within `EARSHOT` (55 m) who only heard shots / a killing / an
+   explosion phone it in too, but with no description. If the first report of an episode has no
+   description, `sim.anonymous` is set: stars and a search, but officers who see you do NOT chase
+   (no live fix) unless you give yourself away (`givingYourselfAway`: gun out, shot in the last 8 s, a
+   reported stolen car) or a later report describes you (a witness who saw you, CCTV, police). An ear
+   witness who gets a look at you within 22 m while on the phone can describe you. A disguise kit
+   bought mid-search (under 5 stars, not in sight) makes you anonymous again.
 4. A witness/CCTV report gives stars but only a **search area** at the crime location, not a live fix.
 Disguise kit makes the player look 1.7× further away to witnesses and to police without a live fix.
 6. **Bodies get found.** An unwitnessed killing gives no stars, but the body stays (up to ~6 min) until a
@@ -108,8 +115,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there.
 - The response builds up: one car first, one more every ~7 s up to the star level's number (spawns at
   least 2.5 s apart). Two killings plus gunfire is two stars even with a record.
-- Police bullets never blow up your car (same 16% floor as gunfire on NPC cars); ducking while hot-wiring
-  means only ~30% of hits reach you.
+- Rounds that hit your car (`src/vehicle/bullets.ts`) hit the side facing the shooter: bodywork (a hole,
+  a little damage), a tyre (bursts), the engine from the front (less power), the tank from the back (it
+  leaks fuel) or a window (it shatters). Only a round through a window can hurt you. Bullet holes and
+  broken glass show on the model. Never below the 16% fire floor. Ducking while hot-wiring: only ~30% of
+  rounds through the glass reach you.
+- Driving is never a crime: no nitro (real cars), no speeding / red-light / phone stops
+  (`MOVING_VIOLATIONS = false`), no reckless-driving charge for clipping cars. Running people over is.
+  In a car only crashes with a jolt over `CRASH_HURT_JOLT` (14 m/s) hurt you.
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star). You can't escape a search that hasn't started.
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
@@ -121,6 +134,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Roadblocks ahead of you only after 45 s at 3 stars (then every 40 s, and only if a car from the
   station can really beat you there); barricades only after 40 s at 4 stars (every 30 s, at most 4). Repeated hits on one officer count as one assault (6 s window);
   police ramming you is never your crime; crash injuries are capped so one hit rarely kills.
+- 5+ stars (`CITYWIDE_STARS`): much harder to reach (thresholds 650 / 1200 heat: a dozen-plus dead
+  officers or wrecked police cars), never anonymous, and city-wide: no search area or ring, search
+  points across ~750 m, no bonus for leaving the area; 5 stars takes ~3 min unseen to lose.
 - Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·
   4 SWAT trucks · 5 National Guard utility trucks and soldiers · 6 everything, and no escape (only
   arrest or death ends it).

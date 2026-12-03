@@ -18,6 +18,7 @@ export interface GameEvents {
   slept: Record<string, never>;
   speech: { pedId: number };
   propHit: { kind: string; x: number; z: number };
+  carHit: { part: string; x: number; z: number };
   arcade: Record<string, never>;
 }
 

@@ -32,43 +32,30 @@ const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
 };
 
 describe('traffic stops', () => {
-  it('speeding past a patrol gets you pulled over; stopping gets you a ticket', () => {
+  it('speeding and red lights past a patrol never get you in trouble', () => {
     const { sim, car } = setup();
-    car.vz = 30; // ~108 km/h in a 64 km/h zone
-    let stopped = false;
-    for (let i = 0; i < 60 * 3 && !sim.trafficStop; i++) {
-      car.vz = Math.max(car.vz, 28);
-      sim.step(emptyInput(), DT);
-    }
-    expect(sim.trafficStop).not.toBeNull();
-    expect(sim.trafficStop!.reason).toMatch(/Speeding/);
     const cash = sim.cash;
-    // Pull over and wait.
-    for (let i = 0; i < 60 * 30 && sim.trafficStop; i++) {
-      sim.step({ ...emptyInput(), handbrake: true, moveZ: -1 }, DT);
-      stopped ||= sim.trafficStop?.phase === 'stopped';
+    for (let i = 0; i < 60 * 6; i++) {
+      car.vz = Math.max(car.vz, 30); // ~108 km/h straight past them
+      sim.step({ ...emptyInput(), phoneOut: true }, DT);
     }
-    expect(stopped).toBe(true);
-    expect(sim.cash).toBeLessThan(cash);
+    expect(sim.trafficStop).toBeNull();
     expect(sim.wanted.stars).toBe(0);
-    expect(sim.record.known.trafficViolation).toBe(1);
+    expect(sim.cash).toBe(cash);
   }, 30000);
 
-  it('running from a traffic stop turns it into a chase', () => {
+  it('clipping other cars is not a crime either', () => {
     const { sim, car } = setup();
-    for (let i = 0; i < 60 * 3 && !sim.trafficStop; i++) {
-      car.vz = Math.max(car.vz, 28);
+    const other = sim.spawnVehicle('sedan', car.x, car.z + 8, 0);
+    other.driver = 'npc';
+    const crimes: string[] = [];
+    sim.bus.on('crime', (e) => crimes.push(e.crime));
+    for (let i = 0; i < 60; i++) {
+      if (i < 10) car.vz = 20;
       sim.step(emptyInput(), DT);
     }
-    expect(sim.trafficStop).not.toBeNull();
-    let maxStars = 0;
-    for (let i = 0; i < 60 * 15; i++) {
-      sim.step({ ...emptyInput(), moveZ: 1 }, DT);
-      maxStars = Math.max(maxStars, sim.wanted.stars);
-    }
-    expect(maxStars).toBeGreaterThanOrEqual(2);
-    expect(sim.record.known.evadingPolice).toBe(1);
-  }, 30000);
+    expect(crimes).toEqual([]);
+  });
 
   it('a reported stolen car gets you stopped on sight', () => {
     const { sim, car } = setup();

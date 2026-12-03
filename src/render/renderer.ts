@@ -323,7 +323,8 @@ export class GameRenderer {
       (this.jobBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + Math.sin(this.elapsed * 3) * 0.06;
     }
     // Search area ring.
-    const searching = sim.wanted.stars > 0 && !sim.liveFix;
+    // No ring at five stars and up: there's no area, it's the whole city.
+    const searching = sim.wanted.stars > 0 && sim.wanted.stars < 5 && !sim.liveFix;
     this.searchRing.visible = searching;
     if (searching) {
       const r = sim.searchRadius();
@@ -661,9 +662,44 @@ const LIGHT_DEAD = mat(0x222222);
  * rear end is pushed in and drops slightly, side hits dent panels inward,
  * smashed lights go dark and the glass cracks.
  */
+/** Which window a glass pane is (GLASS_BIT): by where it sits on the body. Right is -x. */
+function glassSide(p: THREE.Vector3, _halfL: number, halfW: number): number {
+  if (Math.abs(p.x) > halfW * 0.35) return p.x < 0 ? 8 : 4;
+  return p.z >= 0 ? 1 : 2;
+}
+
+const HOLE_BODY = new THREE.MeshBasicMaterial({ color: 0x0d0d0d });
+const HOLE_GLASS = new THREE.MeshBasicMaterial({ color: 0xe8eef2, transparent: true, opacity: 0.85 });
+
+/** Bullet holes: small dark dents in the panels, white starbursts in the glass. */
+function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
+  const shown: THREE.Mesh[] = (m.body.userData.holes ??= []);
+  if (shown.length === v.holes.length && (shown.length === 0 || m.body.userData.holeHead === v.holes[0])) return;
+  for (const h of shown) m.body.remove(h);
+  shown.length = 0;
+  m.body.userData.holeHead = v.holes[0];
+  for (const h of v.holes) {
+    const s = h.glass ? 0.14 : 0.07;
+    const hole = new THREE.Mesh(BOX, h.glass ? HOLE_GLASS : HOLE_BODY);
+    const out = 0.02;
+    if (h.side === 'front' || h.side === 'rear') {
+      hole.scale.set(s, s, 0.01);
+      hole.position.set(h.x, h.y, h.z + (h.side === 'front' ? out : -out));
+    } else {
+      hole.scale.set(0.01, s, s);
+      hole.position.set(h.x + (h.side === 'left' ? out : -out), h.y, h.z);
+    }
+    hole.rotation.set(0, 0, Math.random() * Math.PI);
+    hole.userData.base = { p: hole.position.clone(), s: hole.scale.clone(), m: hole.material, hole: true };
+    m.body.add(hole);
+    shown.push(hole);
+  }
+}
+
 function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
   const d = v.damage;
-  const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}`;
+  addBulletHoles(m, v);
+  const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}|${v.glass}`;
   if (m.body.userData.dmgKey === key) return;
   m.body.userData.dmgKey = key;
   const halfL = v.spec.length / 2;
@@ -695,7 +731,7 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     const rear = base.p.z < -halfL * 0.85;
     const isLight = base.m === glow(0xfff6d8) || m.brake.includes(mesh);
     if (isLight && ((front && d.front > 0.4) || (rear && d.rear > 0.4))) mesh.material = LIGHT_DEAD;
-    else if (base.m === GLASS_MAT && Math.max(d.front, d.rear, d.left, d.right) > 0.5) mesh.material = CRACKED;
+    else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }
 }

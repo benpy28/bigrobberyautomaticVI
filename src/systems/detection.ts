@@ -17,8 +17,14 @@
  *               phone out). The call lands after their call timer unless they
  *               are killed or intimidated (player aims at them up close).
  *
+ *  Ear witnesses - people nearby who only HEARD it (shots, a killing) but never
+ *               saw who did it. They phone it in too, but can't describe you:
+ *               the police get a search area and no suspect.
+ *
  *  A report gives the police the incident location only (a search area), not
- *  the player's live position.
+ *  the player's live position. `described` says whether it came with your
+ *  description (police, CCTV, or a witness who saw you): only then can officers
+ *  chase you on sight.
  */
 import type { Crime } from './wanted';
 
@@ -30,6 +36,10 @@ export const CALL_DELAY_MAX = 7.5;
 export const CCTV_DELAY = 1.5;
 export const AWARENESS_DRAIN = 0.3; // per second without line of sight
 export const INTIMIDATE_RANGE = 12;
+/** People this close who hear shots (or a killing) phone it in even if they never saw you. */
+export const EARSHOT = 55;
+/** An ear witness who then gets a look at you this close can describe you after all. */
+export const LOOK_RANGE = 22;
 
 export interface Incident {
   id: number;
@@ -49,6 +59,8 @@ export interface WitnessRecord {
   state: WitnessState;
   callTimer: number;
   callDuration: number;
+  /** Only heard it: the call gives no description. */
+  heardOnly: boolean;
 }
 
 export interface CctvRecord {
@@ -65,6 +77,8 @@ export interface Report {
   /** Where the police will search (the most recent incident location). */
   x: number;
   z: number;
+  /** The police know what you look like (they can chase you on sight). */
+  described: boolean;
 }
 
 export interface Observers {
@@ -73,7 +87,7 @@ export interface Observers {
   cameras: readonly number[];
   /** Civilians who saw the crime, with their distance to the player. `instant` = no need to
    *  identify first (they were shot at / it happened right in front of them). */
-  peds: readonly { id: number; dist: number; instant?: boolean }[];
+  peds: readonly { id: number; dist: number; instant?: boolean; heard?: boolean }[];
 }
 
 export interface PerceptionQuery {
@@ -112,17 +126,23 @@ export class DetectionSystem {
     this.incidents.set(inc.id, inc);
     if (obs.policeSaw) {
       inc.reported = true;
-      return { source: 'police', incidents: [inc], x, z };
+      return { source: 'police', incidents: [inc], x, z, described: true };
     }
     for (const cam of obs.cameras) this.cctv.push({ incidentId: inc.id, cameraId: cam, timer: CCTV_DELAY });
     for (const p of obs.peds) {
       let w = this.witnesses.get(p.id);
       if (!w) {
-        w = { pedId: p.id, incidents: [], awareness: 0, state: 'noticing', callTimer: 0, callDuration: 0 };
+        w = { pedId: p.id, incidents: [], awareness: 0, state: 'noticing', callTimer: 0, callDuration: 0, heardOnly: !!p.heard };
         this.witnesses.set(p.id, w);
-      }
+      } else if (!p.heard) w.heardOnly = false;
       w.incidents.push(inc.id);
-      if (w.state === 'noticing' && p.instant) {
+      if (w.state === 'noticing' && p.heard) {
+        // Heard it, didn't see it: on the phone straight away, with nothing to describe.
+        w.awareness = 1;
+        w.state = 'calling';
+        w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
+        w.callTimer = w.callDuration;
+      } else if (w.state === 'noticing' && p.instant) {
         // They saw it happen right in front of them: straight on the phone.
         w.awareness = 1;
         w.state = 'calling';
@@ -146,7 +166,7 @@ export class DetectionSystem {
       c.timer -= dt;
       if (c.timer <= 0) {
         inc.reported = true;
-        reports.push({ source: 'cctv', incidents: [inc], x: inc.x, z: inc.z });
+        reports.push({ source: 'cctv', incidents: [inc], x: inc.x, z: inc.z, described: true });
       } else keep.push(c);
     }
     this.cctv = keep;
@@ -182,12 +202,17 @@ export class DetectionSystem {
           this.witnesses.delete(id); // dropped the phone
           continue;
         }
+        // Someone who only heard it might still get a good look at you while they're on the phone.
+        if (w.heardOnly) {
+          const d = q.pedSeesPlayer(id);
+          if (d >= 0 && d < LOOK_RANGE) w.heardOnly = false;
+        }
         w.callTimer -= dt;
         if (w.callTimer <= 0) {
           const incs = open.map((i) => this.incidents.get(i)!);
           for (const inc of incs) inc.reported = true;
           const last = incs[incs.length - 1];
-          reports.push({ source: 'witness', incidents: incs, x: last.x, z: last.z });
+          reports.push({ source: 'witness', incidents: incs, x: last.x, z: last.z, described: !w.heardOnly });
           this.witnesses.delete(id);
         }
       }

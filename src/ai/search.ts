@@ -48,6 +48,8 @@ export function searchCentre(s: SearchState): { x: number; z: number } {
 }
 
 export function searchAreaRadius(stars: number, lostFor: number): number {
+  // Five stars and up: the whole city (well, everything within a long drive of where you were seen).
+  if (stars >= 5) return 750;
   return Math.min(45 + stars * 18 + lostFor * 2.5, 220);
 }
 

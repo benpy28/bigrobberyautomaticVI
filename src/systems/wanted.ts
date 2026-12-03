@@ -75,7 +75,8 @@ export const CRIME_HEAT: Record<Crime, number> = {
 };
 
 /** Heat needed for each star: index = stars. */
-export const STAR_THRESHOLDS = [0, 10, 40, 100, 200, 350, 550];
+/** 5 and 6 stars are a long way past 4: a real rampage (a dozen dead officers / wrecked police cars). */
+export const STAR_THRESHOLDS = [0, 10, 40, 100, 200, 650, 1200];
 export const MAX_STARS = 6;
 /**
  * How it escalates (the design):
@@ -105,7 +106,9 @@ export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
 
 /** Heat gained per second while police can see you. */
 export const SEEN_HEAT_RATE = 1.2;
-export const HEAT_CAP = 800;
+export const HEAT_CAP = 1500;
+/** From this many stars the whole city is looking: no search area to slip out of. */
+export const CITYWIDE_STARS = 5;
 
 export function starsForHeat(heat: number): number {
   let s = 0;
@@ -121,6 +124,7 @@ export function starsForHeat(heat: number): number {
  */
 export function cooldownFor(stars: number): number {
   if (stars >= MAX_STARS) return Infinity; // six stars: there's no getting away
+  if (stars >= CITYWIDE_STARS) return 110; // ~3 minutes lying low with every unit out looking
   return stars <= 0 ? 0 : 20 + stars * 10;
 }
 

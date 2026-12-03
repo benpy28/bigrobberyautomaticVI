@@ -154,7 +154,7 @@ export class Minimap {
     const P = (x: number, z: number): [number, number] => [x - px, -(z - pz)];
 
     // Search area.
-    if (sim.wanted.stars > 0 && !sim.liveFix) {
+    if (sim.wanted.stars > 0 && sim.wanted.stars < 5 && !sim.liveFix) {
       const sc = sim.searchCentre();
       const [sx, sy] = P(sc.x, sc.z);
       g.fillStyle = 'rgba(255,40,80,0.18)';

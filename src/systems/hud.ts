@@ -183,7 +183,6 @@ export class Hud {
       const hot = sim.hotVehicles.has(v.id) ? '<span class="hot">HOT</span>' : '';
       this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
         <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
-        <div class="vbar"><div style="width:${v.nitro * 100}%" class="nitro"></div></div>
         <div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div>`;
       this.speedo.style.display = 'block';
       this.weapon.style.display = 'none';
@@ -199,8 +198,14 @@ export class Hud {
     this.armedTime = sim.gunDrawn() ? this.armedTime + dt : 0;
     // One line for the current job, nothing more.
     const jm = sim.jobMarker();
-    this.objective.textContent = jm ? jm.label : '';
-    this.objective.style.display = jm ? 'block' : 'none';
+    // With no job on: one line on how the police hunt stands, when it matters.
+    const st = sim.wanted.stars;
+    const hunt = st >= 5 && !sim.liveFix ? 'The whole city is looking for you. Lie low.'
+      : st > 0 && sim.anonymous ? "Police are searching, but they don't know what you look like. Keep your gun away."
+      : '';
+    const line = jm ? jm.label : hunt;
+    this.objective.textContent = line;
+    this.objective.style.display = line ? 'block' : 'none';
     // One subtitle line for conversations.
     const sp = sim.speech;
     this.subtitle.style.display = sp ? 'block' : 'none';

@@ -17,6 +17,7 @@
  *
  * Pure TypeScript, deterministic, no Three.js.
  */
+import type { BulletHole } from './bullets';
 import { fuelBurn, usesFuel } from './fuel';
 import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
@@ -102,6 +103,12 @@ export interface VehicleState {
   deadDriver?: 'civ' | 'cop';
   /** Burst tyres, bit mask: 1 front-left, 2 front-right, 4 rear-left, 8 rear-right. */
   flats: number;
+  /** Shattered windows, bit mask (bullets.ts GLASS_BIT): 1 windscreen, 2 rear, 4 left, 8 right. */
+  glass: number;
+  /** Bullet holes (local coordinates), for the renderer. */
+  holes: BulletHole[];
+  /** Holes in the fuel tank (it drains). */
+  leak: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -112,6 +119,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
+    glass: 0, holes: [], leak: 0,
   };
 }
 
@@ -238,6 +246,8 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   v.nitro = boost ? Math.max(0, v.nitro - dt * 0.25) : Math.min(1, v.nitro + dt * 0.05);
   v.shift = Math.max(0, v.shift - dt);
   if (v.driver === 'player' && usesFuel(s.kind)) v.fuel = Math.max(0, v.fuel - dt * fuelBurn(s, v.throttle, boost));
+  // A holed tank drips whether the engine's running or not (a full tank lasts a few minutes).
+  if (v.leak > 0 && usesFuel(s.kind)) v.fuel = Math.max(0, v.fuel - dt * 0.003 * v.leak);
 
   if (city && !v.airborne) {
     const g = city.gradient(v.x, v.z);

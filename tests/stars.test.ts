@@ -42,9 +42,9 @@ describe('star design', () => {
 
   it('5 and 6 stars take tearing up the city', () => {
     const w = new WantedSystem();
-    for (let i = 0; i < 8; i++) w.commit('policeKilled');
-    for (let i = 0; i < 4; i++) w.commit('policeVehicleDestroyed');
-    for (let i = 0; i < 6; i++) w.commit('pedKilled');
+    for (let i = 0; i < 25; i++) w.commit('policeKilled');
+    for (let i = 0; i < 6; i++) w.commit('policeVehicleDestroyed');
+    for (let i = 0; i < 10; i++) w.commit('pedKilled');
     seen(w, 90);
     expect(w.stars).toBe(6);
   });

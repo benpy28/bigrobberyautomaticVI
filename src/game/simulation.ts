@@ -27,6 +27,7 @@ import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { PROP_DRAG, StreetProps } from '../world/knockdown';
+import { bulletHitsCar } from '../vehicle/bullets';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
@@ -38,12 +39,12 @@ import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
   PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS,
 } from '../ai/police';
-import { Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
+import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
-import { DetectionSystem, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
+import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 export const TRAFFIC_TARGET = 30;
 export const PED_TARGET = 72;
@@ -125,6 +126,10 @@ export const BRANDISH_RANGE = 28;
 
 /** Seconds at 3 stars before roadblocks are set up ahead of you, and at 4 before barricades. */
 export const ROADBLOCK_DELAY = 45;
+/** Speeding, red lights and phones at the wheel: off (fast driving never gets you in trouble). */
+export const MOVING_VIOLATIONS = false;
+/** Crash jolt (m/s change of speed) below which nobody in a car gets hurt. */
+export const CRASH_HURT_JOLT = 14;
 export const BARRICADE_DELAY = 40;
 
 export class Simulation {
@@ -149,6 +154,13 @@ export class Simulation {
   knownX = 0;
   knownZ = 0;
   liveFix = false;
+  /**
+   * Wanted, but nobody has described you: the police are searching for a suspect
+   * they can't pick out (someone heard shots, a body turned up). Officers only
+   * chase you on sight once you give yourself away (gun out, shooting, a reported
+   * car) or a later report describes you.
+   */
+  anonymous = false;
   cash = 500;
   stats: Stats = { robberies: 0, kills: 0, carsJacked: 0, maxStars: 0, mugged: 0, safes: 0 };
   /** Permanent criminal record (only a new save clears it). */
@@ -217,6 +229,8 @@ export class Simulation {
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
         this.stats.maxStars = Math.max(this.stats.maxStars, stars);
+        if (stars === 0) this.anonymous = false;
+        if (stars >= CITYWIDE_STARS && previous < CITYWIDE_STARS) this.notify('Five stars: the whole city is looking for you');
         if (stars > previous && stars >= 4) this.pushNews(chaseHeadline(stars, this.city.districtAt(this.knownX, this.knownZ).name), true);
         this.bus.emit('wantedChanged', { stars, previous });
       },
@@ -496,7 +510,7 @@ export class Simulation {
     const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
-    const peds: { id: number; dist: number; instant?: boolean }[] = [];
+    const peds: { id: number; dist: number; instant?: boolean; heard?: boolean }[] = [];
     // Violence right in front of someone needs no identifying: they run and dial at once.
     const violent = audible || c === 'assault' || c === 'mugging' || c === 'carjack' || c === 'pedHit' || c === 'vehicularManslaughter' || c === 'assaultPolice' || c === 'storeRobbery' || c === 'bankRobbery';
     for (const p of this.peds) {
@@ -516,6 +530,16 @@ export class Simulation {
           this.sendToCover(p, this.px, this.pz);
         } else if (p.mode !== 'call') p.mode = 'watch';
       }
+    }
+    // Out of sight but within earshot: they heard it and phone it in, but can't say who.
+    if (c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || extra.loud) {
+      const ears = this.peds
+        .filter((p) => p.role === 'civ' && p.alive && p.gang === undefined && !peds.some((q) => q.id === p.id))
+        .map((p) => ({ p, d: dist(p.x, p.z, x, z) }))
+        .filter((e) => e.d < EARSHOT)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 3);
+      for (const e of ears) peds.push({ id: e.p.id, dist: e.d, heard: true });
     }
     // Armed bystanders may decide to step in.
     if (audible || c === 'assault' || c === 'mugging') {
@@ -555,7 +579,11 @@ export class Simulation {
 
   private applyReport(r: Report): void {
     const before = this.wanted.stars;
-    this.describedThisChase = true;
+    if (r.described) {
+      this.describedThisChase = true;
+      if (this.anonymous && r.source !== 'police') this.notify('A witness gave the police your description');
+      this.anonymous = false;
+    } else if (before === 0) this.anonymous = true;
     // The press hears about the worst of it.
     const worst = [...r.incidents].sort((a, b) => CRIME_HEAT[b.crime] - CRIME_HEAT[a.crime])[0];
     if (worst) {
@@ -574,6 +602,7 @@ export class Simulation {
     }
     if (r.source === 'police') {
       this.liveFix = true;
+      this.anonymous = false;
       this.knownX = this.px;
       this.knownZ = this.pz;
     } else {
@@ -589,8 +618,8 @@ export class Simulation {
       }
     }
     const what = r.incidents.map((i) => CRIME_LABEL[i.crime]).filter((v, i, a) => a.indexOf(v) === i).join(', ');
-    const who = r.source === 'police' ? 'Police saw' : r.source === 'cctv' ? 'CCTV caught' : 'A witness reported';
-    if (this.wanted.stars > before || r.source !== 'police') this.notify(`${who}: ${what}`);
+    const who = r.source === 'police' ? 'Police saw' : r.source === 'cctv' ? 'CCTV caught' : r.described ? 'A witness reported' : 'Someone heard';
+    if (this.wanted.stars > before || r.source !== 'police') this.notify(r.described ? `${who}: ${what}` : `${who} ${what}. Nobody saw who.`);
   }
 
   // ----------------------------------------------------------------- step
@@ -706,6 +735,7 @@ export class Simulation {
         if (v.spec.kind === 'tank' && v.driver !== 'player') {
           this.wanted.setMinimum(4);
           this.liveFix = true;
+          this.anonymous = false;
           this.knownX = this.px;
           this.knownZ = this.pz;
           this.notify('You stole a tank. The whole city is coming.');
@@ -813,7 +843,8 @@ export class Simulation {
   /** Driver input for the player's vehicle. */
   private playerDriveInput(input: InputFrame): VehicleInput {
     if (this.mode.mode === 'exiting' || this.hotwire) return { throttle: 0, steer: 0, handbrake: true, boost: false };
-    return { throttle: input.moveZ, steer: input.moveX, handbrake: input.handbrake, boost: input.boost };
+    // No nitro: these are real cars.
+    return { throttle: input.moveZ, steer: input.moveX, handbrake: input.handbrake, boost: false };
   }
 
   /** Drag a dead driver out onto the road (the keys are still in it). */
@@ -1258,12 +1289,21 @@ export class Simulation {
     this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
     if (!hit) return;
     const v = this.playerVehicle;
-    if (v) {
-      // Bullets wreck a car but never set it alight (same rule as your own shots).
-      v.health = Math.max(Math.min(v.health, v.spec.maxHealth * 0.16), v.health - 4);
-      // Ducked under the dash while hot-wiring: most rounds hit the car, not you.
-      if (!this.hotwire || this.rng.chance(0.3)) this.hurtPlayer(3);
-    } else this.hurtPlayer(this.rng.range(7, 12));
+    if (v) this.roundIntoYourCar(v, x, z);
+    else this.hurtPlayer(this.rng.range(7, 12));
+  }
+
+  /**
+   * A round hits the car you're in. It holes the bodywork, bursts a tyre, holes the
+   * engine or the tank, or comes through a window: only that last one can hurt you.
+   */
+  private roundIntoYourCar(v: VehicleState, fromX: number, fromZ: number): void {
+    const hit = bulletHitsCar(v, fromX, fromZ, () => this.rng.next());
+    const f = forward(v.heading);
+    this.sparks.push({ x: v.x + f.x * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), y: v.y + 0.8, z: v.z + f.z * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), t: 0.1, big: false });
+    this.bus.emit('carHit', { part: hit.part, x: v.x, z: v.z });
+    // Ducked under the dash while hot-wiring: a round through the glass usually misses you.
+    if (hit.throughToYou && (!this.hotwire || this.rng.chance(0.3))) this.hurtPlayer(this.rng.range(7, 12));
   }
 
   private stepVehicles(dt: number): void {
@@ -1341,7 +1381,6 @@ export class Simulation {
               this.rammedAt.set(other.id, this.time);
               this.crime('policeRammed', other.x, other.z);
             }
-            else if (impact > 9 && other.driver === 'npc' && yourFault) this.crime('recklessCollision', other.x, other.z);
             // A real crash: once the car stops, the other driver gets out.
             if (other.driver === 'npc' && this.traffic.has(other.id) && !this.cableCars.has(other.id)) this.crashedDrivers.set(other.id, this.time + 1.2);
           }
@@ -1526,7 +1565,8 @@ export class Simulation {
       if (v === this.playerVehicle && !this.death) {
         const bike = v.spec.body === 'bike';
         // Seatbelts and airbags: a bad crash hurts a lot, but one hit only kills at truly huge speeds.
-        let hurt = bike ? (v.jolt - 4) * 4 : (v.jolt - 9) * 2.2;
+        // In a car only a real high-speed crash hurts you (a ~50 km/h change of speed or more).
+        let hurt = bike ? (v.jolt - 4) * 4 : (v.jolt - CRASH_HURT_JOLT) * 2.6;
         const cap = PLAYER_MAX_HEALTH * (v.jolt > 38 ? 0.95 : bike ? 0.7 : 0.55);
         hurt = Math.min(hurt, cap);
         if (hurt > 0) this.hurtPlayer(hurt);
@@ -1578,7 +1618,13 @@ export class Simulation {
     if (this.perceptionTimer <= 0) {
       this.perceptionTimer = 0.15;
       const sees = this.computePoliceSight() && !this.death;
-      this.liveFix = sees && this.wanted.stars > 0;
+      if (this.wanted.stars >= CITYWIDE_STARS) this.anonymous = false; // your face is on every screen in the city
+      if (sees && this.anonymous && this.wanted.stars > 0 && this.givingYourselfAway()) {
+        this.anonymous = false;
+        this.describedThisChase = true;
+        this.notify("An officer clocked you: that's the suspect!");
+      }
+      this.liveFix = sees && this.wanted.stars > 0 && !this.anonymous;
     }
     if (this.liveFix) {
       this.knownX = this.px;
@@ -1586,7 +1632,8 @@ export class Simulation {
     }
     if (!this.death) {
       const c = this.searchCentre();
-      const outside = this.wanted.stars > 0 && dist(this.px, this.pz, c.x, c.z) > this.searchRadius() * 1.1;
+      // From five stars there's no area to leave: the whole city is looking.
+      const outside = this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && dist(this.px, this.pz, c.x, c.z) > this.searchRadius() * 1.1;
       this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside);
     }
 
@@ -1897,6 +1944,17 @@ export class Simulation {
     }
   }
 
+  /**
+   * Would an officer looking for an unknown suspect pick you out? A gun in your hand,
+   * shots from you a moment ago, or the car that was reported stolen.
+   */
+  givingYourselfAway(): boolean {
+    if (this.gunDrawn()) return true;
+    if (this.time - this.lastShotAt < 8) return true;
+    const v = this.playerVehicle;
+    return !!v && this.hotVehicles.has(v.id);
+  }
+
   /** Is a gun out (not holstered)? */
   gunDrawn(): boolean {
     return this.mode.mode === 'onFoot' && !this.death && !WEAPONS[this.player.weapon].melee;
@@ -2109,6 +2167,7 @@ export class Simulation {
         this.description = null;
         this.wanted.setMinimum(desc.stars);
         this.liveFix = true;
+        this.anonymous = false;
         this.knownX = this.px;
         this.knownZ = this.pz;
         this.notify('An officer matched you to the description!');
@@ -2123,6 +2182,7 @@ export class Simulation {
       this.recogniseCd = 20;
       this.wanted.setMinimum(1);
       this.liveFix = true;
+      this.anonymous = false;
       this.knownX = this.px;
       this.knownZ = this.pz;
       this.notify('An officer recognised you from your record!');
@@ -2325,6 +2385,7 @@ export class Simulation {
       if (this.trespassT > 5 && stars < 3) {
         this.wanted.setMinimum(3);
         this.liveFix = true;
+        this.anonymous = false;
         this.knownX = this.px;
         this.knownZ = this.pz;
       }
@@ -3064,6 +3125,7 @@ export class Simulation {
       this.wanted.commit(inv.crime);
       this.wanted.setMinimum(2);
       this.liveFix = true;
+      this.anonymous = false;
       this.knownX = this.px;
       this.knownZ = this.pz;
       this.describedThisChase = true;
@@ -3571,6 +3633,9 @@ export class Simulation {
       this.wasInIntersection = false;
       return;
     }
+    // Driving itself is never a crime here: no speeding, red-light or phone stops.
+    // Only a car reported stolen gets you pulled over (above), and only running people over is a crime.
+    if (!MOVING_VIOLATIONS) return;
     // Spot violations.
     let reason = '';
     const sp = speed(v);
@@ -3690,10 +3755,8 @@ export class Simulation {
     this.tracers.push({ ax: x, ay: this.city.groundHeight(x, z) + 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
     if (!hit) return;
     const v = this.playerVehicle;
-    if (v) {
-      v.health = Math.max(Math.min(v.health, v.spec.maxHealth * 0.16), v.health - 4);
-      this.hurtPlayer(3);
-    } else this.hurtPlayer(this.rng.range(8, 14));
+    if (v) this.roundIntoYourCar(v, x, z);
+    else this.hurtPlayer(this.rng.range(8, 14));
   }
 
   /**
@@ -3871,7 +3934,12 @@ export class Simulation {
       case 'sandwich': p.hunger = Math.min(100, p.hunger + 55); break;
       case 'coffee': p.energy = Math.min(100, p.energy + 30); break;
       case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
-      case 'disguise': p.buffs.disguise = 180; this.description = null; break;
+      case 'disguise':
+        p.buffs.disguise = 180;
+        this.description = null;
+        // A new look: unless they've got eyes on you (or it's gone city-wide), they're back to looking for a stranger.
+        if (this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && !this.liveFix) this.anonymous = true;
+        break;
       case 'adrenaline': p.buffs.damage = 45; break;
       case 'scanner': p.scanner = true; break;
       case 'scratcher': {
@@ -4293,6 +4361,7 @@ export class Simulation {
   policeSearchingArea(): boolean {
     if (this.wanted.stars === 0) return false;
     if (this.heli?.alive) return true;
+    if (this.wanted.stars >= CITYWIDE_STARS) return [...this.police.values()].some((u) => u.mode !== 'leave');
     const c = this.searchCentre();
     const r = this.searchRadius() + 40;
     for (const u of this.police.values()) {

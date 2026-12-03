@@ -36,6 +36,14 @@ export class AudioFx {
       if (stars > previous) this.blip(220, 0.25, 'square');
     });
     sim.bus.on('notify', () => this.blip(880, 0.05, 'sine'));
+    // Rounds hitting your car: a sharp tick on metal, a crunch for glass.
+    sim.bus.on('carHit', ({ part, x, z }) => {
+      if (Math.hypot(x - sim.px, z - sim.pz) > 5) return;
+      if (part === 'glass') {
+        this.blip(2400 + Math.random() * 800, 0.12, 'square', 0.05);
+        this.blip(1700 + Math.random() * 500, 0.2, 'sawtooth', 0.04, 0.02);
+      } else this.blip(900 + Math.random() * 400, 0.05, 'square', 0.06);
+    });
     // Knocking over street furniture: a metal clang for posts, a thump for the rest.
     sim.bus.on('propHit', ({ kind, x, z }) => {
       if (Math.hypot(x - sim.px, z - sim.pz) > 60) return;
