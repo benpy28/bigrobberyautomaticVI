@@ -262,6 +262,8 @@ export class Hud {
     const armed = !WEAPONS[sim.player.weapon].melee;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
+    const burning = sim.playerVehicle;
+    if (burning && burning.alive && burning.burning > 0) return `Your car is on fire! ${key('F')} get out before it goes up`;
     if (sim.metro) return `On the metro to ${sim.metroStations[sim.metro.to].name}… ${Math.ceil(sim.metro.t)}s`;
     const ms = sim.mode.mode === 'onFoot' && !sim.gunDrawn() ? sim.metroNear() : null;
     if (ms) return `${key('F')} Metro to ${sim.nextStation(ms).name} ($3)`;

@@ -472,7 +472,7 @@ function vertical(v: VehicleState, dt: number, city: City): void {
       v.vy = 0;
       v.airborne = false;
       if (landing > 8) {
-        damage(v, (landing - 8) * 2.5);
+        crashDamage(v, (landing - 8) * 2.5);
         v.jolt = Math.max(v.jolt, landing * 0.6);
         v.joltZone = v.joltZone ?? 'front';
         // Bottoming out scrubs speed.
@@ -554,7 +554,7 @@ function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz: numbe
     v.joltZone = zone;
   }
   if (impact > 4) {
-    damage(v, (impact - 4) * 2.4);
+    crashDamage(v, (impact - 4) * 2.4);
     v.damage[zone] = Math.min(1, v.damage[zone] + (impact - 4) * 0.035);
   }
 }
@@ -563,6 +563,16 @@ export function damage(v: VehicleState, amount: number): void {
   if (!v.alive) return;
   v.health = Math.max(0, v.health - amount);
   if (v.health <= 0) destroy(v);
+}
+
+/**
+ * Crash damage never blows a car up on the spot: a wreck is left at 1 health,
+ * catches fire (see the burning timer) and goes up a few seconds later, so
+ * whoever is inside has time to get out. Explosives still use `damage`.
+ */
+export function crashDamage(v: VehicleState, amount: number): void {
+  if (!v.alive || amount <= 0) return;
+  v.health = Math.max(Math.min(v.health, 1), v.health - amount);
 }
 
 export function destroy(v: VehicleState): void {
@@ -636,8 +646,8 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
     }
   }
   if (maxImpact > 5) {
-    damage(a, (maxImpact - 5) * 1.8 * Math.sqrt(b.spec.mass / a.spec.mass));
-    damage(b, (maxImpact - 5) * 1.8 * Math.sqrt(a.spec.mass / b.spec.mass));
+    crashDamage(a, (maxImpact - 5) * 1.8 * Math.sqrt(b.spec.mass / a.spec.mass));
+    crashDamage(b, (maxImpact - 5) * 1.8 * Math.sqrt(a.spec.mass / b.spec.mass));
   }
   a.impact = Math.max(a.impact, maxImpact);
   b.impact = Math.max(b.impact, maxImpact);

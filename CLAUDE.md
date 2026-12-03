@@ -123,8 +123,20 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Driving is never a crime: no nitro (real cars), no speeding / red-light / phone stops
   (`MOVING_VIOLATIONS = false`), no reckless-driving charge for clipping cars. Running people over is.
   In a car only crashes with a jolt over `CRASH_HURT_JOLT` (14 m/s) hurt you.
+- Officers are proportionate and smart (`tests/policesmart.test.ts`): below 3 stars they only shoot at a dangerous
+  suspect (`sim.isDangerous()`: gun out, shooting in the last 30 s, a killing in the last 2 min); an unarmed driver is
+  chased and arrested, not shot. Below 3 stars a pursuer shadows your car at `followGap` (22 m at 1 star, 16 m at 2)
+  instead of tailgating; PIT from 3. Police cars don't use nitro either. Crews get out only once your car has been
+  stopped 2 s (`intel.stoppedFor`), and if you drive off they run back (`sim.copCar`, `unit.recall`), get in and carry
+  on; they also get back in before driving home. A caller who saw you leave gives your direction of travel
+  (`sim.reportVel`), so the search area moves the way you went.
+- Crash damage never blows a car up on the spot (`crashDamage`): a wreck sits at 1 health, burns (HUD: "Your car is on
+  fire") and goes up ~7 s later. Explosives still destroy at once.
+- Chase tuning: `tests/helpers/chaseBot.ts` drives a bot getaway in a full Simulation and measures sightings, tail
+  time, gap, stuck/crashing police, spawns in view, injuries by cause and escapes. `tests/policefun.test.ts` runs 10
+  seeded chases with fairness/fun checks; `N=25 npx vitest run tests/chase.measure.test.ts` is the big batch.
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
-  per star). You can't escape a search that hasn't started.
+  per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`). You can't escape a search that hasn't started.
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
   on its own (~3 stars after 2-3 minutes in a pursuit, 4 after ~4-5) but never past 4. 5-6 only for
   tearing up the city (killing officers, wrecking police cars, a long spree). After the first jump, stars

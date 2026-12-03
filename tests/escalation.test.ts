@@ -57,7 +57,8 @@ describe('a car chase does not run away to 5 stars', () => {
     sim.bus.on('crime', (e) => crimes.push(e.crime));
     cop.health = 5; // it won't survive the hit
     cop.vz = 40;
-    for (let i = 0; i < 60; i++) sim.step(emptyInput(), DT);
+    // A wreck catches fire and goes up a few seconds later.
+    for (let i = 0; i < 60 * 10; i++) sim.step(emptyInput(), DT);
     expect(cop.alive).toBe(false);
     expect(crimes).not.toContain('policeVehicleDestroyed');
     expect(crimes).not.toContain('policeKilled');

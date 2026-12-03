@@ -118,10 +118,13 @@ export function starsForHeat(heat: number): number {
 
 /**
  * Base search time: 30 s at one star, +10 s per star. Out of the search area
- * the clock runs at double speed (two stars gone in ~20 s); hiding inside the
+ * the clock runs 1.3x as fast (two stars gone in ~30 s); hiding inside the
  * area while officers comb it, it runs at 0.6x (~65 s); while units are still
  * on their way, 0.35x.
  */
+/** How much faster the escape clock runs once you're out of the search area. */
+export const OUTSIDE_AREA_RATE = 1.3;
+
 export function cooldownFor(stars: number): number {
   if (stars >= MAX_STARS) return Infinity; // six stars: there's no getting away
   if (stars >= CITYWIDE_STARS) return 110; // ~3 minutes lying low with every unit out looking
@@ -229,7 +232,7 @@ export class WantedSystem {
       if (this.heat < cap) this.addHeat(Math.min(rate * dt, cap - this.heat));
       return;
     }
-    this.unseenTime += dt * (outsideArea ? 2 : searching ? 0.6 : 0.35);
+    this.unseenTime += dt * (outsideArea ? OUTSIDE_AREA_RATE : searching ? 0.6 : 0.35);
     if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
       this.clear();

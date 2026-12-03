@@ -35,6 +35,11 @@ export const FOOT_FOV = (160 * Math.PI) / 180;
 export const FOOT_SIGHT = 50;
 export const CLOSE_SENSE = 16; // 360 degree awareness radius
 export const HELI_LIGHT_RADIUS = 15;
+/** Below 3 stars a pursuing car holds this far back from the suspect's car (1 star: further). */
+export const FOLLOW_GAP = 16;
+export function followGap(stars: number): number {
+  return stars <= 1 ? 22 : FOLLOW_GAP;
+}
 
 /** Police units wanted on the map at each star level (index = stars). */
 /**
@@ -85,6 +90,8 @@ export interface PoliceUnit {
   home?: { x: number; z: number };
   /** Dispatched to set up a roadblock here. */
   roadblockAt?: { x: number; z: number };
+  /** The crew is running back to the car to follow a suspect who drove off. */
+  recall?: boolean;
   /** Canvassing the streets around a body (no suspect yet). */
   investigating?: boolean;
 }
@@ -110,6 +117,10 @@ export interface PoliceIntel {
   playerHeading: number;
   /** Star level from which officers open fire (lower for known violent offenders). */
   lethalFrom?: number;
+  /** The suspect is a danger (armed / shooting / killed someone): below 3 stars officers only shoot then. */
+  dangerous?: boolean;
+  /** Seconds the suspect has been stopped (on foot counts as stopped). */
+  stoppedFor?: number;
 }
 
 export interface PoliceAction {
@@ -233,7 +244,10 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
         // Stop short and get out; only a 5+ star manhunt drives at people on foot.
         spd = intel.stars >= 5 ? 14 : Math.sqrt(2 * 9 * Math.max(0, d - 8));
       } else if (intel.stars >= 3 && d < 25) spd = Math.max(top, intel.playerSpeed * 1.2);
-      else if (d < 25) spd = Math.min(top, intel.playerSpeed + 3); // shadow the car, don't ram it
+      else if (d < 36) {
+        // Below 3 stars: shadow the car at a following distance, never tailgate or ram it.
+        spd = clamp(intel.playerSpeed + (d - followGap(intel.stars)) * 0.6, 0, top);
+      }
       // Never arrive faster than we can stop (unless it's a car we're ramming).
       if (player.onFoot || intel.playerSpeed < 4) spd = Math.min(spd, Math.sqrt(2 * brakeDecel(v.spec) * 0.7 * Math.max(0, d - 6)));
       act.input = steerTowards(v, tx, tz, Math.min(spd, crestSpeed(city, v)));
@@ -243,8 +257,10 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     } else {
       act.input = navigateTo(u, v, ctx, tx, tz, top, dt, true);
     }
-    act.input.boost = intel.stars >= 4 && d > 60 && Math.abs(act.input.steer) < 0.3;
-    if (intel.playerSpeed < 4 && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
+    act.input.boost = false; // real cars: no nitro, police included
+    // Only get out once the suspect has really stopped (not a car pulling away), so
+    // officers don't step out in front of a car that's about to floor it.
+    if (intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
     if (u.seesPlayer && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0) {
       u.shootCd = ctx.rng.range(0.8, 1.4);
@@ -288,7 +304,7 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   const tx = sees || intel.liveFix ? player.x : searching ? p.coverX! : intel.knownX;
   const tz = sees || intel.liveFix ? player.z : searching ? p.coverZ! : intel.knownZ;
   const d = dist(p.x, p.z, tx, tz);
-  const lethal = intel.stars >= (intel.lethalFrom ?? 2);
+  const lethal = intel.stars >= (intel.lethalFrom ?? 2) && (intel.dangerous ?? true);
   // Keep a firing distance when shooting; close in to cuff otherwise.
   const keep = lethal && sees ? 8 : searching ? 0.5 : 0.9;
   let tvx = 0;

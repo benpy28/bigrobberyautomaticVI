@@ -1,0 +1,252 @@
+/**
+ * Seeded chase scenarios for tuning the police: a bot getaway driver in a full
+ * Simulation, with measurements of how the police behave.
+ */
+import { Simulation } from '../../src/game/simulation';
+import { emptyInput } from '../../src/core/input';
+import { driveRoute, planRoute, Route } from '../../src/ai/navigation';
+import { spawnPose } from '../../src/ai/traffic';
+import { Rng } from '../../src/core/rng';
+import { createPoliceUnit } from '../../src/ai/police';
+import type { VehicleKind } from '../../src/vehicle/specs';
+
+export const DT = 1 / 60;
+
+export type DriveStyle = 'flee' | 'evade' | 'slow' | 'park';
+
+export interface ChaseResult {
+  seed: number;
+  stars: number;
+  style: DriveStyle;
+  /** Seconds until a police car first had eyes on the player (-1 = never). */
+  firstSight: number;
+  /** Seconds until stars hit 0 (-1 = never). */
+  escapedAt: number;
+  busted: boolean;
+  /** The car caught fire (a person would bail out here). */
+  wrecked: boolean;
+  wasted: boolean;
+  /** Most police cars active at once, and in the first 20 s. */
+  maxUnits: number;
+  unitsAt20: number;
+  /** Seconds a pursuing car spent on the player's tail with a fix (within 60 m). */
+  tailTime: number;
+  /** Seconds with a live fix. */
+  fixTime: number;
+  /** Longest time a pursuing car sat still (< 1 m/s) while away from the player. */
+  maxStuck: number;
+  /** Police wall hits (impact > 6 m/s with no other car near). */
+  wallCrashes: number;
+  /** Cars that appeared within 60 m of the player and in line of sight. */
+  visibleSpawns: number;
+  /** Player health lost. */
+  hurt: number;
+  /** Mean distance to the nearest police car while they had a fix. */
+  meanGap: number;
+  seconds: number;
+  maxStars: number;
+  /** Longest time the getaway car sat still. */
+  playerStuck: number;
+  /** Health lost by cause (the function that hurt you). */
+  causes: Record<string, number>;
+}
+
+/** Put the player in a sedan on a street near the middle of the map. */
+export function setupChase(seed: number, kind: VehicleKind = 'sedan'): { sim: Simulation; rng: Rng } {
+  const sim = new Simulation(seed);
+  const rng = new Rng(seed * 7 + 1);
+  const g = sim.city.traffic;
+  const near = g.nodes.map((n, i) => ({ i, d: Math.hypot(n.x - sim.px, n.z - sim.pz) })).filter((q) => q.d > 30 && q.d < 260);
+  const a = near[rng.int(0, near.length - 1)].i;
+  const b = g.neighbours(a)[rng.int(0, g.neighbours(a).length - 1)];
+  const pose = spawnPose(sim.city, a, b, 0.5);
+  // Clear the spot.
+  sim.vehicles = sim.vehicles.filter((v) => Math.hypot(v.x - pose.x, v.z - pose.z) > 10);
+  for (const id of [...sim.traffic.keys()]) if (!sim.vehicles.some((v) => v.id === id)) sim.traffic.delete(id);
+  for (const id of [...sim.police.keys()]) if (!sim.vehicles.some((v) => v.id === id)) sim.police.delete(id);
+  const car = sim.spawnVehicle(kind, pose.x, pose.z, pose.heading);
+  car.driver = 'player';
+  sim.mode = { mode: 'driving', vehicleId: car.id, timer: 0, jacking: false };
+  sim.player.x = car.x;
+  sim.player.z = car.z;
+  sim.lastVehicleId = car.id;
+  return { sim, rng };
+}
+
+/** Pick a road junction 250-600 m away, in the city. */
+function farGoal(sim: Simulation, rng: Rng, fromX: number, fromZ: number, heading?: number): { x: number; z: number } {
+  const nodes = sim.city.traffic.nodes;
+  for (let k = 0; k < 200; k++) {
+    const n = nodes[rng.int(0, nodes.length - 1)];
+    const d = Math.hypot(n.x - fromX, n.z - fromZ);
+    // Ahead of us (no U-turns), well off to one side so the route has turns in it.
+    if (heading !== undefined && k < 150 && ((n.x - fromX) * Math.sin(heading) + (n.z - fromZ) * Math.cos(heading)) / d < 0.2) continue;
+    if (d > 250 && d < 600) return { x: n.x, z: n.z };
+  }
+  return { x: nodes[0].x, z: nodes[0].z };
+}
+
+export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void } = {}): ChaseResult {
+  const { sim, rng } = setupChase(seed, opts.car);
+  if (opts.tail) {
+    // Caught in the act: a patrol car right behind you.
+    const car = sim.playerVehicle!;
+    const bx = car.x - Math.sin(car.heading) * 30;
+    const bz = car.z - Math.cos(car.heading) * 30;
+    sim.vehicles = sim.vehicles.filter((v) => v === car || Math.hypot(v.x - bx, v.z - bz) > 8);
+    const cop = sim.spawnVehicle(stars >= 3 ? 'interceptor' : 'cruiser', bx, bz, car.heading);
+    cop.driver = 'police';
+    const u = createPoliceUnit(cop.id, 'pursue', 0, 1, 1);
+    const st = sim.nearestStation(bx, bz);
+    if (st) u.home = sim.stationKerb(st);
+    sim.police.set(cop.id, u);
+  }
+  sim.wanted.setMinimum(stars);
+  sim.liveFix = opts.described !== false;
+  sim.anonymous = opts.described === false;
+  sim.knownX = sim.px;
+  sim.knownZ = sim.pz;
+  const r: ChaseResult = {
+    seed, stars, style, firstSight: -1, escapedAt: -1, busted: false, wrecked: false, wasted: false, maxUnits: 0, unitsAt20: 0, tailTime: 0, fixTime: 0,
+    maxStuck: 0, wallCrashes: 0, visibleSpawns: 0, hurt: 0, meanGap: 0, seconds: 0, causes: {}, maxStars: 0, playerStuck: 0,
+  };
+  const health0 = sim.player.health;
+  const orig = sim.hurtPlayer.bind(sim);
+  sim.hurtPlayer = (amount: number) => {
+    const line = (new Error().stack ?? '').split('\n')[2] ?? '';
+    const m = /at (?:Simulation\.)?(\w+)/.exec(line);
+    const k = `${m ? m[1] : '?'}@${sim.wanted.stars}`;
+    r.causes[k] = (r.causes[k] ?? 0) + amount;
+    orig(amount);
+  };
+  let route: Route | null = null;
+  let goal = farGoal(sim, rng, sim.px, sim.pz);
+  let changeAt = 0;
+  const stuck = new Map<number, number>();
+  const seen = new Set<number>(sim.police.keys());
+  const crashCd = new Map<number, number>();
+  let pStuck = 0;
+  let backUntil = -1;
+  let gapSum = 0;
+  let gapN = 0;
+  sim.bus.on('playerBusted', () => (r.busted = true));
+  sim.bus.on('playerWasted', () => (r.wasted = true));
+  for (let i = 0; i < seconds * 60; i++) {
+    const t = i * DT;
+    const car = sim.playerVehicle;
+    if (!car || sim.death || r.busted || r.wasted) break;
+    if (car.burning > 0) {
+      r.wrecked = true;
+      break;
+    }
+    let frame = emptyInput();
+    if (style !== 'park') {
+      // Evading drivers change direction whenever they've lost sight of the police.
+      const replan = !route || Math.hypot(car.x - goal.x, car.z - goal.z) < 30 || (style === 'evade' && t > changeAt);
+      if (replan) {
+        if (!route || Math.hypot(car.x - goal.x, car.z - goal.z) < 30 || style === 'evade') goal = farGoal(sim, rng, car.x, car.z, Math.hypot(car.vx, car.vz) > 3 ? car.heading : undefined);
+        route = planRoute(sim.city, car, goal.x, goal.z, 3.5);
+        changeAt = t + (style === 'evade' ? 10 : 12);
+      }
+      const cruise = style === 'slow' ? 11 : car.spec.maxSpeed * 0.8;
+      const vi = driveRoute(car, route!, { city: sim.city, cruise, overtake: true, others: sim.vehicles });
+      frame = { ...frame, moveZ: vi.throttle, moveX: vi.steer, handbrake: vi.handbrake };
+      // Like a person would: brake for anyone standing in the road ahead.
+      const fx = Math.sin(car.heading);
+      const fz = Math.cos(car.heading);
+      const sp = Math.hypot(car.vx, car.vz);
+      for (const p of sim.peds) {
+        if (!p.alive) continue;
+        const ax = (p.x - car.x) * fx + (p.z - car.z) * fz;
+        const lat = Math.abs((p.x - car.x) * fz - (p.z - car.z) * fx);
+        if (ax > 0 && ax < 4 + sp * 0.9 && lat < 2.2) {
+          frame = { ...frame, moveZ: sp > 2 ? -1 : 0 };
+          break;
+        }
+      }
+      // Unstick: wedged, or officers walking up to the car - back out and go round.
+      const copClose = sim.peds.some((p) => p.role === 'cop' && p.alive && Math.hypot(p.x - car.x, p.z - car.z) < 7);
+      const bx = car.x - Math.sin(car.heading) * 6;
+      const bz = car.z - Math.cos(car.heading) * 6;
+      const clearBehind = !sim.vehicles.some((o) => o !== car && Math.hypot(o.x - bx, o.z - bz) < 4);
+      if (Math.hypot(car.vx, car.vz) < 1.2 && (copClose || pStuck > 1) && clearBehind && t > backUntil + 1) backUntil = t + 1.2;
+      if (t < backUntil) {
+        frame = { ...frame, moveZ: -1, moveX: -frame.moveX };
+        route = null;
+      }
+    }
+    if (!opts.civilians) sim.peds = sim.peds.filter((p) => p.role === 'cop');
+    sim.step(frame, DT);
+    if (opts.trace && i % 300 === 0) {
+      const near = [...sim.police].map(([id, u]) => ({ u, v: sim.vehicleById(id)! })).filter((q) => q.v && q.v.alive).sort((a, b) => Math.hypot(a.v.x - sim.px, a.v.z - sim.pz) - Math.hypot(b.v.x - sim.px, b.v.z - sim.pz))[0];
+      opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer}` : ''));
+    }
+    r.maxStars = Math.max(r.maxStars, sim.wanted.stars);
+    pStuck = Math.hypot(car.vx, car.vz) < 1 && style !== 'park' ? pStuck + DT : 0;
+    r.playerStuck = Math.max(r.playerStuck, pStuck);
+
+    let active = 0;
+    let nearest = Infinity;
+    for (const [id, u] of sim.police) {
+      const v = sim.vehicleById(id);
+      if (!v || !v.alive) continue;
+      if (u.mode === 'pursue' || u.mode === 'search') active++;
+      const d = Math.hypot(v.x - sim.px, v.z - sim.pz);
+      nearest = Math.min(nearest, d);
+      if (!seen.has(id)) {
+        seen.add(id);
+        if (d < 60 && sim.city.lineOfSight(v.x, v.z, sim.px, sim.pz)) r.visibleSpawns++;
+      }
+      if (u.seesPlayer && r.firstSight < 0) r.firstSight = t;
+      // Stuck: pursuing, far from the player, not moving, and not because it's holding a point.
+      if (u.mode === 'pursue' && d > 25 && Math.hypot(v.vx, v.vz) < 1 && !u.crewOut) {
+        const s = (stuck.get(id) ?? 0) + DT;
+        stuck.set(id, s);
+        r.maxStuck = Math.max(r.maxStuck, s);
+      } else stuck.set(id, 0);
+      const cd = (crashCd.get(id) ?? 0) - DT;
+      crashCd.set(id, cd);
+      if (v.impact > 6 && cd <= 0 && !sim.vehicles.some((o) => o !== v && Math.hypot(o.x - v.x, o.z - v.z) < 7)) {
+        r.wallCrashes++;
+        crashCd.set(id, 2);
+      }
+    }
+    r.maxUnits = Math.max(r.maxUnits, active);
+    if (Math.abs(t - 20) < DT / 2) r.unitsAt20 = active;
+    if (sim.liveFix) {
+      r.fixTime += DT;
+      if (nearest < 60) r.tailTime += DT;
+      if (nearest < Infinity) {
+        gapSum += nearest;
+        gapN++;
+      }
+    }
+    if (sim.wanted.stars === 0 && r.escapedAt < 0) {
+      r.escapedAt = t;
+      break;
+    }
+    r.seconds = t;
+  }
+  r.hurt = health0 - sim.player.health;
+  r.meanGap = gapN ? gapSum / gapN : -1;
+  return r;
+}
+
+export function summarise(rs: ChaseResult[]): string {
+  const pct = (f: (r: ChaseResult) => boolean) => `${Math.round((100 * rs.filter(f).length) / rs.length)}%`;
+  const avg = (f: (r: ChaseResult) => number) => (rs.reduce((s, r) => s + f(r), 0) / rs.length).toFixed(1);
+  return [
+    `n=${rs.length}`,
+    `escaped ${pct((r) => r.escapedAt >= 0)} (avg ${avg((r) => (r.escapedAt >= 0 ? r.escapedAt : 0))}s)`,
+    `busted ${pct((r) => r.busted)} wasted ${pct((r) => r.wasted)} wrecked ${pct((r) => r.wrecked)}`,
+    `sighted ${pct((r) => r.firstSight >= 0)} first@${avg((r) => r.firstSight)}`,
+    `tail ${avg((r) => r.tailTime)}/${avg((r) => r.fixTime)}s gap ${avg((r) => r.meanGap)}m`,
+    `units max ${Math.max(...rs.map((r) => r.maxUnits))} @20s ${avg((r) => r.unitsAt20)}`,
+    `stuck max ${Math.max(...rs.map((r) => r.maxStuck)).toFixed(1)}s`,
+    `crashes ${rs.reduce((s, r) => s + r.wallCrashes, 0)}`,
+    `visibleSpawns ${rs.reduce((s, r) => s + r.visibleSpawns, 0)}`,
+    `hurt ${avg((r) => r.hurt)}`,
+    `maxStars ${rs.map((r) => r.maxStars).join('')} pStuck ${rs.map((r) => r.playerStuck.toFixed(0)).join(',')} end ${rs.map((r) => (r.busted ? 'B' : r.wasted ? 'W' : r.wrecked ? 'X' : r.escapedAt >= 0 ? 'E' : '-')).join('')}`,
+    `causes ${JSON.stringify(rs.reduce((acc, r) => { for (const [k, v] of Object.entries(r.causes)) acc[k] = Math.round((acc[k] ?? 0) + v); return acc; }, {} as Record<string, number>))}`,
+  ].join(' | ');
+}

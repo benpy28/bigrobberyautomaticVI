@@ -34,7 +34,7 @@ import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, vi
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
-import { hurtPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
+import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
   PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS,
@@ -417,6 +417,8 @@ export class Simulation {
       knownZ: this.liveFix || this.wanted.stars === 0 ? this.knownZ : this.searchCentre().z,
       playerSpeed: this.playerSpeed(), playerVx: vel.vx, playerVz: vel.vz, playerHeading: v ? v.heading : this.player.heading,
       lethalFrom: this.threat().lethalFrom,
+      stoppedFor: this.playerStoppedFor,
+      dangerous: this.isDangerous(),
     };
   }
 
@@ -549,6 +551,7 @@ export class Simulation {
       }
     }
     this.bus.emit('crime', { crime: c, x, z });
+    if (c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire') this.violentAt = this.time;
     addCrime(this.record, c, false);
     if (c === 'pedKilled' || c === 'policeKilled' || c === 'vehicularManslaughter') {
       // Someone will find the body eventually, unless they already saw it happen.
@@ -609,6 +612,11 @@ export class Simulation {
       this.knownX = r.x;
       this.knownZ = r.z;
       this.knownUpdatedAt = this.time;
+      // A caller who saw you says which way you went ("sped off north in a sedan").
+      const vel = this.playerVelocity();
+      const sp = Math.hypot(vel.vx, vel.vz);
+      const k = r.described && sp > 3 ? Math.min(1, 22 / sp) : 0;
+      this.reportVel = { vx: vel.vx * k, vz: vel.vz * k };
       for (const u of this.police.values()) {
         if (u.mode === 'pursue' || u.mode === 'roadblock') continue;
         u.mode = 'search';
@@ -1237,6 +1245,8 @@ export class Simulation {
   }
 
   private stepAi(ctx: AiContext, dt: number): void {
+    // How long the suspect's car has been sitting still (on foot counts as stopped).
+    this.playerStoppedFor = this.playerOnFoot || this.playerSpeed() < 1.5 ? this.playerStoppedFor + dt : 0;
     const intel = this.intel();
     this.inputs.clear();
     for (const [id, b] of this.traffic) {
@@ -1249,8 +1259,11 @@ export class Simulation {
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'police') continue;
-      if (u.crewOut && u.mode !== 'leave' && u.mode !== 'patrol') {
+      if (u.crewOut && u.mode !== 'patrol') {
+        // Done here: everyone back in the car before it drives off.
+        if (u.mode === 'leave') u.recall = true;
         this.inputs.set(id, { throttle: 0, steer: 0, handbrake: true, boost: false });
+        this.stepRecall(u, v);
         continue;
       }
       const act = stepPoliceUnit(u, v, ctx, intel, dt);
@@ -1265,6 +1278,18 @@ export class Simulation {
     }
     for (const p of this.peds) {
       if (p.role === 'cop') {
+        const car = this.copCar.get(p.id);
+        const unit = car !== undefined ? this.police.get(car) : undefined;
+        const cv = unit?.recall ? this.vehicleById(car!) : null;
+        if (cv && p.alive) {
+          // Running back to the car to follow the suspect.
+          const dx = cv.x - p.x;
+          const dz = cv.z - p.z;
+          const d = Math.hypot(dx, dz) || 1;
+          const sp = p.runSpeed ?? 5.5;
+          integrate(p, (dx / d) * sp, (dz / d) * sp, dt, this.city);
+          continue;
+        }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
         if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
         if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
@@ -1453,8 +1478,8 @@ export class Simulation {
     if (dist(this.knownX, this.knownZ, st.lastX, st.lastZ) > 1 && st.lostFor > 0.5 && this.knownUpdatedAt > this.time - dt * 1.5) {
       st.lastX = this.knownX;
       st.lastZ = this.knownZ;
-      st.lastVx = 0;
-      st.lastVz = 0;
+      st.lastVx = this.reportVel.vx;
+      st.lastVz = this.reportVel.vz;
       st.lostFor = 0;
     }
     st.lostFor += dt;
@@ -1508,14 +1533,47 @@ export class Simulation {
 
   private footTasks = new Map<number, string>();
 
+  /** Officer on foot -> the police car they got out of. */
+  readonly copCar = new Map<number, number>();
+  playerStoppedFor = 0;
+
+  /**
+   * The suspect drove off while the crew was out: they run back, get in and
+   * carry on the chase. Officers who strayed too far stay on foot.
+   */
+  private stepRecall(u: PoliceUnit, v: VehicleState): void {
+    const crew = this.peds.filter((p) => p.alive && this.copCar.get(p.id) === v.id);
+    if (!u.recall) {
+      const fled = !this.playerOnFoot && this.playerSpeed() > 6 && dist(v.x, v.z, this.px, this.pz) > 15;
+      if (!fled && crew.length > 0) return;
+      u.recall = true;
+    }
+    for (const p of crew) {
+      const d = dist(p.x, p.z, v.x, v.z);
+      if (d > 45) this.copCar.delete(p.id); // too far: carries on on foot
+      else if (d < 2.4) {
+        this.copCar.delete(p.id);
+        this.peds = this.peds.filter((q) => q !== p); // back in the car
+      }
+    }
+    if (!this.peds.some((p) => p.alive && this.copCar.get(p.id) === v.id)) {
+      u.crewOut = false;
+      u.recall = false;
+      u.route = null;
+    }
+  }
+
   /** The crew gets out (two officers, dressed for the unit they came in). */
   private dismountCrew(u: PoliceUnit, v: VehicleState): void {
     if (u.crewOut) return;
     u.crewOut = true;
+    u.recall = false;
+    for (const id of [...this.copCar.keys()]) if (!this.peds.some((p) => p.id === id)) this.copCar.delete(id);
     const l = right(v.heading);
     for (const side of [-1, 1]) {
       const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
       cop.heading = v.heading;
+      this.copCar.set(cop.id, v.id);
       // SWAT in black, soldiers in olive; both better protected.
       if (v.spec.kind === 'swat') {
         cop.shirt = 0x1f2937;
@@ -1948,6 +2006,21 @@ export class Simulation {
    * Would an officer looking for an unknown suspect pick you out? A gun in your hand,
    * shots from you a moment ago, or the car that was reported stolen.
    */
+  /** Direction of travel given by the last caller (zero if they didn't see you leave). */
+  reportVel = { vx: 0, vz: 0 };
+
+  /** Time of the player's last killing or shooting (police only use deadly force on a dangerous suspect). */
+  violentAt = -999;
+
+  /**
+   * Officers below 3 stars only open fire on a suspect who is a danger: gun out,
+   * shooting in the last 30 s, or a killing in the last 2 minutes. An unarmed
+   * driver at 1-2 stars gets chased and arrested, not shot.
+   */
+  isDangerous(): boolean {
+    return this.wanted.stars >= 3 || this.gunDrawn() || this.time - this.lastShotAt < 30 || this.time - this.violentAt < 120;
+  }
+
   givingYourselfAway(): boolean {
     if (this.gunDrawn()) return true;
     if (this.time - this.lastShotAt < 8) return true;

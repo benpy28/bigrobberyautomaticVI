@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cooldownFor, CRIME_HEAT, MAX_STARS, STAR_THRESHOLDS, starsForHeat, WantedSystem } from '../src/systems/wanted';
+import { cooldownFor, CRIME_HEAT, MAX_STARS, STAR_THRESHOLDS, starsForHeat, WantedSystem, OUTSIDE_AREA_RATE } from '../src/systems/wanted';
 
 describe('starsForHeat', () => {
   it('maps thresholds exactly', () => {
@@ -58,7 +58,7 @@ describe('WantedSystem decay', () => {
     const w = new WantedSystem({ onEvaded: (s: number) => (evaded = s) });
     w.commit('storeRobbery'); // 45 -> 2 stars
     expect(w.stars).toBe(2);
-    const need = cooldownFor(2) / 2; // out of the search area: double speed
+    const need = cooldownFor(2) / OUTSIDE_AREA_RATE; // out of the search area: the clock runs faster
     const dt = 1 / 60;
     let t = 0;
     while (t < need - 0.1) {
@@ -122,8 +122,9 @@ describe('search clock', () => {
     const away = time(true, true);
     expect(searching).toBeCloseTo(cooldownFor(2) / 0.6, 0);
     expect(enRoute).toBeCloseTo(cooldownFor(2) / 0.35, 0);
-    expect(away).toBeCloseTo(cooldownFor(2) / 2, 0);
-    expect(away).toBeLessThan(25); // two stars, out of the area: about 20 s
+    expect(away).toBeCloseTo(cooldownFor(2) / OUTSIDE_AREA_RATE, 0);
+    expect(away).toBeLessThan(35); // two stars, out of the area: about 30 s
+    expect(away).toBeGreaterThan(25); // ...not a 15-second shrug
   });
 });
 

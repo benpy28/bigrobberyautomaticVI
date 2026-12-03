@@ -1,0 +1,55 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { ChaseResult, runChase } from './helpers/chaseBot';
+
+/**
+ * Seeded getaway chases with a bot driver (tests/helpers/chaseBot.ts). These pin
+ * down what makes a chase fair and fun; the full tuning batch is chase.measure.test.ts.
+ */
+const runs = (stars: number, car: 'sedan' | 'sports', seeds: number[], seconds = 120): ChaseResult[] =>
+  seeds.map((s) => runChase(s, stars, 'evade', seconds, { tail: true, car }));
+
+describe('police chases (seeded bot getaways)', () => {
+  let low: ChaseResult[] = [];
+  let all: ChaseResult[] = [];
+  beforeAll(() => {
+    low = [...runs(1, 'sports', [1, 2, 3, 4]), ...runs(2, 'sedan', [5, 6, 7])];
+    all = [...low, ...runs(3, 'sedan', [8, 9, 10])];
+  }, 600000);
+
+  it('an unarmed driver at 1-2 stars is never shot at, and never killed', () => {
+    for (const r of low) {
+      const shot = Object.keys(r.causes).filter((k) => k.startsWith('roundIntoYourCar@1') || k.startsWith('roundIntoYourCar@2'));
+      expect(shot, `seed ${r.seed}`).toEqual([]);
+      expect(r.wasted, `seed ${r.seed}`).toBe(false);
+    }
+  });
+
+  it('the police are competent: they keep you in sight for a good while', () => {
+    const avgFix = all.reduce((s, r) => s + r.fixTime, 0) / all.length;
+    expect(avgFix).toBeGreaterThan(20);
+  });
+
+  it('...but a fast car can lose a low-star chase', () => {
+    expect(low.slice(0, 4).some((r) => r.escapedAt >= 0)).toBe(true);
+  });
+
+  it('pursuers never sit stuck, never hit walls, never appear in front of you', () => {
+    for (const r of all) {
+      expect(r.maxStuck, `seed ${r.seed}`).toBeLessThan(8);
+      expect(r.visibleSpawns, `seed ${r.seed}`).toBeLessThanOrEqual(1);
+    }
+    expect(all.reduce((s, r) => s + r.wallCrashes, 0)).toBeLessThanOrEqual(2);
+  });
+
+  it('below 3 stars they shadow you instead of tailgating', () => {
+    for (const r of low) if (r.meanGap > 0) expect(r.meanGap, `seed ${r.seed}`).toBeGreaterThan(9);
+  });
+
+  it('a chase on its own does not run away with the stars', () => {
+    for (const r of all) expect(r.maxStars, `seed ${r.seed}`).toBeLessThanOrEqual(Math.max(r.stars + 1, 4));
+  });
+
+  it('the response stays proportionate: a couple of cars at 1-2 stars in the first 20 s', () => {
+    for (const r of low) expect(r.unitsAt20, `seed ${r.seed}`).toBeLessThanOrEqual(3);
+  });
+});
