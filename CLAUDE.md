@@ -132,6 +132,9 @@ Stores, gun stores and dealerships open their menu only after you talk to the cl
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
 Clerks carry a little cash (looting one never gives items or guns).
+Gun locker: everything you own (`player.owned`) is stashed in a locker found in every gun store (one
+shared stash); you carry up to 4 guns (`player.carried`, fists free). T at the locker, number keys take
+out / put back. Weapon keys only cycle carried guns. Arrest confiscates carried guns; the locker is safe.
 
 ## UI rule: no clutter
 

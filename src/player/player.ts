@@ -77,7 +77,9 @@ export interface PlayerState {
   health: number;
   armor: number;
   weapon: number; // index into WEAPONS
-  owned: boolean[]; // per WEAPONS index
+  owned: boolean[]; // per WEAPONS index: everything you own (kept in your gun locker)
+  /** What you're actually carrying (a subset of owned; fists always). */
+  carried: boolean[];
   fireCooldown: number;
   /** Seconds since last shot/punch: the character faces the camera while > 0. */
   aimTimer: number;
@@ -100,7 +102,7 @@ export interface PlayerState {
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
-    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
+    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
   };
@@ -251,12 +253,19 @@ export interface ShotRequest {
   dz: number;
 }
 
-/** Select an owned weapon by index, or cycle with index -2. Returns true if changed. */
+/** Most guns you can carry at once (fists don't count). The rest stay in your locker. */
+export const CARRY_LIMIT = 4;
+
+export function carriedCount(p: PlayerState): number {
+  return p.carried.filter((c, i) => c && WEAPONS[i].id !== 'fists').length;
+}
+
+/** Select a carried weapon by index, or cycle with index -2. Returns true if changed. */
 export function selectWeapon(p: PlayerState, index: number): boolean {
   if (index === -2) {
     for (let k = 1; k <= WEAPONS.length; k++) {
       const i = (p.weapon + k) % WEAPONS.length;
-      if (p.owned[i]) {
+      if (p.carried[i]) {
         const changed = i !== p.weapon;
         p.weapon = i;
         return changed;
@@ -264,7 +273,7 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
     }
     return false;
   }
-  if (index >= 0 && index < WEAPONS.length && p.owned[index] && index !== p.weapon) {
+  if (index >= 0 && index < WEAPONS.length && p.carried[index] && index !== p.weapon) {
     p.weapon = index;
     return true;
   }

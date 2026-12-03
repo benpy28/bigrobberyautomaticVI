@@ -189,7 +189,7 @@ export class Hud {
     } else {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
-      const owned = WEAPONS.map((_x, i) => (p.owned[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
+      const owned = WEAPONS.map((_x, i) => (p.carried[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
       this.weapon.innerHTML = `<div class="wname">${wpn.label}</div><div class="wslots">${owned}</div>`;
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
@@ -211,8 +211,14 @@ export class Hud {
     this.prompt.innerHTML = this.promptText();
     this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';
 
-    // Shop menu.
-    if (sim.inShopMenu()) {
+    // Gun locker.
+    if (sim.lockerOpen) {
+      const rows = WEAPONS.map((w, i) => ({ w, i })).filter(({ w, i }) => p.owned[i] && w.id !== 'fists');
+      this.shop.innerHTML = `<div class="shop-title">Your gun locker</div>${rows
+        .map(({ w, i }) => `<div class="item ${p.carried[i] ? 'owned' : ''}"><b>${i + 1 <= 9 ? i + 1 : 0}</b> ${w.label}<span>${p.carried[i] ? 'CARRYING' : 'IN LOCKER'}</span></div>`)
+        .join('') || '<div class="item">Empty. Guns you buy end up here.</div>'}<div class="pager">Number key: take out / put back · carry up to 4</div>`;
+      this.shop.style.display = 'block';
+    } else if (sim.inShopMenu()) {
       const { entries, page, pages } = sim.shopPageEntries();
       const l = sim.nearLocation!;
       this.shop.innerHTML = `<div class="shop-title">${l.name}</div>${entries
@@ -270,6 +276,7 @@ export class Hud {
       if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;
       return `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}`;
     }
+    if (sim.nearLocker() && !sim.lockerOpen) return `${key('T')} Open your gun locker`;
     if (l && sim.sellsHere(l) && !sim.shopOpen) return `${key('T')} Talk to the clerk to shop`;
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;

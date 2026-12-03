@@ -12,7 +12,7 @@ import { City, SIDEWALK } from '../world/city';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex,
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
@@ -88,6 +88,7 @@ export interface SaveData {
   seed: number;
   cash: number;
   owned: boolean[];
+  carried?: boolean[];
   armor: number;
   scanner: boolean;
   record: CrimeRecord;
@@ -585,6 +586,7 @@ export class Simulation {
     this.stepDodging(dt);
     this.stepAmbientEvents(dt);
     this.stepRecognition(dt);
+    this.stepLocker(input);
     this.stepTalk(input, dt);
     this.stepArmy(dt);
     this.stepLadders(input, dt);
@@ -1602,7 +1604,52 @@ export class Simulation {
   }
 
   inShopMenu(): boolean {
-    return this.shopEntries().length > 0;
+    return this.shopEntries().length > 0 || this.lockerOpen;
+  }
+
+  // ------------------------------------------------------------ gun locker
+
+  /** Your gun locker is open. */
+  lockerOpen = false;
+
+  /** Standing at the locker in a gun store (same stash in every one). */
+  nearLocker(): boolean {
+    if (this.mode.mode !== 'onFoot' || this.riding) return false;
+    for (const l of this.locations) {
+      if (l.kind !== 'gunstore') continue;
+      const f = l.building.frame;
+      const x = f.ox + f.ux * (f.width / 2 - 1.1) + f.ix * (f.depth * 0.35);
+      const z = f.oz + f.uz * (f.width / 2 - 1.1) + f.iz * (f.depth * 0.35);
+      if (dist(x, z, this.px, this.pz) < 1.4 && Math.abs(this.player.y - l.building.base) < 1.5) return true;
+    }
+    return false;
+  }
+
+  /** Locker menu: number keys take a gun out or put it back. */
+  private stepLocker(input: InputFrame): void {
+    const near = this.nearLocker();
+    if (!near || this.death) {
+      this.lockerOpen = false;
+      return;
+    }
+    if (input.talk && !this.lockerOpen) {
+      this.lockerOpen = true;
+      return;
+    }
+    if (!this.lockerOpen || input.digit < 0) return;
+    const p = this.player;
+    const i = input.digit;
+    if (i >= WEAPONS.length || !p.owned[i] || WEAPONS[i].id === 'fists') return;
+    if (p.carried[i]) {
+      p.carried[i] = false;
+      if (p.weapon === i) p.weapon = weaponIndex('fists');
+      this.notify(`${WEAPONS[i].label} put in your locker`);
+    } else if (carriedCount(p) >= CARRY_LIMIT) {
+      this.notify(`You can carry ${CARRY_LIMIT} guns. Put one back first.`);
+    } else {
+      p.carried[i] = true;
+      this.notify(`Took the ${WEAPONS[i].label}`);
+    }
   }
 
   private stepLocations(input: InputFrame, dt: number): void {
@@ -2809,6 +2856,7 @@ export class Simulation {
       seed: this.city.seed,
       cash: this.cash,
       owned: [...this.player.owned],
+      carried: [...this.player.carried],
       armor: this.player.armor,
       scanner: this.player.scanner,
       record: JSON.parse(JSON.stringify(this.record)),
@@ -2824,8 +2872,12 @@ export class Simulation {
   importSave(d: SaveData): void {
     if (d.version !== 1) return;
     this.cash = d.cash;
+    if (d.carried) d.carried.forEach((c, i) => {
+      if (i < this.player.carried.length) this.player.carried[i] = c;
+    });
     d.owned.forEach((o, i) => {
       if (i < this.player.owned.length) this.player.owned[i] = o;
+      if (!d.carried && i < this.player.carried.length) this.player.carried[i] = o; // old saves: carry everything
     });
     this.player.armor = d.armor;
     this.player.scanner = d.scanner;
@@ -3564,8 +3616,12 @@ export class Simulation {
     }
     this.addCash(-item.price, `Bought ${item.label}`);
     if (kind === 'w') {
-      this.player.owned[Number(arg)] = true;
-      this.notify(`${item.label} bought. Press ${Number(arg) + 1 <= 9 ? Number(arg) + 1 : 0} to draw it (1 to holster)`);
+      const wi = Number(arg);
+      this.player.owned[wi] = true;
+      if (carriedCount(this.player) < CARRY_LIMIT) {
+        this.player.carried[wi] = true;
+        this.notify(`${item.label} bought. Press ${wi + 1 <= 9 ? wi + 1 : 0} to draw it (1 to holster)`);
+      } else this.notify(`${item.label} bought and put in your gun locker (you're carrying ${CARRY_LIMIT} already)`);
     } else if (kind === 'armor') {
       this.player.armor = ARMOR_AMOUNT;
     } else if (kind === 'car') {
@@ -3965,7 +4021,9 @@ export class Simulation {
     const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
-      owned: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists' || w.id === 'pistol') : this.player.owned,
+      // Arrested: the guns you had on you are confiscated; your locker is untouched.
+      owned: kind === 'cuffed' ? this.player.owned.map((o, i) => o && (WEAPONS[i].id === 'fists' || !this.player.carried[i])) : this.player.owned,
+      carried: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists') : this.player.carried,
       scanner: this.player.scanner,
       hunger: Math.max(40, this.player.hunger),
       energy: Math.max(40, this.player.energy),

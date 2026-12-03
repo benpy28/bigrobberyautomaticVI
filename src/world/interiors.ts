@@ -290,6 +290,9 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
         add(u + 0.06, back - 0.2, 0.04, 0.04, 1.2, 1.35, 0x2b2b30, 0, false); // grip
       }
       add(-W / 2 + 0.4, D * 0.4, 0.2, D * 0.25, 0, 1.8, 0x6b7f3a); // ammo shelf
+      // Your gun locker (the same stash in every gun store).
+      add(W / 2 - 0.35, D * 0.35, 0.3, 0.55, 0, 2.1, 0x24496b);
+      add(W / 2 - 0.66, D * 0.35, 0.02, 0.45, 0.4, 1.9, 0x18f0ff, 0.9, false);
       for (const y of [0.3, 0.8, 1.3]) for (let d = D * 0.18; d < D * 0.62; d += 0.3) add(-W / 2 + 0.66, d, 0.06, 0.12, y, y + 0.18, [0x6b7f3a, 0xb08d57, 0x8d1c1c][Math.floor(d * 9 + y * 4) % 3], 0, false);
       // Glass display case under the counter top.
       add(0, counterD - 0.5, Math.min(2.2, W / 2 - 1.2), 0.04, 0.9, 1.05, 0x9fe8ff, 0.3, false);
