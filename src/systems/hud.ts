@@ -4,6 +4,7 @@
  * menus, notifications, death screens, district toasts and world-space
  * witness icons.
  */
+import { MACHINE_LABEL } from '../game/simulation';
 import type { Simulation } from '../game/simulation';
 import { MAX_STARS } from './wanted';
 import { WEAPONS } from '../player/player';
@@ -261,6 +262,11 @@ export class Hud {
     if (sim.mode.mode === 'onFoot' && !sim.gunDrawn()) {
       const tn = sim.transitNear();
       if (tn) return `${key('F')} Board the ${tn.kind === 'bus' ? 'bus ($3)' : 'cable car ($8)'}`;
+    }
+    const mc = sim.nearMachine;
+    if (mc && sim.mode.mode === 'onFoot') {
+      const label = MACHINE_LABEL[mc.kind];
+      return sim.machineProgress > 0 && sim.machineProgress < 1 ? `${label}…` : `Hold ${key('E')}: ${label}`;
     }
     const sv = sim.nearService;
     if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;

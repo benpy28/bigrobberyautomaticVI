@@ -269,10 +269,14 @@ export class AudioFx {
       if (pv?.siren) nearest = Math.min(nearest, Math.hypot(pv.x - sim.px, pv.z - sim.pz));
     }
     this.updateCity(t);
-    // Radio: only in a car, quieter while the phone is out.
+    // Radio in a car; or a jukebox playing nearby.
+    const jb = sim.jukebox;
+    const jbd = jb ? Math.hypot(jb.x - sim.px, jb.z - sim.pz) : Infinity;
     const radioOn = !!v && v.alive && this.station >= 0 && !this.muted;
-    this.radioGain.gain.setTargetAtTime(radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : 0, t, 0.15);
-    if (radioOn) this.scheduleRadio();
+    const jukeOn = !radioOn && jbd < 25 && !this.muted;
+    if (jukeOn && jb && this.station !== jb.track) this.station = jb.track;
+    this.radioGain.gain.setTargetAtTime(radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : jukeOn ? 0.5 * (1 - jbd / 25) : 0, t, 0.15);
+    if (radioOn || jukeOn) this.scheduleRadio();
     const wail = 650 + Math.sin((performance.now() / 1000) * Math.PI * 1.4) * 250;
     this.siren.osc.frequency.setTargetAtTime(wail, t, 0.02);
     this.siren.gain.gain.setTargetAtTime(this.muted || nearest > 160 ? 0 : 0.07 * (1 - nearest / 160), t, 0.1);

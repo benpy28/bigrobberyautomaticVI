@@ -145,6 +145,14 @@ Gun locker: everything you own (`player.owned`) is stashed in a locker found in 
 shared stash); you carry up to 4 guns (`player.carried`, fists free). T at the locker, number keys take
 out / put back. Weapon keys only cycle carried guns. Arrest confiscates carried guns; the locker is safe.
 
+## Machines and customers
+
+`furnish()` puts machines by the front wall of rooms (either side of the door, clear of the doorway):
+ATMs (stores, bank: bank all your cash), vending (snack $3), coffee ($3), water fountains (hospitals),
+jukeboxes ($1: music near it for 3 min, via `sim.jukebox`), arcade cabinets ($1: opens Rail Dash).
+They're in `city.machines`; hold E. Stores, boutiques, diners and clubs near you get customers inside
+(posted at room points; only spawned while you're not in that building).
+
 ## UI rule: no clutter
 
 New features must not crowd the screen. The HUD shows only what matters right now (money, health,

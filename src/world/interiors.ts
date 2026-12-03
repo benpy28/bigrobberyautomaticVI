@@ -139,8 +139,35 @@ export function shellSolids(box: AABB, side: Side, height: number, color: number
   return out;
 }
 
+export type InteractKind = 'vending' | 'coffee' | 'fountain' | 'atm' | 'jukebox' | 'arcade';
+
+/** A machine you can use (hold E), in world coordinates. */
+export interface Interactable {
+  kind: InteractKind;
+  x: number;
+  z: number;
+  /** Floor height. */
+  y: number;
+  building: number;
+}
+
+/** Which machines stand by the front wall of each kind of room (left, right). */
+const MACHINES: Partial<Record<InteriorKind, (InteractKind | null)[]>> = {
+  store: ['atm', null],
+  bank: ['atm', 'atm'],
+  office: ['vending', 'coffee'],
+  hospital: ['vending', 'fountain'],
+  police: ['vending', null],
+  diner: ['jukebox', 'arcade'],
+  club: ['jukebox', 'arcade'],
+  warehouse: ['vending', null],
+  dealership: [null, 'coffee'],
+};
+
 export interface FurnishResult {
   solids: Solid[];
+  /** Machines you can use. */
+  machines: Interactable[];
   /** Where a clerk stands (behind the counter), if any. */
   clerk: { x: number; z: number; facing: number } | null;
   /** Interaction marker inside (in front of the counter). */
@@ -378,9 +405,50 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
   // Ceiling light panels (non-colliding, glow).
   for (let d = 2; d < D - 1; d += 4) add(0, d, Math.min(1.2, W / 4), 0.3, CEILING - 0.08, CEILING - 0.02, 0xfff6e0, 1.3, false);
   decorate(kind, W, D, add, new Rng((building * 7919 + 17) >>> 0));
+  // Machines by the front wall, either side of the door (clear of the doorway and the corner plants).
+  const machines: Interactable[] = [];
+  if (W > 6.4) {
+    (MACHINES[kind] ?? []).forEach((m, i) => {
+      if (!m) return;
+      const u = (i === 0 ? -1 : 1) * (W / 2 - 1.6);
+      const d = 0.4;
+      const looks: Record<InteractKind, () => void> = {
+        vending: () => {
+          add(u, d, 0.42, 0.32, 0, 1.9, 0xc1121f);
+          add(u, d + 0.33, 0.32, 0.01, 0.6, 1.7, 0xfff3b0, 1.0, false);
+        },
+        coffee: () => {
+          add(u, d, 0.35, 0.3, 0, 0.9, 0x3a3a3a);
+          add(u, d, 0.25, 0.22, 0.9, 1.5, 0x6f4e37);
+          add(u, d + 0.23, 0.12, 0.01, 1.15, 1.35, 0x7dff9a, 1.0, false);
+        },
+        fountain: () => {
+          add(u, d, 0.25, 0.2, 0, 0.95, 0xd9dde3);
+          add(u, d + 0.05, 0.22, 0.17, 0.95, 1.0, 0x48cae4, 0.6, false);
+        },
+        atm: () => {
+          add(u, d, 0.38, 0.3, 0, 1.65, 0x2b2d42);
+          add(u, d + 0.31, 0.22, 0.01, 1.15, 1.45, 0x18f0ff, 1.0, false);
+          add(u, d + 0.31, 0.3, 0.01, 1.55, 1.62, 0x2a9d8f, 1.0, false);
+        },
+        jukebox: () => {
+          add(u, d, 0.45, 0.3, 0, 1.55, 0x5a189a);
+          add(u, d + 0.31, 0.35, 0.01, 0.4, 1.45, 0xff9f1c, 1.2, false);
+        },
+        arcade: () => {
+          add(u, d, 0.38, 0.38, 0, 1.8, 0x14213d);
+          add(u, d + 0.39, 0.28, 0.01, 1.1, 1.55, 0x80ffdb, 1.3, false);
+          add(u, d + 0.45, 0.3, 0.1, 0.95, 1.0, 0xe63946);
+        },
+      };
+      looks[m]();
+      const p = localPoint(f, u, d + 1.0);
+      machines.push({ kind: m, x: p.x, z: p.z, y: base, building });
+    });
+  }
 
   const cameraMounts = [localPoint(f, -W / 2 + 0.4, 0.4), localPoint(f, W / 2 - 0.4, 0.4)];
-  return { solids, clerk, marker: markerPos, cameraMounts };
+  return { solids, machines, clerk, marker: markerPos, cameraMounts };
 }
 
 export function defaultInterior(district: string, rngPick: number): InteriorKind {

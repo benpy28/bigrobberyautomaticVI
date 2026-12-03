@@ -100,6 +100,17 @@ export class Phone {
     };
   }
 
+  /** Open straight into an app (e.g. the arcade cabinet starts Rail Dash). */
+  openApp(id: AppId): void {
+    if (!this.open) this.toggle();
+    this.app = id;
+    this.scroll = 0;
+    if (id === 'rail') {
+      this.game = this.game ?? new RailDash();
+      if (this.game.over) this.game.reset();
+    }
+  }
+
   toggle(): void {
     this.open = !this.open;
     this.el.classList.toggle('open', this.open);

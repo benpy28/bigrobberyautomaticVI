@@ -119,6 +119,7 @@ if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
   sim.weather.timer = 600;
 }
 sim.bus.on('slept', () => save());
+sim.bus.on('arcade', () => phone.openApp('rail'));
 
 startLoop(stepper, (_alpha, frameDt) => {
   const m = input.consumeMouse();

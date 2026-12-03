@@ -14,7 +14,7 @@ import { Rng } from '../core/rng';
 import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
 import { WaypointGraph } from './graph';
-import { defaultInterior, DoorInfo, Frame, frameFor, furnish, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
+import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { terrainGradient, terrainHeight } from './terrain';
 
@@ -324,6 +324,7 @@ export class City {
       this.solids.push(...shellSolids(b.box, b.door.side, b.height, b.color, i, b.base, b.groundMin));
       const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + i * 104729) >>> 0), i, b.base);
       this.solids.push(...res.solids);
+      this.machines.push(...res.machines);
       b.clerk = res.clerk;
       b.marker = res.marker;
       b.cameraMounts = res.cameraMounts;
@@ -416,6 +417,9 @@ export class City {
     if (bx >= 12) return 'heights'; // more hillside west of the old city
     return bz >= 12 ? 'canals' : 'westgate';
   }
+
+  /** Vending machines, ATMs, jukeboxes and the rest (inside buildings). */
+  readonly machines: Interactable[] = [];
 
   /** Inland water: canals, the river and lakes. */
   readonly water: WaterRegion[] = [];

@@ -9,6 +9,7 @@ import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } f
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
+import type { Interactable } from '../world/interiors';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -101,6 +102,16 @@ export interface SaveData {
   hunger?: number;
   energy?: number;
 }
+
+/** What each machine does (HUD prompt). */
+export const MACHINE_LABEL: Record<Interactable['kind'], string> = {
+  vending: 'Buy a snack ($3)',
+  coffee: 'Get a coffee ($3)',
+  fountain: 'Have a drink of water',
+  atm: 'Bank all your cash',
+  jukebox: 'Play a song ($1)',
+  arcade: 'Play the arcade machine ($1)',
+};
 
 /** Length of a full in-game day in real seconds. */
 export const DAY_LENGTH = 16 * 60;
@@ -610,6 +621,8 @@ export class Simulation {
     this.stepGangs(dt);
     this.stepCrashedDrivers();
     this.stepServices(input, dt);
+    this.stepMachines(input, dt);
+    this.stepCustomers(dt);
     this.stepTrafficLaw(input, dt);
     this.stepLife(input, dt);
     const wasWeather = this.weather.kind;
@@ -2084,6 +2097,123 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  private customerT = 0;
+  /** Shoppers and regulars inside nearby stores, boutiques, diners and clubs (added while you're outside). */
+  private stepCustomers(dt: number): void {
+    this.customerT -= dt;
+    if (this.customerT > 0) return;
+    this.customerT = 2;
+    const inside = this.city.buildingAt(this.px, this.pz);
+    const want: Partial<Record<string, number>> = { store: 2, boutique: 2, diner: 4, club: 5 };
+    this.city.buildings.forEach((b, i) => {
+      const n = want[b.interior];
+      if (!n || i === inside) return;
+      if (Math.abs(b.door.x - this.px) > 80 || Math.abs(b.door.z - this.pz) > 80) return;
+      if (dist(b.door.x, b.door.z, this.px, this.pz) > 80) return;
+      if (b.interior === 'diner' && !this.isOpen('diner')) return; // closed for the night
+      const have = this.peds.filter((p) => p.alive && p.post && this.city.buildingAt(p.post.x, p.post.z) === i).length;
+      if (have >= n) return;
+      const spots = this.search.roomPoints(i);
+      if (!spots.length) return;
+      const s = spots[this.rng.int(0, spots.length - 1)];
+      const p = this.spawnPed(s.x + this.rng.range(-0.4, 0.4), s.z + this.rng.range(-0.4, 0.4), 'civ');
+      p.post = { x: s.x, z: s.z };
+      p.y = b.base;
+      p.mode = 'idle';
+      p.timer = 1e9;
+      p.heading = this.rng.range(-Math.PI, Math.PI);
+    });
+  }
+
+  // ------------------------------------------------------------ machines
+
+  /** The machine you're standing at (for the HUD prompt). */
+  nearMachine: Interactable | null = null;
+  machineProgress = 0;
+  /** A jukebox playing somewhere (audio follows it). */
+  jukebox: { x: number; z: number; until: number; track: number } | null = null;
+  private machineT = 0;
+  private fountainAt = -99;
+
+
+  private stepMachines(input: InputFrame, dt: number): void {
+    if (this.jukebox && this.time > this.jukebox.until) this.jukebox = null;
+    this.nearMachine = null;
+    if (this.mode.mode !== 'onFoot' || this.riding || this.death || this.robbing) {
+      this.machineT = 0;
+      return;
+    }
+    let best = 1.3;
+    for (const m of this.city.machines) {
+      if (Math.abs(m.y - this.player.y) > 1.5) continue;
+      const d = dist(m.x, m.z, this.px, this.pz);
+      if (d < best) {
+        best = d;
+        this.nearMachine = m;
+      }
+    }
+    const m = this.nearMachine;
+    if (!m || !input.rob) {
+      this.machineT = 0;
+      this.machineProgress = 0;
+      return;
+    }
+    if (this.machineT < 0) return; // let go of E first
+    this.machineT += dt;
+    this.machineProgress = Math.min(1, this.machineT / 0.6);
+    if (this.machineT < 0.6) return;
+    this.machineT = -1;
+    const p = this.player;
+    const pay = (amt: number) => {
+      if (this.cash < amt) {
+        this.notify(`You need $${amt}`);
+        return false;
+      }
+      this.addCash(-amt, MACHINE_LABEL[m.kind]);
+      return true;
+    };
+    switch (m.kind) {
+      case 'vending':
+        if (pay(3)) {
+          p.hunger = Math.min(100, p.hunger + 18);
+          this.notify(this.rng.pick(['Crisps. Fine.', 'A chocolate bar, slightly melted.', 'Peanuts. Again.', 'The machine ate your coin, then gave you two.']));
+        }
+        break;
+      case 'coffee':
+        if (pay(3)) {
+          p.energy = Math.min(100, p.energy + 25);
+          this.notify(this.rng.pick(['Bitter, hot, exactly what you needed.', 'Tastes like the office. Works anyway.', 'Extra shot. You can hear colours now.']));
+        }
+        break;
+      case 'fountain':
+        if (this.time - this.fountainAt < 30) this.notify("You're not thirsty");
+        else {
+          this.fountainAt = this.time;
+          p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 5);
+          this.notify('Cold water. Better.');
+        }
+        break;
+      case 'atm':
+        if (this.cash <= 0) this.notify(`Balance: $${this.bank.toLocaleString()}`);
+        else {
+          const amt = this.cash;
+          this.cash = 0;
+          this.bank += amt;
+          this.notify(`Deposited $${amt.toLocaleString()} · balance $${this.bank.toLocaleString()}`);
+        }
+        break;
+      case 'jukebox':
+        if (pay(1)) {
+          this.jukebox = { x: m.x, z: m.z, until: this.time + 180, track: this.rng.int(0, 2) };
+          this.notify('♪ The jukebox clunks into life');
+        }
+        break;
+      case 'arcade':
+        if (pay(1)) this.bus.emit('arcade', {});
+        break;
+    }
+  }
 
   /** Where you step ashore from a boat (the nearest quay, bank or the beach), or null if too far out. */
   landingFor(v: VehicleState): { x: number; z: number } | null {
