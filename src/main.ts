@@ -11,6 +11,7 @@ import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
+import { loadQuality, saveQuality } from './render/quality';
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed') ?? 1337) || 1337;
@@ -22,7 +23,8 @@ const playBtn = document.getElementById('play')!;
 const statsEl = document.getElementById('stats')!;
 
 const sim = new Simulation(seed);
-const view = new GameRenderer(sim, canvas);
+const quality = loadQuality();
+const view = new GameRenderer(sim, canvas, quality);
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
@@ -52,6 +54,19 @@ const save = () => {
 };
 setInterval(save, 20000);
 window.addEventListener('pagehide', save);
+// Graphics detail (needs a reload: antialiasing is fixed when the renderer is made).
+const gfxBtn = document.getElementById('gfx');
+if (gfxBtn) {
+  gfxBtn.textContent = `Graphics: ${quality === 'low' ? 'Low' : 'High'}`;
+  gfxBtn.addEventListener('click', () => {
+    saveQuality(quality === 'low' ? 'high' : 'low');
+    save();
+    const url = new URL(location.href);
+    url.searchParams.delete('low');
+    url.searchParams.delete('high');
+    location.replace(url.toString());
+  });
+}
 const newSaveBtn = document.getElementById('newsave');
 let confirmNew = false;
 newSaveBtn?.addEventListener('click', () => {

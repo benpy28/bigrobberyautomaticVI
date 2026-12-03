@@ -19,6 +19,8 @@ export interface CityView {
   group: THREE.Group;
   /** Update animated bits (traffic lights, ocean, neon flicker). */
   update(time: number, simTime: number, night: number): void;
+  /** Chunked interior meshes (furniture, floors): hidden past a distance, you can't see them anyway. */
+  interiors: THREE.Object3D[];
   windowUniforms: { uNight: { value: number } };
 }
 
@@ -175,8 +177,9 @@ export function buildCity(city: City): CityView {
     }
   }
   group.add(facade.buildChunked(BOX, facadeMaterial(uNight), { cast: true, receive: true }));
-  group.add(furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120));
-  group.add(glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120));
+  const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
+  const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
+  group.add(furnGroup, glowGroup);
 
   // ---- Water in the city: canals, the river and lakes, with stone quays and bridge decks.
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x2f6f85, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.9 });
@@ -275,7 +278,8 @@ export function buildCity(city: City): CityView {
     }
   }
   group.add(dressBuildings(city));
-  group.add(floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }));
+  const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
+  group.add(floorGroup);
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
   const neonMesh = neon.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
@@ -315,32 +319,20 @@ export function buildCity(city: City): CityView {
   }
 
   // ---- Fire escapes: rails, rungs and a landing every floor.
-  const escMat = new THREE.MeshStandardMaterial({ color: 0x2b2b30, roughness: 0.6, metalness: 0.5 });
+  // (All fire escapes are one instanced batch: built from separate meshes they cost ~50k draw calls.)
+  const esc = new BoxBatch();
   for (const e of fireEscapes(city)) {
-    const g = new THREE.Group();
     const h = e.y1 - e.y0;
-    for (const side of [-0.32, 0.32]) {
-      const rail = new THREE.Mesh(BOX, escMat);
-      rail.scale.set(0.06, h + 1, 0.06);
-      rail.position.set(side, h / 2 + 0.5, 0);
-      g.add(rail);
-    }
-    for (let y = 0.4; y < h; y += 0.45) {
-      const rung = new THREE.Mesh(BOX, escMat);
-      rung.scale.set(0.64, 0.04, 0.04);
-      rung.position.set(0, y, 0);
-      g.add(rung);
-    }
-    for (let y = 4.2; y < h - 1; y += 4.2) {
-      const landing = new THREE.Mesh(BOX, escMat);
-      landing.scale.set(1.8, 0.06, 0.9);
-      landing.position.set(0, y, 0.1);
-      g.add(landing);
-    }
-    g.position.set(e.x, e.y0, e.z);
-    g.rotation.y = e.facing;
-    group.add(g);
+    const c = Math.cos(e.facing);
+    const s = Math.sin(e.facing);
+    // Local (lx, ly, lz) in the ladder's frame, rotated by its facing.
+    const put = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number) =>
+      esc.add(e.x + lx * c + lz * s, e.y0 + ly, e.z - lx * s + lz * c, sx, sy, sz, 0x2b2b30, e.facing);
+    for (const side of [-0.32, 0.32]) put(side, h / 2 + 0.5, 0, 0.06, h + 1, 0.06);
+    for (let y = 0.4; y < h; y += 0.45) put(0, y, 0, 0.64, 0.04, 0.04);
+    for (let y = 4.2; y < h - 1; y += 4.2) put(0, y, 0.1, 1.8, 0.06, 0.9);
   }
+  group.add(esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false }));
 
   // ---- Metro entrances: a stairwell with railings and a lit sign.
   for (const st of metroStations(city)) {
@@ -381,7 +373,8 @@ export function buildCity(city: City): CityView {
   // ---- Fort Bayview: chain-link fence, posts, a guard booth and a sign at the gate.
   if (city.base) {
     const fenceMat = new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x4b5320, roughness: 0.7 });
+    const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+    const posts = new BoxBatch();
     for (const f of city.base.fences) {
       const cx = (f.minX + f.maxX) / 2;
       const cz = (f.minZ + f.maxZ) / 2;
@@ -393,12 +386,12 @@ export function buildCity(city: City): CityView {
       const len = Math.max(f.maxX - f.minX, f.maxZ - f.minZ);
       const alongX = f.maxX - f.minX > f.maxZ - f.minZ;
       for (let t = 0; t <= len; t += 4) {
-        const post = new THREE.Mesh(BOX, postMat);
-        post.scale.set(0.15, 3.3, 0.15);
-        post.position.set(alongX ? f.minX + t : cx, city.terrain(alongX ? f.minX + t : cx, alongX ? cz : f.minZ + t) + 1.65, alongX ? cz : f.minZ + t);
-        group.add(post);
+        const px = alongX ? f.minX + t : cx;
+        const pz = alongX ? cz : f.minZ + t;
+        posts.add(px, city.terrain(px, pz) + 1.65, pz, 0.15, 3.3, 0.15, 0x4b5320);
       }
     }
+    group.add(posts.build(BOX, postMat, { cast: true, receive: false }));
     const bt = city.base.booth;
     const booth = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x6b705c, roughness: 0.8 }));
     booth.scale.set(2.2, 2.6, 2.2);
@@ -650,5 +643,5 @@ export function buildCity(city: City): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
-  return { group, update, windowUniforms: { uNight } };
+  return { group, update, windowUniforms: { uNight }, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
 }

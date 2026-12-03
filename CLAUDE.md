@@ -10,7 +10,8 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run dev` — dev server (http://localhost:5173)
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
-- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
+- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` (graphics detail; also the
+  "Graphics" button on the start screen, saved in localStorage: low = no shadows/AA, 0.8x resolution, shorter view), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
 - Browser console: `window.game.sim` / `window.game.view` for debugging
 
 ## Architecture: simulation vs. rendering (the one hard rule)

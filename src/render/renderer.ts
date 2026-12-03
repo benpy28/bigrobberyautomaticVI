@@ -4,6 +4,7 @@
  * and the third-person / chase camera rig with a wall-collision spring arm.
  */
 import * as THREE from 'three';
+import type { Quality } from './quality';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
@@ -61,16 +62,30 @@ export class GameRenderer {
   aimPitch = 0;
   private lastShotCooldown = 0;
 
-  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
-    this.renderer.shadowMap.enabled = true;
+  /** Low detail: no shadows or antialiasing, lower resolution, shorter view distance. */
+  readonly low: boolean;
+  /** Cars and interiors past these distances aren't drawn. */
+  private carDraw: number;
+  private interiorDraw: number;
+
+  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high') {
+    this.low = quality === 'low';
+    this.carDraw = this.low ? 180 : 420;
+    this.interiorDraw = this.low ? 70 : 160;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.low, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.fog = new THREE.Fog(0x7a4a7a, 140, 620);
     this.sky = new Sky(this.scene);
+    if (this.low) {
+      this.camera.far = 470;
+      this.sky.sun.castShadow = false;
+      this.sky.dome.scale.setScalar(0.42); // stays inside the shorter far plane
+    }
     this.cityView = buildCity(sim.city);
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
 
@@ -278,11 +293,16 @@ export class GameRenderer {
     const thick = Math.max(morning, evening, w.kind === 'fog' ? w.intensity * 0.95 : 0, w.kind === 'rain' ? w.intensity * 0.55 : 0);
     fog.near = 150 - thick * 125;
     fog.far = 760 - thick * 520;
+    if (this.low) {
+      fog.near = Math.min(fog.near, 110);
+      fog.far = Math.min(fog.far, 430);
+    }
     fog.color.lerp(new THREE.Color(w.kind === 'rain' ? 0x7d838c : 0xc9ced6), thick * 0.7);
     this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
+    this.cullInteriors();
     this.drawVehicles();
     this.drawPeople();
     this.drawHeli();
@@ -351,6 +371,16 @@ export class GameRenderer {
     r.position.set(focus.x, focus.y - 4, focus.z);
   }
 
+  /** Furniture chunks far from the camera are behind walls anyway: skip them. */
+  private cullInteriors(): void {
+    const c = this.camera.position;
+    for (const o of this.cityView.interiors) {
+      const bs = (o as THREE.InstancedMesh).boundingSphere;
+      if (!bs) continue;
+      o.visible = bs.center.distanceTo(c) - bs.radius < this.interiorDraw;
+    }
+  }
+
   private drawVehicles(): void {
     const sim = this.sim;
     const seen = new Set<number>();
@@ -370,6 +400,8 @@ export class GameRenderer {
         this.scene.add(m.root);
       }
       m.root.position.set(v.x, v.y, v.z);
+      m.root.visible = Math.hypot(v.x - this.camera.position.x, v.z - this.camera.position.z) < this.carDraw;
+      if (!m.root.visible) continue;
       // Sit on the hill: pitch with the slope ahead, roll with the slope across.
       m.root.rotation.order = 'YXZ';
       m.root.rotation.y = v.heading;
