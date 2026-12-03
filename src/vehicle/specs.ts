@@ -3,7 +3,7 @@ export type VehicleKind =
   | 'compact' | 'hatch' | 'sedan' | 'taxi' | 'muscle' | 'sports' | 'supercar' | 'suv' | 'pickup' | 'van'
   | 'bus' | 'truck' | 'armored' | 'bike' | 'buggy' | 'limo' | 'lowrider'
   | 'cruiser' | 'interceptor' | 'swat' | 'guard' | 'cablecar'
-  | 'speedboat' | 'fishingboat' | 'policeboat' | 'tank'
+  | 'speedboat' | 'fishingboat' | 'policeboat' | 'tank' | 'jetski'
   | 'wagon' | 'minivan' | 'convertible' | 'roadster' | 'hotrod' | 'classic' | 'luxury' | 'electric' | 'microcar' | 'crossover' | 'offroad' | 'boxtruck' | 'icecream' | 'ambulance' | 'towtruck' | 'garbage' | 'rally' | 'gt' | 'scooter' | 'chopper';
 
 /** Silhouette family used by the renderer. */
@@ -59,6 +59,7 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
   interceptor: S('interceptor', { label: 'Pursuit Interceptor', body: 'coupe', length: 4.8, width: 2.0, height: 1.3, mass: 1700, maxSpeed: 58, accel: 20, brake: 32, reverseMax: 12, steerMax: 0.6, wheelBase: 2.8, grip: 11, driftGrip: 1.8, boostAccel: 16, maxHealth: 160, colors: [0x111111], price: 0, blurb: '' }),
   cablecar: S('cablecar', { label: 'Cable Car', body: 'cablecar', length: 8.4, width: 2.5, height: 3.3, mass: 7500, maxSpeed: 4.5, accel: 2, brake: 6, reverseMax: 0, steerMax: 0, wheelBase: 5, grip: 10, driftGrip: 10, boostAccel: 0, maxHealth: 900, colors: [0xa4161a], price: 0, blurb: '' }),
   speedboat: S('speedboat', { label: 'Bayrunner 24', body: 'boat', length: 7, width: 2.4, height: 1.3, mass: 1500, maxSpeed: 24, accel: 7, brake: 4, reverseMax: 4, steerMax: 0.6, wheelBase: 5, grip: 1, driftGrip: 1, boostAccel: 0, maxHealth: 160, colors: [0xffffff, 0xff3b5c, 0x18f0ff, 0xffd166], price: 0, blurb: '' }),
+  jetski: S('jetski', { label: 'Wavecutter', body: 'boat', length: 3.1, width: 1.2, height: 1.0, mass: 380, maxSpeed: 27, accel: 11, brake: 6, reverseMax: 3, steerMax: 0.95, wheelBase: 2, grip: 1, driftGrip: 1, boostAccel: 0, maxHealth: 60, colors: [0xff006e, 0x3a86ff, 0xffbe0b, 0x06d6a0, 0xfb5607], price: 0, blurb: '' }),
   fishingboat: S('fishingboat', { label: 'Old Salt', body: 'boat', length: 9, width: 3.2, height: 2.6, mass: 6000, maxSpeed: 12, accel: 3, brake: 2, reverseMax: 3, steerMax: 0.5, wheelBase: 6, grip: 1, driftGrip: 1, boostAccel: 0, maxHealth: 260, colors: [0x2b6cb0, 0xc53030, 0x2f855a], price: 0, blurb: '' }),
   policeboat: S('policeboat', { label: 'Harbour Patrol', body: 'boat', length: 8, width: 2.6, height: 1.6, mass: 2500, maxSpeed: 25, accel: 7, brake: 4, reverseMax: 4, steerMax: 0.6, wheelBase: 5.5, grip: 1, driftGrip: 1, boostAccel: 0, maxHealth: 300, colors: [0x1e3a8a], price: 0, blurb: '' }),
   wagon: S('wagon', { label: 'Homestead Wagon', body: 'car', length: 4.9, width: 1.85, height: 1.55, mass: 1550, maxSpeed: 38, accel: 10, brake: 24, reverseMax: 9, steerMax: 0.55, wheelBase: 2.85, grip: 9, driftGrip: 2.0, boostAccel: 8, maxHealth: 120, colors: [0x7a8b6f, 0xd8cfc0, 0x5b4636, 0x2e4057], price: 2200, blurb: 'Room for the dog and the regrets' }),

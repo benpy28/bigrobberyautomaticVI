@@ -271,6 +271,19 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
       break;
     }
     case 'boat': {
+      if (spec.kind === 'jetski') {
+        // A jet ski: low hull, a saddle and handlebars; the rider sits on top.
+        P(0, 0.25, -0.1, W, 0.5, L * 0.85);
+        const nose = new THREE.Mesh(new THREE.ConeGeometry(W * 0.5, L * 0.35, 4), paintMat);
+        nose.rotation.set(Math.PI / 2, Math.PI / 4, 0);
+        nose.position.set(0, 0.25, L * 0.42);
+        body.add(nose);
+        box(body, DARK, 0, 0.62, -0.25, 0.45, 0.25, L * 0.45); // saddle
+        box(body, DARK, 0, 0.85, L * 0.18, 0.7, 0.06, 0.06, false); // bars
+        box(body, mat(0xffffff), 0, 0.52, L * 0.25, W * 0.7, 0.05, 0.5, false);
+        seat = { x: 0, y: 0.55, z: -0.15, scale: 1 };
+        break;
+      }
       // Hull: a deep box with a tapered bow, a deck, a windscreen and an outboard.
       const hullMat = paintMat;
       const hull = new THREE.Mesh(BOX, hullMat);

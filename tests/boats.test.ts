@@ -57,7 +57,7 @@ describe('boats', () => {
     // Point at the beach and go.
     boat.heading = -Math.PI / 2;
     run(sim, 5, { moveZ: 0.6 });
-    expect(boat.x).toBeGreaterThanOrEqual(sim.city.beach.maxX + 1.4);
+    expect(boat.x).toBeGreaterThanOrEqual(sim.city.beach.maxX - 2.5);
     run(sim, 3); // drift to a stop at the water's edge
     sim.step({ ...emptyInput(), interact: true }, DT);
     run(sim, 1.5);

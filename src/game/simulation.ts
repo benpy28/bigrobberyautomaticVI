@@ -243,6 +243,21 @@ export class Simulation {
       this.keyed.add(b.id);
       this.moored.add(b.id);
     });
+    // Jet skis and speedboats moored at the quay of every canal, the river and each lake.
+    this.city.water.forEach((w, wi) => {
+      const kinds: VehicleKind[] = w.kind === 'river' ? ['jetski', 'speedboat', 'jetski'] : w.kind === 'lake' ? ['jetski', 'speedboat'] : ['jetski', 'speedboat'];
+      kinds.forEach((k, i) => {
+        const spec = SPECS[k];
+        // Along the south quay, heading east, near the west end (lakes: the south shore).
+        const x = w.box.minX + 30 + i * (spec.length + 3) + (w.kind === 'lake' ? -10 : 0) + wi * 0;
+        const z = w.box.minZ + spec.width / 2 + 0.6;
+        const b = this.spawnVehicle(k, x, z, Math.PI / 2);
+        b.driver = 'none';
+        b.y = w.level;
+        this.keyed.add(b.id);
+        this.moored.add(b.id);
+      });
+    });
     // Tanks parked at Fort Bayview (keys in: it's the army).
     if (this.city.base) {
       for (const t of this.city.base.tankSpots) {
@@ -656,7 +671,7 @@ export class Simulation {
     }
     if (this.riding) candidates.length = 0;
     // Out on the water you can only get off near the shore.
-    if (interact && this.mode.mode === 'driving' && cur && isBoat(cur) && cur.x > this.city.beach.maxX + 8) {
+    if (interact && this.mode.mode === 'driving' && cur && isBoat(cur) && !this.landingFor(cur)) {
       interact = false;
       this.notify('Get closer to the shore to get off');
     }
@@ -686,8 +701,9 @@ export class Simulation {
         const v = this.vehicleById(e.vehicleId)!;
         this.hotwire = null;
         if (v.driver === 'player') v.driver = 'none';
-        p.x = this.city.beach.maxX - 1;
-        p.z = Math.max(this.city.beach.minZ + 1, Math.min(this.city.beach.maxZ - 1, v.z));
+        const land = this.landingFor(v) ?? { x: this.city.beach.maxX - 1, z: v.z };
+        p.x = land.x;
+        p.z = land.z;
         p.y = this.city.groundHeight(p.x, p.z);
         p.vx = p.vz = 0;
         p.heading = -Math.PI / 2;
@@ -2069,6 +2085,31 @@ export class Simulation {
 
   private recogniseCd = 0;
 
+  /** Where you step ashore from a boat (the nearest quay, bank or the beach), or null if too far out. */
+  landingFor(v: VehicleState): { x: number; z: number } | null {
+    const w = this.city.waterAt(v.x, v.z);
+    if (!w) {
+      // The bay: only near the beach.
+      if (v.x > this.city.beach.maxX + 8) return null;
+      return { x: this.city.beach.maxX - 1, z: Math.max(this.city.beach.minZ + 1, Math.min(this.city.beach.maxZ - 1, v.z)) };
+    }
+    const options = [
+      { d: v.z - w.box.minZ, x: v.x, z: w.box.minZ - 1.0 },
+      { d: w.box.maxZ - v.z, x: v.x, z: w.box.maxZ + 1.0 },
+    ];
+    if (w.kind === 'lake') {
+      options.push({ d: v.x - w.box.minX, x: w.box.minX - 1.0, z: v.z }, { d: w.box.maxX - v.x, x: w.box.maxX + 1.0, z: v.z });
+    }
+    options.sort((a, b) => a.d - b.d);
+    for (const o of options) {
+      if (o.d > 4) break;
+      // Not into a building or another stretch of water.
+      if (this.city.buildingAt(o.x, o.z) >= 0 || this.city.waterAt(o.x, o.z)) continue;
+      return { x: o.x, z: o.z };
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------ the army
 
   private tankGunCd = 0;
@@ -2204,8 +2245,11 @@ export class Simulation {
     let boat = this.vehicleById(this.patrolBoat);
     if (boat && !boat.alive) boat = null;
     if (!boat && onWater && this.wanted.stars >= 3) {
-      const m = this.marina;
+      // Launch from the marina for the bay, or from a dock on the canal / river / lake you're on.
+      const here = pv ? this.city.waterAt(pv.x, pv.z) : null;
+      const m = here ? { x: here.box.minX + 12, z: (here.box.minZ + here.box.maxZ) / 2 } : this.marina;
       const b = this.spawnVehicle('policeboat', m.x, m.z, Math.PI / 2);
+      if (here) b.y = here.level;
       b.driver = 'police';
       b.siren = true;
       this.patrolBoat = b.id;

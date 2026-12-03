@@ -477,7 +477,7 @@ export class City {
 
   /** Water surface height at a point (ocean, river, canal or lake), or null on land. Bridges count as water underneath. */
   waterLevelAt(x: number, z: number): number | null {
-    if (x > this.beach.maxX + 1.5 && x < this.beach.maxX + 420 && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) return -0.25;
+    if (x > this.beach.maxX - 2.5 && x < this.beach.maxX + 420 && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) return -0.25;
     for (const w of this.water) if (x > w.box.minX && x < w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w.level;
     return null;
   }

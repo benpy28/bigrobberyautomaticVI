@@ -53,23 +53,41 @@ export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city:
   const r2 = right(v.heading);
   v.vx = f2.x * vF + r2.x * vR;
   v.vz = f2.z * vF + r2.z * vR;
-  v.x += v.vx * dt;
-  v.z += v.vz * dt;
-  // The shore and the edge of the bay.
-  const w = waterBounds(city);
+  // Move, but only onto water: quays and the shoreline are hard edges (slide along them).
   const sp = Math.hypot(v.vx, v.vz);
-  if (v.x < w.minX || v.x > w.maxX || v.z < w.minZ || v.z > w.maxZ) {
-    v.x = clamp(v.x, w.minX, w.maxX);
-    v.z = clamp(v.z, w.minZ, w.maxZ);
+  const hull = Math.min(s.width / 2, 1.2);
+  const wet = (x: number, z: number) => {
+    // The bow, the stern and both sides must all be over water.
+    const fx = forward(v.heading);
+    const L = s.length / 2 - 0.3;
+    return city.waterLevelAt(x + fx.x * L, z + fx.z * L) !== null && city.waterLevelAt(x - fx.x * L, z - fx.z * L) !== null
+      && city.waterLevelAt(x + fx.z * hull, z - fx.x * hull) !== null && city.waterLevelAt(x - fx.z * hull, z + fx.x * hull) !== null;
+  };
+  const nx = v.x + v.vx * dt;
+  const nz = v.z + v.vz * dt;
+  if (wet(nx, nz)) {
+    v.x = nx;
+    v.z = nz;
+  } else {
     if (sp > 6) {
       v.impact = sp;
       v.health = Math.max(0, v.health - (sp - 6) * 3);
     }
-    v.vx *= -0.2;
-    v.vz *= -0.2;
+    if (wet(nx, v.z)) {
+      v.x = nx;
+      v.vz *= -0.2;
+    } else if (wet(v.x, nz)) {
+      v.z = nz;
+      v.vx *= -0.2;
+    } else {
+      v.vx *= -0.2;
+      v.vz *= -0.2;
+    }
   }
-  // Riding the swell.
-  v.y = WATER_Y + Math.sin(time * 1.3 + v.x * 0.05) * 0.12;
+  // Riding the swell (calmer on the canals).
+  const level = city.waterLevelAt(v.x, v.z) ?? WATER_Y;
+  const swell = level === WATER_Y ? 0.12 : 0.03;
+  v.y = level + Math.sin(time * 1.3 + v.x * 0.05) * swell;
   v.pitch = Math.sin(time * 1.1 + v.z * 0.07) * 0.04 - clamp(vF / s.maxSpeed, -0.2, 1) * 0.08;
   v.roll = Math.sin(time * 0.9 + v.x * 0.03) * 0.05 + clamp(v.yawRate * vF * 0.02, -0.15, 0.15);
   v.slopeF = 0;

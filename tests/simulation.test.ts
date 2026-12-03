@@ -567,6 +567,7 @@ describe('NPC reactions', () => {
     isolate(sim);
     const p = sim.spawnPed(sim.player.x, sim.player.z + 1.2);
     p.armed = true;
+    p.brave = true; // the kind who fights back (not all armed people do)
     p.health = 500;
     let fought = false;
     for (let k = 0; k < 6 && !fought; k++) {

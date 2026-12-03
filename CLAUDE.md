@@ -168,9 +168,12 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   nobody can see you; police who saw you go down search that entrance and send a car ahead.
 - `src/world/roofs.ts`: fire escapes on low/mid-rise buildings (hold E to climb, release between climbs);
   roofs are walkable via `city.surfaceAt(x, z, y)`; falling off hurts.
-- `src/vehicle/boat.ts`: boats (speedboat, fishing boat, police boat) moored off the beach. Own water
-  physics (thrust, rudder needs flow, sideways slide, swell); the shoreline is a hard edge; get off only
-  within 8 m of the beach. Harbour patrol launches from the marina at 3+ stars if you're on the water.
+- `src/vehicle/boat.ts`: boats (jet ski, speedboat, fishing boat, police boat). Own water physics (thrust,
+  rudder needs flow, sideways slide, swell) on any water via `city.waterLevelAt`: bow, stern and both sides
+  must stay over water, so quays and the shore are hard edges; they pass under road bridges. Jet skis and
+  speedboats are moored at the quay of every canal, the river and each lake (and off the beach). Get off
+  onto the nearest quay/bank (`landingFor`, within 4 m) or the beach. At 3+ stars on the water, the
+  water police launch on the body of water you're on (the marina for the bay).
 
 ## The army
 
