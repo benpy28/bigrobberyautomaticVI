@@ -57,12 +57,8 @@ export function crowdFactor(hour: number, kind: 'traffic' | 'peds', w: WeatherSt
   return curve * rain;
 }
 
-/** Opening hours [open, close) in 24 h time; undefined = always open. */
-export const HOURS: Partial<Record<LocationKind | 'diner', [number, number]>> = {
-  gunstore: [9, 21],
-  dealership: [9, 19],
-  diner: [6, 23],
-};
+/** Opening hours [open, close) in 24 h time; undefined = always open. Every shop is open 24/7. */
+export const HOURS: Partial<Record<LocationKind | 'diner', [number, number]>> = {};
 
 export function isOpen(kind: LocationKind | 'diner', hour: number): boolean {
   const h = HOURS[kind];

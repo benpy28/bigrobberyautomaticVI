@@ -211,8 +211,8 @@ them hostile at once. At `GANG_HOSTILE` anyone from the crew who can see you com
 
 `src/world/weather.ts` (pure): clear / fog / rain on its own seeded stream. Rain wets the roads (tyre grip
 down to 75%, via `city.grip`); fog and rain cut how far witnesses and police can see. Traffic and crowds
-follow the clock (rush hours busy, 3 a.m. quiet, fewer people out in the rain). Corner stores and the
-hospital never close; diners 6–23, gun stores 9–21, dealerships (and their body shop) 9–19.
+follow the clock (rush hours busy, 3 a.m. quiet, fewer people out in the rain). Every shop, diner, gun store,
+dealership (and body shop) and the hospital is open 24/7.
 
 ## Daily life
 

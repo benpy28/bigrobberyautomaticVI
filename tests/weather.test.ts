@@ -62,14 +62,13 @@ describe('crowds and opening hours', () => {
     expect(crowdFactor(13, 'peds', rain)).toBeLessThan(crowdFactor(13, 'peds', w) * 0.7);
   });
 
-  it('gun stores close at night; corner stores never do', () => {
-    expect(isOpen('gunstore', 3)).toBe(false);
-    expect(isOpen('gunstore', 12)).toBe(true);
-    expect(isOpen('store', 3)).toBe(true);
-    expect(isOpen('diner', 23.5)).toBe(false);
+  it('every shop is open around the clock', () => {
+    for (const kind of ['store', 'gunstore', 'dealership', 'bank', 'hospital', 'diner'] as const) {
+      for (const h of [0, 3, 9, 12, 20, 23.5]) expect(isOpen(kind, h)).toBe(true);
+    }
   });
 
-  it('a closed shop has nothing to sell', () => {
+  it('you can buy a gun at 3 a.m.', () => {
     const sim = new Simulation(41);
     const g = sim.locations.find((l) => l.kind === 'gunstore')!;
     sim.player.x = g.x;
@@ -77,10 +76,6 @@ describe('crowds and opening hours', () => {
     sim.clock = 3 / 24;
     sim.step(emptyInput(), 1 / 60);
     expect(sim.nearLocation).toBe(g);
-    expect(sim.shopEntries()).toHaveLength(0);
-    sim.step({ ...emptyInput(), talk: true }, 1 / 60);
-    expect(sim.shopEntries()).toHaveLength(0); // the clerk's gone home
-    sim.clock = 12 / 24;
     sim.step({ ...emptyInput(), talk: true }, 1 / 60);
     expect(sim.shopEntries().length).toBeGreaterThan(0);
   });
