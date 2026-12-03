@@ -126,6 +126,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Police must never steer straight through buildings: route on roads, cut direct only through a clear
   car-wide corridor. `tests/police.test.ts` drives random pursuits and fails on any wall crash.
 
+## Shops
+
+Stores, gun stores and dealerships open their menu only after you talk to the clerk (T at the counter,
+gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
+Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
+Clerks carry a little cash (looting one never gives items or guns).
+
 ## UI rule: no clutter
 
 New features must not crowd the screen. The HUD shows only what matters right now (money, health,

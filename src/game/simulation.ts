@@ -1580,9 +1580,17 @@ export class Simulation {
   }
 
   /** Catalogue for the shop the player is standing in (empty if none). */
+  /** You asked the clerk: the shop menu is open (closes when you walk off or draw a gun). */
+  shopOpen = false;
+
+  /** Places with a clerk who sells things. */
+  sellsHere(l: GameLocation | null): boolean {
+    return !!l && (l.kind === 'store' || l.kind === 'gunstore' || l.kind === 'dealership');
+  }
+
   shopEntries(): ShopEntry[] {
     const l = this.nearLocation;
-    if (!l || this.mode.mode !== 'onFoot' || !this.isOpen(l.kind)) return [];
+    if (!l || !this.shopOpen || this.mode.mode !== 'onFoot' || !this.isOpen(l.kind)) return [];
     return shopEntries(l.kind, l.name);
   }
 
@@ -1609,7 +1617,13 @@ export class Simulation {
       t.cooldown = Math.max(0, t.cooldown - dt);
       if (this.mode.mode === 'onFoot' && !this.death && dist(t.x, t.z, this.px, this.pz) < 1.3) this.nearLoot = t;
     }
-    if (this.nearLocation !== prevLoc) this.shopPage = 0;
+    if (this.nearLocation !== prevLoc) {
+      this.shopPage = 0;
+      this.shopOpen = false;
+    }
+    // Talk to the clerk to shop (with your gun away).
+    if (this.gunDrawn() || !this.nearLocation) this.shopOpen = false;
+    else if (input.talk && this.sellsHere(this.nearLocation) && this.isOpen(this.nearLocation.kind)) this.shopOpen = true;
     this.stepPickups();
     if (this.mode.mode !== 'onFoot' || this.death) {
       this.muggingTarget = null;

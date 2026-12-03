@@ -244,10 +244,26 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
     case 'store': {
       counter(0xd9d4c7, 2.2);
       add(-W / 2 + 0.5, D * 0.5, 0.35, D * 0.4, 0, 2.2, 0xdff7ff, 0.9); // drinks fridges
+      // Bottles lit up behind the fridge glass.
+      for (let y = 0.35; y < 2.0; y += 0.42) {
+        for (let d = D * 0.15; d < D * 0.85; d += 0.32) add(-W / 2 + 0.88, d, 0.04, 0.08, y, y + 0.28, [0xff3b5c, 0x2ec4b6, 0xffd166, 0x8ac926, 0x1982c4][Math.floor((d * 7 + y * 3) % 5)], 0.6, false);
+      }
+      const goods = [0xff5fb8, 0xffd166, 0x7fe0d3, 0xf94144, 0x90be6d, 0x577590, 0xf8961e, 0xffffff];
       for (let i = 0; i < 3; i++) {
         const u = W / 2 - 1.6 - i * 1.8;
         if (u < 1.4) break;
-        add(u, Math.min(counterD - 0.6, D * 0.35) , 0.3, Math.max(0.6, D * 0.18), 0, 1.6, rng.pick([0xff5fb8, 0xffd166, 0x7fe0d3]));
+        const sd = Math.min(counterD - 0.6, D * 0.35);
+        const sl = Math.max(0.6, D * 0.18);
+        add(u, sd, 0.3, sl, 0, 1.6, 0xd6d0c4); // shelving unit
+        // Packets, cans and boxes on three shelves, both faces.
+        for (const face of [-1, 1]) {
+          for (const y of [0.25, 0.75, 1.25]) {
+            for (let d = sd - sl + 0.15; d < sd + sl - 0.1; d += 0.26) {
+              const h = 0.16 + ((Math.floor(d * 13 + y * 7) % 3) * 0.06);
+              add(u + face * 0.33, d, 0.05, 0.1, y, y + h, goods[Math.floor(d * 11 + y * 5 + i) % goods.length], 0, false);
+            }
+          }
+        }
       }
       add(0, back, 1.4, 0.2, 2.6, 3.0, 0xff2fa8, 1.2, false); // neon sign
       break;
@@ -262,9 +278,21 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
     }
     case 'gunstore': {
       counter(0x3a3a3a, 2.4);
-      add(0, back, W / 2 - 0.4, 0.15, 1.0, 2.6, 0x5b4636); // gun wall
-      for (let i = 0; i < 5; i++) add(-W / 2 + 1.2 + i * ((W - 2.4) / 4), back - 0.2, 0.5, 0.05, 1.5 + (i % 2) * 0.5, 1.6 + (i % 2) * 0.5, 0x111111);
+      add(0, back, W / 2 - 0.4, 0.15, 1.0, 2.6, 0x5b4636); // gun wall (pegboard)
+      // The whole range hung on the wall: long guns on top, handguns below.
+      const cols = Math.max(3, Math.floor((W - 2) / 1.3));
+      for (let i = 0; i < cols; i++) {
+        const u = -W / 2 + 1.2 + i * ((W - 2.4) / Math.max(1, cols - 1));
+        add(u, back - 0.2, 0.5, 0.04, 2.2, 2.32, 0x1b1b1f, 0, false); // rifle
+        add(u - 0.25, back - 0.2, 0.08, 0.04, 2.0, 2.2, 0x3b2a1a, 0, false); // stock
+        add(u, back - 0.2, 0.42, 0.04, 1.8, 1.9, i % 3 === 0 ? 0x4b5320 : 0x1b1b1f, 0, false); // shotgun / carbine
+        add(u, back - 0.2, 0.14, 0.04, 1.35, 1.47, 0x2b2b30, 0, false); // pistol
+        add(u + 0.06, back - 0.2, 0.04, 0.04, 1.2, 1.35, 0x2b2b30, 0, false); // grip
+      }
       add(-W / 2 + 0.4, D * 0.4, 0.2, D * 0.25, 0, 1.8, 0x6b7f3a); // ammo shelf
+      for (const y of [0.3, 0.8, 1.3]) for (let d = D * 0.18; d < D * 0.62; d += 0.3) add(-W / 2 + 0.66, d, 0.06, 0.12, y, y + 0.18, [0x6b7f3a, 0xb08d57, 0x8d1c1c][Math.floor(d * 9 + y * 4) % 3], 0, false);
+      // Glass display case under the counter top.
+      add(0, counterD - 0.5, Math.min(2.2, W / 2 - 1.2), 0.04, 0.9, 1.05, 0x9fe8ff, 0.3, false);
       add(0, back, 1.0, 0.1, 2.8, 3.2, 0xff4b2b, 1.2, false);
       break;
     }
@@ -335,7 +363,10 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
     }
     case 'boutique': {
       counter(0xfff1c9, 1.4);
-      for (let i = 0; i < 3; i++) add(-W / 2 + 0.6, 1.8 + i * 1.8, 0.15, 0.7, 1.3, 1.4, 0xc9a7f5); // clothes rails
+      for (let i = 0; i < 3; i++) {
+        add(-W / 2 + 0.6, 1.8 + i * 1.8, 0.15, 0.7, 1.3, 1.4, 0xc9a7f5); // clothes rail
+        for (let k = -3; k <= 3; k++) add(-W / 2 + 0.6, 1.8 + i * 1.8 + k * 0.19, 0.22, 0.04, 0.55, 1.28, [0xe63946, 0xf1faee, 0x457b9d, 0x1d3557, 0xf4a261, 0x2a9d8f][(k + 3 + i) % 6], 0, false);
+      }
       for (let i = 0; i < 2; i++) add(W / 2 - 1.2, 2.4 + i * 2.6, 0.5, 0.5, 0, 0.9, 0xffffff); // display tables
       add(0, back, 1.2, 0.1, 2.7, 3.1, 0xffc59e, 1.0, false);
       break;

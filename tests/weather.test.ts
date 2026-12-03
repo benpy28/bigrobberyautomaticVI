@@ -78,8 +78,10 @@ describe('crowds and opening hours', () => {
     sim.step(emptyInput(), 1 / 60);
     expect(sim.nearLocation).toBe(g);
     expect(sim.shopEntries()).toHaveLength(0);
+    sim.step({ ...emptyInput(), talk: true }, 1 / 60);
+    expect(sim.shopEntries()).toHaveLength(0); // the clerk's gone home
     sim.clock = 12 / 24;
-    sim.step(emptyInput(), 1 / 60);
+    sim.step({ ...emptyInput(), talk: true }, 1 / 60);
     expect(sim.shopEntries().length).toBeGreaterThan(0);
   });
 });

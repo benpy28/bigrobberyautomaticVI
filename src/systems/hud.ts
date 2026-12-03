@@ -266,10 +266,11 @@ export class Hud {
     const l = sim.nearLocation;
     if (l && (l.kind === 'gunstore' || l.kind === 'dealership') && !sim.isOpen(l.kind)) return `${l.name} is closed. Opens at ${sim.opensAt(l.kind)}.`;
     if (sim.robbing) return `Robbing… ${Math.round(sim.robbing.progress * 100)}% — keep holding ${key('E')}`;
-    if (l && (l.kind === 'store' || l.kind === 'bank')) {
+    if (l && armed && (l.kind === 'store' || l.kind === 'bank')) {
       if (l.cooldown > 0) return `${l.name}: cleaned out (${Math.ceil(l.cooldown)}s)`;
-      return armed ? `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}` : 'Draw a gun to rob this place';
+      return `Hold ${key('E')} to rob ${l.name}${l.kind === 'bank' ? ' — trips the silent alarm!' : ''}`;
     }
+    if (l && sim.sellsHere(l) && !sim.shopOpen) return `${key('T')} Talk to the clerk to shop`;
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;

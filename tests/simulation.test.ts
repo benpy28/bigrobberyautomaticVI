@@ -116,6 +116,8 @@ describe('Simulation', () => {
     sim.cash = 1000;
     sim.step(emptyInput(), DT);
     expect(sim.nearLocation).toBe(store);
+    expect(sim.shopEntries()).toHaveLength(0); // ask the clerk first
+    sim.step({ ...emptyInput(), talk: true }, DT);
     const idx = sim.shopPageEntries().entries.findIndex((e) => e.id === 'item:protein');
     sim.step({ ...emptyInput(), digit: idx }, DT);
     expect(sim.cash).toBe(960);
@@ -218,7 +220,7 @@ describe('Simulation economy', () => {
     sim.player.x = lot.x;
     sim.player.z = lot.z;
     sim.cash = 100000;
-    sim.step(emptyInput(), DT);
+    sim.step({ ...emptyInput(), talk: true }, DT);
     const { entries } = sim.shopPageEntries();
     expect(entries.length).toBeGreaterThan(3);
     const count = sim.vehicles.length;
@@ -397,6 +399,40 @@ describe('Simulation combat regressions', () => {
     expect(car.deadDriver).toBeUndefined();
     expect(sim.hotwire).toBeNull();
     expect(sim.peds.some((p) => p.role === 'cop' && !p.alive && Math.hypot(p.x - car.x, p.z - car.z) < 4)).toBe(true);
+  });
+});
+
+describe('Shops and clerks', () => {
+  it('the shop opens by talking to the clerk, and closes if you draw a gun', () => {
+    const sim = new Simulation(2);
+    const store = sim.locations.find((l) => l.kind === 'store')!;
+    sim.player.x = store.x;
+    sim.player.z = store.z;
+    sim.step(emptyInput(), DT);
+    expect(sim.inShopMenu()).toBe(false);
+    sim.step({ ...emptyInput(), talk: true }, DT);
+    expect(sim.inShopMenu()).toBe(true);
+    sim.player.owned[weaponIndex('pistol')] = true;
+    sim.player.weapon = weaponIndex('pistol');
+    sim.step(emptyInput(), DT);
+    expect(sim.inShopMenu()).toBe(false);
+  });
+
+  it('a clerk only ever carries a little cash: looting one gives no items or guns', () => {
+    const sim = new Simulation(2);
+    const clerks = sim.peds.filter((p) => p.fixed);
+    expect(clerks.length).toBeGreaterThan(3);
+    for (const c of clerks) expect(c.wallet).toBeLessThanOrEqual(80);
+    const owned = [...sim.player.owned];
+    const c = clerks[0];
+    c.alive = false;
+    c.mode = 'dead';
+    sim.player.x = c.x;
+    sim.player.z = c.z;
+    const cash = sim.cash;
+    for (let i = 0; i < 120; i++) sim.step({ ...emptyInput(), rob: true }, DT);
+    expect(sim.cash - cash).toBeLessThanOrEqual(80);
+    expect(sim.player.owned).toEqual(owned);
   });
 });
 
