@@ -177,3 +177,4 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 
 /* Narrow screens: keep the subtitle clear of the minimap and speedometer by lifting it above them. */
 @media (max-width: 1000px) { .subtitle { bottom: 250px; max-width: 86vw; } }
+.fullmap { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 40; cursor: none; }

@@ -180,7 +180,10 @@ They're in `city.machines`; hold E. Stores, boutiques, diners and clubs near you
 ## UI rule: no clutter
 
 New features must not crowd the screen. The HUD shows only what matters right now (money, health,
-stars, one objective line, one context prompt, minimap). Status icons (hunger, tiredness, buffs) appear
+stars, one objective line, one context prompt, minimap). The minimap uses drawn symbols, not letters
+(`src/systems/mapDraw.ts`), and only shows places nearby: inside the circle, plus the nearest of each kind
+within 230 m pinned small to the rim (`nearbyPlaces` in `mapIcons.ts`, pure + tested). M opens the full city
+map (`fullmap.ts`: pauses the game, mouse pans, wheel zooms, legend); N mutes. Status icons (hunger, tiredness, buffs) appear
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P).
 
 ## Conversations

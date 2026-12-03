@@ -10,6 +10,7 @@ import { MAX_STARS } from './wanted';
 import { WEAPONS } from '../player/player';
 import { forwardSpeed, speed } from '../vehicle/vehicle';
 import { Minimap } from './minimap';
+import { FullMap } from './fullmap';
 import { PLAYER_MAX_HEALTH } from '../player/player';
 import { ARMOR_AMOUNT } from '../world/locations';
 
@@ -50,6 +51,7 @@ export class Hud {
   private objective: HTMLElement;
   private subtitle: HTMLElement;
   readonly minimap: Minimap;
+  readonly fullMap: FullMap;
   private lastDistrict = '';
   private displayedCash = 0;
   /** Seconds the gun has been out (for the one-off hint). */
@@ -91,6 +93,7 @@ export class Hud {
     this.popups = el('div', 'popups', this.root);
     this.big = el('div', 'big', this.root);
     this.district = el('div', 'district', this.root);
+    this.fullMap = new FullMap(sim, this.minimap, parent);
 
     sim.bus.on('notify', ({ text }) => this.toast(text));
     sim.bus.on('cash', ({ amount, reason }) => this.popup(amount, reason));
@@ -248,6 +251,7 @@ export class Hud {
     }
 
     this.minimap.draw(cameraYaw);
+    this.fullMap.draw();
     this.drawIcons();
   }
 

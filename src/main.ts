@@ -138,16 +138,22 @@ sim.bus.on('arcade', () => phone.openApp('rail'));
 
 startLoop(stepper, (_alpha, frameDt) => {
   const m = input.consumeMouse();
-  if (!paused) {
+  // Full map (M): the game waits while you read it; the mouse moves the map instead of the camera.
+  if (!paused && input.consumePressed('KeyM')) hud.fullMap.toggle();
+  if (hud.fullMap.open && (paused || input.consumePressed('Escape'))) hud.fullMap.toggle();
+  if (hud.fullMap.open) {
+    hud.fullMap.control(m.dx, m.dy, m.wheel);
+    input.consumePressed('KeyP');
+  } else if (!paused) {
     view.look(m.dx, m.dy);
-    if (input.consumePressed('KeyM')) audio.toggleMute();
+    if (input.consumePressed('KeyN')) audio.toggleMute();
     if (input.consumePressed('KeyP')) phone.toggle();
     if (input.consumePressed('KeyR') && sim.playerVehicle) sim.bus.emit('notify', { text: `📻 ${audio.cycleStation()}` });
     input.phoneOpen = phone.open;
     stepper.advance(frameDt);
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
-  view.render(paused ? 0 : frameDt, aiming);
+  view.render(paused || hud.fullMap.open ? 0 : frameDt, aiming);
   hud.update(view.yaw, frameDt);
   phone.update(frameDt, view.timeOfDay);
   audio.update();

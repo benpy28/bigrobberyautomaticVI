@@ -11,17 +11,29 @@ import type { Simulation } from '../game/simulation';
 import { CORE, CORE_Z, DISTRICTS } from '../world/city';
 import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../ai/police';
 
-const SCALE = 2; // offscreen pixels per metre
-const LOC_ICON: Record<string, [string, string]> = {
-  store: ['$', '#ff5fb8'], bank: ['B', '#ffd166'], gunstore: ['G', '#ff4b2b'], dealership: ['C', '#ffa200'], hospital: ['+', '#ff3355'], police: ['P', '#37b6ff'],
-};
+import { MapPlace, nearbyPlaces } from './mapIcons';
+import { drawMapIcon } from './mapDraw';
+
+export const SCALE = 2; // offscreen pixels per metre
+
+/** Every place with a map symbol: shops, the bank, hospital, police, your homes and metro stations. */
+export function mapPlaces(sim: Simulation): MapPlace[] {
+  const out: MapPlace[] = sim.locations.map((l) => ({ kind: l.kind, x: l.x, z: l.z, dim: l.cooldown > 0 }));
+  for (const h of sim.homes) {
+    const b = sim.city.buildings[h];
+    if (b) out.push({ kind: 'home', x: b.door.x, z: b.door.z });
+  }
+  for (const st of metroStations(sim.city)) out.push({ kind: 'metro', x: st.x, z: st.z });
+  return out;
+}
 
 export class Minimap {
   readonly canvas: HTMLCanvasElement;
   private g: CanvasRenderingContext2D;
-  private base: HTMLCanvasElement;
-  private ox: number;
-  private oz: number;
+  /** The whole city pre-rendered, north up (shared with the full map). */
+  readonly base: HTMLCanvasElement;
+  readonly ox: number;
+  readonly oz: number;
   /** Metres from centre to edge. */
   range = 120;
 
@@ -72,18 +84,6 @@ export class Minimap {
       g.globalAlpha = 0.85;
       g.fillRect(X(y.minX), Z(y.maxZ), (y.maxX - y.minX) * SCALE, (y.maxZ - y.minZ) * SCALE);
       g.globalAlpha = 1;
-    }
-    // Metro stations.
-    for (const st of metroStations(c)) {
-      g.fillStyle = '#18f0ff';
-      g.beginPath();
-      g.arc(X(st.x), Z(st.z), 5, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = '#0b0618';
-      g.font = 'bold 7px sans-serif';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText('M', X(st.x), Z(st.z) + 0.5);
     }
     g.fillStyle = '#4a4458';
     for (const bd of c.buildings) g.fillRect(X(bd.box.minX), Z(bd.box.maxZ), (bd.box.maxX - bd.box.minX) * SCALE, (bd.box.maxZ - bd.box.minZ) * SCALE);
@@ -243,11 +243,7 @@ export class Minimap {
       g.strokeRect(-6, -6, 12, 12);
       g.restore();
     }
-    // Location icons (clamped to the rim), drawn unrotated so letters stay upright.
-    g.save();
-    g.font = 'bold 11px system-ui, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
+    // Nearby places as symbols; ones just past the edge sit small on the rim.
     const rot = cameraYaw;
     const toScreen = (x: number, z: number): [number, number] => {
       const dx = -(x - px) * k;
@@ -263,17 +259,12 @@ export class Minimap {
       }
       return [R + sx, R + sy];
     };
-    for (const l of sim.locations) {
-      const [ix, iy] = toScreen(l.x, l.z);
-      const [ch, col] = LOC_ICON[l.kind];
-      g.fillStyle = l.cooldown > 0 ? '#555' : col;
-      g.beginPath();
-      g.arc(ix, iy, 8, 0, Math.PI * 2);
-      g.fill();
-      g.fillStyle = '#0b0618';
-      g.fillText(ch, ix, iy + 0.5);
+    for (const p of nearbyPlaces(mapPlaces(sim), px, pz, this.range)) {
+      const [ix, iy] = toScreen(p.x, p.z);
+      g.globalAlpha = p.onRim ? 0.8 : 1;
+      drawMapIcon(g, p.kind, ix, iy, p.onRim ? 6.5 : 9, p.dim);
     }
-    g.restore();
+    g.globalAlpha = 1;
 
     // Player arrow (always centre, pointing along the player's facing relative to camera).
     const v = sim.playerVehicle;
@@ -303,6 +294,8 @@ export class Minimap {
     const ny = R - Math.cos(cameraYaw) * (R - 12);
     g.fillStyle = '#fff';
     g.font = 'bold 12px system-ui';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
     g.fillText('N', nx, ny);
   }
 }

@@ -1,0 +1,197 @@
+/**
+ * Full city map (M). North up, the whole city on screen, every place with its
+ * symbol, a legend, you, your last car, the job marker and police you can see.
+ * Mouse moves the map, the wheel zooms, M or Esc closes. The game is paused while it's open.
+ */
+import type { Simulation } from '../game/simulation';
+import { clampMapZoom, ICON_LABEL, MapIconKind } from './mapIcons';
+import { drawMapIcon } from './mapDraw';
+import { mapPlaces, Minimap, SCALE } from './minimap';
+
+const LEGEND: MapIconKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'home', 'metro'];
+
+export class FullMap {
+  readonly el: HTMLCanvasElement;
+  private g: CanvasRenderingContext2D;
+  open = false;
+  /** Pixels per metre, and the world point at the centre of the screen. */
+  private zoom = 0;
+  private cx = 0;
+  private cz = 0;
+
+  constructor(private readonly sim: Simulation, private readonly mini: Minimap, parent: HTMLElement) {
+    this.el = document.createElement('canvas');
+    this.el.className = 'fullmap';
+    this.el.style.display = 'none';
+    parent.appendChild(this.el);
+    this.g = this.el.getContext('2d')!;
+  }
+
+  private fit(): number {
+    const b = this.sim.city.bounds;
+    return Math.min(this.el.width / (b.maxX - b.minX + 120), this.el.height / (b.maxZ - b.minZ + 120));
+  }
+
+  toggle(): void {
+    this.open = !this.open;
+    this.el.style.display = this.open ? 'block' : 'none';
+    if (this.open) {
+      this.resize();
+      // Open centred on you, zoomed in enough to read the streets around you.
+      this.zoom = clampMapZoom(this.fit() * 2.5, this.fit());
+      this.cx = this.sim.px;
+      this.cz = this.sim.pz;
+    }
+  }
+
+  private resize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.el.width = Math.round(window.innerWidth * dpr);
+    this.el.height = Math.round(window.innerHeight * dpr);
+  }
+
+  /** Mouse movement pans (dx, dy in screen pixels), the wheel zooms. */
+  control(dx: number, dy: number, wheel: number): void {
+    if (!this.open) return;
+    if (wheel) this.zoom = clampMapZoom(this.zoom * Math.pow(0.8, wheel), this.fit());
+    const dpr = this.el.width / Math.max(1, window.innerWidth);
+    // The view follows the mouse; world +X is screen-left (matches the 3D view and the minimap).
+    this.cx -= (dx * dpr) / this.zoom;
+    this.cz -= (dy * dpr) / this.zoom;
+    const b = this.sim.city.bounds;
+    this.cx = Math.max(b.minX, Math.min(b.maxX, this.cx));
+    this.cz = Math.max(b.minZ, Math.min(b.maxZ, this.cz));
+  }
+
+  draw(): void {
+    if (!this.open) return;
+    const { g, sim, mini } = this;
+    const W = this.el.width;
+    const H = this.el.height;
+    const dpr = W / Math.max(1, window.innerWidth);
+    const z = this.zoom;
+    // World -> screen: X mirrored so it matches the game view looking north.
+    const sx = (x: number) => W / 2 - (x - this.cx) * z;
+    const sy = (wz: number) => H / 2 - (wz - this.cz) * z;
+    g.fillStyle = '#0b0618';
+    g.fillRect(0, 0, W, H);
+    g.save();
+    g.translate(sx(mini.ox), sy(mini.oz) - mini.base.height * (z / SCALE));
+    g.scale(-z / SCALE, z / SCALE);
+    g.drawImage(mini.base, 0, 0);
+    g.restore();
+
+    // Search area.
+    if (sim.wanted.stars > 0 && sim.wanted.stars < 5 && !sim.liveFix) {
+      const c = sim.searchCentre();
+      g.fillStyle = 'rgba(255,40,80,0.18)';
+      g.strokeStyle = 'rgba(255,60,100,0.8)';
+      g.lineWidth = 2 * dpr;
+      g.beginPath();
+      g.arc(sx(c.x), sy(c.z), sim.searchRadius() * z, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    const dot = (x: number, wz: number, r: number, col: string) => {
+      g.fillStyle = col;
+      g.beginPath();
+      g.arc(sx(x), sy(wz), r * dpr, 0, Math.PI * 2);
+      g.fill();
+    };
+    const flash = Math.floor(performance.now() / 250) % 2 === 0;
+    for (const [id] of sim.police) {
+      const v = sim.vehicleById(id);
+      if (v?.alive) dot(v.x, v.z, 4, flash ? '#ff2a4a' : '#3a6bff');
+    }
+    if (sim.heli?.alive) dot(sim.heli.x, sim.heli.z, 5, flash ? '#ff2a4a' : '#3a6bff');
+    const last = sim.vehicleById(sim.lastVehicleId);
+    if (last && last.driver !== 'player') {
+      dot(last.x, last.z, 5, '#18f0ff');
+      g.strokeStyle = '#0b0618';
+      g.lineWidth = 1.5 * dpr;
+      g.stroke();
+    }
+    // Places: bigger as you zoom in.
+    const r = Math.max(7, Math.min(13, z * 3)) * dpr;
+    for (const p of mapPlaces(sim)) drawMapIcon(g, p.kind, sx(p.x), sy(p.z), r, p.dim);
+    // Job marker.
+    const jm = sim.jobMarker();
+    if (jm) {
+      g.save();
+      g.translate(sx(jm.x), sy(jm.z));
+      g.rotate(Math.PI / 4);
+      g.fillStyle = '#ffd23f';
+      g.strokeStyle = '#0b0618';
+      g.lineWidth = 2 * dpr;
+      g.fillRect(-7 * dpr, -7 * dpr, 14 * dpr, 14 * dpr);
+      g.strokeRect(-7 * dpr, -7 * dpr, 14 * dpr, 14 * dpr);
+      g.restore();
+    }
+    // You: an arrow pointing where you face (heading 0 = north = up).
+    const v = sim.playerVehicle;
+    const heading = v ? v.heading : sim.player.heading;
+    g.save();
+    g.translate(sx(sim.px), sy(sim.pz));
+    g.rotate(-heading);
+    g.scale(dpr * 1.4, dpr * 1.4);
+    g.fillStyle = '#ffffff';
+    g.strokeStyle = '#ff2fa8';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(0, -9);
+    g.lineTo(6, 7);
+    g.lineTo(0, 3);
+    g.lineTo(-6, 7);
+    g.closePath();
+    g.fill();
+    g.stroke();
+    g.restore();
+
+    // District names.
+    g.font = `bold ${Math.round(13 * dpr)}px system-ui, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const seen = new Map<string, { x: number; z: number; n: number }>();
+    for (const k of sim.city.blocks) {
+      const name = sim.city.districtAt((k.box.minX + k.box.maxX) / 2, (k.box.minZ + k.box.maxZ) / 2).name;
+      const s = seen.get(name) ?? { x: 0, z: 0, n: 0 };
+      s.x += (k.box.minX + k.box.maxX) / 2;
+      s.z += (k.box.minZ + k.box.maxZ) / 2;
+      s.n++;
+      seen.set(name, s);
+    }
+    // Biggest districts first; skip a name that would overlap one already drawn.
+    const placed: { x0: number; x1: number; y0: number; y1: number }[] = [];
+    for (const [name, s] of [...seen].sort((a, b) => b[1].n - a[1].n)) {
+      const x = sx(s.x / s.n);
+      const y = sy(s.z / s.n);
+      const w = g.measureText(name.toUpperCase()).width / 2 + 6 * dpr;
+      const box = { x0: x - w, x1: x + w, y0: y - 10 * dpr, y1: y + 10 * dpr };
+      if (placed.some((q) => q.x0 < box.x1 && box.x0 < q.x1 && q.y0 < box.y1 && box.y0 < q.y1)) continue;
+      placed.push(box);
+      g.lineWidth = 4 * dpr;
+      g.strokeStyle = 'rgba(11,6,24,0.85)';
+      g.strokeText(name.toUpperCase(), x, y);
+      g.fillStyle = 'rgba(255,255,255,0.85)';
+      g.fillText(name.toUpperCase(), x, y);
+    }
+
+    // Legend and help.
+    const lx = 18 * dpr;
+    let ly = 20 * dpr;
+    const row = 24 * dpr;
+    g.fillStyle = 'rgba(11,6,24,0.8)';
+    g.fillRect(8 * dpr, 8 * dpr, 170 * dpr, row * (LEGEND.length + 1) + 18 * dpr);
+    g.textAlign = 'left';
+    g.font = `${Math.round(13 * dpr)}px system-ui, sans-serif`;
+    for (const k of LEGEND) {
+      drawMapIcon(g, k, lx + 8 * dpr, ly + 8 * dpr, 9 * dpr);
+      g.fillStyle = '#fff';
+      g.fillText(ICON_LABEL[k], lx + 24 * dpr, ly + 8 * dpr);
+      ly += row;
+    }
+    g.fillStyle = 'rgba(255,255,255,0.6)';
+    g.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
+    g.fillText('Mouse: move · Wheel: zoom · M: close', lx, ly + 8 * dpr);
+  }
+}
