@@ -21,6 +21,8 @@ export interface CityView {
   update(time: number, simTime: number, night: number): void;
   /** Chunked interior meshes (furniture, floors): hidden past a distance, you can't see them anyway. */
   interiors: THREE.Object3D[];
+  /** Every instance belonging to each street prop (by index in city.props), to tip it over. */
+  propInstances: Map<number, PropInstance[]>;
   windowUniforms: { uNight: { value: number } };
 }
 
@@ -33,10 +35,27 @@ const FLOOR_COLORS: Record<InteriorKind, number> = {
   diner: 0xf2d0d8, club: 0x1a1024, office: 0xc8ccd2, apartment: 0xb08a64, warehouse: 0x6b6b66, boutique: 0xf6eadf,
 };
 
+/** One instance of a street prop inside an instanced batch. */
+export interface PropInstance {
+  mesh: THREE.InstancedMesh;
+  index: number;
+  /** Its standing transform. */
+  matrix: THREE.Matrix4;
+  /** Light pools vanish rather than fall. */
+  hide: boolean;
+}
+
 /** Instanced helper: collects box transforms + colours, then builds one InstancedMesh. */
 class BoxBatch {
   private mats: THREE.Matrix4[] = [];
   private cols: THREE.Color[] = [];
+  /** Which street prop each instance belongs to (-1: none). */
+  private tags: number[] = [];
+  /** The prop being added right now (set around a prop's add() calls). */
+  tag = -1;
+  /** Where tagged instances are recorded when built. */
+  registry: Map<number, PropInstance[]> | null = null;
+  hideTagged = false;
   /** Optional per-instance floor height (facade shader windows are relative to it). */
   bases: number[] = [];
   private m = new THREE.Matrix4();
@@ -48,6 +67,7 @@ class BoxBatch {
     this.m.compose(new THREE.Vector3(x, y, z), this.q, new THREE.Vector3(sx, sy, sz));
     this.mats.push(this.m.clone());
     this.cols.push(new THREE.Color(color));
+    this.tags.push(this.tag);
   }
   get count(): number {
     return this.mats.length;
@@ -70,9 +90,12 @@ class BoxBatch {
     });
     for (const idx of buckets.values()) {
       const sub = new BoxBatch();
+      sub.registry = this.registry;
+      sub.hideTagged = this.hideTagged;
       for (const i of idx) {
         sub.mats.push(this.mats[i]);
         sub.cols.push(this.cols[i]);
+        sub.tags.push(this.tags[i]);
         if (this.bases.length === this.mats.length) sub.bases.push(this.bases[i]);
       }
       const mesh = sub.build(geo, material, shadows);
@@ -89,6 +112,15 @@ class BoxBatch {
       mesh.setColorAt(i, this.cols[i]);
     });
     mesh.count = this.mats.length;
+    if (this.registry) {
+      this.tags.forEach((t, i) => {
+        if (t < 0) return;
+        let list = this.registry!.get(t);
+        if (!list) this.registry!.set(t, (list = []));
+        list.push({ mesh, index: i, matrix: this.mats[i], hide: this.hideTagged });
+      });
+      // Fallen props reach further than they stand: pad the culling sphere.
+    }
     if (this.bases.length === this.mats.length && this.bases.length > 0) {
       geo = geo.clone();
       mesh.geometry = geo;
@@ -99,6 +131,7 @@ class BoxBatch {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
+    if (this.registry && mesh.boundingSphere) mesh.boundingSphere.radius += 8;
     return mesh;
   }
 }
@@ -487,7 +520,10 @@ export function buildCity(city: City): CityView {
     const id = city.districtAt(x, z).id;
     return id === 'strip' || id === 'coral';
   };
-  for (const p of city.props) {
+  const propInstances = new Map<number, PropInstance[]>();
+  for (const b of [lampPole, bulbs, trunks, fronds, small, crowns]) b.registry = propInstances;
+  city.props.forEach((p, pi) => {
+    for (const b of [lampPole, bulbs, trunks, fronds, small, crowns]) b.tag = pi;
     const gy = city.groundHeight(p.x, p.z);
     if (p.kind === 'lamp') {
       lampPole.add(p.x, gy + 3.5, p.z, 0.16, 7, 0.16, 0x3a3a44);
@@ -551,7 +587,7 @@ export function buildCity(city: City): CityView {
       small.add(p.x, gy + 0.45, p.z, 2.2, 0.12, 0.6, 0x8b5e3c, p.rot);
       small.add(p.x, gy + 0.22, p.z, 2.0, 0.44, 0.1, 0x333333, p.rot);
     }
-  }
+  });
   const metal = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.5 });
   group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }));
   group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
@@ -562,10 +598,14 @@ export function buildCity(city: City): CityView {
   group.add(buildLandmarks(city));
   // Warm pools of light under lamps (cheap fake: additive discs).
   const pool = new BoxBatch();
-  for (const p of city.props) if (p.kind === 'lamp') {
+  pool.registry = propInstances;
+  pool.hideTagged = true;
+  city.props.forEach((p, pi) => {
+    if (p.kind !== 'lamp') return;
+    pool.tag = pi;
     const f = forward(p.rot);
     pool.add(p.x - f.x * 1.7, city.groundHeight(p.x - f.x * 1.7, p.z - f.z * 1.7) + 0.1, p.z - f.z * 1.7, 9, 1, 9, 0xffb860);
-  }
+  });
   const poolGeo = new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2);
   const poolMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));
@@ -643,5 +683,5 @@ export function buildCity(city: City): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
-  return { group, update, windowUniforms: { uNight }, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
+  return { group, update, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
 }

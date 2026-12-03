@@ -17,6 +17,7 @@ export interface GameEvents {
   notify: { text: string };
   slept: Record<string, never>;
   speech: { pedId: number };
+  propHit: { kind: string; x: number; z: number };
   arcade: Record<string, never>;
 }
 

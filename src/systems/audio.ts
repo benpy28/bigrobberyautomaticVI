@@ -36,6 +36,14 @@ export class AudioFx {
       if (stars > previous) this.blip(220, 0.25, 'square');
     });
     sim.bus.on('notify', () => this.blip(880, 0.05, 'sine'));
+    // Knocking over street furniture: a metal clang for posts, a thump for the rest.
+    sim.bus.on('propHit', ({ kind, x, z }) => {
+      if (Math.hypot(x - sim.px, z - sim.pz) > 60) return;
+      if (kind === 'lamp' || kind === 'hydrant' || kind === 'mailbox' || kind === 'newsbox' || kind === 'bikerack') {
+        this.blip(520 + Math.random() * 180, 0.35, 'triangle', 0.09);
+        this.blip(1240 + Math.random() * 200, 0.18, 'sine', 0.04);
+      } else this.blip(90 + Math.random() * 40, 0.16, 'square', 0.07);
+    });
   }
 
   /** Must be called from a user gesture. */

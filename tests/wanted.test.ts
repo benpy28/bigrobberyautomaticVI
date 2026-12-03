@@ -28,7 +28,7 @@ describe('WantedSystem escalation', () => {
   it('caps at 6 stars', () => {
     const w = new WantedSystem();
     for (let i = 0; i < 50; i++) w.commit('bankRobbery');
-    for (let i = 0; i < 60 * 60; i++) w.update(1 / 60, true);
+    for (let i = 0; i < 60 * 90; i++) w.update(1 / 60, true);
     expect(w.stars).toBe(6);
   });
 

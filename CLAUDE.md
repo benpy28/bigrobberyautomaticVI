@@ -115,7 +115,11 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
   on its own (~3 stars after 2-3 minutes in a pursuit, 4 after ~4-5) but never past 4. 5-6 only for
   tearing up the city (killing officers, wrecking police cars, a long spree). After the first jump, stars
-  rise at most one level every 12 s. Repeated hits on one officer count as one assault (6 s window);
+  rise at most one level every 12 s (30 s to reach 5 or 6). Chase crimes (`CHASE_CRIMES`: ramming police,
+  clipping traffic, a stolen car, gunfire...) can't push past 4 on their own; ramming one police car is one
+  charge per 10 s; a police car that rams you and wrecks itself (or its crew dies) is not on you.
+- Roadblocks ahead of you only after 45 s at 3 stars (then every 40 s, and only if a car from the
+  station can really beat you there); barricades only after 40 s at 4 stars (every 30 s, at most 4). Repeated hits on one officer count as one assault (6 s window);
   police ramming you is never your crime; crash injuries are capped so one hit rarely kills.
 - Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·
   4 SWAT trucks · 5 National Guard utility trucks and soldiers · 6 everything, and no escape (only
@@ -127,7 +131,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   armored vans and jobs. No cash for stunts (drifts, airtime, near misses) or wrecking things, no
   collectibles, no stunt ramps: keep the world believable.
 - Mugging needs no button: point a gun at a civilian within 6 m for ~1.2 s and they hand over their
-  wallet (then usually phone the police).
+  wallet, then run for the nearest building and hide for ~30 s (and usually phone the police).
+- Street furniture (`src/world/knockdown.ts`): lamp posts, street trees, bins, hydrants, benches, café
+  tables, stalls... fall over when a vehicle drives through them (no damage, a little speed lost); the
+  renderer tips them over in the direction of travel. They're stood back up once you're 260 m away.
 - Some civilians are brave and fight back when punched (not when a gun is out).
 - Hit locations: tyres burst (grip loss, pull to that side, drag) and take no body damage; gunfire can
   wreck a car to 16% health but never sets it on fire or blows it up (crashes and explosives can).

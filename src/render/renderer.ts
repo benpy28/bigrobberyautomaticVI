@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import type { Quality } from './quality';
+import type { FallenProp } from '../world/knockdown';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
@@ -212,7 +213,10 @@ export class GameRenderer {
       // Chase cam: drift back behind the car when the mouse is idle.
       if (this.elapsed - this.lastMouse > 1.0 && sp > 2) {
         const fs = forwardSpeed(v);
-        const target = fs < -2 ? v.heading + Math.PI : Math.atan2(v.vx, v.vz) * 0.35 + v.heading * 0.65;
+        // Mostly behind the car, leaning a little into a slide. Blend as an offset from the heading:
+        // mixing raw angles goes badly wrong across +-180 degrees (and heading isn't wrapped).
+        const slip = sp > 5 ? wrapAngle(Math.atan2(v.vx, v.vz) - v.heading) : 0;
+        const target = fs < -2 ? v.heading + Math.PI : v.heading + Math.max(-0.6, Math.min(0.6, slip)) * 0.35;
         this.yaw = wrapAngle(this.yaw + wrapAngle(target - this.yaw) * Math.min(1, dt * 3.2));
         this.pitch = damp(this.pitch, 0.2, 2, dt);
       }
@@ -303,6 +307,7 @@ export class GameRenderer {
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
     this.cullInteriors();
+    this.drawFallenProps();
     this.drawVehicles();
     this.drawPeople();
     this.drawHeli();
@@ -369,6 +374,69 @@ export class GameRenderer {
     }
     pos.needsUpdate = true;
     r.position.set(focus.x, focus.y - 4, focus.z);
+  }
+
+  /** Props currently drawn knocked over (index → the fall it's showing). */
+  private shownFallen = new Map<number, FallenProp>();
+  private tmpM = new THREE.Matrix4();
+  private tmpR = new THREE.Matrix4();
+  private tmpT = new THREE.Matrix4();
+  private axis = new THREE.Vector3();
+
+  /**
+   * Knocked-over street furniture: it pivots on its base and topples the way the
+   * car was going (gravity-like, with a little bounce), then lies there.
+   */
+  private drawFallenProps(): void {
+    const sim = this.sim;
+    const fallen = sim.streetProps.fallen;
+    const touched = new Set<THREE.InstancedMesh>();
+    // Put back anything that's been tidied away.
+    for (const [i] of this.shownFallen) {
+      if (fallen.has(i)) continue;
+      for (const inst of this.cityView.propInstances.get(i) ?? []) {
+        inst.mesh.setMatrixAt(inst.index, inst.matrix);
+        touched.add(inst.mesh);
+      }
+      this.shownFallen.delete(i);
+    }
+    for (const [i, f] of fallen) {
+      const age = sim.time - f.t;
+      const settled = this.shownFallen.get(i) === f && age > 1.6;
+      if (settled) continue;
+      this.shownFallen.set(i, f);
+      const p = sim.city.props[i];
+      const tall = p.kind === 'lamp' || p.kind === 'palm';
+      // Angle over time: accelerate like a falling pole, overshoot, settle.
+      const T = tall ? 0.95 : 0.4;
+      const lie = p.kind === 'palm' ? 1.45 : tall ? 1.52 : 1.57;
+      let a: number;
+      if (age < T) a = lie * (age / T) * (age / T);
+      else {
+        const k = age - T;
+        a = lie - Math.abs(Math.sin(k * 14)) * 0.12 * Math.exp(-k * 6);
+      }
+      // Small things also skid along the ground a bit.
+      const slide = tall ? 0 : Math.min(1, age / 0.5) * (p.kind === 'bin' || p.kind === 'newsbox' || p.kind === 'cafe' ? 2.2 : 1.0);
+      const gy = sim.city.groundHeight(p.x, p.z);
+      // Rotate about the horizontal axis at right angles to the fall, through the base.
+      this.axis.set(f.dz, 0, -f.dx).normalize();
+      this.tmpR.makeRotationAxis(this.axis, a);
+      for (const inst of this.cityView.propInstances.get(i) ?? []) {
+        if (inst.hide) {
+          this.tmpM.makeScale(0, 0, 0);
+        } else {
+          this.tmpT.makeTranslation(-p.x, -gy, -p.z);
+          this.tmpM.copy(this.tmpT).premultiply(this.tmpR);
+          this.tmpT.makeTranslation(p.x + f.dx * slide, gy, p.z + f.dz * slide);
+          this.tmpM.premultiply(this.tmpT);
+          this.tmpM.multiply(inst.matrix);
+        }
+        inst.mesh.setMatrixAt(inst.index, this.tmpM);
+        touched.add(inst.mesh);
+      }
+    }
+    for (const m of touched) m.instanceMatrix.needsUpdate = true;
   }
 
   /** Furniture chunks far from the camera are behind walls anyway: skip them. */

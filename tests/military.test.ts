@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Simulation } from '../src/game/simulation';
+import { BARRICADE_DELAY, Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { insideBase } from '../src/world/military';
 import { dist } from '../src/core/math';
@@ -66,11 +66,24 @@ describe('the army joins the hunt', () => {
     const sim = new Simulation(21);
     sim.wanted.setMinimum(4);
     run(sim, 1);
-    const sent = [...sim.police.values()].filter((u) => u.roadblockAt);
-    expect(sent.length).toBeGreaterThan(0);
-    for (const u of sent) {
-      const d = dist(u.roadblockAt!.x, u.roadblockAt!.z, sim.px, sim.pz);
-      expect(d).toBeGreaterThan(100);
+    // Not straight away: it takes time to organise.
+    expect([...sim.police.values()].filter((u) => u.roadblockAt).length).toBe(0);
+    // Watch for the first barricade being sent (stay put somewhere the cops can't reach you).
+    let first = -1;
+    const sent: { x: number; z: number; px: number; pz: number }[] = [];
+    for (let i = 0; i < Math.round((BARRICADE_DELAY + 3) / DT); i++) {
+      sim.player.health = 100;
+      sim.wanted.unseenTime = 0; // still wanted: no slipping away while we wait
+      sim.step(emptyInput(), DT);
+      for (const u of sim.police.values()) {
+        if (u.roadblockAt && !sent.some((s) => s.x === u.roadblockAt!.x && s.z === u.roadblockAt!.z)) {
+          sent.push({ ...u.roadblockAt, px: sim.px, pz: sim.pz });
+          if (first < 0) first = (i + 1) * DT + 1;
+        }
+      }
     }
+    expect(sent.length).toBeGreaterThan(0);
+    expect(first).toBeGreaterThanOrEqual(BARRICADE_DELAY);
+    for (const s of sent) expect(dist(s.x, s.z, s.px, s.pz)).toBeGreaterThan(100);
   });
 });

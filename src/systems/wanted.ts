@@ -90,6 +90,18 @@ export const MAX_STARS = 6;
 export const STAR_RAISE_GAP = 12;
 /** Most stars a chase alone can reach. */
 export const CHASE_STAR_CAP = 4;
+/** Going up to 5 or 6 stars takes longer: the state has to call in the Guard. */
+export const HIGH_STAR_RAISE_GAP = 30;
+/**
+ * Crimes that are part of any car chase (bumping police cars, clipping traffic,
+ * a stolen car, the odd shot): they add heat but can never take you past
+ * CHASE_STAR_CAP. Only killing officers, wrecking police cars, a spree of
+ * killings, robberies and the like reach 5-6.
+ */
+export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
+  'policeRammed', 'recklessCollision', 'evadingPolice', 'stolenVehicle', 'pedHit', 'carTheft', 'carjack',
+  'brandishing', 'gunfire', 'trafficViolation', 'theft', 'mugging', 'assault', 'disorderly',
+]);
 
 /** Heat gained per second while police can see you. */
 export const SEEN_HEAT_RATE = 1.2;
@@ -142,7 +154,9 @@ export class WantedSystem {
   }
 
   commit(crime: Crime): void {
-    this.addHeat(CRIME_HEAT[crime] * this.heatMult);
+    let amount = CRIME_HEAT[crime] * this.heatMult;
+    if (CHASE_CRIMES.has(crime)) amount = Math.min(amount, Math.max(0, STAR_THRESHOLDS[CHASE_STAR_CAP + 1] - 1 - this.heat));
+    this.addHeat(amount);
     this.crimeHeat = Math.max(this.crimeHeat, this.heat);
     // Any new crime resets the escape timer - the cops know where you are.
     this.unseenTime = 0;
@@ -166,7 +180,7 @@ export class WantedSystem {
     if (target <= this.stars) return;
     const prev = this.stars;
     this.stars = prev === 0 ? Math.min(target, 3) : prev + 1;
-    if (this.stars >= 2) this.raiseCd = STAR_RAISE_GAP;
+    if (this.stars >= 2) this.raiseCd = this.stars >= CHASE_STAR_CAP ? HIGH_STAR_RAISE_GAP : STAR_RAISE_GAP;
     this.listener.onStarsChanged?.(this.stars, prev);
   }
 

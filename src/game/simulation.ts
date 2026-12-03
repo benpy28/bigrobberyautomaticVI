@@ -26,6 +26,7 @@ import { insideBase } from '../world/military';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
+import { PROP_DRAG, StreetProps } from '../world/knockdown';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
@@ -122,6 +123,10 @@ export const MUG_TIME = 1.2;
 /** How far away people notice a drawn gun. */
 export const BRANDISH_RANGE = 28;
 
+/** Seconds at 3 stars before roadblocks are set up ahead of you, and at 4 before barricades. */
+export const ROADBLOCK_DELAY = 45;
+export const BARRICADE_DELAY = 40;
+
 export class Simulation {
   readonly bus = new EventBus();
   readonly city: City;
@@ -207,6 +212,7 @@ export class Simulation {
     this.turf = turfOf(this.city);
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
+    this.streetProps = new StreetProps(this.city);
     this.metroStations = metroStations(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
@@ -1275,8 +1281,28 @@ export class Simulation {
       }
       const wasAlive = v.alive;
       if (isBoat(v)) stepBoat(v, input, dt, this.city, this.time);
-      else stepVehicle(v, input, dt, this.city);
+      else {
+        stepVehicle(v, input, dt, this.city);
+        this.knockProps(v);
+      }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
+    }
+    if (Math.floor(this.time) !== Math.floor(this.time - dt)) this.streetProps.tidy(this.px, this.pz, this.time);
+  }
+
+  /** Lamp posts, bins and the like fall over when driven into: no damage, a little speed lost. */
+  readonly streetProps: StreetProps;
+
+  private knockProps(v: VehicleState): void {
+    if (v.y > this.city.groundHeight(v.x, v.z) + 1.5) return; // airborne over them
+    const hit = this.streetProps.hit(v, this.time);
+    for (const i of hit) {
+      const p = this.city.props[i];
+      const keep = v.spec.kind === 'tank' ? 0.99 : PROP_DRAG[p.kind];
+      v.vx *= keep;
+      v.vz *= keep;
+      this.bus.emit('propHit', { kind: p.kind, x: p.x, z: p.z });
+      if (v === this.playerVehicle) this.effectsShake = Math.max(this.effectsShake, p.kind === 'lamp' || p.kind === 'palm' ? 0.25 : 0.1);
     }
   }
 
@@ -1300,15 +1326,21 @@ export class Simulation {
         if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
         if (impact > 0 && pv && (a === pv || b === pv)) {
           const other = a === pv ? b : a;
-          this.lastPlayerHit.set(other.id, this.time);
+          // Only your fault if you drove into them (police ramming you is not a crime of yours,
+          // and if they then wreck themselves or die in the crash, that's not on you either).
+          const mine = a === pv ? aInto : bInto;
+          const theirs = a === pv ? bInto : aInto;
+          const yourFault = mine > theirs + 2;
+          if (yourFault) this.lastPlayerHit.set(other.id, this.time);
           if (impact > 5) {
             const t = this.traffic.get(other.id);
             if (t) t.panic = 8;
-            // Only your fault if you drove into them (police ramming you is not a crime of yours).
-            const mine = a === pv ? aInto : bInto;
-            const theirs = a === pv ? bInto : aInto;
-            const yourFault = mine > theirs + 2;
-            if (this.police.has(other.id) && impact > 8 && yourFault) this.crime('policeRammed', other.x, other.z);
+            // A shoving match with one police car is one charge, not one per bump.
+            const rammedLast = this.rammedAt.get(other.id) ?? -99;
+            if (this.police.has(other.id) && impact > 8 && yourFault && this.time - rammedLast > 10) {
+              this.rammedAt.set(other.id, this.time);
+              this.crime('policeRammed', other.x, other.z);
+            }
             else if (impact > 9 && other.driver === 'npc' && yourFault) this.crime('recklessCollision', other.x, other.z);
             // A real crash: once the car stops, the other driver gets out.
             if (other.driver === 'npc' && this.traffic.has(other.id) && !this.cableCars.has(other.id)) this.crashedDrivers.set(other.id, this.time + 1.2);
@@ -1855,10 +1887,12 @@ export class Simulation {
       this.stats.mugged++;
       this.addCash(amount, 'They handed over their wallet');
       this.crime('mugging', t.x, t.z, { victims: [t.id] });
+      // They run for it (into the nearest safe building) and stay hidden a good while.
       t.mode = 'flee';
-      t.timer = 9;
+      t.timer = 30;
       t.threatX = this.px;
       t.threatZ = this.pz;
+      this.sendToCover(t, this.px, this.pz);
       this.muggingTarget = null;
     }
   }
@@ -2316,10 +2350,12 @@ export class Simulation {
     }
     // Barricades: from 4 stars, cars set up across junctions you can't see, in a ring around you.
     this.barricadeT -= dt;
-    if (stars >= 4 && this.barricadeT <= 0) {
-      this.barricadeT = 14;
+    if (stars < 4) this.fourStarSince = -1;
+    else if (this.fourStarSince < 0) this.fourStarSince = this.time;
+    if (stars >= 4 && this.barricadeT <= 0 && this.time - this.fourStarSince >= BARRICADE_DELAY) {
+      this.barricadeT = 30;
       const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
-      if (blocking < 8) {
+      if (blocking < 4) {
         const nodes = this.city.traffic.nodes;
         const ring = this.nodesNear('traffic', this.px, this.pz, 110, 230);
         for (let n = 0; n < 30 && ring.length; n++) {
@@ -2351,6 +2387,11 @@ export class Simulation {
     this.explode(tx, this.city.groundHeight(tx, tz) + 0.5, tz, 6, 90, false);
   }
   private tankCds = new Map<number, number>();
+  /** Last time you rammed each police car. */
+  private rammedAt = new Map<number, number>();
+  /** When the stars first reached 3 / 4 (-1 below): roadblocks and barricades take time to organise. */
+  private threeStarSince = -1;
+  private fourStarSince = -1;
   /** Last time each officer was assaulted (so a burst of rounds is one charge). */
   private copHitAt = new Map<number, number>();
   /** When the current wanted level started (-1 when clean), to ramp up the response. */
@@ -3896,8 +3937,10 @@ export class Simulation {
       this.spawnPoliceUnit();
     }
     this.stepRoadblockSetup();
-    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle) {
-      this.roadblockTimer = 22;
+    if (stars < ROADBLOCKS_FROM_STARS) this.threeStarSince = -1;
+    else if (this.threeStarSince < 0) this.threeStarSince = this.time;
+    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle && this.time - this.threeStarSince >= ROADBLOCK_DELAY) {
+      this.roadblockTimer = 40;
       this.spawnRoadblock();
     }
     // Helicopter.
@@ -4148,7 +4191,8 @@ export class Simulation {
     if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return;
     // Only if a car from a station can get there before the suspect does.
     const st = this.nearestStation(n.x, n.z);
-    if (!st || dist(st.x, st.z, n.x, n.z) / 26 > d / sp) return;
+    // City driving with sirens averages ~18 m/s; they need a few seconds to park across it too.
+    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) return;
     for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
   }
 
