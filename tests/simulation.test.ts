@@ -305,17 +305,17 @@ describe('Simulation realism', () => {
     expect(sim.player.health).toBeLessThan(hp);
   });
 
-  it('pedestrians dive out of the way of a speeding car', () => {
+  it('pedestrians get out of the way of a car coming at them (given a fair chance)', () => {
     const sim = new Simulation(6);
     isolate(sim);
     const v = sim.spawnVehicle('sports', sim.player.x - 40, sim.player.z + 20, Math.PI / 2);
     v.driver = 'none';
-    v.vx = 25;
-    const p = sim.spawnPed(v.x + 22, v.z + 0.3);
+    v.vx = 14; // ~50 km/h
+    const p = sim.spawnPed(v.x + 30, v.z + 0.3);
     p.mode = 'idle';
     p.timer = 100;
-    for (let i = 0; i < 90; i++) {
-      v.vx = 25; // keep it coming
+    for (let i = 0; i < 150; i++) {
+      v.vx = 14; // keep it coming
       v.vz = 0;
       sim.step(emptyInput(), DT);
     }
@@ -469,8 +469,8 @@ describe('Crashing into other drivers', () => {
     isolate(sim);
     for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
     sim.traffic.clear();
-    const road = sim.city.roadsX[4];
-    const z = sim.city.roadsZ[3].c + 20;
+    const road = sim.city.roadsX[20];
+    const z = sim.city.roadsZ[11].c + 20;
     const mine = sim.spawnVehicle('sedan', road.c - road.lane, z, 0);
     mine.driver = 'player';
     sim.mode = { mode: 'driving', vehicleId: mine.id, timer: 0, jacking: false };

@@ -37,9 +37,18 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
   (`InputFrame` snapshot + browser `InputManager`), player mode state machine
   (`onFoot → entering → driving → exiting`), typed event bus.
 - `src/world/`
-  - `city.ts` — procedural grid city: roads (every 3rd is a 4-lane avenue), blocks, 5 colour-coded
-    districts, beach/ocean, props, traffic graph (intersections) + pedestrian graph
-    (sidewalk corners), traffic-light timing, loot spots. Everything collidable is a `Solid`.
+  - `city.ts` — procedural grid city, 24x24 blocks (`BLOCKS`): roads (every 3rd is a 4-lane avenue),
+    blocks, 9 districts, beach/ocean, props, traffic graph (intersections) + pedestrian graph
+    (sidewalk corners), traffic-light timing, loot spots, inland water. Everything collidable is a `Solid`.
+    The original city is the 8x8 core at blocks `CORE_X..+7`, `CORE_Z..+7` and keeps its old world
+    coordinates (roads are laid out so the core stays centred on the origin). Around it: Canal Ring
+    (Amsterdam-inspired: narrow gabled brick houses, canals every 3rd block row with road/pavement
+    bridges), Westgate (London-inspired: brick terraces, the River Wend, the clock tower, the army base in
+    the south-west corner), Palm Crest (Beverly Hills-inspired: villas on lawns with pools and hedges,
+    hills, two lakes); the docks and the Wharf stretch along the coast. Water (`city.water`) sits
+    `WATER_DROP` below the street behind 0.6 m quay walls; `waterLevelAt` / `waterAt` / `isBridge`.
+    Hardcoded road indices for the core are offset by 16 (x) and 8 (z); pick random spawn nodes from a
+    ring near the player (`nodesNear`), never from the whole map.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
     furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,

@@ -87,6 +87,56 @@ export function dressBuildings(city: City): THREE.Group {
         glows.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, 0xffe2a8, d.facing);
         break;
       }
+      case 'canalhouse': {
+        // Narrow brick house: a stepped gable to the street, white cornice and window frames, a hoisting beam.
+        const gx = d.x - f.x * 0.02;
+        const gz = d.z - f.z * 0.02;
+        for (let k = 0; k < 3; k++) {
+          const w = fw * (0.92 - k * 0.28);
+          boxes.add(gx - f.x * fd * 0.0, top + 0.9 + k * 1.6, gz, w, 1.6, 0.5, b.color, d.facing);
+        }
+        boxes.add(gx, top + 0.05, gz, fw + 0.1, 0.25, 0.6, 0xf3efe6, d.facing);
+        for (let y = b.base + 4.6; y < top - 1; y += 3.4) boxes.add(d.x + f.x * 0.05, y, d.z + f.z * 0.05, fw * 0.8, 0.12, 0.12, 0xf3efe6, d.facing);
+        boxes.add(d.x + f.x * 0.6, top + 4.4, d.z + f.z * 0.6, 0.18, 0.18, 1.2, 0x3b2a1a, d.facing);
+        roofs.add(bx, top, bz, fw * 0.9, 2.2, fd, shade(b.color, 0.5), d.facing + Math.PI / 2);
+        break;
+      }
+      case 'terrace': {
+        // Brick terrace: chimney stacks, a stone cornice, black railings and steps to the door.
+        boxes.add(d.x + f.x * 0.1, top - 0.3, d.z + f.z * 0.1, fw + 0.05, 0.5, 0.35, 0xe8e2d4, d.facing);
+        for (const sgn of [-1, 1]) {
+          const cx = bx + r.x * sgn * fw * 0.3;
+          const cz2 = bz + r.z * sgn * fw * 0.3;
+          boxes.add(cx, top + 1.0, cz2, 0.9, 2.0, 0.6, shade(b.color, 0.8));
+          for (let k = -1; k <= 1; k++) cones.add(cx + r.x * k * 0.25, top + 2.2, cz2 + r.z * k * 0.25, 0.18, 0.4, 0.18, 0xa0522d);
+        }
+        boxes.add(d.x + f.x * 0.8, b.base + 0.2, d.z + f.z * 0.8, 1.6, 0.4, 1.4, 0xd6cfc0, d.facing);
+        for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.2 + r.x * sgn * 1.8, b.base + 0.5, d.z + f.z * 1.2 + r.z * sgn * 1.8, 1.8, 1.0, 0.05, 0x111111, d.facing);
+        break;
+      }
+      case 'mansion': {
+        // Villa: terracotta hip roof, columns at the door, a hedge round the lot and a pool out the back.
+        const s = Math.max(fw, fd);
+        cones.add(bx, top + 1.4, bz, s * 0.78, 2.8, s * 0.78, 0xc65d3b, Math.PI / 4);
+        for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.1 + r.x * sgn * 1.6, b.base + 2.2, d.z + f.z * 1.1 + r.z * sgn * 1.6, 0.4, 4.4, 0.4, 0xfffdf7, d.facing);
+        boxes.add(d.x + f.x * 1.1, b.base + 4.5, d.z + f.z * 1.1, 4.0, 0.3, 1.0, 0xfffdf7, d.facing);
+        const hx = bx - f.x * (fd / 2 + 2.5);
+        const hz = bz - f.z * (fd / 2 + 2.5);
+        glows.add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
+        for (const sgn of [-1, 1]) boxes.add(bx + r.x * sgn * (fw / 2 + 3), b.base + 0.7, bz + r.z * sgn * (fw / 2 + 3), 0.8, 1.4, fd + 6, 0x2d6a4f, d.facing);
+        break;
+      }
+      case 'clocktower': {
+        // The Westgate clock tower: a tall stone shaft, four lit clock faces and a spire.
+        const s = Math.min(fw, fd) * 0.7;
+        boxes.add(bx, top + 9, bz, s, 18, s, 0xd8ccb0);
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2;
+          glows.add(bx + Math.sin(a) * (s / 2 + 0.05), top + 13, bz + Math.cos(a) * (s / 2 + 0.05), s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
+        }
+        cones.add(bx, top + 25, bz, s * 0.9, 14, s * 0.9, 0x3b4a5a, Math.PI / 4);
+        break;
+      }
       case 'pagoda': {
         // Flared tiled roof in two tiers, red columns and a lantern at the door.
         const s = Math.max(fw, fd) * 0.82;
@@ -216,7 +266,7 @@ export function buildLandmarks(city: City): THREE.Group {
   }
 
   // ---- Pier at the wharf, with a neon arch.
-  const pierZ = (city.roadsZ[4].c + city.roadsZ[5].c) / 2;
+  const pierZ = (city.roadsZ[12].c + city.roadsZ[13].c) / 2;
   const pierX0 = city.beach.maxX - 20;
   const pierLen = 130;
   const pier = new THREE.Mesh(BOX, mat(0x8b6b4a, { rough: 0.95 }));

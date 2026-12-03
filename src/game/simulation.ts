@@ -8,7 +8,7 @@ import { emptyInput, InputFrame } from '../core/input';
 import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
-import { City, SIDEWALK } from '../world/city';
+import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -216,7 +216,7 @@ export class Simulation {
     });
     // Start on the beach at the end of the Neon Strip, looking back at the skyline.
     const lastRoad = this.city.roadsX[this.city.roadsX.length - 1];
-    const startZ = (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2;
+    const startZ = (this.city.roadsZ[12].c + this.city.roadsZ[13].c) / 2;
     this.player = createPlayer(this.city.beach.minX + 4, startZ, -Math.PI / 2);
     this.knownX = this.player.x;
     this.knownZ = this.player.z;
@@ -226,14 +226,16 @@ export class Simulation {
     this.keyed.add(car.id);
     // Two cable cars on the hill avenue, one in each direction.
     const cr = this.city.roadsX[CABLE_CAR_ROAD];
-    for (const [lane, z, dir] of [[-cr.lane, this.city.bounds.minZ + 40, 1], [cr.lane, this.city.bounds.maxZ - 40, -1]] as const) {
+    const cz0 = this.city.roadsZ[CORE_Z].c;
+    const cz1 = this.city.roadsZ[CORE_Z + CORE].c;
+    for (const [lane, z, dir] of [[-cr.lane, cz0 + 40, 1], [cr.lane, cz1 - 40, -1]] as const) {
       const cc = this.spawnVehicle('cablecar', cr.c + (dir > 0 ? -lane : lane) * -1, z, dir > 0 ? 0 : Math.PI, 0xa4161a);
       cc.x = cr.c + (dir > 0 ? -cr.lane : cr.lane);
       cc.driver = 'npc';
       this.cableCars.set(cc.id, { dir, stopT: 0, lastStopZ: z });
     }
     // Boats moored just off the beach by the pier (keys aboard).
-    const pierZ = (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2;
+    const pierZ = (this.city.roadsZ[12].c + this.city.roadsZ[13].c) / 2;
     ([['speedboat', -14], ['speedboat', -26], ['fishingboat', 16], ['speedboat', 28]] as [VehicleKind, number][]).forEach(([k, dz]) => {
       const b = this.spawnVehicle(k, this.city.beach.maxX + 2.4, pierZ + dz, Math.PI / 2);
       b.driver = 'none';
@@ -1960,7 +1962,8 @@ export class Simulation {
       if (b) b.panic = 30;
     } else {
       // Two armed people settle a dispute.
-      const node = this.city.peds.nodes[this.rng.int(0, this.city.peds.nodes.length - 1)];
+      const ring = this.nodesNear('peds', this.px, this.pz, 40, 140);
+      const node = this.city.peds.nodes[ring.length ? ring[this.rng.int(0, ring.length - 1)] : 0];
       if (far(node.x, node.z)) {
         const a = this.spawnPed(node.x, node.z);
         const b = this.spawnPed(node.x + this.rng.range(-12, 12), node.z + this.rng.range(8, 14));
@@ -2005,7 +2008,10 @@ export class Simulation {
     v.vx = 0;
     v.vz = cc.dir * sp;
     v.z += v.vz * dt;
-    if ((cc.dir > 0 && v.z > b.maxZ - 30) || (cc.dir < 0 && v.z < b.minZ + 30)) {
+    const lineZ0 = this.city.roadsZ[CORE_Z].c + 30;
+    const lineZ1 = this.city.roadsZ[CORE_Z + CORE].c - 30;
+    void b;
+    if ((cc.dir > 0 && v.z > lineZ1) || (cc.dir < 0 && v.z < lineZ0)) {
       // End of the line: turn around.
       cc.dir = -cc.dir;
       cc.stopT = 12;
@@ -2144,8 +2150,9 @@ export class Simulation {
       const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
       if (blocking < 8) {
         const nodes = this.city.traffic.nodes;
-        for (let n = 0; n < 30; n++) {
-          const node = nodes[this.rng.int(0, nodes.length - 1)];
+        const ring = this.nodesNear('traffic', this.px, this.pz, 110, 230);
+        for (let n = 0; n < 30 && ring.length; n++) {
+          const node = nodes[ring[this.rng.int(0, ring.length - 1)]];
           const d = dist(node.x, node.z, this.px, this.pz);
           if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
           if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
@@ -2188,7 +2195,7 @@ export class Simulation {
 
   /** The marina where the harbour patrol is based (off the pier). */
   private get marina(): { x: number; z: number } {
-    return { x: this.city.beach.maxX + 40, z: (this.city.roadsZ[4].c + this.city.roadsZ[5].c) / 2 + 60 };
+    return { x: this.city.beach.maxX + 40, z: (this.city.roadsZ[12].c + this.city.roadsZ[13].c) / 2 + 60 };
   }
 
   private stepHarbourPatrol(dt: number): void {
@@ -2821,9 +2828,9 @@ export class Simulation {
     const nodes = this.city.traffic.nodes;
     for (const u of this.police.values()) {
       if (!u.investigating || u.mode !== 'respond' || u.onScene < 8) continue;
-      for (let n = 0; n < 12; n++) {
-        const c = nodes[this.rng.int(0, nodes.length - 1)];
-        if (dist(c.x, c.z, inv.x, inv.z) > 160) continue;
+      const ring = this.nodesNear('traffic', inv.x, inv.z, 0, 160);
+      for (let n = 0; n < 12 && ring.length; n++) {
+        const c = nodes[ring[this.rng.int(0, ring.length - 1)]];
         u.searchX = c.x;
         u.searchZ = c.z;
         u.onScene = 0;
@@ -3754,7 +3761,7 @@ export class Simulation {
         this.removeVehicle(v.id); // back in the station garage
         continue;
       }
-      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 1500 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
       if (d > limit) this.removeVehicle(v.id);
     }
     this.peds = this.peds.filter((p) => {
@@ -3775,9 +3782,9 @@ export class Simulation {
 
   /** Spawn one traffic car of a given kind at a valid spot out of view. Returns null if none found. */
   spawnTrafficCar(kind: VehicleKind): VehicleState | null {
-    const nodes = this.city.traffic.nodes;
-    for (let n = 0; n < 40; n++) {
-      const a = this.rng.int(0, nodes.length - 1);
+    const ring = this.nodesNear('traffic', this.px, this.pz, TRAFFIC_SPAWN_MIN - 80, TRAFFIC_SPAWN_MAX + 80);
+    for (let n = 0; n < 40 && ring.length; n++) {
+      const a = ring[this.rng.int(0, ring.length - 1)];
       const nb = this.city.traffic.neighbours(a);
       const b = nb[this.rng.int(0, nb.length - 1)];
       const pose = spawnPose(this.city, a, b, this.rng.range(0.25, 0.7));
@@ -3794,12 +3801,12 @@ export class Simulation {
 
   /** Keep traffic and pedestrians topped up around the player. */
   populate(initial: boolean): void {
-    const nodes = this.city.traffic.nodes;
     const trafficTarget = Math.round(TRAFFIC_TARGET * crowdFactor(this.hour, 'traffic', this.weather));
     const pedTarget = Math.round(PED_TARGET * crowdFactor(this.hour, 'peds', this.weather));
     let budget = initial ? trafficTarget : 2;
-    for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < trafficTarget; n++) {
-      const a = this.rng.int(0, nodes.length - 1);
+    const tRing = this.nodesNear('traffic', this.px, this.pz, 0, TRAFFIC_SPAWN_MAX + 80);
+    for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < trafficTarget && tRing.length; n++) {
+      const a = tRing[this.rng.int(0, tRing.length - 1)];
       const nb = this.city.traffic.neighbours(a);
       const b = nb[this.rng.int(0, nb.length - 1)];
       const pose = spawnPose(this.city, a, b, this.rng.range(0.25, 0.7));
@@ -3818,8 +3825,9 @@ export class Simulation {
     }
     const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive && p.gang === undefined).length;
     let pb = initial ? pedTarget : 3;
-    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget; n++) {
-      const id = this.rng.int(0, this.city.peds.nodes.length - 1);
+    const pRing = this.nodesNear('peds', this.px, this.pz, initial ? 6 : 55, 130);
+    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget && pRing.length; n++) {
+      const id = pRing[this.rng.int(0, pRing.length - 1)];
       const node = this.city.peds.nodes[id];
       const d = dist(node.x, node.z, this.px, this.pz);
       if (d > 130 || d < (initial ? 6 : 55)) continue;
@@ -3829,6 +3837,17 @@ export class Simulation {
       p.to = nb[this.rng.int(0, nb.length - 1)];
       pb--;
     }
+  }
+
+  /** Junctions (or pedestrian corners) within a ring around a point: random picks only from these on a big map. */
+  private nodesNear(graph: 'traffic' | 'peds', x: number, z: number, rMin: number, rMax: number): number[] {
+    const nodes = graph === 'traffic' ? this.city.traffic.nodes : this.city.peds.nodes;
+    const out: number[] = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const d = dist(nodes[i].x, nodes[i].z, x, z);
+      if (d >= rMin && d <= rMax) out.push(i);
+    }
+    return out;
   }
 
   /** Cable car vehicle ids (for sound). */

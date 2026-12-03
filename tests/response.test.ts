@@ -62,8 +62,8 @@ describe('a proportionate police response', () => {
     for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
     sim.traffic.clear();
     sim.peds = [];
-    const road = sim.city.roadsX[4];
-    const z = sim.city.roadsZ[3].c + 25;
+    const road = sim.city.roadsX[20];
+    const z = sim.city.roadsZ[11].c + 25;
     const mine = sim.spawnVehicle('sedan', road.c - road.lane, z, 0);
     mine.driver = 'player';
     sim.mode = { mode: 'driving', vehicleId: mine.id, timer: 0, jacking: false };

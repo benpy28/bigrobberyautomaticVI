@@ -8,7 +8,7 @@ import { dist } from '../src/core/math';
 const city = new City(1337);
 
 describe('SearchCoordinator', () => {
-  const mid = city.traffic.nodes[city.nodeAt[4][4]];
+  const mid = city.traffic.nodes[city.nodeAt[20][12]];
   const fleeingEast: SearchState = { lastX: mid.x, lastZ: mid.z, lastVx: 15, lastVz: 0, lostFor: 3 };
 
   it('searches where the suspect was heading, and the area grows over time', () => {
@@ -68,7 +68,7 @@ describe('Police search in the full simulation', () => {
   it('hiding inside a building does not work: officers go in and find you', () => {
     const sim = new Simulation(21);
     // A roomy building some way from the start.
-    const bi = sim.city.buildings.findIndex((b, i) => i > 20 && b.frame.depth > 14 && b.frame.width > 10 && dist(b.door.x, b.door.z, sim.player.x, sim.player.z) > 150);
+    const bi = sim.city.buildings.findIndex((b, i) => i > 20 && b.frame.depth > 14 && b.frame.width > 10 && dist(b.door.x, b.door.z, sim.player.x, sim.player.z) > 150 && dist(b.door.x, b.door.z, sim.player.x, sim.player.z) < 400);
     const b = sim.city.buildings[bi];
     const room = sim.search.roomPoints(bi);
     expect(room.length).toBeGreaterThan(3);

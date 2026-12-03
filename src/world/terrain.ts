@@ -19,6 +19,10 @@ export const HILLS: Hill[] = [
   { x: 210, z: 240, h: 20, r: 62 }, // a sharp knoll above the wharf
   { x: -235, z: -125, h: 17, r: 105 }, // western rise
   { x: 40, z: -40, h: 7, r: 150 }, // gentle swell under downtown
+  { x: -330, z: 640, h: 42, r: 170 }, // Palm Crest: the canyon hills
+  { x: 40, z: 760, h: 30, r: 140 }, // Palm Crest: the ridge above the coast
+  { x: -560, z: 300, h: 16, r: 140 }, // the hillside west of Nob Heights
+  { x: -1300, z: -520, h: 6, r: 260 }, // Westgate: a gentle rise
 ];
 
 /** Ground height (m) of the natural terrain at (x,z). `shoreX` is where land meets the bay. */

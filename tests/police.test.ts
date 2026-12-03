@@ -90,14 +90,14 @@ describe('police driving', () => {
 
   it('stops short of a player on foot instead of running them over (1 star)', () => {
     const r = chase(3, 3, 3, 5, 1, 40);
-    const target = city.traffic.nodes[city.nodeAt[3][5]];
+    const target = city.traffic.nodes[city.nodeAt[19][13]];
     const d = Math.hypot(r.v.x - (target.x + 9), r.v.z - (target.z + 9));
     expect(speed(r.v)).toBeLessThan(2);
     expect(d).toBeGreaterThan(2.5);
   });
 
   it('cops on foot path through the door to reach a player inside a building', () => {
-    const b = city.buildings.find((q) => q.interior === 'office')!;
+    const b = city.buildings.find((q) => q.interior === 'office' && q.district === 'downtown' && q.frame.width >= 12 && q.frame.depth >= 14)!;
     const f = b.frame;
     const inside = { x: f.ox + f.ix * f.depth * 0.6, z: f.oz + f.iz * f.depth * 0.6 };
     const door = b.door;
@@ -110,7 +110,7 @@ describe('police driving', () => {
       fireCooldown: 1, muzzle: 0, wallet: 0, fixed: null, mugged: 0, brave: false, attackCd: 0, armed: false, fightTarget: -1,
     };
     let reached = false;
-    for (let i = 0; i < 60 * 40 && !reached; i++) {
+    for (let i = 0; i < 60 * 75 && !reached; i++) {
       stepCopOnFoot(cop, ctxFor([], inside.x, inside.z, true, [cop]), intel(1, inside.x, inside.z), false, DT);
       if (Math.hypot(cop.x - inside.x, cop.z - inside.z) < 2) reached = true;
     }

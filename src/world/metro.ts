@@ -27,12 +27,15 @@ const NAMES: Record<DistrictId, string> = {
   harbor: 'Dogpatch',
   coral: 'Mission Flats',
   lantern: 'Lantern Row',
+  canals: 'Canal Ring',
+  westgate: 'Westgate',
+  palmcrest: 'Palm Crest',
 };
 
 /** One station per district, at a sidewalk corner of a central block; in line order. */
 export function metroStations(city: City): MetroStation[] {
   const out: MetroStation[] = [];
-  const order: DistrictId[] = ['strip', 'lantern', 'downtown', 'heights', 'coral', 'harbor'];
+  const order: DistrictId[] = ['strip', 'lantern', 'downtown', 'heights', 'coral', 'harbor', 'westgate', 'canals', 'palmcrest'];
   for (const d of order) {
     const blocks = city.blocks.filter((b) => b.district === d && !b.park);
     if (!blocks.length) continue;

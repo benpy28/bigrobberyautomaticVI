@@ -18,10 +18,10 @@ import { defaultInterior, DoorInfo, Frame, frameFor, furnish, InteriorKind, shel
 import { Camera, GameLocation, placeLocations } from './locations';
 import { terrainGradient, terrainHeight } from './terrain';
 
-export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern';
+export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
 /** Building silhouettes the renderer knows how to dress. */
-export type BuildingStyle = 'tower' | 'victorian' | 'pagoda' | 'warehouse' | 'mural' | 'waterfront' | 'pyramid';
+export type BuildingStyle = 'tower' | 'victorian' | 'pagoda' | 'warehouse' | 'mural' | 'waterfront' | 'pyramid' | 'canalhouse' | 'terrace' | 'mansion' | 'clocktower';
 
 export interface District {
   id: DistrictId;
@@ -89,6 +89,39 @@ export const DISTRICTS: Record<DistrictId, District> = {
     maxHeight: 18,
     mapColor: 0xff7a6b,
     style: 'mural',
+  },
+  canals: {
+    id: 'canals',
+    name: 'Canal Ring',
+    // Tall, narrow brick canal houses with white trim.
+    palette: [0x6b2d1f, 0x4a2c22, 0x7a3b2e, 0x2f2f33, 0x5c4033, 0x8b5a3c, 0x3d2b24],
+    neon: [0xffd27a],
+    minHeight: 12,
+    maxHeight: 19,
+    mapColor: 0xc98b5a,
+    style: 'canalhouse',
+  },
+  westgate: {
+    id: 'westgate',
+    name: 'Westgate',
+    // Brick and Portland-stone terraces.
+    palette: [0x8e4b3b, 0xb9a88c, 0xd6cfc0, 0x7d3f31, 0xa49a87, 0x5e5e60],
+    neon: [0xff2b2b, 0x2b6cff],
+    minHeight: 10,
+    maxHeight: 17,
+    mapColor: 0x9aa0b5,
+    style: 'terrace',
+  },
+  palmcrest: {
+    id: 'palmcrest',
+    name: 'Palm Crest',
+    // White stucco and cream villas.
+    palette: [0xf8f4ec, 0xefe3cf, 0xf3d9c4, 0xe8eef2, 0xfff7e6, 0xd9cbb3],
+    neon: [0xffd166],
+    minHeight: 6,
+    maxHeight: 10,
+    mapColor: 0x7fd18b,
+    style: 'mansion',
   },
   lantern: {
     id: 'lantern',
@@ -163,9 +196,28 @@ export interface Block {
   box: AABB; // includes sidewalk
   district: DistrictId;
   park: boolean;
+  /** A lake fills the block inside its sidewalks. */
+  lake?: boolean;
+  /** A canal / river band runs east-west through the middle of the block (z range). */
+  band?: { minZ: number; maxZ: number };
 }
 
-export const BLOCKS = 8;
+/** Inland water: canals and the river (bands across blocks and under road bridges) and lakes. */
+export interface WaterRegion {
+  kind: 'canal' | 'river' | 'lake';
+  box: AABB;
+  /** Water surface height. */
+  level: number;
+  name: string;
+}
+
+export const BLOCKS = 24;
+/** The original city (the downtown core) sits in blocks CORE_X..CORE_X+7, CORE_Z..CORE_Z+7. */
+export const CORE_X = 16;
+export const CORE_Z = 8;
+export const CORE = 8;
+/** Water sits this far below the street in canals, the river and lakes. */
+export const WATER_DROP = 1.7;
 export const BLOCK_SIZE = 60;
 export const SIDEWALK = 5;
 export const STREET_WIDTH = 14;
@@ -249,6 +301,12 @@ export class City {
     const placed = placeLocations(this, seed);
     this.locations = placed.locations;
     this.cameras = placed.cameras;
+    // Westgate's clock tower stands by the river.
+    const wg = this.buildings.filter((b) => b.district === 'westgate').sort((a, b) => Math.abs((a.box.minZ + a.box.maxZ) / 2 - this.riverZ()) - Math.abs((b.box.minZ + b.box.maxZ) / 2 - this.riverZ()));
+    if (wg[0]) {
+      wg[0].style = 'clocktower';
+      wg[0].height = Math.max(wg[0].height, 24);
+    }
     // The pyramid tower: the tallest downtown building gets the landmark spire.
     const towers = this.buildings.filter((b) => b.district === 'downtown').sort((a, b) => b.height - a.height);
     if (towers[0]) {
@@ -287,6 +345,7 @@ export class City {
       }
     }
     this.placeLoot();
+    this.buildWater();
     if (this.base) {
       for (const f of this.base.fences) {
         const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
@@ -322,25 +381,129 @@ export class City {
     const make = (out: Road[]) => {
       let cursor = 0;
       for (let i = 0; i <= BLOCKS; i++) {
-        const avenue = i % 3 === 0;
+        const avenue = (((i - offset) % 3) + 3) % 3 === 0;
         const width = avenue ? AVENUE_WIDTH : STREET_WIDTH;
         out.push({ c: cursor + width / 2, width, avenue, lane: avenue ? 6.5 : 3.5 });
         cursor += width + (i < BLOCKS ? BLOCK_SIZE : 0);
       }
-      const shift = -cursor / 2;
+      // Keep the original city exactly where it was: centre its 8x8 core on the origin.
+      const a = out[offset];
+      const b = out[offset + CORE];
+      const shift = -((a.c - a.width / 2) + (b.c + b.width / 2)) / 2;
       for (const r of out) r.c += shift;
     };
+    let offset = CORE_X;
     make(this.roadsX);
+    offset = CORE_Z;
     make(this.roadsZ);
   }
 
   districtFor(bx: number, bz: number): DistrictId {
-    if (bx >= BLOCKS - 2) return 'strip';
-    if (bz <= 1) return 'harbor';
-    if (bx >= 3 && bx <= 5 && bz >= 3 && bz <= 5) return 'downtown';
-    if (bx === 2 && bz >= 3 && bz <= 5) return 'lantern';
-    if (bz >= 6) return 'heights';
-    return 'coral';
+    // The original city keeps its layout.
+    const cx = bx - CORE_X;
+    const cz = bz - CORE_Z;
+    if (cx >= 0 && cz >= 0 && cz < CORE) {
+      if (cx >= CORE - 2) return 'strip';
+      if (cz <= 1) return 'harbor';
+      if (cx >= 3 && cx <= 5 && cz >= 3 && cz <= 5) return 'downtown';
+      if (cx === 2 && cz >= 3 && cz <= 5) return 'lantern';
+      if (cz >= 6) return 'heights';
+      return 'coral';
+    }
+    if (bx >= BLOCKS - 2) return 'strip'; // the waterfront runs the length of the coast
+    if (bx >= 12 && bz < CORE_Z) return 'harbor'; // the docks stretch south
+    if (bx >= 12 && bz >= CORE_Z + CORE) return 'palmcrest'; // hills and villas to the north
+    if (bx >= 12) return 'heights'; // more hillside west of the old city
+    return bz >= 12 ? 'canals' : 'westgate';
+  }
+
+  /** Inland water: canals, the river and lakes. */
+  readonly water: WaterRegion[] = [];
+
+  /**
+   * Turn block bands and lakes into water regions (with the canal running on under
+   * the road and pavement bridges) and wall them in with quays so you can't drive
+   * or walk in.
+   */
+  private buildWater(): void {
+    const rowsDone = new Set<number>();
+    for (const b of this.blocks) {
+      if (b.band && !rowsDone.has(b.bz)) {
+        rowsDone.add(b.bz);
+        const row = this.blocks.filter((q) => q.bz === b.bz && q.band);
+        const minX = Math.min(...row.map((q) => q.box.minX)) - (this.roadsX[0].width / 2 + 2);
+        const maxX = Math.max(...row.map((q) => q.box.maxX)) + 2;
+        const kind = b.bz === 5 ? 'river' : 'canal';
+        const level = this.terrain((minX + maxX) / 2, (b.band.minZ + b.band.maxZ) / 2) - WATER_DROP;
+        this.water.push({ kind, box: { minX, maxX, minZ: b.band.minZ, maxZ: b.band.maxZ }, level, name: kind === 'river' ? 'the River Wend' : `Keizer Canal ${rowsDone.size}` });
+      }
+      if (b.lake) {
+        const inner = { minX: b.box.minX + SIDEWALK, maxX: b.box.maxX - SIDEWALK, minZ: b.box.minZ + SIDEWALK, maxZ: b.box.maxZ - SIDEWALK };
+        this.water.push({ kind: 'lake', box: inner, level: this.terrain((inner.minX + inner.maxX) / 2, (inner.minZ + inner.maxZ) / 2) - WATER_DROP, name: 'Crest Lake' });
+      }
+    }
+    // Quays: a waist-high wall along every edge where pavement meets water.
+    const wall = (box: AABB) => {
+      const g = this.terrain((box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2);
+      this.solids.push({ box, minY: g - WATER_DROP - 1, maxY: g + 0.6, kind: 'wall', building: -1, color: 0x8d7b68, glow: 0, collide: true });
+    };
+    const t = 0.35;
+    for (const b of this.blocks) {
+      const inX0 = b.box.minX + SIDEWALK;
+      const inX1 = b.box.maxX - SIDEWALK;
+      if (b.band) {
+        wall({ minX: inX0, maxX: inX1, minZ: b.band.minZ - t, maxZ: b.band.minZ });
+        wall({ minX: inX0, maxX: inX1, minZ: b.band.maxZ, maxZ: b.band.maxZ + t });
+        // Railings where the pavement crosses the water (footbridges).
+        wall({ minX: inX0 - t, maxX: inX0, minZ: b.band.minZ, maxZ: b.band.maxZ });
+        wall({ minX: inX1, maxX: inX1 + t, minZ: b.band.minZ, maxZ: b.band.maxZ });
+      }
+      if (b.lake) {
+        const iz0 = b.box.minZ + SIDEWALK;
+        const iz1 = b.box.maxZ - SIDEWALK;
+        wall({ minX: inX0 - t, maxX: inX0, minZ: iz0, maxZ: iz1 });
+        wall({ minX: inX1, maxX: inX1 + t, minZ: iz0, maxZ: iz1 });
+        wall({ minX: inX0, maxX: inX1, minZ: iz0 - t, maxZ: iz0 });
+        wall({ minX: inX0, maxX: inX1, minZ: iz1, maxZ: iz1 + t });
+      }
+    }
+  }
+
+  /** Middle of the river (z). */
+  riverZ(): number {
+    const r = this.blocks.find((b) => b.bz === 5 && b.band);
+    return r?.band ? (r.band.minZ + r.band.maxZ) / 2 : 0;
+  }
+
+  /** Water surface height at a point (ocean, river, canal or lake), or null on land. Bridges count as water underneath. */
+  waterLevelAt(x: number, z: number): number | null {
+    if (x > this.beach.maxX + 1.5 && x < this.beach.maxX + 420 && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) return -0.25;
+    for (const w of this.water) if (x > w.box.minX && x < w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w.level;
+    return null;
+  }
+
+  /** Inland water region at a point (under bridges included), or null. */
+  waterAt(x: number, z: number): WaterRegion | null {
+    for (const w of this.water) if (x > w.box.minX && x < w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
+    return null;
+  }
+
+  /** Is this a bridge (road or pavement over water)? */
+  isBridge(x: number, z: number): boolean {
+    if (!this.waterAt(x, z)) return false;
+    const k = this.blockKeyAt(x, z);
+    if (k < 0) return true;
+    const b = this.blocks[Math.floor(k / 64) * BLOCKS + (k % 64)];
+    if (!b || x < b.box.minX || x > b.box.maxX) return true; // on the road
+    return x < b.box.minX + SIDEWALK || x > b.box.maxX - SIDEWALK;
+  }
+
+  /** Canal rows in the Canal Ring and the river row through Westgate (block rows with a water band). */
+  private bandFor(bx: number, bz: number): { width: number; kind: 'canal' | 'river' } | null {
+    if (bx >= 12) return null;
+    if (bz >= 12 && bz % 3 === 2) return { width: 12, kind: 'canal' };
+    if (bz === 5) return { width: 26, kind: 'river' };
+    return null;
   }
 
   private generateBlocks(rng: Rng): void {
@@ -358,20 +521,32 @@ export class City {
         };
         const district = this.districtFor(bx, bz);
         const park = district !== 'downtown' && district !== 'harbor' && rng.chance(0.1);
-        this.blocks.push({ bx, bz, box, district, park });
-        if (!park) this.fillBlock(rng, box, district);
+        const band = this.bandFor(bx, bz);
+        // A couple of lakes in the Palm Crest hills.
+        const lake = district === 'palmcrest' && ((bx === 15 && bz === 19) || (bx === 18 && bz === 21));
+        const blk: Block = { bx, bz, box, district, park: park && !band && !lake, lake };
+        if (band) {
+          const mid = (box.minZ + box.maxZ) / 2;
+          blk.band = { minZ: mid - band.width / 2, maxZ: mid + band.width / 2 };
+        }
+        this.blocks.push(blk);
+        if (!blk.park && !lake) this.fillBlock(rng, box, district, blk.band);
       }
     }
   }
 
-  private fillBlock(rng: Rng, block: AABB, districtId: DistrictId): void {
-    const d = DISTRICTS[districtId];
+  private fillBlock(rng: Rng, block: AABB, districtId: DistrictId, band?: { minZ: number; maxZ: number }): void {
     const inner: AABB = {
       minX: block.minX + SIDEWALK,
       maxX: block.maxX - SIDEWALK,
       minZ: block.minZ + SIDEWALK,
       maxZ: block.maxZ - SIDEWALK,
     };
+    if (districtId === 'canals' || districtId === 'westgate' || districtId === 'palmcrest') {
+      this.fillNewBlock(rng, block, inner, districtId, band);
+      return;
+    }
+    const d = DISTRICTS[districtId];
     const nx = districtId === 'harbor' ? 1 : districtId === 'heights' ? 2 : rng.int(1, 2);
     // Row houses: many narrow lots shoulder to shoulder.
     const nz = districtId === 'heights' ? 5 : districtId === 'harbor' ? rng.int(1, 2) : rng.int(1, 3);
@@ -412,6 +587,66 @@ export class City {
           groundMin: 0,
           style: d.style,
         });
+      }
+    }
+  }
+
+  /**
+   * The new districts. Canal Ring: rows of tall, narrow gabled houses shoulder to
+   * shoulder, facing the street (and the canal behind). Westgate: long brick and
+   * stone terraces. Palm Crest: a few big villas set back on lawns.
+   */
+  private fillNewBlock(rng: Rng, block: AABB, inner: AABB, districtId: DistrictId, band?: { minZ: number; maxZ: number }): void {
+    const d = DISTRICTS[districtId];
+    const rows: AABB[] = band
+      ? [
+          { ...inner, maxZ: band.minZ - 1.5 },
+          { ...inner, minZ: band.maxZ + 1.5 },
+        ].filter((r) => r.maxZ - r.minZ > 8)
+      : districtId === 'palmcrest'
+        ? [inner]
+        : [{ ...inner, maxZ: (inner.minZ + inner.maxZ) / 2 - 1 }, { ...inner, minZ: (inner.minZ + inner.maxZ) / 2 + 1 }];
+    for (const row of rows) {
+      const w = row.maxX - row.minX;
+      const nx = districtId === 'canals' ? rng.int(5, 7) : districtId === 'westgate' ? rng.int(4, 6) : 2;
+      const nz = districtId === 'palmcrest' ? 2 : 1;
+      const gap = districtId === 'palmcrest' ? 10 : 0.4;
+      const cellW = (w - (nx - 1) * gap) / nx;
+      const cellH = (row.maxZ - row.minZ - (nz - 1) * gap) / nz;
+      for (let i = 0; i < nx; i++) {
+        for (let j = 0; j < nz; j++) {
+          const x0 = row.minX + i * (cellW + gap);
+          const z0 = row.minZ + j * (cellH + gap);
+          // Villas sit back on their lawns; town houses go right up to the pavement.
+          const back = districtId === 'palmcrest' ? rng.range(4, 7) : 0.1;
+          const box: AABB = { minX: x0 + back * 0.6, maxX: x0 + cellW - back * 0.6, minZ: z0 + back, maxZ: z0 + cellH - back };
+          if (box.maxX - box.minX < 4.5 || box.maxZ - box.minZ < 6) continue;
+          let height = rng.range(d.minHeight, d.maxHeight);
+          // Every house a slightly different height in the canal rows.
+          if (districtId === 'canals') height += rng.range(-1.5, 2.5);
+          const side = streetSide(box, block);
+          const frame = frameFor(box, side);
+          const pick = rng.next();
+          const door = doorFor(box, side);
+          this.buildings.push({
+            box,
+            height: Math.max(5, Math.round(height)),
+            color: rng.pick(d.palette),
+            neon: rng.chance(districtId === 'palmcrest' ? 0.05 : 0.25) ? rng.pick(d.neon) : null,
+            district: districtId,
+            roof: rng.int(0, 3) as 0 | 1 | 2 | 3,
+            door,
+            frame,
+            interior: defaultInterior(districtId, pick),
+            clerk: null,
+            marker: { x: door.x, z: door.z },
+            cameraMounts: [],
+            pick,
+            base: 0,
+            groundMin: 0,
+            style: d.style,
+          });
+        }
       }
     }
   }

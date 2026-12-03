@@ -67,7 +67,7 @@ export class Sky {
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
-    this.dome = new THREE.Mesh(new THREE.SphereGeometry(1800, 32, 16), mat);
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(1050, 32, 16), mat);
     this.dome.frustumCulled = false;
     scene.add(this.dome);
     this.sun.castShadow = true;

@@ -6,6 +6,7 @@
  * away, get off at a later stop.
  */
 import type { City } from './city';
+import { CABLE_CAR_ROAD } from './terrainConstants';
 
 export interface BusStop {
   id: number;
@@ -33,7 +34,7 @@ export function busStops(city: City): BusStop[] {
     out.push({ id: out.length, x, z, dx, dz, sx, sz, heading: Math.atan2(dx, dz) });
   // N-S avenues (along Z). Right-hand traffic: heading +Z keeps to -X.
   city.roadsX.forEach((r, ri) => {
-    if (!r.avenue || ri === 3) return; // the cable car avenue has its own stops
+    if (!r.avenue || ri === CABLE_CAR_ROAD) return; // the cable car avenue has its own stops
     const lane = r.width / 2 - 3.5;
     for (let i = 0; i + 1 < city.roadsZ.length; i += 2) {
       const a = city.roadsZ[i];

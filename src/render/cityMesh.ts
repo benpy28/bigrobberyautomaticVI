@@ -8,7 +8,7 @@ import { metroStations } from '../world/metro';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
-import { City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
+import { City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
 import { buildTerrain } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
@@ -49,6 +49,35 @@ class BoxBatch {
   }
   get count(): number {
     return this.mats.length;
+  }
+
+  /**
+   * Like build(), but split into square map chunks so whole chunks off-screen are
+   * culled (a big city has far too many instances for one always-drawn mesh).
+   */
+  buildChunked(geo: THREE.BufferGeometry, material: THREE.Material, shadows: { cast: boolean; receive: boolean }, cell = 180): THREE.Group {
+    const group = new THREE.Group();
+    const buckets = new Map<string, number[]>();
+    const p = new THREE.Vector3();
+    this.mats.forEach((m, i) => {
+      p.setFromMatrixPosition(m);
+      const key = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
+      let list = buckets.get(key);
+      if (!list) buckets.set(key, (list = []));
+      list.push(i);
+    });
+    for (const idx of buckets.values()) {
+      const sub = new BoxBatch();
+      for (const i of idx) {
+        sub.mats.push(this.mats[i]);
+        sub.cols.push(this.cols[i]);
+        if (this.bases.length === this.mats.length) sub.bases.push(this.bases[i]);
+      }
+      const mesh = sub.build(geo, material, shadows);
+      mesh.frustumCulled = true;
+      group.add(mesh);
+    }
+    return group;
   }
   build(geoIn: THREE.BufferGeometry, material: THREE.Material, shadows: { cast: boolean; receive: boolean }): THREE.InstancedMesh {
     let geo = geoIn;
@@ -145,9 +174,50 @@ export function buildCity(city: City): CityView {
       facade.bases.push(s.building >= 0 ? city.buildings[s.building].base : 1e4);
     }
   }
-  group.add(facade.build(BOX, facadeMaterial(uNight), { cast: true, receive: true }));
-  group.add(furniture.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }));
-  group.add(glowFurn.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
+  group.add(facade.buildChunked(BOX, facadeMaterial(uNight), { cast: true, receive: true }));
+  group.add(furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120));
+  group.add(glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120));
+
+  // ---- Water in the city: canals, the river and lakes, with stone quays and bridge decks.
+  const waterMat = new THREE.MeshStandardMaterial({ color: 0x2f6f85, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.9 });
+  const quay = new BoxBatch();
+  const deck = new BoxBatch();
+  for (const w of city.water) {
+    const sx = w.box.maxX - w.box.minX;
+    const sz = w.box.maxZ - w.box.minZ;
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), waterMat);
+    sheet.position.set((w.box.minX + w.box.maxX) / 2, w.level, (w.box.minZ + w.box.maxZ) / 2);
+    sheet.receiveShadow = true;
+    group.add(sheet);
+    // Channel walls below the street.
+    const g = w.level + WATER_DROP;
+    for (const z of [w.box.minZ, w.box.maxZ]) quay.add((w.box.minX + w.box.maxX) / 2, g - 1.55, z, sx, 3, 0.5, 0x9c8a72);
+    if (w.kind === 'lake') for (const x of [w.box.minX, w.box.maxX]) quay.add(x, g - 1.55, (w.box.minZ + w.box.maxZ) / 2, 0.5, 3, sz, 0x9c8a72);
+  }
+  // Bridges: decks wherever roads and pavements cross a canal or the river.
+  for (const w of city.water) {
+    if (w.kind === 'lake') continue;
+    const g = w.level + WATER_DROP;
+    const rows = city.blocks.filter((b) => b.band && Math.abs((b.band.minZ + b.band.maxZ) / 2 - (w.box.minZ + w.box.maxZ) / 2) < 1).sort((a, b) => a.box.minX - b.box.minX);
+    for (let i = 0; i < rows.length; i++) {
+      const b = rows[i];
+      const x0 = i === 0 ? w.box.minX : rows[i - 1].box.maxX - SIDEWALK;
+      const x1 = b.box.minX + SIDEWALK;
+      deck.add((x0 + x1) / 2, g - 0.2, (w.box.minZ + w.box.maxZ) / 2, x1 - x0, 0.4, w.box.maxZ - w.box.minZ, 0x4a4a50);
+      if (i === rows.length - 1) {
+        const xe0 = b.box.maxX - SIDEWALK;
+        deck.add((xe0 + w.box.maxX) / 2, g - 0.2, (w.box.minZ + w.box.maxZ) / 2, w.box.maxX - xe0, 0.4, w.box.maxZ - w.box.minZ, 0x4a4a50);
+      }
+    }
+  }
+  // Quay walls and bridge railings (the solids with no building) in stone.
+  for (const s of city.solids) {
+    if (s.building >= 0 || s.kind !== 'wall' || s.color !== 0x8d7b68) continue;
+    const top = s.maxY;
+    quay.add((s.box.minX + s.box.maxX) / 2, top - 0.3, (s.box.minZ + s.box.maxZ) / 2, s.box.maxX - s.box.minX, 0.6, s.box.maxZ - s.box.minZ, 0xd2c4ad);
+  }
+  group.add(quay.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
+  group.add(deck.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: true }));
 
   // Interior floors, ceilings, roofs, door frames, awnings, neon, rooftop clutter.
   const floors = new BoxBatch();
@@ -205,8 +275,8 @@ export function buildCity(city: City): CityView {
     }
   }
   group.add(dressBuildings(city));
-  group.add(floors.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }));
-  group.add(trim.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
+  group.add(floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }));
+  group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
   const neonMesh = neon.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
 
@@ -490,12 +560,12 @@ export function buildCity(city: City): CityView {
     }
   }
   const metal = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.5 });
-  group.add(lampPole.build(BOX, metal, { cast: true, receive: false }));
-  group.add(bulbs.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
-  group.add(trunks.build(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }));
-  group.add(fronds.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }));
-  group.add(small.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
-  group.add(crowns.build(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
+  group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }));
+  group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
+  group.add(trunks.buildChunked(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }));
+  group.add(fronds.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }));
+  group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
+  group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
   group.add(buildLandmarks(city));
   // Warm pools of light under lamps (cheap fake: additive discs).
   const pool = new BoxBatch();

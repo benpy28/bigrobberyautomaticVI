@@ -421,6 +421,9 @@ const DISTRICT_TALK: Record<DistrictId, string[]> = {
   heights: ['Nob Heights. Pretty houses, brutal hills.', "These Victorians are older than anyone's grandparents.", 'Park your car with the wheels turned to the curb up here, or it ends up in the bay.'],
   harbor: ['Dogpatch used to be all cranes and grease. Now it is cranes and craft beer.', 'Lots of things change hands at the docks after dark.', "Don't wander the yards at night unless you know people."],
   coral: ['Mission Flats has the best murals and the best burritos. Fight me.', 'Sun always comes out here first. Something about the hills.', "Every corner here's got a taqueria and an opinion."],
+  canals: ['Mind the bikes on the bridges. They do not stop for anyone.', 'Houseboat rents are almost as bad as the canal houses now.', 'Every one of these houses leans a little. Nobody minds.'],
+  westgate: ['The clock tower is never wrong. People set their watches by it.', 'Pubs on every corner and the river at the bottom of the hill.', "It's always about to rain in Westgate. Always."],
+  palmcrest: ["Can't park on the street up here. They'll tow you before the engine cools.", 'Every hedge in Palm Crest has a security camera in it.', 'My neighbour has a car for every day of the week. Literally.'],
   lantern: ['Lantern Row is the oldest street in the city. The lanterns get lit every night.', 'Best dumplings are in the alley with no sign.', 'New Year here is fireworks for a week straight.'],
 };
 

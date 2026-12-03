@@ -6,7 +6,7 @@
  * brake early enough to take each corner at a speed the tyres can hold, and
  * only cut directly to the target when a car-width corridor is clear.
  */
-import { clamp, dist, forward, right, wrapAngle } from '../core/math';
+import { AABB, clamp, dist, forward, right, segmentVsAABB, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { WALL } from '../world/interiors';
 import { brakeDecel, forwardSpeed, lateralLimit, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
@@ -461,8 +461,49 @@ export function footWaypoint(city: City, ax: number, az: number, bx: number, bz:
     }
     return doorPoint(city, bb, true);
   }
+  if (ba >= 0 && ba === bb) return roomStep(city, ax, az, bx, bz);
   if (city.lineOfSight(ax, az, bx, bz)) return { x: bx, z: bz };
   return sidewalkStep(city, ax, az, bx, bz);
+}
+
+/** First solid (wall or furniture) a person walking from a to b would bump into, or null. */
+function blockerOnFoot(city: City, ax: number, az: number, bx: number, bz: number): AABB | null {
+  const r = 0.4;
+  let best: AABB | null = null;
+  let bestT = Infinity;
+  const y = city.groundHeight(ax, az);
+  city.forEachSolidNear((ax + bx) / 2, (az + bz) / 2, Math.hypot(bx - ax, bz - az) / 2 + 1, y + 0.2, y + 1.6, (s) => {
+    const e: AABB = { minX: s.box.minX - r, maxX: s.box.maxX + r, minZ: s.box.minZ - r, maxZ: s.box.maxZ + r };
+    const t = segmentVsAABB(ax, az, bx, bz, e);
+    if (t >= 0 && t < 1 && t < bestT) {
+      bestT = t;
+      best = e;
+    }
+  });
+  return best;
+}
+
+/** Inside a room: walk straight if nothing's in the way, else around the nearest clear corner of what is. */
+function roomStep(city: City, ax: number, az: number, bx: number, bz: number): { x: number; z: number } {
+  const blk = blockerOnFoot(city, ax, az, bx, bz);
+  if (!blk) return { x: bx, z: bz };
+  const m = 0.5;
+  const corners = [
+    { x: blk.minX - m, z: blk.minZ - m }, { x: blk.maxX + m, z: blk.minZ - m },
+    { x: blk.minX - m, z: blk.maxZ + m }, { x: blk.maxX + m, z: blk.maxZ + m },
+  ];
+  let best: { x: number; z: number } | null = null;
+  let bestCost = Infinity;
+  for (const c of corners) {
+    if (dist(ax, az, c.x, c.z) < 0.3) continue;
+    if (blockerOnFoot(city, ax, az, c.x, c.z)) continue;
+    const cost = dist(ax, az, c.x, c.z) + dist(c.x, c.z, bx, bz);
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = c;
+    }
+  }
+  return best ?? { x: bx, z: bz };
 }
 
 function sidewalkStep(city: City, ax: number, az: number, bx: number, bz: number): { x: number; z: number } {

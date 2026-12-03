@@ -7,8 +7,8 @@ import { WantedSystem } from '../src/systems/wanted';
 const DT = 1 / 60;
 
 describe('police come from stations', () => {
-  it('the city has three police stations', () => {
-    for (const seed of [1, 21, 41]) expect(new Simulation(seed).stations.length).toBe(3);
+  it('the city has six police stations', () => {
+    for (const seed of [1, 21, 41]) expect(new Simulation(seed).stations.length).toBe(6);
   });
 
   it('every new unit first appears on the street in front of a station', () => {

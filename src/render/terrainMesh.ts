@@ -5,7 +5,7 @@
  * flat boxes and lets roads climb the hills naturally.
  */
 import * as THREE from 'three';
-import { City, DISTRICTS } from '../world/city';
+import { City, CORE, CORE_Z, DISTRICTS } from '../world/city';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 
@@ -27,7 +27,7 @@ export function buildTerrain(city: City): TerrainView {
   const maxZ = b.maxZ + margin;
   const W = maxX - minX;
   const D = maxZ - minZ;
-  const step = 3;
+  const step = 4;
   const geo = new THREE.PlaneGeometry(W, D, Math.round(W / step), Math.round(D / step));
   geo.rotateX(-Math.PI / 2);
   geo.translate(minX + W / 2, 0, minZ + D / 2);
@@ -41,6 +41,9 @@ export function buildTerrain(city: City): TerrainView {
     if (bi >= 0) h = Math.min(h, city.buildings[bi].base - 0.2);
     // Shore slopes down under the bay.
     if (x > city.beach.maxX - 6) h = -Math.min(4, (x - (city.beach.maxX - 6)) * 0.4);
+    // Canals, the river and lakes: a channel under the water (bridges are drawn as decks).
+    const w = city.waterAt(x, z);
+    if (w) h = Math.min(h, w.level - 1.4);
     pos.setY(i, h);
   }
   geo.computeVertexNormals();
@@ -53,7 +56,7 @@ export function buildTerrain(city: City): TerrainView {
 }
 
 function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
-  const S = 2048;
+  const S = 3072;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
@@ -152,7 +155,7 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   const cr = city.roadsX[CABLE_CAR_ROAD];
   for (const lane of [-cr.lane, cr.lane]) {
     for (const off of [-0.75, 0, 0.75]) {
-      line(cr.c + lane + off, bd.minZ, cr.c + lane + off, bd.maxZ, off === 0 ? '#1a1a1a' : '#8b8f96', off === 0 ? 0.08 : 0.12);
+      line(cr.c + lane + off, city.roadsZ[CORE_Z].c, cr.c + lane + off, city.roadsZ[CORE_Z + CORE].c, off === 0 ? '#1a1a1a' : '#8b8f96', off === 0 ? 0.08 : 0.12);
     }
   }
 

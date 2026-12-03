@@ -4,10 +4,11 @@
  * live blips: police with vision cones, the helicopter spotlight, witnesses,
  * the search area, shops and your last car.
  */
+import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { metroStations } from '../world/metro';
 import { GANGS, turfOf } from '../world/gangs';
 import type { Simulation } from '../game/simulation';
-import { DISTRICTS } from '../world/city';
+import { CORE, CORE_Z, DISTRICTS } from '../world/city';
 import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../ai/police';
 
 const SCALE = 2; // offscreen pixels per metre
@@ -61,6 +62,9 @@ export class Minimap {
       g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
     }
     g.globalAlpha = 1;
+    // Canals, the river and lakes.
+    g.fillStyle = '#1a6f86';
+    for (const w of c.water) g.fillRect(X(w.box.minX), Z(w.box.maxZ), (w.box.maxX - w.box.minX) * SCALE, (w.box.maxZ - w.box.minZ) * SCALE);
     // Fort Bayview.
     if (c.base) {
       const y = c.base.yard;
@@ -113,10 +117,10 @@ export class Minimap {
     // Cable car line.
     g.strokeStyle = '#a4161a';
     g.lineWidth = 2;
-    const cr = c.roadsX[3];
+    const cr = c.roadsX[CABLE_CAR_ROAD];
     g.beginPath();
-    g.moveTo(X(cr.c), Z(b.minZ));
-    g.lineTo(X(cr.c), Z(b.maxZ));
+    g.moveTo(X(cr.c), Z(c.roadsZ[CORE_Z].c));
+    g.lineTo(X(cr.c), Z(c.roadsZ[CORE_Z + CORE].c));
     g.stroke();
     g.fillStyle = '#ffa200';
   }

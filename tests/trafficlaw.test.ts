@@ -13,8 +13,8 @@ function setup() {
   sim.police.clear();
   for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
   sim.traffic.clear();
-  const road = sim.city.roadsX[6]; // a flat-ish avenue
-  const z = sim.city.roadsZ[2].c + 20;
+  const road = sim.city.roadsX[22]; // a flat-ish avenue
+  const z = sim.city.roadsZ[10].c + 20;
   const car = sim.spawnVehicle('sedan', road.c - 4, z, 0);
   car.driver = 'player';
   sim.mode = { mode: 'driving', vehicleId: car.id, timer: 0, jacking: false };

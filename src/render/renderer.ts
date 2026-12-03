@@ -28,7 +28,8 @@ export { DAY_LENGTH } from '../game/simulation';
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 2400);
+  /** Far plane just past the fog: in a city this size, drawing beyond it is wasted work. */
+  readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 1150);
   private sky: Sky;
   private cityView: CityView;
   private people = new PeopleRenderer();

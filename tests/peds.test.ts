@@ -26,8 +26,8 @@ describe('pedestrian movement is human', () => {
     sim.police.clear();
     for (const id of [...sim.traffic.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
     sim.traffic.clear();
-    const road = sim.city.roadsX[4];
-    const z = sim.city.roadsZ[3].c + 25;
+    const road = sim.city.roadsX[20];
+    const z = sim.city.roadsZ[11].c + 25;
     sim.player.x = road.c + road.width / 2 + 3; // watching from the sidewalk
     sim.player.z = z;
     const ped = sim.spawnPed(road.c, z, 'civ');

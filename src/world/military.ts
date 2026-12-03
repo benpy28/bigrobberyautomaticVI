@@ -24,10 +24,10 @@ export const FENCE_HEIGHT = 3;
 const FENCE_T = 0.3;
 const GATE_W = 9;
 
-/** The north-west corner block, as far from the beach as the city goes. */
+/** The south-west corner block, as far from the beach as the city goes. */
 export function planBase(blocks: Block[]): MilitaryBase | null {
   if (!blocks.length) return null;
-  const block = blocks.reduce((a, b) => (b.bx < a.bx || (b.bx === a.bx && b.bz > a.bz) ? b : a));
+  const block = blocks.reduce((a, b) => (b.bx < a.bx || (b.bx === a.bx && b.bz < a.bz) ? b : a));
   const inset = 6; // inside the sidewalk
   const yard: AABB = { minX: block.box.minX + inset, maxX: block.box.maxX - inset, minZ: block.box.minZ + inset, maxZ: block.box.maxZ - inset };
   const cx = (yard.minX + yard.maxX) / 2;

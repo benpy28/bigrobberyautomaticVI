@@ -390,6 +390,9 @@ export function defaultInterior(district: string, rngPick: number): InteriorKind
     case 'harbor': return 'warehouse';
     case 'heights': return rngPick < 0.85 ? 'apartment' : 'diner';
     case 'strip': return rngPick < 0.4 ? 'club' : rngPick < 0.75 ? 'diner' : 'boutique';
+    case 'canals': return rngPick < 0.5 ? 'apartment' : rngPick < 0.7 ? 'diner' : rngPick < 0.85 ? 'boutique' : 'club';
+    case 'westgate': return rngPick < 0.4 ? 'apartment' : rngPick < 0.6 ? 'diner' : rngPick < 0.85 ? 'office' : 'boutique';
+    case 'palmcrest': return rngPick < 0.8 ? 'apartment' : 'boutique';
     default: return rngPick < 0.45 ? 'diner' : rngPick < 0.8 ? 'boutique' : 'apartment';
   }
 }

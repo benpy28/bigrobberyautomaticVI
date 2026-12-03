@@ -32,7 +32,7 @@ export const ROB_TIME: Partial<Record<LocationKind, number>> = { store: 3.5, ban
 export const ROB_COOLDOWN: Partial<Record<LocationKind, number>> = { store: 120, bank: 300 };
 export const ROB_PAYOUT: Partial<Record<LocationKind, [number, number]>> = { store: [350, 1200], bank: [9000, 20000] };
 
-const STORE_NAMES = ['Sunrise Mart', 'Palm Pantry', 'Night Owl Mart', 'Corner Stop', 'Coral Mart', 'Harbor Quickstop', 'Tidewater 24/7'];
+const STORE_NAMES = ['Sunrise Mart', 'Palm Pantry', 'Night Owl Mart', 'Corner Stop', 'Coral Mart', 'Harbor Quickstop', 'Tidewater 24/7', 'Grachten Market', 'Brug Corner Shop', 'Westgate Grocer', 'The Off-Licence', 'Crest Provisions', 'Dockside Deli'];
 
 export interface Camera {
   id: number;
@@ -86,7 +86,7 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   // Bank: the largest-footprint downtown tower.
   const downtown = city.buildings.filter((b) => b.district === 'downtown').sort((a, b) => footprint(b) - footprint(a));
   if (downtown.length) add('bank', 'Coastal Reserve Bank', downtown[0], 2);
-  const storeDistricts: DistrictId[][] = [['strip'], ['coral'], ['heights'], ['harbor'], ['coral'], ['strip'], ['heights'], ['downtown']];
+  const storeDistricts: DistrictId[][] = [['strip'], ['coral'], ['heights'], ['harbor'], ['coral'], ['strip'], ['heights'], ['downtown'], ['canals'], ['canals'], ['westgate'], ['westgate'], ['palmcrest'], ['harbor']];
   storeDistricts.forEach((d, i) => {
     const b = pickIn(d);
     if (b) add('store', STORE_NAMES[i % STORE_NAMES.length], b, 1);
@@ -108,6 +108,18 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   if (pd2) add('police', 'Bayside Station', pd2, 0);
   const pd3 = pickIn(['heights', 'coral', 'strip']);
   if (pd3) add('police', 'Hillcrest Station', pd3, 0);
+  const pd4 = pickIn(['westgate']);
+  if (pd4) add('police', 'Westgate Constabulary', pd4, 0);
+  const pd5 = pickIn(['canals']);
+  if (pd5) add('police', 'Canal Ring Precinct', pd5, 0);
+  const pd6 = pickIn(['palmcrest']);
+  if (pd6) add('police', 'Palm Crest Police', pd6, 0);
+  const hosp2 = pickIn(['westgate', 'canals']);
+  if (hosp2) add('hospital', 'St Wend Infirmary', hosp2, 0);
+  const gun3 = pickIn(['westgate']);
+  if (gun3) add('gunstore', 'Bullseye Arms', gun3, 1);
+  const dealer3 = pickIn(['palmcrest']);
+  if (dealer3) add('dealership', 'Crest Motor Gallery', dealer3, 0);
   return { locations: out, cameras };
 }
 

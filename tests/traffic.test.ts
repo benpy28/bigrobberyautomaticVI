@@ -39,7 +39,7 @@ describe('waypoint graph routing', () => {
 
   it('every intersection in the city can reach every other, via manhattan-optimal routes', () => {
     const t = city.traffic;
-    const corner0 = city.nodeAt[0][0];
+    const corner0 = city.nodeAt[16][8];
     const last = city.roadsX.length - 1;
     const corner1 = city.nodeAt[last][last];
     const path = t.findPath(corner0, corner1);
@@ -51,14 +51,14 @@ describe('waypoint graph routing', () => {
     // Consecutive path nodes are connected.
     for (let i = 1; i < path.length; i++) expect(t.neighbours(path[i - 1])).toContain(path[i]);
     // Spot-check reachability from the centre.
-    const mid = city.nodeAt[4][4];
+    const mid = city.nodeAt[20][12];
     for (const n of t.nodes) expect(t.findPath(mid, n.id).length).toBeGreaterThan(0);
   });
 
   it('chooseNextNode never U-turns unless at a dead end', () => {
     const t = city.traffic;
-    const at = city.nodeAt[3][3];
-    const from = city.nodeAt[2][3];
+    const at = city.nodeAt[19][11];
+    const from = city.nodeAt[18][11];
     for (let r = 0; r < 1; r += 0.05) expect(chooseNextNode(t, from, at, r)).not.toBe(from);
     const g = new WaypointGraph();
     const a = g.addNode(0, 0);
@@ -68,8 +68,8 @@ describe('waypoint graph routing', () => {
   });
 
   it('lanes are on the right-hand side of the direction of travel', () => {
-    const a = city.nodeAt[2][2];
-    const b = city.nodeAt[2][3]; // north (+z)
+    const a = city.nodeAt[18][10];
+    const b = city.nodeAt[18][11]; // north (+z)
     const g = laneGeometry(city, a, b);
     const r = right(Math.atan2(g.dx, g.dz));
     const na = city.traffic.nodes[a];
@@ -92,8 +92,8 @@ describe('traffic light timing', () => {
 
 describe('ambient traffic driving', () => {
   it('a car follows the road network through several intersections without leaving the road', () => {
-    const a = city.nodeAt[3][3];
-    const b = city.nodeAt[4][3];
+    const a = city.nodeAt[19][11];
+    const b = city.nodeAt[20][11];
     const pose = spawnPose(city, a, b, 0.3);
     const v = createVehicle(1, 'compact', pose.x, pose.z, pose.heading);
     v.driver = 'npc';
@@ -114,8 +114,8 @@ describe('ambient traffic driving', () => {
   });
 
   it('stops for a red light', () => {
-    const a = city.nodeAt[3][3];
-    const b = city.nodeAt[3][4]; // travelling along z
+    const a = city.nodeAt[19][11];
+    const b = city.nodeAt[19][12]; // travelling along z
     // Find a time where the light for z-travel into b is red for a long while.
     let t0 = 0;
     while (!(city.lightState(b, 'z', t0) === 'red' && city.lightState(b, 'z', t0 + 9) === 'red')) t0 += 0.25;
@@ -135,8 +135,8 @@ describe('ambient traffic driving', () => {
   });
 
   it('brakes for a stopped car ahead instead of rear-ending it', () => {
-    const a = city.nodeAt[1][2];
-    const b = city.nodeAt[1][3];
+    const a = city.nodeAt[17][10];
+    const b = city.nodeAt[17][11];
     const p1 = spawnPose(city, a, b, 0.15);
     const p2 = spawnPose(city, a, b, 0.6);
     const follower = createVehicle(1, 'compact', p1.x, p1.z, p1.heading);

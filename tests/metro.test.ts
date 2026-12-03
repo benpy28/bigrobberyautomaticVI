@@ -25,7 +25,7 @@ function atStation(seed = 41) {
 describe('metro', () => {
   it('a station in every district, entrances on the sidewalk', () => {
     const sim = new Simulation(41);
-    expect(sim.metroStations.length).toBe(6);
+    expect(sim.metroStations.length).toBe(9);
     for (const s of sim.metroStations) {
       expect(sim.city.isOnRoad(s.x, s.z)).toBe(false);
       expect(sim.city.buildingAt(s.x, s.z)).toBe(-1);

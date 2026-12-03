@@ -25,10 +25,10 @@ describe('weather', () => {
     expect(roadGrip(w)).toBeLessThan(0.8);
 
     const city = new City(5);
-    const road = city.roadsX[4];
+    const road = city.roadsX[20];
     const stop = (grip: number) => {
       city.grip = grip;
-      const v = createVehicle(1, 'sedan', road.c - road.lane, city.roadsZ[2].c + 10, 0);
+      const v = createVehicle(1, 'sedan', road.c - road.lane, city.roadsZ[10].c + 10, 0);
       v.vz = 25;
       let d = 0;
       for (let i = 0; i < 600 && Math.hypot(v.vx, v.vz) > 0.3; i++) {
