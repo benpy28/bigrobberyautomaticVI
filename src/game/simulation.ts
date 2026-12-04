@@ -3226,6 +3226,22 @@ export class Simulation {
     };
   }
 
+  /**
+   * Never leave you with no gun at all: if the police took everything you had and the
+   * locker is empty, you still have the old pistol you keep at home.
+   */
+  ensureSidearm(): void {
+    const p = this.player;
+    if (p.owned.some((o, i) => o && !WEAPONS[i].melee)) {
+      if (!p.carried.some((c, i) => c && !WEAPONS[i].melee)) this.notify('Your guns are in your locker at any gun store (T at the locker)');
+      return;
+    }
+    const pistol = weaponIndex('pistol');
+    p.owned[pistol] = true;
+    p.carried[pistol] = true;
+    this.notify('You dug out your spare pistol (press 2 or Q to draw it)');
+  }
+
   importSave(d: SaveData): void {
     if (d.version !== 1) return;
     this.cash = d.cash;
@@ -3245,6 +3261,7 @@ export class Simulation {
     if (d.clock !== undefined) this.clock = d.clock;
     if (d.hunger !== undefined) this.player.hunger = d.hunger;
     if (d.energy !== undefined) this.player.energy = d.energy;
+    this.ensureSidearm();
   }
 
   /** Time of day 0..1 (0 = midnight, 0.5 = noon). Starts at golden hour. */
@@ -4407,6 +4424,7 @@ export class Simulation {
       energy: Math.max(40, this.player.energy),
     };
     this.player.health = PLAYER_MAX_HEALTH;
+    this.ensureSidearm();
     this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
     this.wanted.clear();
     this.detection.clear();

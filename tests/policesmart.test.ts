@@ -227,3 +227,27 @@ describe('reports', () => {
     expect(Math.abs(sim.searchCentre().z - z)).toBeLessThan(5);
   });
 });
+
+describe('your sidearm', () => {
+  it('you start with a pistol (holstered)', () => {
+    const sim = new Simulation(4);
+    const pistol = sim.player.owned.findIndex((o, i) => o && i > 0);
+    expect(pistol).toBeGreaterThan(0);
+    expect(sim.player.carried[pistol]).toBe(true);
+  });
+
+  it('after an arrest that took every gun, or loading such a save, you still have a pistol', () => {
+    const sim = new Simulation(4);
+    const save = sim.exportSave();
+    save.owned = save.owned.map((_o, i) => i === 0);
+    save.carried = save.carried!.map((_o, i) => i === 0);
+    const fresh = new Simulation(4);
+    fresh.importSave(save);
+    expect(fresh.player.carried.filter(Boolean).length).toBe(2);
+    // Arrested with it on you: confiscated, then the spare comes out again.
+    fresh.death = { kind: 'cuffed', timer: 0.01 };
+    fresh.step(emptyInput(), DT);
+    expect(fresh.death).toBeNull();
+    expect(fresh.player.carried.filter(Boolean).length).toBe(2);
+  });
+});

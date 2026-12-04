@@ -206,7 +206,10 @@ export class Hud {
     const hunt = st >= 5 && !sim.liveFix ? 'The whole city is looking for you. Lie low.'
       : st > 0 && sim.anonymous ? "Police are searching, but they don't know what you look like. Keep your gun away."
       : '';
-    const line = jm ? jm.label : hunt;
+    // Early on: how to get your gun out (you start holstered).
+    const gunIdx = p.carried.findIndex((c, i) => c && !WEAPONS[i].melee);
+    const drawHint = !v && sim.time < 40 && wpn.melee && gunIdx >= 0 && !sim.death ? `Your ${WEAPONS[gunIdx].label.toLowerCase()} is holstered: press ${gunIdx + 1} or Q to draw it` : '';
+    const line = jm ? jm.label : hunt || drawHint;
     this.objective.textContent = line;
     this.objective.style.display = line ? 'block' : 'none';
     // One subtitle line for conversations.
