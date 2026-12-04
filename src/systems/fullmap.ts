@@ -176,6 +176,35 @@ export class FullMap {
       g.fillText(name.toUpperCase(), x, y);
     }
 
+    // Parks, lakes and the river, in italics (only once zoomed in a little).
+    if (z > this.fit() * 1.4) {
+      g.font = `italic ${Math.round(12 * dpr)}px system-ui, sans-serif`;
+      const label = (text: string, x: number, wz: number, color: string) => {
+        const px = sx(x);
+        const py = sy(wz);
+        const w = g.measureText(text).width / 2 + 4 * dpr;
+        const box = { x0: px - w, x1: px + w, y0: py - 8 * dpr, y1: py + 8 * dpr };
+        if (placed.some((q) => q.x0 < box.x1 && box.x0 < q.x1 && q.y0 < box.y1 && box.y0 < q.y1)) return;
+        placed.push(box);
+        g.lineWidth = 3 * dpr;
+        g.strokeStyle = 'rgba(11,6,24,0.8)';
+        g.strokeText(text, px, py);
+        g.fillStyle = color;
+        g.fillText(text, px, py);
+      };
+      for (const q of sim.city.superblocks) {
+        const b = sim.city.superblockInner(q);
+        // Lakes with an island: put the name on the south shore water, not the island.
+        const wz = q.island ? b.minZ + 22 : (b.minZ + b.maxZ) / 2;
+        label(q.name, (b.minX + b.maxX) / 2, wz, q.kind === 'lake' ? '#9fe8ff' : '#b6f5a8');
+      }
+      const river = sim.city.water.filter((w) => w.kind === 'river');
+      for (const k of [3, 12, 20]) {
+        const w = river[k];
+        if (w) label('River Wend', (w.box.minX + w.box.maxX) / 2, (w.box.minZ + w.box.maxZ) / 2, '#9fe8ff');
+      }
+    }
+
     // Legend and help.
     const lx = 18 * dpr;
     let ly = 20 * dpr;

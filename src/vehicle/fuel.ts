@@ -60,6 +60,7 @@ export function curbSpots(city: City, avoid: { x: number; z: number }[]): CurbSp
   const off = (r: { width: number }) => r.width / 2 - 1.0; // car centre 1 m from the kerb
   const clear = (x: number, z: number) => {
     for (const a of avoid) if (Math.hypot(a.x - x, a.z - z) < 13) return false;
+    if (!city.isOnRoad(x, z) || city.waterAt(x, z)) return false;
     return x > city.bounds.minX + 5 && x < city.bounds.maxX - 5 && z > city.bounds.minZ + 5 && z < city.bounds.maxZ - 5;
   };
   // N-S streets (along Z).

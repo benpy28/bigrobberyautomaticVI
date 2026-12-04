@@ -230,6 +230,8 @@ export function mayCross(city: City, p: PedState, time: number): boolean {
   const crossZ = Math.floor(a.gz / 2) !== Math.floor(b.gz / 2);
   if (!crossX && !crossZ) return true;
   if (Math.hypot(a.x - p.x, a.z - p.z) > 1.0) return true; // already on the crossing
+  // A closed street (park path, pedestrian street): no traffic to wait for.
+  if (!city.isOnRoad((a.x + b.x) / 2, (a.z + b.z) / 2)) return true;
   const mid = city.traffic.nearest((a.x + b.x) / 2, (a.z + b.z) / 2);
   // Walking along X crosses a north-south road, whose cars travel along Z.
   return city.lightState(mid, crossX ? 'z' : 'x', time) === 'red';

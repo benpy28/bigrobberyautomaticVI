@@ -92,12 +92,14 @@ describe('Simulation', () => {
     sim.step({ ...emptyInput(), interact: true }, DT);
     expect(sim.mode.mode).toBe('entering');
     expect(sim.mode.jacking).toBe(true);
-    expect(npc.driver).toBe('none');
-    expect(sim.peds.some((p) => p.alive && Math.hypot(p.x - npc.x, p.z - npc.z) < 4)).toBe(true);
-    expect(sim.stats.carsJacked).toBe(1);
+    // The driver is still in the seat while you pull (this one hands it over).
+    (sim as unknown as { jack: { reaction: string } }).jack.reaction = 'comply';
+    expect(npc.driver).toBe('npc');
     run(sim, 1.2);
     expect(sim.mode.mode).toBe('driving');
     expect(npc.driver).toBe('player');
+    expect(sim.peds.some((p) => p.alive && Math.hypot(p.x - npc.x, p.z - npc.z) < 5)).toBe(true);
+    expect(sim.stats.carsJacked).toBe(1);
     // Drive forward.
     run(sim, 2, { moveZ: 1 });
     expect(Math.hypot(npc.vx, npc.vz)).toBeGreaterThan(5);
@@ -496,7 +498,8 @@ describe('Crash injuries', () => {
   function driveInto(kind: 'sedan' | 'bike', speedMs: number, throttle = 1) {
     const sim = new Simulation(8);
     isolate(sim);
-    const b = sim.city.buildings.find((q) => q.door.side !== 'x-')!;
+    // A building whose west wall (not its door) faces a road, with the car on that road.
+    const b = sim.city.buildings.find((q) => q.door.side !== 'x-' && sim.city.isOnRoad(q.box.minX - 12, (q.box.minZ + q.box.maxZ) / 2 + 3))!;
     const z = (b.box.minZ + b.box.maxZ) / 2 + 3;
     const v = sim.spawnVehicle(kind, b.box.minX - 12, z, Math.PI / 2);
     sim.player.x = v.x;

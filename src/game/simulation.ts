@@ -27,7 +27,11 @@ import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { PROP_DRAG, StreetProps } from '../world/knockdown';
-import { bulletHitsCar } from '../vehicle/bullets';
+import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
+import {
+  driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
+  rageAction, rageFor, rageGetsOut, rammingInput, RESIST_EXTRA,
+} from '../ai/drivers';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
@@ -276,6 +280,7 @@ export class Simulation {
     });
     // Jet skis and speedboats moored at the quay of every canal, the river and each lake.
     this.city.water.forEach((w, wi) => {
+      if (!w.moor) return;
       const kinds: VehicleKind[] = w.kind === 'river' ? ['jetski', 'speedboat', 'jetski'] : w.kind === 'lake' ? ['jetski', 'speedboat'] : ['jetski', 'speedboat'];
       kinds.forEach((k, i) => {
         const spec = SPECS[k];
@@ -644,7 +649,11 @@ export class Simulation {
       this.stepPlayer(input, dt);
     }
 
+    this.hornEdge = input.horn && !this.hornWas;
+    this.hornWas = input.horn;
     this.stepAi(ctx, dt);
+    this.stepRoadRage(dt);
+    this.stepJack(dt);
     this.stepVehicles(dt);
     this.stepImpacts(dt);
     this.stepCrashInjuries();
@@ -735,11 +744,14 @@ export class Simulation {
     for (const e of events) {
       if (e.type === 'startEnter') {
         const v = this.vehicleById(e.vehicleId)!;
-        if (e.jacking) this.ejectDriver(v);
+        if (e.jacking) this.startJack(v);
         else if (v.deadDriver) this.pullOutBody(v);
         else if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.breakIn(v);
       } else if (e.type === 'entered') {
         const v = this.vehicleById(e.vehicleId)!;
+        // The pull is done: the driver (and any passenger) is out on the road.
+        if (e.jacking && (v.driver === 'npc' || v.driver === 'police')) this.ejectDriver(v, this.jack?.vehicleId === v.id ? this.jack.reaction : 'comply');
+        this.jack = null;
         if (v.spec.kind === 'tank' && v.driver !== 'player') {
           this.wanted.setMinimum(4);
           this.liveFix = true;
@@ -867,8 +879,9 @@ export class Simulation {
     this.keyed.add(v.id);
   }
 
-  private ejectDriver(v: VehicleState): void {
+  private ejectDriver(v: VehicleState, reaction: JackReaction = 'comply'): void {
     const wasPolice = v.driver === 'police';
+    const hadPassenger = !wasPolice && this.hasPassenger(v);
     this.traffic.delete(v.id);
     const unit = this.police.get(v.id);
     this.police.delete(v.id);
@@ -888,7 +901,238 @@ export class Simulation {
       ped.heading = Math.atan2(this.px - ex, this.pz - ez);
       this.lastCarjack = { vehicleId: v.id, time: this.time };
       this.crime('carjack', v.x, v.z, { victims: [ped.id] });
+      // A driver who fought for the wheel comes straight back at you.
+      if (reaction === 'resist') this.startFight(ped, -1);
+      if (hadPassenger) {
+        const q = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 1.2), v.z - l.z * (v.spec.width / 2 + 1.2), 'civ');
+        scare(q, this.px, this.pz, 1, 14);
+        this.sendToCover(q, this.px, this.pz);
+      }
     }
+    this.deadPassengers.delete(v.id);
+    this.passengerHealth.delete(v.id);
+  }
+
+  // ------------------------------------------------------------ people in cars
+
+  /** The carjacking under way: the car is held while you pull, unless the driver floors it. */
+  private jack: { vehicleId: number; reaction: JackReaction; t: number } | null = null;
+  private hornWas = false;
+  private hornEdge = false;
+  private passengerHealth = new Map<number, number>();
+  private deadPassengers = new Set<number>();
+  /** Road rage per traffic car: how wound up the driver is, and what they're doing about it. */
+  readonly rage = new Map<number, { rage: number; mode: 'calm' | 'shout' | 'chase'; t: number; stuck: number }>();
+
+  /** Is there someone in the front passenger seat? (Matches who the renderer draws.) */
+  hasPassenger(v: VehicleState): boolean {
+    if (this.deadPassengers.has(v.id)) return false;
+    if (v.driver === 'police') {
+      const u = this.police.get(v.id);
+      return !!u && !u.crewOut;
+    }
+    return v.driver === 'npc' && v.id % 3 === 0 && v.spec.body !== 'bike' && v.spec.body !== 'cablecar';
+  }
+
+  /** A driver's temper (0 calm .. 1 hothead). */
+  temperOf(vehicleId: number): number {
+    return driverTemper(vehicleId, this.city.seed);
+  }
+
+  /** You yank the door open: the driver reacts in character. */
+  private startJack(v: VehicleState): void {
+    if (v.driver === 'police') {
+      // Officers fight for the car: it's a struggle either way.
+      this.jack = { vehicleId: v.id, reaction: 'resist', t: 0 };
+      this.mode.timer += RESIST_EXTRA * 0.5;
+      return;
+    }
+    const canDrive = !this.cableCars.has(v.id) && v.spec.kind !== 'bus' && v.health > v.spec.maxHealth * 0.2;
+    const reaction = jackReaction(this.temperOf(v.id), this.gunDrawn(), canDrive, this.rng.next());
+    this.jack = { vehicleId: v.id, reaction, t: 0 };
+    if (reaction === 'resist') this.mode.timer += RESIST_EXTRA;
+    const lines = reaction === 'comply' && !this.gunDrawn() ? ["Hey! What are you doing?!", 'Alright, alright! Take it!'] : JACK_LINES[reaction];
+    this.speech = { name: 'Driver', text: this.rng.pick(lines), t: 2.5 };
+  }
+
+  private stepJack(dt: number): void {
+    const j = this.jack;
+    if (!j) return;
+    const v = this.vehicleById(j.vehicleId);
+    if (this.mode.mode !== 'entering' || this.mode.vehicleId !== j.vehicleId || !v || !v.alive) {
+      this.jack = null;
+      return;
+    }
+    j.t += dt;
+    if (j.reaction === 'floor' && j.t >= FLOOR_ESCAPE) {
+      // They stamp on the gas: the door's torn out of your hand and you're thrown clear.
+      this.mode = initialModeState();
+      this.jack = null;
+      const f = forward(v.heading);
+      const r = right(v.heading);
+      this.player.vx += -r.x * 3 - f.x * 1.5;
+      this.player.vz += -r.z * 3 - f.z * 1.5;
+      this.hurtPlayer(3);
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 10;
+      this.annoy(v.id, 'bump', 2);
+      this.notify('The driver floored it');
+    }
+  }
+
+  /** Something you did wound a driver up. */
+  private annoy(vehicleId: number, event: 'bump' | 'honk' | 'block' | 'cutoff', amount = 1): void {
+    const v = this.vehicleById(vehicleId);
+    if (!v || v.driver !== 'npc' || !this.traffic.has(vehicleId) || this.cableCars.has(vehicleId)) return;
+    const st = this.rage.get(vehicleId) ?? { rage: 0, mode: 'calm' as const, t: 0, stuck: 0 };
+    st.rage += rageFor(event, this.temperOf(vehicleId), amount);
+    this.rage.set(vehicleId, st);
+  }
+
+  /**
+   * Road rage. Annoyances (bumping them, sitting in their way, leaning on the horn at
+   * them) build up; when a driver snaps they shout and honk, or, if they're a hothead,
+   * come after you, try to ram you and get out to fight once you stop.
+   */
+  private stepRoadRage(dt: number): void {
+    const pv = this.playerVehicle;
+    // Annoyances.
+    if (pv && pv.driver === 'player' && !isBoat(pv)) {
+      const pf = forward(pv.heading);
+      for (const [id, b] of this.traffic) {
+        const v = this.vehicleById(id);
+        if (!v || !v.alive || v.driver !== 'npc') continue;
+        const ax = pv.x - v.x;
+        const az = pv.z - v.z;
+        const d = Math.hypot(ax, az);
+        if (d > 30) continue;
+        const f = forward(v.heading);
+        const ahead = ax * f.x + az * f.z;
+        const lat = Math.abs(ax * f.z - az * f.x);
+        // Sitting in their way while they wait behind you.
+        if (ahead > 2 && ahead < 11 && lat < 2.4 && speed(pv) < 1 && speed(v) < 1 && b.brakingFor === 'obstacle') this.annoy(id, 'block', dt);
+        // Honking at the car in front of you.
+        if (this.hornEdge) {
+          const bx = -ax;
+          const bz = -az;
+          const inFront = bx * pf.x + bz * pf.z;
+          const side = Math.abs(bx * pf.z - bz * pf.x);
+          if (inFront > 0 && inFront < 25 && side < 3.5) this.annoy(id, 'honk');
+        }
+      }
+    }
+    for (const [id, st] of this.rage) {
+      const v = this.vehicleById(id);
+      const b = this.traffic.get(id);
+      if (!v || !v.alive || v.driver !== 'npc' || !b) {
+        this.rage.delete(id);
+        continue;
+      }
+      const temper = this.temperOf(id);
+      const tx = pv ? pv.x : this.px;
+      const tz = pv ? pv.z : this.pz;
+      const d = dist(v.x, v.z, tx, tz);
+      if (st.mode === 'calm') {
+        st.rage = Math.max(0, st.rage - RAGE_DECAY * dt);
+        if (st.rage >= RAGE_SNAP) {
+          st.mode = rageAction(temper);
+          st.t = st.mode === 'chase' ? RAGE_CHASE_TIME : 6;
+          st.stuck = 0;
+          b.honk = 2.5;
+          if (d < 45) this.speech = { name: 'Angry driver', text: this.rng.pick(RAGE_LINES), t: 3 };
+        } else if (st.rage === 0 && d > 40) this.rage.delete(id);
+        continue;
+      }
+      st.t -= dt;
+      if (st.mode === 'shout') {
+        if (Math.floor(st.t * 2) % 3 === 0) b.honk = Math.max(b.honk, 0.4);
+        if (st.t <= 0) {
+          st.mode = 'calm';
+          st.rage = 0.3;
+        }
+        continue;
+      }
+      // Chasing you down.
+      const onFootNear = this.mode.mode === 'onFoot' && d < 25;
+      const stoppedNear = !!pv && speed(pv) < 1.5 && d < 14;
+      if ((onFootNear || stoppedNear) && speed(v) < 6) {
+        const out = rageGetsOut(temper, this.rng.next());
+        if (out.out) {
+          this.rage.delete(id);
+          this.traffic.delete(id);
+          v.driver = 'none';
+          this.keyed.add(v.id);
+          const l = right(v.heading);
+          const p = this.spawnPed(v.x + l.x * (v.spec.width / 2 + 0.9), v.z + l.z * (v.spec.width / 2 + 0.9), 'civ');
+          p.armed = out.armed;
+          this.startFight(p, -1);
+          this.speech = { name: 'Angry driver', text: out.armed ? "You wanna play? Let's play!" : 'Get out of the car! GET OUT!', t: 3 };
+          continue;
+        }
+      }
+      st.stuck = speed(v) < 1 ? st.stuck + dt : 0;
+      if (st.t <= 0 || d > 110 || st.stuck > 2.5) {
+        // They give up and drive off: back onto the road network from wherever they are.
+        st.mode = 'calm';
+        st.rage = 0.2;
+        const from = this.city.traffic.nearest(v.x, v.z);
+        const f = forward(v.heading);
+        let best = this.city.traffic.neighbours(from)[0] ?? from;
+        let bd = -Infinity;
+        for (const n of this.city.traffic.neighbours(from)) {
+          const m = this.city.traffic.nodes[n];
+          const s2 = (m.x - v.x) * f.x + (m.z - v.z) * f.z;
+          if (s2 > bd) {
+            bd = s2;
+            best = n;
+          }
+        }
+        b.from = from;
+        b.to = best;
+        b.next = -1;
+        continue;
+      }
+      const inp = rammingInput(v, tx, tz, pv ? pv.vx : 0, pv ? pv.vz : 0);
+      // Slow down to shove rather than smash when right behind you.
+      const throttle = d < 8 && pv && speed(v) > speed(pv) + 6 ? 0.2 : inp.throttle;
+      b.honk = Math.max(b.honk, 0.2);
+      this.inputs.set(id, { throttle, steer: inp.steer, handbrake: false, boost: false });
+    }
+  }
+
+  /** A round through the glass hits the passenger. */
+  private hitPassenger(v: VehicleState, amount: number): void {
+    const cop = v.driver === 'police';
+    const hp = (this.passengerHealth.get(v.id) ?? 100) - amount;
+    this.passengerHealth.set(v.id, hp);
+    this.lastPlayerHit.set(v.id, this.time);
+    if (hp > 0) {
+      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
+      const u = this.police.get(v.id);
+      if (u && !u.crewOut && speed(v) < 12) this.dismountCrew(u, v);
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 12;
+      return;
+    }
+    this.deadPassengers.add(v.id);
+    this.stats.kills++;
+    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z);
+    const b = this.traffic.get(v.id);
+    if (b) b.panic = 15;
+  }
+
+  /** A round breaks a window: the glass shows it. */
+  private shatter(v: VehicleState, fromX: number, fromZ: number, hx: number, hy: number, hz: number): void {
+    const side = sideFacing(v, fromX, fromZ);
+    v.glass |= GLASS_BIT[side];
+    const f = forward(v.heading);
+    const r = right(v.heading);
+    const lf = (hx - v.x) * f.x + (hz - v.z) * f.z;
+    const lr = (hx - v.x) * r.x + (hz - v.z) * r.z;
+    v.holes.push({ x: -lr, y: hy - v.y, z: lf, side, glass: true });
+    if (v.holes.length > MAX_HOLES) v.holes.shift();
+    const b = this.traffic.get(v.id);
+    if (b && v.driver === 'npc') b.panic = Math.max(b.panic, 10);
   }
 
   private resolvePlayerAttack(shots: ShotRequest[]): void {
@@ -964,8 +1208,8 @@ export class Simulation {
       const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + v.spec.height, tMax);
       if (t < 0) continue;
       const y = s.oy + s.dy * t;
-      // Above the beltline is glass: the round goes through to whoever is inside.
-      const window = y > v.y + v.spec.height * 0.55 && v.driver !== 'none' && v.spec.body !== 'bike';
+      // Above the beltline is glass: it shatters, and the round hurts whoever it passes (front seats).
+      const window = y > v.y + v.spec.height * 0.55 && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
       const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
       // Tyres: low down, at an axle, at the edge of the car.
       const px = s.ox + s.dx * t - v.x;
@@ -974,7 +1218,19 @@ export class Simulation {
       const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
       const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && v.spec.body !== 'tank' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
       if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
-      else if (window || exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
+      else if (exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
+      else if (window) {
+        const dl = Math.hypot(s.dx, s.dy, s.dz) || 1;
+        const live = (v.driver === 'npc' || v.driver === 'police') && !v.deadDriver;
+        const who = occupantHit(v, [live, this.hasPassenger(v)], s.ox, s.oy, s.oz, s.dx / dl, s.dy / dl, s.dz / dl);
+        const hx = s.ox + s.dx * t;
+        const hz = s.oz + s.dz * t;
+        consider(t, () => {
+          this.shatter(v, s.ox, s.oz, hx, y, hz);
+          if (who === 0) this.hitOccupant(v, s.weapon.damage * this.damageMult());
+          else if (who === 1) this.hitPassenger(v, s.weapon.damage * this.damageMult());
+        });
+      }
       else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
     }
     for (const c of this.cameras) {
@@ -1252,8 +1508,12 @@ export class Simulation {
     for (const [id, b] of this.traffic) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'npc') continue;
-      const inp = stepTraffic(b, v, ctx, dt);
+      let inp = stepTraffic(b, v, ctx, dt);
       if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
+      // Someone's pulling at the door: the car's held (unless they floor it).
+      if (this.jack?.vehicleId === id) inp = this.jack.reaction === 'floor' && this.jack.t > 0.15 ? { throttle: 1, steer: 0, handbrake: false, boost: false } : { throttle: 0, steer: 0, handbrake: true, boost: false };
+      // Just been in a crash: pull up and stop.
+      if (this.crashedDrivers.has(id)) inp = { throttle: forwardSpeed(v) > 0.5 ? -1 : 0, steer: 0, handbrake: speed(v) < 2, boost: false };
       this.inputs.set(id, inp);
     }
     for (const [id, u] of this.police) {
@@ -1396,10 +1656,12 @@ export class Simulation {
           const mine = a === pv ? aInto : bInto;
           const theirs = a === pv ? bInto : aInto;
           const yourFault = mine > theirs + 2;
-          if (yourFault) this.lastPlayerHit.set(other.id, this.time);
+          if (yourFault) {
+            this.lastPlayerHit.set(other.id, this.time);
+            if (impact > 1) this.annoy(other.id, 'bump', Math.min(3, impact / 4));
+          }
           if (impact > 5) {
-            const t = this.traffic.get(other.id);
-            if (t) t.panic = 8;
+            // (A car that was just hit pulls up: see crashedDrivers below.)
             // A shoving match with one police car is one charge, not one per bump.
             const rammedLast = this.rammedAt.get(other.id) ?? -99;
             if (this.police.has(other.id) && impact > 8 && yourFault && this.time - rammedLast > 10) {
@@ -3809,7 +4071,7 @@ export class Simulation {
         p.attackCd = 0.9;
         const f = forward(p.heading);
         if (foe) hurtPed(foe, 9, f.x * 2, f.z * 2);
-        else {
+        else if (!this.playerVehicle) {
           this.hurtPlayer(6);
           this.player.vx += f.x * 2.5;
           this.player.vz += f.z * 2.5;
@@ -3866,6 +4128,14 @@ export class Simulation {
       // Doors on the far side of the danger are a bad idea.
       const toward = ((d.x - p.x) * -ax + (d.z - p.z) * -az) / (ad * (dd || 1));
       if (toward > 0.4 && dist(d.x, d.z, tx, tz) < ad) continue;
+      // Never run right past the danger to get there.
+      {
+        const sx = d.x - p.x;
+        const sz = d.z - p.z;
+        const L2 = sx * sx + sz * sz || 1;
+        const u = Math.max(0, Math.min(1, ((tx - p.x) * sx + (tz - p.z) * sz) / L2));
+        if (dist(p.x + sx * u, p.z + sz * u, tx, tz) < Math.min(7, ad * 0.8)) continue;
+      }
       const score = dd + (toward > 0 ? toward * 25 : 0) - Math.min(20, dist(d.x, d.z, tx, tz)) * 0.3;
       if (score < bestScore) {
         bestScore = score;
@@ -4216,9 +4486,11 @@ export class Simulation {
 
   /** Junctions (or pedestrian corners) within a ring around a point: random picks only from these on a big map. */
   private nodesNear(graph: 'traffic' | 'peds', x: number, z: number, rMin: number, rMax: number): number[] {
-    const nodes = graph === 'traffic' ? this.city.traffic.nodes : this.city.peds.nodes;
+    const g = graph === 'traffic' ? this.city.traffic : this.city.peds;
+    const nodes = g.nodes;
     const out: number[] = [];
     for (let i = 0; i < nodes.length; i++) {
+      if (!g.edges[i].length) continue; // inside a park or lake
       const d = dist(nodes[i].x, nodes[i].z, x, z);
       if (d >= rMin && d <= rMax) out.push(i);
     }
@@ -4292,7 +4564,9 @@ export class Simulation {
       const t = n % 2 === 0 ? bestT : 1 - bestT;
       const pose = spawnPose(this.city, from, to, Math.max(0.1, Math.min(0.9, t + (n >= 2 ? 0.08 : 0))));
       if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 64)) continue;
-      const r = this.rng.next();
+      // From five stars the National Guard always sends at least one truck.
+      const guardOut = [...this.police.keys()].some((id) => this.vehicleById(id)?.spec.kind === 'guard');
+      const r = stars >= 5 && !guardOut && this.police.size >= 2 ? 0 : this.rng.next();
       const kind: VehicleKind =
         stars >= 6 ? (r < 0.45 ? 'guard' : r < 0.75 ? 'swat' : 'interceptor')
         : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')

@@ -9,6 +9,8 @@ export const JACK_DURATION = 0.9; // longer if an NPC must be ejected
 export const EXIT_DURATION = 0.35;
 export const ENTER_RADIUS = 3.6; // metres from vehicle centre
 export const MAX_ENTER_SPEED = 9; // m/s, cannot hop into a car moving faster
+/** An occupied car: you can only yank the door open when it's (nearly) stopped. */
+export const JACK_MAX_SPEED = 2.5;
 
 export interface ModeState {
   mode: PlayerMode;
@@ -35,7 +37,7 @@ export function findEnterable(px: number, pz: number, vehicles: readonly EnterCa
   let best: EnterCandidate | null = null;
   let bestD = ENTER_RADIUS * ENTER_RADIUS;
   for (const v of vehicles) {
-    if (!v.alive || Math.abs(v.speed) > MAX_ENTER_SPEED) continue;
+    if (!v.alive || Math.abs(v.speed) > (v.occupied ? JACK_MAX_SPEED : MAX_ENTER_SPEED)) continue;
     const d = (v.x - px) ** 2 + (v.z - pz) ** 2;
     if (d <= bestD) {
       bestD = d;

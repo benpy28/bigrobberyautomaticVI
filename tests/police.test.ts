@@ -24,6 +24,11 @@ const intel = (stars: number, x: number, z: number, liveFix = true): PoliceIntel
 
 /** Drive a lone cruiser from one corner of the city to a target; report wall hits and arrival. */
 function chase(fromI: number, fromJ: number, toI: number, toJ: number, stars: number, seconds = 60) {
+  // Indices are within the original 8x8 core (roads 16.. and 8..).
+  fromI += 16;
+  fromJ += 8;
+  toI += 16;
+  toJ += 8;
   const a = city.nodeAt[fromI][fromJ];
   const b = city.traffic.neighbours(a)[0];
   const pose = spawnPose(city, a, b, 0.3);

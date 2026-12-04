@@ -12,7 +12,7 @@ function onCanalJetski() {
   const sim = new Simulation(41);
   for (const id of [...sim.police.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
   sim.police.clear();
-  const canal = sim.city.water.find((w) => w.kind === 'canal')!;
+  const canal = sim.city.water.find((w) => w.kind === 'canal' && w.moor)!;
   const ski = sim.vehicles.find((v) => v.spec.kind === 'jetski' && sim.city.waterAt(v.x, v.z) === canal)!;
   // Walk up to it on the quay and climb on.
   sim.player.x = ski.x;
@@ -27,10 +27,11 @@ function onCanalJetski() {
 describe('waterways', () => {
   it('every canal, the river and each lake has boats moored at the quay', () => {
     const sim = new Simulation(41);
-    for (const w of sim.city.water) {
-      const boats = sim.vehicles.filter((v) => v.spec.body === 'boat' && sim.city.waterAt(v.x, v.z) === w);
-      expect(boats.length).toBeGreaterThanOrEqual(2);
-      for (const b of boats) expect(Math.abs(b.y - w.level)).toBeLessThan(0.2);
+    // Canals and the river are split into stretches (one per block); count boats per body of water.
+    for (const name of new Set(sim.city.water.map((w) => w.name))) {
+      const boats = sim.vehicles.filter((v) => v.spec.body === 'boat' && sim.city.waterAt(v.x, v.z)?.name === name);
+      expect(boats.length, name).toBeGreaterThanOrEqual(2);
+      for (const b of boats) expect(Math.abs(b.y - sim.city.waterAt(b.x, b.z)!.level)).toBeLessThan(0.2);
     }
   });
 
@@ -43,7 +44,9 @@ describe('waterways', () => {
       ski.heading = Math.PI / 2;
       ski.z = Math.min(Math.max(ski.z, canal.box.minZ + 1), canal.box.maxZ - 1);
       sim.step({ ...emptyInput(), moveZ: 1 }, DT);
-      expect(sim.city.waterAt(ski.x, ski.z)).toBe(canal);
+      expect(sim.city.waterAt(ski.x, ski.z)?.name).toBe(canal.name);
+      // Riding on the water of whichever stretch it's in (levels step under the bridges).
+      expect(Math.abs(ski.y - sim.city.waterAt(ski.x, ski.z)!.level)).toBeLessThan(0.6);
     }
     expect(ski.x - x0).toBeGreaterThan(150); // through several bridges
   });
@@ -64,7 +67,7 @@ describe('waterways', () => {
     run(sim, 1);
     const pb = sim.vehicles.find((v) => v.spec.kind === 'policeboat');
     expect(pb).toBeTruthy();
-    expect(sim.city.waterAt(pb!.x, pb!.z)).toBe(canal);
-    expect(dist(pb!.x, pb!.z, ski.x, ski.z)).toBeLessThan(canal.box.maxX - canal.box.minX);
+    expect(sim.city.waterAt(pb!.x, pb!.z)?.name).toBe(canal.name);
+    expect(dist(pb!.x, pb!.z, ski.x, ski.z)).toBeLessThan(120);
   });
 });

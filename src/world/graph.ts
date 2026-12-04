@@ -32,6 +32,8 @@ export class WaypointGraph {
     let best = -1;
     let bestD = Infinity;
     for (const n of this.nodes) {
+      // A node with no links (a junction inside a park) is never somewhere to go.
+      if (!this.edges[n.id].length) continue;
       if (filter && !filter(n)) continue;
       const d = (n.x - x) ** 2 + (n.z - z) ** 2;
       if (d < bestD) {

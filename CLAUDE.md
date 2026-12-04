@@ -50,6 +50,15 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
     `WATER_DROP` below the street behind 0.6 m quay walls; `waterLevelAt` / `waterAt` / `isBridge`.
     Hardcoded road indices for the core are offset by 16 (x) and 8 (z); pick random spawn nodes from a
     ring near the player (`nodesNear`), never from the whole map.
+    Not a uniform grid: block depths vary outside the core (`GAPS_X` / `GAPS_Z`, the core keeps 60 m).
+    `SUPERBLOCKS` merge 3x3 (or 3x2) blocks between avenues into Mirror Lake (with an island), Crest
+    Reservoir, Founders Park (pond), Kingsmere Common and Tulip Green; the streets inside are closed.
+    About 12 side streets in the old neighbourhoods are pedestrianised (paving + trees). Closed stretches
+    are in `city.closed` (`segmentOpen`, `closedAreas`): no traffic edge, not `isOnRoad`, painted as lawn
+    or paving; junctions with no links left are skipped by `graph.nearest` and `nodesNear`. The River Wend
+    (block row 5) runs right across the city through the docks and out across the beach into the bay.
+    Canals and the river are split into one water region per block, each a little below the street there
+    (levels step under the bridges); compare water bodies by `name`, and only `moor` stretches get boats.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
     furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,
@@ -152,6 +161,20 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Stars: 1 patrols (arrest) · 2 more units, lethal if armed · 3 interceptors, helicopter, roadblocks ·
   4 SWAT trucks · 5 National Guard utility trucks and soldiers · 6 everything, and no escape (only
   arrest or death ends it).
+
+## People in cars (`src/ai/drivers.ts`, pure)
+
+- Drivers sit front-left, a passenger front-right (`frontSeats`; NPC cars with `id % 3 === 0` and police
+  with the crew in carry one, matching the renderer). A round through the glass shatters it and only hurts
+  whoever it passes (`occupantHit`); an empty back seat soaks up nothing.
+- Carjacking: an occupied car can only be opened below `JACK_MAX_SPEED` (2.5 m/s). The car is held while
+  you pull and the driver is dragged out at the end. They react in character (`jackReaction`): comply
+  (most, with a gun in their face), resist (+1.4 s struggle, then they fight you), or floor it (the jack
+  fails and you're thrown clear). Passengers get out and run.
+- Road rage (`sim.rage`): bumping someone, sitting in their way, or honking (H) at the car in front winds
+  the driver up (`rageFor`, scaled by temper). At `RAGE_SNAP` calm drivers shout and honk; hotheads chase
+  and try to ram you for up to 20 s and get out to fight (sometimes armed) when you stop or are on foot.
+  After a crash you caused, the other car pulls up and the driver gets out.
 
 ## Realism rules
 

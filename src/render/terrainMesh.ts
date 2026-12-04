@@ -107,6 +107,37 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
     }
   }
 
+  // Closed streets: lawn in the parks and round the lakes, paving on pedestrian streets.
+  for (const a of city.closedAreas()) {
+    const b = a.box;
+    if (a.kind === 'plaza') {
+      rect(b.minX, b.minZ, b.maxX, b.maxZ, '#b9ad98');
+      // Paving slabs.
+      g.strokeStyle = 'rgba(90,80,70,0.25)';
+      g.lineWidth = Math.max(1, 0.06 * sx);
+      for (let x = b.minX; x < b.maxX; x += 1.5) {
+        g.beginPath();
+        g.moveTo(X(x), Z(b.minZ));
+        g.lineTo(X(x), Z(b.maxZ));
+        g.stroke();
+      }
+      for (let z = b.minZ; z < b.maxZ; z += 1.5) {
+        g.beginPath();
+        g.moveTo(X(b.minX), Z(z));
+        g.lineTo(X(b.maxX), Z(z));
+        g.stroke();
+      }
+    } else {
+      rect(b.minX, b.minZ, b.maxX, b.maxZ, '#5a9a4a');
+      // A gravel path down the middle.
+      const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      if (alongZ) rect(cx - 1.4, b.minZ, cx + 1.4, b.maxZ, '#cbbf9a');
+      else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, '#cbbf9a');
+    }
+  }
+
   // Lane markings.
   const line = (x0: number, z0: number, x1: number, z1: number, color: string, w: number, dash: number[] = []) => {
     g.strokeStyle = color;
@@ -120,8 +151,10 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   };
   const lastRoadEdge = city.roadsX[city.roadsX.length - 1].c + city.roadsX[city.roadsX.length - 1].width / 2;
   const paintRoads = (roads: typeof city.roadsX, cross: typeof city.roadsZ, alongZ: boolean) => {
-    for (const r of roads) {
+    for (let ri = 0; ri < roads.length; ri++) {
+      const r = roads[ri];
       for (let j = 0; j < cross.length - 1; j++) {
+        if (!city.segmentOpen(alongZ ? 'x' : 'z', ri, j)) continue;
         const a = cross[j].c + cross[j].width / 2;
         const b = cross[j + 1].c - cross[j + 1].width / 2;
         const L = (off: number, color: string, w: number, dash: number[] = []) =>

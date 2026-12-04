@@ -225,25 +225,29 @@ export function buildCity(city: City): CityView {
     sheet.position.set((w.box.minX + w.box.maxX) / 2, w.level, (w.box.minZ + w.box.maxZ) / 2);
     sheet.receiveShadow = true;
     group.add(sheet);
-    // Channel walls below the street.
+    // Channel walls below the street (not where the water carries on).
     const g = w.level + WATER_DROP;
-    for (const z of [w.box.minZ, w.box.maxZ]) quay.add((w.box.minX + w.box.maxX) / 2, g - 1.55, z, sx, 3, 0.5, 0x9c8a72);
-    if (w.kind === 'lake') for (const x of [w.box.minX, w.box.maxX]) quay.add(x, g - 1.55, (w.box.minZ + w.box.maxZ) / 2, 0.5, 3, sz, 0x9c8a72);
+    const o = w.open ?? {};
+    const cx = (w.box.minX + w.box.maxX) / 2;
+    const cz = (w.box.minZ + w.box.maxZ) / 2;
+    if (!o.minZ) quay.add(cx, g - 1.55, w.box.minZ, sx, 3, 0.5, 0x9c8a72);
+    if (!o.maxZ) quay.add(cx, g - 1.55, w.box.maxZ, sx, 3, 0.5, 0x9c8a72);
+    if (w.kind === 'lake') {
+      if (!o.minX) quay.add(w.box.minX, g - 1.55, cz, 0.5, 3, sz, 0x9c8a72);
+      if (!o.maxX) quay.add(w.box.maxX, g - 1.55, cz, 0.5, 3, sz, 0x9c8a72);
+    }
   }
-  // Bridges: decks wherever roads and pavements cross a canal or the river.
+  // Bridges: a deck wherever a road (with its pavements) crosses a canal or the river.
   for (const w of city.water) {
     if (w.kind === 'lake') continue;
-    const g = w.level + WATER_DROP;
-    const rows = city.blocks.filter((b) => b.band && Math.abs((b.band.minZ + b.band.maxZ) / 2 - (w.box.minZ + w.box.maxZ) / 2) < 1).sort((a, b) => a.box.minX - b.box.minX);
-    for (let i = 0; i < rows.length; i++) {
-      const b = rows[i];
-      const x0 = i === 0 ? w.box.minX : rows[i - 1].box.maxX - SIDEWALK;
-      const x1 = b.box.minX + SIDEWALK;
-      deck.add((x0 + x1) / 2, g - 0.2, (w.box.minZ + w.box.maxZ) / 2, x1 - x0, 0.4, w.box.maxZ - w.box.minZ, 0x4a4a50);
-      if (i === rows.length - 1) {
-        const xe0 = b.box.maxX - SIDEWALK;
-        deck.add((xe0 + w.box.maxX) / 2, g - 0.2, (w.box.minZ + w.box.maxZ) / 2, w.box.maxX - xe0, 0.4, w.box.maxZ - w.box.minZ, 0x4a4a50);
-      }
+    const dz = w.box.maxZ - w.box.minZ;
+    const cz = (w.box.minZ + w.box.maxZ) / 2;
+    for (const r of city.roadsX) {
+      const x0 = Math.max(w.box.minX, r.c - r.width / 2 - SIDEWALK);
+      const x1 = Math.min(w.box.maxX, r.c + r.width / 2 + SIDEWALK);
+      if (x1 - x0 < 1) continue;
+      const top = city.terrain(r.c, cz);
+      deck.add((x0 + x1) / 2, top - 0.2, cz, x1 - x0, 0.4, dz, 0x4a4a50);
     }
   }
   // Quay walls and bridge railings (the solids with no building) in stone.

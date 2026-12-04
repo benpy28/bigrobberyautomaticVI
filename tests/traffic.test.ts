@@ -52,7 +52,8 @@ describe('waypoint graph routing', () => {
     for (let i = 1; i < path.length; i++) expect(t.neighbours(path[i - 1])).toContain(path[i]);
     // Spot-check reachability from the centre.
     const mid = city.nodeAt[20][12];
-    for (const n of t.nodes) expect(t.findPath(mid, n.id).length).toBeGreaterThan(0);
+    // (Junctions inside a park or lake have no roads left and are skipped.)
+    for (const n of t.nodes) if (t.neighbours(n.id).length) expect(t.findPath(mid, n.id).length).toBeGreaterThan(0);
   });
 
   it('chooseNextNode never U-turns unless at a dead end', () => {

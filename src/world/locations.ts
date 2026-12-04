@@ -78,8 +78,13 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
       loc.cameras.push(cam.id);
     }
   };
+  // The street out front must be open to traffic (not a pedestrian street).
+  const onOpenStreet = (b: Building) => {
+    const d = b.door;
+    return city.isOnRoad(d.x + Math.sin(d.facing) * 8, d.z + Math.cos(d.facing) * 8);
+  };
   const pickIn = (districts: DistrictId[], pred: (b: Building) => boolean = () => true): Building | null => {
-    const c = city.buildings.filter((b) => districts.includes(b.district) && !used.has(b) && pred(b) && roomy(b));
+    const c = city.buildings.filter((b) => districts.includes(b.district) && !used.has(b) && pred(b) && roomy(b) && onOpenStreet(b));
     return c.length ? rng.pick(c) : null;
   };
 

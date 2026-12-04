@@ -137,6 +137,7 @@ export class SearchCoordinator {
       return out;
     }
     for (const n of this.city.traffic.nodes) {
+      if (!this.city.traffic.edges[n.id].length) continue;
       const d = dist(n.x, n.z, c.x, c.z);
       if (d > r * 1.15) continue;
       out.push({ key: `n${n.id}`, kind: d > r * 0.7 ? 'perimeter' : 'interior', x: n.x, z: n.z });

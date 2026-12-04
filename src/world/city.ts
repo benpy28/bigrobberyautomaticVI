@@ -17,6 +17,7 @@ import { WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { terrainGradient, terrainHeight } from './terrain';
+import { CABLE_CAR_ROAD } from './terrainConstants';
 
 export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
@@ -200,7 +201,29 @@ export interface Block {
   lake?: boolean;
   /** A canal / river band runs east-west through the middle of the block (z range). */
   band?: { minZ: number; maxZ: number };
+  /** Part of a superblock (a big park or lake where the streets between blocks are closed): index into City.superblocks. */
+  sb?: number;
 }
+
+/**
+ * A superblock: several blocks merged into one big park or lake, with the
+ * streets between them closed (no traffic). Block indices inclusive.
+ */
+export interface Superblock {
+  name: string;
+  kind: 'park' | 'lake';
+  bx0: number;
+  bz0: number;
+  bx1: number;
+  bz1: number;
+  /** Lakes: an island in the middle block. */
+  island?: boolean;
+  /** Parks: a pond in the middle block. */
+  pond?: boolean;
+}
+
+/** What a closed stretch of road became: lawn (parks and lake shores) or paving (pedestrian streets). */
+export type ClosedKind = 'park' | 'plaza';
 
 /** Inland water: canals and the river (bands across blocks and under road bridges) and lakes. */
 export interface WaterRegion {
@@ -209,6 +232,12 @@ export interface WaterRegion {
   /** Water surface height. */
   level: number;
   name: string;
+  /** Sides that carry on into more of the same water (no quay wall there). */
+  open?: { minX?: boolean; maxX?: boolean; minZ?: boolean; maxZ?: boolean };
+  /** Boats are moored here at the start. */
+  moor?: boolean;
+  /** Part of a superblock lake. */
+  sb?: boolean;
 }
 
 export const BLOCKS = 24;
@@ -219,6 +248,35 @@ export const CORE = 8;
 /** Water sits this far below the street in canals, the river and lakes. */
 export const WATER_DROP = 1.7;
 export const BLOCK_SIZE = 60;
+/**
+ * Block depths (m) between consecutive roads, so the city isn't a uniform grid.
+ * The original 8x8 core (and the rows/columns it shares) keep BLOCK_SIZE.
+ * Index = block bx (for roadsX) or bz (for roadsZ). Fixed, not seeded, so the
+ * map is the same in every city.
+ */
+const GAPS_X = [72, 54, 66, 58, 80, 50, 64, 70, 56, 62, 76, 52, 68, 58, 74, 60];
+const GAPS_Z = [64, 56, 74, 60, 52, 84, 58, 66];
+const GAPS_Z_NORTH = [70, 58, 78, 62, 54, 72, 60, 66];
+function gapFor(axis: 'x' | 'z', i: number): number {
+  if (axis === 'x') return i < CORE_X ? GAPS_X[i] : BLOCK_SIZE;
+  if (i < CORE_Z) return GAPS_Z[i];
+  if (i >= CORE_Z + CORE) return GAPS_Z_NORTH[i - CORE_Z - CORE] ?? BLOCK_SIZE;
+  return BLOCK_SIZE;
+}
+
+/**
+ * The superblocks. Each sits between avenues (avenues are never closed), clear of the
+ * original core, the canals, the river and Fort Bayview.
+ */
+export const SUPERBLOCKS: Superblock[] = [
+  { name: 'Mirror Lake', kind: 'lake', bx0: 7, bz0: 8, bx1: 9, bz1: 10, island: true },
+  { name: 'Crest Reservoir', kind: 'lake', bx0: 13, bz0: 17, bx1: 15, bz1: 19 },
+  { name: 'Founders Park', kind: 'park', bx0: 13, bz0: 8, bx1: 15, bz1: 10, pond: true },
+  { name: 'Kingsmere Common', kind: 'park', bx0: 1, bz0: 2, bx1: 3, bz1: 4 },
+  { name: 'Tulip Green', kind: 'park', bx0: 4, bz0: 11, bx1: 6, bz1: 12 },
+];
+/** Pedestrian streets (closed stretches of side street between built-up blocks). */
+const PLAZA_COUNT = 12;
 export const SIDEWALK = 5;
 export const STREET_WIDTH = 14;
 export const AVENUE_WIDTH = 24;
@@ -252,6 +310,15 @@ export class City {
   readonly lightOffset: number[] = [];
   /** traffic node id for intersection (i,j). */
   readonly nodeAt: number[][] = [];
+  /** Big parks and lakes made of several blocks. */
+  readonly superblocks: Superblock[] = SUPERBLOCKS;
+  /**
+   * Closed stretches of road (no traffic): `x${i},${j}` is roadsX[i] between roadsZ[j]
+   * and roadsZ[j+1]; `z${j},${i}` is roadsZ[j] between roadsX[i] and roadsX[i+1].
+   */
+  readonly closed = new Map<string, ClosedKind>();
+  /** Intersections with every approach closed (inside a superblock): `${i},${j}`. */
+  private readonly deadJunctions = new Set<string>();
 
   constructor(readonly seed = 1337) {
     const rng = new Rng(seed);
@@ -269,6 +336,7 @@ export class City {
       maxZ: lastZ.c + lastZ.width / 2,
     };
     this.shoreX = this.beach.minX + 6;
+    this.planSuperblocks();
     this.generateBlocks(rng);
     // Fort Bayview takes the north-west corner block: clear what was built there
     // (the block is still generated, so the rest of the city doesn't change).
@@ -286,6 +354,7 @@ export class City {
       if (!list) this.blockBuildings.set(k, (list = []));
       list.push(i);
     });
+    this.planPlazas(new Rng(seed ^ 0x9a2b));
     this.generateProps(rng);
     this.streetFurniture(new Rng(seed ^ 0x5f3e));
     // Clear trees and benches inside the base.
@@ -347,6 +416,11 @@ export class City {
     }
     this.placeLoot();
     this.buildWater();
+    // Nothing standing in the water (lamps on a lake shore, palms on the river mouth...).
+    for (let i = this.props.length - 1; i >= 0; i--) {
+      const p = this.props[i];
+      if (this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) this.props.splice(i, 1);
+    }
     if (this.base) {
       for (const f of this.base.fences) {
         const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
@@ -385,7 +459,7 @@ export class City {
         const avenue = (((i - offset) % 3) + 3) % 3 === 0;
         const width = avenue ? AVENUE_WIDTH : STREET_WIDTH;
         out.push({ c: cursor + width / 2, width, avenue, lane: avenue ? 6.5 : 3.5 });
-        cursor += width + (i < BLOCKS ? BLOCK_SIZE : 0);
+        cursor += width + (i < BLOCKS ? gapFor(axis, i) : 0);
       }
       // Keep the original city exactly where it was: centre its 8x8 core on the origin.
       const a = out[offset];
@@ -394,8 +468,10 @@ export class City {
       for (const r of out) r.c += shift;
     };
     let offset = CORE_X;
+    let axis: 'x' | 'z' = 'x';
     make(this.roadsX);
     offset = CORE_Z;
+    axis = 'z';
     make(this.roadsZ);
   }
 
@@ -424,32 +500,189 @@ export class City {
   /** Inland water: canals, the river and lakes. */
   readonly water: WaterRegion[] = [];
 
+  /** Index of the superblock containing block (bx, bz), or -1. */
+  superblockOf(bx: number, bz: number): number {
+    return this.superblocks.findIndex((q) => bx >= q.bx0 && bx <= q.bx1 && bz >= q.bz0 && bz <= q.bz1);
+  }
+
+  /** The area of a superblock inside its outer sidewalks. */
+  superblockInner(q: Superblock): AABB {
+    const x0 = this.roadsX[q.bx0];
+    const x1 = this.roadsX[q.bx1 + 1];
+    const z0 = this.roadsZ[q.bz0];
+    const z1 = this.roadsZ[q.bz1 + 1];
+    return {
+      minX: x0.c + x0.width / 2 + SIDEWALK,
+      maxX: x1.c - x1.width / 2 - SIDEWALK,
+      minZ: z0.c + z0.width / 2 + SIDEWALK,
+      maxZ: z1.c - z1.width / 2 - SIDEWALK,
+    };
+  }
+
+  /** Close the streets inside every superblock and fill the lakes. Runs before the blocks are built. */
+  private planSuperblocks(): void {
+    for (const q of this.superblocks) {
+      for (let i = q.bx0 + 1; i <= q.bx1; i++) for (let j = q.bz0; j <= q.bz1; j++) this.closed.set(`x${i},${j}`, 'park');
+      for (let j = q.bz0 + 1; j <= q.bz1; j++) for (let i = q.bx0; i <= q.bx1; i++) this.closed.set(`z${j},${i}`, 'park');
+      for (let i = q.bx0 + 1; i <= q.bx1; i++) for (let j = q.bz0 + 1; j <= q.bz1; j++) this.deadJunctions.add(`${i},${j}`);
+      if (q.kind !== 'lake') continue;
+      const inner = this.superblockInner(q);
+      // One level for the whole lake: a little below the lowest street around it.
+      let low = Infinity;
+      for (let a = 0; a <= 8; a++)
+        for (let b = 0; b <= 8; b++) low = Math.min(low, this.terrain(inner.minX + ((inner.maxX - inner.minX) * a) / 8, inner.minZ + ((inner.maxZ - inner.minZ) * b) / 8));
+      const level = low - WATER_DROP;
+      if (!q.island) {
+        this.water.push({ kind: 'lake', box: inner, level, name: q.name, moor: true, sb: true });
+        continue;
+      }
+      // A ring of water round an island (the middle block, with its pavement as the shore path).
+      const mid = this.roadsX[q.bx0 + 1];
+      const midEnd = this.roadsX[q.bx0 + 2];
+      const midZ = this.roadsZ[q.bz0 + 1];
+      const midZEnd = this.roadsZ[q.bz0 + 2];
+      const isl: AABB = { minX: mid.c + mid.width / 2, maxX: midEnd.c - midEnd.width / 2, minZ: midZ.c + midZ.width / 2, maxZ: midZEnd.c - midZEnd.width / 2 };
+      this.water.push(
+        { kind: 'lake', box: { ...inner, maxZ: isl.minZ }, level, name: q.name, moor: true, sb: true, open: { maxZ: true } },
+        { kind: 'lake', box: { ...inner, minZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true } },
+        { kind: 'lake', box: { minX: inner.minX, maxX: isl.minX, minZ: isl.minZ, maxZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true, maxZ: true, maxX: true } },
+        { kind: 'lake', box: { minX: isl.maxX, maxX: inner.maxX, minZ: isl.minZ, maxZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true, maxZ: true, minX: true } },
+      );
+    }
+  }
+
+  /**
+   * Pedestrian streets: a few stretches of side street between two built-up blocks
+   * in the older neighbourhoods become paved squares with trees (no traffic).
+   */
+  private planPlazas(rng: Rng): void {
+    const blockAt = (bx: number, bz: number) => (bx >= 0 && bz >= 0 && bx < BLOCKS && bz < BLOCKS ? this.blocks[bx * BLOCKS + bz] : undefined);
+    const built = (b: Block | undefined) => !!b && !b.park && !b.lake && !b.band && b.sb === undefined && b !== this.base?.block;
+    const near = (b: Block) => this.base && Math.abs(b.bx - this.base.block.bx) <= 1 && Math.abs(b.bz - this.base.block.bz) <= 1;
+    const cands: { key: string; a: Block; b: Block }[] = [];
+    for (let i = 1; i < BLOCKS; i++) {
+      if (this.roadsX[i].avenue || i === CABLE_CAR_ROAD) continue;
+      for (let j = 0; j < BLOCKS; j++) {
+        const a = blockAt(i - 1, j);
+        const b = blockAt(i, j);
+        if (!a || !b || !built(a) || !built(b) || near(a) || near(b)) continue;
+        // The original core keeps every street.
+        if (i >= CORE_X && j >= CORE_Z && j < CORE_Z + CORE) continue;
+        if (!['canals', 'westgate', 'heights'].includes(a.district)) continue;
+        cands.push({ key: `x${i},${j}`, a, b });
+      }
+    }
+    for (let j = 1; j < BLOCKS; j++) {
+      if (this.roadsZ[j].avenue) continue;
+      for (let i = 0; i < BLOCKS; i++) {
+        const a = blockAt(i, j - 1);
+        const b = blockAt(i, j);
+        if (!a || !b || !built(a) || !built(b) || near(a) || near(b)) continue;
+        if (i >= CORE_X && j >= CORE_Z && j <= CORE_Z + CORE) continue;
+        if (!['canals', 'westgate', 'heights'].includes(a.district)) continue;
+        cands.push({ key: `z${j},${i}`, a, b });
+      }
+    }
+    // Spread them out: no two pedestrian streets touch the same block.
+    const usedBlocks = new Set<Block>();
+    for (let n = 0; n < PLAZA_COUNT && cands.length; ) {
+      const k = rng.int(0, cands.length - 1);
+      const c = cands.splice(k, 1)[0];
+      if (usedBlocks.has(c.a) || usedBlocks.has(c.b)) continue;
+      usedBlocks.add(c.a);
+      usedBlocks.add(c.b);
+      this.closed.set(c.key, 'plaza');
+      n++;
+    }
+  }
+
+  /** Is this stretch of road open to traffic? axis 'x' = roadsX[road] between roadsZ[seg] and [seg+1]. */
+  segmentOpen(axis: 'x' | 'z', road: number, seg: number): boolean {
+    return !this.closed.has(`${axis}${road},${seg}`);
+  }
+
+  /** Every closed stretch of road (and the junctions between them) as a box, with what it became. */
+  closedAreas(): { box: AABB; kind: ClosedKind }[] {
+    const out: { box: AABB; kind: ClosedKind }[] = [];
+    for (const [key, kind] of this.closed) {
+      const [r, sg] = key.slice(1).split(',').map(Number);
+      if (key[0] === 'x') {
+        const R = this.roadsX[r];
+        const a = this.roadsZ[sg];
+        const b = this.roadsZ[sg + 1];
+        out.push({ kind, box: { minX: R.c - R.width / 2, maxX: R.c + R.width / 2, minZ: a.c + a.width / 2, maxZ: b.c - b.width / 2 } });
+      } else {
+        const R = this.roadsZ[r];
+        const a = this.roadsX[sg];
+        const b = this.roadsX[sg + 1];
+        out.push({ kind, box: { minX: a.c + a.width / 2, maxX: b.c - b.width / 2, minZ: R.c - R.width / 2, maxZ: R.c + R.width / 2 } });
+      }
+    }
+    for (const key of this.deadJunctions) {
+      const [i, j] = key.split(',').map(Number);
+      const X = this.roadsX[i];
+      const Z = this.roadsZ[j];
+      out.push({ kind: 'park', box: { minX: X.c - X.width / 2, maxX: X.c + X.width / 2, minZ: Z.c - Z.width / 2, maxZ: Z.c + Z.width / 2 } });
+    }
+    return out;
+  }
+
   /**
    * Turn block bands and lakes into water regions (with the canal running on under
    * the road and pavement bridges) and wall them in with quays so you can't drive
-   * or walk in.
+   * or walk in. Canals and the river are split into one stretch per block, each a
+   * little below the street there (the steps hide under the bridges), so the water
+   * follows the hills.
    */
   private buildWater(): void {
     const rowsDone = new Set<number>();
+    const lastRoad = this.roadsX[this.roadsX.length - 1];
     for (const b of this.blocks) {
       if (b.band && !rowsDone.has(b.bz)) {
         rowsDone.add(b.bz);
-        const row = this.blocks.filter((q) => q.bz === b.bz && q.band);
-        const minX = Math.min(...row.map((q) => q.box.minX)) - (this.roadsX[0].width / 2 + 2);
-        const maxX = Math.max(...row.map((q) => q.box.maxX)) + 2;
-        const kind = b.bz === 5 ? 'river' : 'canal';
-        const level = this.terrain((minX + maxX) / 2, (b.band.minZ + b.band.maxZ) / 2) - WATER_DROP;
-        this.water.push({ kind, box: { minX, maxX, minZ: b.band.minZ, maxZ: b.band.maxZ }, level, name: kind === 'river' ? 'the River Wend' : `Keizer Canal ${rowsDone.size}` });
+        const row = this.blocks.filter((q) => q.bz === b.bz && q.band).sort((p, q) => p.bx - q.bx);
+        const river = b.bz === 5;
+        const name = river ? 'the River Wend' : `Keizer Canal ${rowsDone.size - 1}`;
+        const zMin = b.band.minZ;
+        const zMax = b.band.maxZ;
+        row.forEach((q, k) => {
+          const first = k === 0;
+          const last = k === row.length - 1;
+          const minX = first ? q.box.minX - (this.roadsX[0].width / 2 + 2) : this.roadsX[q.bx].c;
+          // The river runs on across the beach into the bay.
+          const maxX = last ? (river && q.bx === BLOCKS - 1 ? this.beach.maxX : q.box.maxX + 2) : this.roadsX[q.bx + 1].c;
+          let low = Infinity;
+          for (let a = 0; a <= 6; a++) low = Math.min(low, this.terrain(minX + ((Math.min(maxX, lastRoad.c) - minX) * a) / 6, (zMin + zMax) / 2));
+          const moor = river ? q.bx === 2 || q.bx === 14 : q.bx === 2;
+          this.water.push({
+            kind: river ? 'river' : 'canal',
+            box: { minX, maxX, minZ: zMin, maxZ: zMax },
+            level: low - WATER_DROP,
+            name,
+            moor,
+            open: { minX: !first, maxX: !last },
+          });
+        });
       }
       if (b.lake) {
         const inner = { minX: b.box.minX + SIDEWALK, maxX: b.box.maxX - SIDEWALK, minZ: b.box.minZ + SIDEWALK, maxZ: b.box.maxZ - SIDEWALK };
-        this.water.push({ kind: 'lake', box: inner, level: this.terrain((inner.minX + inner.maxX) / 2, (inner.minZ + inner.maxZ) / 2) - WATER_DROP, name: 'Crest Lake' });
+        const name = b.sb !== undefined ? 'Founders Pond' : 'Crest Lake';
+        this.water.push({ kind: 'lake', box: inner, level: this.terrain((inner.minX + inner.maxX) / 2, (inner.minZ + inner.maxZ) / 2) - WATER_DROP, name, moor: true });
       }
     }
     // Quays: a waist-high wall along every edge where pavement meets water.
     const wall = (box: AABB) => {
       const g = this.terrain((box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2);
-      this.solids.push({ box, minY: g - WATER_DROP - 1, maxY: g + 0.6, kind: 'wall', building: -1, color: 0x8d7b68, glow: 0, collide: true });
+      // Down to below the water on either side (the level steps with the hills).
+      let level = g - WATER_DROP;
+      const cx = (box.minX + box.maxX) / 2;
+      const cz = (box.minZ + box.maxZ) / 2;
+      for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const w = this.waterAt(cx + dx, cz + dz);
+        if (w) level = Math.min(level, w.level);
+      }
+      const bottom = level - 1;
+      this.solids.push({ box, minY: bottom, maxY: g + 0.6, kind: 'wall', building: -1, color: 0x8d7b68, glow: 0, collide: true });
     };
     const t = 0.35;
     for (const b of this.blocks) {
@@ -461,6 +694,12 @@ export class City {
         // Railings where the pavement crosses the water (footbridges).
         wall({ minX: inX0 - t, maxX: inX0, minZ: b.band.minZ, maxZ: b.band.maxZ });
         wall({ minX: inX1, maxX: inX1 + t, minZ: b.band.minZ, maxZ: b.band.maxZ });
+        // The river mouth: quays along the beach, and a railing on the coast road bridge.
+        if (b.bz === 5 && b.bx === BLOCKS - 1) {
+          const e = this.beach.minX;
+          wall({ minX: e, maxX: this.beach.maxX - 2, minZ: b.band.minZ - t, maxZ: b.band.minZ });
+          wall({ minX: e, maxX: this.beach.maxX - 2, minZ: b.band.maxZ, maxZ: b.band.maxZ + t });
+        }
       }
       if (b.lake) {
         const iz0 = b.box.minZ + SIDEWALK;
@@ -471,6 +710,36 @@ export class City {
         wall({ minX: inX0, maxX: inX1, minZ: iz1, maxZ: iz1 + t });
       }
     }
+    // Superblock lakes: a quay all round the shore (and round the island).
+    for (const w of this.water) {
+      if (!w.sb) continue;
+      const o = w.open ?? {};
+      const x = w.box;
+      if (!o.minZ) wall({ minX: x.minX - t, maxX: x.maxX + t, minZ: x.minZ - t, maxZ: x.minZ });
+      if (!o.maxZ) wall({ minX: x.minX - t, maxX: x.maxX + t, minZ: x.maxZ, maxZ: x.maxZ + t });
+      // Ring pieces: the west/east strips border the island on their inner side.
+      if (!o.minX) wall({ minX: x.minX - t, maxX: x.minX, minZ: x.minZ, maxZ: x.maxZ });
+      if (!o.maxX) wall({ minX: x.maxX, maxX: x.maxX + t, minZ: x.minZ, maxZ: x.maxZ });
+    }
+    for (const q of this.superblocks) {
+      if (!q.island) continue;
+      const isl = this.islandOf(q);
+      if (!isl) continue;
+      wall({ minX: isl.minX - t, maxX: isl.maxX + t, minZ: isl.minZ - t, maxZ: isl.minZ });
+      wall({ minX: isl.minX - t, maxX: isl.maxX + t, minZ: isl.maxZ, maxZ: isl.maxZ + t });
+      wall({ minX: isl.minX - t, maxX: isl.minX, minZ: isl.minZ, maxZ: isl.maxZ });
+      wall({ minX: isl.maxX, maxX: isl.maxX + t, minZ: isl.minZ, maxZ: isl.maxZ });
+    }
+  }
+
+  /** The island in a superblock lake (its middle block). */
+  islandOf(q: Superblock): AABB | null {
+    if (!q.island) return null;
+    const a = this.roadsX[q.bx0 + 1];
+    const b = this.roadsX[q.bx0 + 2];
+    const c = this.roadsZ[q.bz0 + 1];
+    const d = this.roadsZ[q.bz0 + 2];
+    return { minX: a.c + a.width / 2, maxX: b.c - b.width / 2, minZ: c.c + c.width / 2, maxZ: d.c - d.width / 2 };
   }
 
   /** Middle of the river (z). */
@@ -482,19 +751,23 @@ export class City {
   /** Water surface height at a point (ocean, river, canal or lake), or null on land. Bridges count as water underneath. */
   waterLevelAt(x: number, z: number): number | null {
     if (x > this.beach.maxX - 2.5 && x < this.beach.maxX + 420 && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) return -0.25;
-    for (const w of this.water) if (x > w.box.minX && x < w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w.level;
+    for (const w of this.water) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w.level;
     return null;
   }
 
   /** Inland water region at a point (under bridges included), or null. */
   waterAt(x: number, z: number): WaterRegion | null {
-    for (const w of this.water) if (x > w.box.minX && x < w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
+    for (const w of this.water) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
     return null;
   }
 
   /** Is this a bridge (road or pavement over water)? */
   isBridge(x: number, z: number): boolean {
-    if (!this.waterAt(x, z)) return false;
+    const w = this.waterAt(x, z);
+    if (!w || w.sb || w.kind === 'lake') return false;
+    // The river mouth across the beach is open water.
+    const last = this.roadsX[this.roadsX.length - 1];
+    if (x > last.c + last.width / 2) return false;
     const k = this.blockKeyAt(x, z);
     if (k < 0) return true;
     const b = this.blocks[Math.floor(k / 64) * BLOCKS + (k % 64)];
@@ -504,9 +777,10 @@ export class City {
 
   /** Canal rows in the Canal Ring and the river row through Westgate (block rows with a water band). */
   private bandFor(bx: number, bz: number): { width: number; kind: 'canal' | 'river' } | null {
-    if (bx >= 12) return null;
-    if (bz >= 12 && bz % 3 === 2) return { width: 12, kind: 'canal' };
+    // The River Wend runs right across the city, through the docks and out into the bay.
     if (bz === 5) return { width: 26, kind: 'river' };
+    if (bx >= 12) return null;
+    if (bz >= 12 && bz % 3 === 2 && this.superblockOf(bx, bz) < 0) return { width: 12, kind: 'canal' };
     return null;
   }
 
@@ -524,11 +798,15 @@ export class City {
           maxZ: rz1.c - rz1.width / 2,
         };
         const district = this.districtFor(bx, bz);
-        const park = district !== 'downtown' && district !== 'harbor' && rng.chance(0.1);
+        let park = district !== 'downtown' && district !== 'harbor' && rng.chance(0.1);
         const band = this.bandFor(bx, bz);
-        // A couple of lakes in the Palm Crest hills.
-        const lake = district === 'palmcrest' && ((bx === 15 && bz === 19) || (bx === 18 && bz === 21));
+        const sb = this.superblockOf(bx, bz);
+        const sbk = sb >= 0 ? this.superblocks[sb] : null;
+        // Ponds in the middle of a park superblock, and a lake up in the Palm Crest hills.
+        const lake = sbk ? !!sbk.pond && bx === sbk.bx0 + 1 && bz === sbk.bz0 + 1 : district === 'palmcrest' && bx === 18 && bz === 21;
+        if (sbk) park = true;
         const blk: Block = { bx, bz, box, district, park: park && !band && !lake, lake };
+        if (sb >= 0) blk.sb = sb;
         if (band) {
           const mid = (box.minZ + box.maxZ) / 2;
           blk.band = { minZ: mid - band.width / 2, maxZ: mid + band.width / 2 };
@@ -551,20 +829,25 @@ export class City {
       return;
     }
     const d = DISTRICTS[districtId];
+    // The river through the docks: a row of buildings either side of the water.
+    const rows: AABB[] = band
+      ? [{ ...inner, maxZ: band.minZ - 1.5 }, { ...inner, minZ: band.maxZ + 1.5 }].filter((r) => r.maxZ - r.minZ > 8)
+      : [inner];
+    for (const row of rows) {
     const nx = districtId === 'harbor' ? 1 : districtId === 'heights' ? 2 : rng.int(1, 2);
     // Row houses: many narrow lots shoulder to shoulder.
-    const nz = districtId === 'heights' ? 5 : districtId === 'harbor' ? rng.int(1, 2) : rng.int(1, 3);
+    const nz = band ? 1 : districtId === 'heights' ? 5 : districtId === 'harbor' ? rng.int(1, 2) : rng.int(1, 3);
     // An alley splits the block in two with ~45% probability.
     const alley = nx === 2 && rng.chance(0.45) ? 6 : 0;
     const gap = districtId === 'heights' ? 0.6 : 1.5;
-    const w = inner.maxX - inner.minX;
-    const h = inner.maxZ - inner.minZ;
+    const w = row.maxX - row.minX;
+    const h = row.maxZ - row.minZ;
     const cellW = (w - (nx - 1) * Math.max(alley, gap)) / nx;
     const cellH = (h - (nz - 1) * gap) / nz;
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < nz; j++) {
-        const x0 = inner.minX + i * (cellW + Math.max(alley, gap));
-        const z0 = inner.minZ + j * (cellH + gap);
+        const x0 = row.minX + i * (cellW + Math.max(alley, gap));
+        const z0 = row.minZ + j * (cellH + gap);
         const setback = districtId === 'heights' ? rng.range(0.2, 0.6) : rng.range(0, 1.2);
         const box: AABB = { minX: x0 + setback, maxX: x0 + cellW - setback, minZ: z0 + setback, maxZ: z0 + cellH - setback };
         let height = rng.range(d.minHeight, d.maxHeight);
@@ -592,6 +875,7 @@ export class City {
           style: d.style,
         });
       }
+    }
     }
   }
 
@@ -683,6 +967,29 @@ export class City {
       }
       this.props.push({ kind: 'hydrant', x: box.minX + 3, z: box.minZ + 3, rot: 0 });
     }
+    // Closed streets: a double row of trees and benches down pedestrian streets, trees on the park lawns.
+    for (const a of this.closedAreas()) {
+      const b = a.box;
+      const alongZ = b.maxZ - b.minZ > b.maxX - b.minX;
+      const len = alongZ ? b.maxZ - b.minZ : b.maxX - b.minX;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      if (len < 10) continue;
+      for (let t = 6; t < len - 4; t += a.kind === 'plaza' ? 9 : 14) {
+        const along = (alongZ ? b.minZ : b.minX) + t;
+        const off = a.kind === 'plaza' ? 3.2 : rng.range(-3, 3);
+        for (const sgn of a.kind === 'plaza' ? [-1, 1] : [1]) {
+          const x = alongZ ? cx + sgn * off : along;
+          const z = alongZ ? along : cz + sgn * off;
+          this.props.push({ kind: 'palm', x, z, rot: rng.range(0, 6.28) });
+        }
+        if (a.kind === 'plaza' && t + 4.5 < len - 4) {
+          const x = alongZ ? cx : along + 4.5;
+          const z = alongZ ? along + 4.5 : cz;
+          this.props.push({ kind: 'bench', x, z, rot: alongZ ? Math.PI / 2 : 0 });
+        }
+      }
+    }
     for (let z = this.beach.minZ + 10; z < this.beach.maxZ; z += 18) {
       this.props.push({ kind: 'palm', x: this.beach.minX + 4 + rng.range(0, 6), z, rot: rng.range(0, 6.28) });
       this.props.push({ kind: 'palm', x: this.beach.maxX - 10 - rng.range(0, 8), z: z + 7, rot: rng.range(0, 6.28) });
@@ -737,15 +1044,22 @@ export class City {
     }
     for (let i = 0; i < this.roadsX.length; i++)
       for (let j = 0; j < this.roadsZ.length; j++) {
-        if (i + 1 < this.roadsX.length) this.traffic.addEdge(this.nodeAt[i][j], this.nodeAt[i + 1][j]);
-        if (j + 1 < this.roadsZ.length) this.traffic.addEdge(this.nodeAt[i][j], this.nodeAt[i][j + 1]);
+        if (i + 1 < this.roadsX.length && this.segmentOpen('z', j, i)) this.traffic.addEdge(this.nodeAt[i][j], this.nodeAt[i + 1][j]);
+        if (j + 1 < this.roadsZ.length && this.segmentOpen('x', i, j)) this.traffic.addEdge(this.nodeAt[i][j], this.nodeAt[i][j + 1]);
       }
   }
 
   private buildPedGraph(): void {
     // Corners of every block (inside the sidewalk) linked along the edges and across crosswalks.
+    // Inside a superblock lake only the shore path is walkable.
+    const lakes = this.superblocks.filter((q) => q.kind === 'lake').map((q) => this.superblockInner(q));
+    const wet = (x: number, z: number) => lakes.some((l) => x > l.minX - 0.5 && x < l.maxX + 0.5 && z > l.minZ - 0.5 && z < l.maxZ + 0.5);
     const idx = new Map<string, number>();
     const inset = 2.5;
+    const link = (a: number | undefined, b: number | undefined): void => {
+      if (a === undefined || b === undefined || a < 0 || b < 0) return;
+      this.peds.addEdge(a, b);
+    };
     for (const b of this.blocks) {
       const c = [
         [b.box.minX + inset, b.box.minZ + inset],
@@ -754,24 +1068,19 @@ export class City {
         [b.box.minX + inset, b.box.maxZ - inset],
       ];
       const ids = c.map(([x, z], k) => {
+        if (wet(x, z)) return -1;
         const id = this.peds.addNode(x, z, b.bx * 2 + (k === 1 || k === 2 ? 1 : 0), b.bz * 2 + (k >= 2 ? 1 : 0));
         idx.set(`${b.bx},${b.bz},${k}`, id);
         return id;
       });
-      for (let k = 0; k < 4; k++) this.peds.addEdge(ids[k], ids[(k + 1) % 4]);
+      for (let k = 0; k < 4; k++) link(ids[k], ids[(k + 1) % 4]);
     }
     for (const b of this.blocks) {
       const g = (bx: number, bz: number, k: number) => idx.get(`${bx},${bz},${k}`);
-      const east = g(b.bx + 1, b.bz, 0);
-      if (east !== undefined) {
-        this.peds.addEdge(g(b.bx, b.bz, 1)!, east);
-        this.peds.addEdge(g(b.bx, b.bz, 2)!, g(b.bx + 1, b.bz, 3)!);
-      }
-      const north = g(b.bx, b.bz + 1, 0);
-      if (north !== undefined) {
-        this.peds.addEdge(g(b.bx, b.bz, 3)!, north);
-        this.peds.addEdge(g(b.bx, b.bz, 2)!, g(b.bx, b.bz + 1, 1)!);
-      }
+      link(g(b.bx, b.bz, 1), g(b.bx + 1, b.bz, 0));
+      link(g(b.bx, b.bz, 2), g(b.bx + 1, b.bz, 3));
+      link(g(b.bx, b.bz, 3), g(b.bx, b.bz + 1, 0));
+      link(g(b.bx, b.bz, 2), g(b.bx, b.bz + 1, 1));
     }
   }
 
@@ -794,9 +1103,19 @@ export class City {
 
   /** Is the point on a road surface (not sidewalk / block / beach)? */
   isOnRoad(x: number, z: number): boolean {
-    for (const r of this.roadsX) if (Math.abs(x - r.c) <= r.width / 2) return z >= this.bounds.minZ && z <= this.bounds.maxZ;
-    for (const r of this.roadsZ) if (Math.abs(z - r.c) <= r.width / 2) return x >= this.bounds.minX && x <= this.roadsX[this.roadsX.length - 1].c + this.roadsX[this.roadsX.length - 1].width / 2;
-    return false;
+    const i = roadAt(this.roadsX, x);
+    const j = roadAt(this.roadsZ, z);
+    if (i >= 0) {
+      if (z < this.bounds.minZ || z > this.bounds.maxZ) return false;
+    } else if (j >= 0) {
+      const last = this.roadsX[this.roadsX.length - 1];
+      if (x < this.bounds.minX || x > last.c + last.width / 2) return false;
+    } else return false;
+    if (!this.closed.size) return true;
+    // Closed stretches (parks, lake shores, pedestrian streets) aren't road.
+    if (i >= 0 && j >= 0) return !this.deadJunctions.has(`${i},${j}`);
+    if (i >= 0) return this.segmentOpen('x', i, segAt(this.roadsZ, z));
+    return this.segmentOpen('z', j, segAt(this.roadsX, x));
   }
 
   districtAt(x: number, z: number): District {
@@ -892,6 +1211,19 @@ export class City {
   lightState(id: number, axis: 'x' | 'z', time: number): LightState {
     return lightStateAt(time + this.lightOffset[id], axis);
   }
+}
+
+/** Index of the road whose strip contains v, or -1. */
+function roadAt(roads: Road[], v: number): number {
+  for (let i = 0; i < roads.length; i++) if (Math.abs(v - roads[i].c) <= roads[i].width / 2) return i;
+  return -1;
+}
+
+/** Index of the stretch between roads[k] and roads[k+1] that contains v. */
+function segAt(roads: Road[], v: number): number {
+  let k = 0;
+  for (let i = 0; i < roads.length - 1; i++) if (v >= roads[i].c) k = i;
+  return k;
 }
 
 export type LightState = 'green' | 'amber' | 'red';

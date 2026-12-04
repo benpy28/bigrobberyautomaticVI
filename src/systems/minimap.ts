@@ -74,6 +74,14 @@ export class Minimap {
       g.fillRect(X(k.box.minX), Z(k.box.maxZ), (k.box.maxX - k.box.minX) * SCALE, (k.box.maxZ - k.box.minZ) * SCALE);
     }
     g.globalAlpha = 1;
+    // Closed streets: lawns in parks and round lakes, paving on pedestrian streets.
+    for (const a of c.closedAreas()) {
+      const k = a.box;
+      g.fillStyle = a.kind === 'plaza' ? '#8d8270' : '#3d8a48';
+      g.globalAlpha = a.kind === 'plaza' ? 0.8 : 0.9;
+      g.fillRect(X(k.minX), Z(k.maxZ), (k.maxX - k.minX) * SCALE, (k.maxZ - k.minZ) * SCALE);
+    }
+    g.globalAlpha = 1;
     // Canals, the river and lakes.
     g.fillStyle = '#1a6f86';
     for (const w of c.water) g.fillRect(X(w.box.minX), Z(w.box.maxZ), (w.box.maxX - w.box.minX) * SCALE, (w.box.maxZ - w.box.minZ) * SCALE);
@@ -92,18 +100,25 @@ export class Minimap {
     for (const bd of c.buildings) g.fillRect(X(bd.door.x) - 2, Z(bd.door.z) - 2, 4, 4);
     g.strokeStyle = 'rgba(255,255,255,0.25)';
     g.lineWidth = 1;
-    for (const r of c.roadsX) {
-      g.beginPath();
-      g.moveTo(X(r.c), Z(b.minZ));
-      g.lineTo(X(r.c), Z(b.maxZ));
-      g.stroke();
-    }
-    for (const r of c.roadsZ) {
-      g.beginPath();
-      g.moveTo(X(b.minX), Z(r.c));
-      g.lineTo(X(c.roadsX[c.roadsX.length - 1].c), Z(r.c));
-      g.stroke();
-    }
+    // Centre lines of every stretch of road that's open to traffic.
+    c.roadsX.forEach((r, i) => {
+      for (let j = 0; j + 1 < c.roadsZ.length; j++) {
+        if (!c.segmentOpen('x', i, j)) continue;
+        g.beginPath();
+        g.moveTo(X(r.c), Z(c.roadsZ[j].c));
+        g.lineTo(X(r.c), Z(c.roadsZ[j + 1].c));
+        g.stroke();
+      }
+    });
+    c.roadsZ.forEach((r, j) => {
+      for (let i = 0; i + 1 < c.roadsX.length; i++) {
+        if (!c.segmentOpen('z', j, i)) continue;
+        g.beginPath();
+        g.moveTo(X(c.roadsX[i].c), Z(r.c));
+        g.lineTo(X(c.roadsX[i + 1].c), Z(r.c));
+        g.stroke();
+      }
+    });
     // Hill shading: light from the north-west, so the hills read at a glance.
     for (let x = b.minX; x < c.beach.minX; x += 4) {
       for (let z = b.minZ; z < b.maxZ; z += 4) {

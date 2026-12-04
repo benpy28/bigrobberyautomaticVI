@@ -206,9 +206,10 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
       } else stuck.set(id, 0);
       const cd = (crashCd.get(id) ?? 0) - DT;
       crashCd.set(id, cd);
-      if (v.impact > 6 && cd <= 0 && !sim.vehicles.some((o) => o !== v && Math.hypot(o.x - v.x, o.z - v.z) < 7)) {
+      if (v.impact > 6 && cd <= 0 && !sim.vehicles.some((o) => o !== v && Math.hypot(o.x - v.x, o.z - v.z) < 4 + (o.spec.length + v.spec.length) / 2)) {
         r.wallCrashes++;
         crashCd.set(id, 2);
+        opts.trace?.(`WALL ${t.toFixed(1)}s unit ${id} at ${v.x.toFixed(0)},${v.z.toFixed(0)} ${u.mode} impact ${v.impact.toFixed(1)} water=${sim.city.waterAt(v.x, v.z)?.name ?? '-'} road=${sim.city.isOnRoad(v.x, v.z)} player ${sim.px.toFixed(0)},${sim.pz.toFixed(0)}`);
       }
     }
     r.maxUnits = Math.max(r.maxUnits, active);
