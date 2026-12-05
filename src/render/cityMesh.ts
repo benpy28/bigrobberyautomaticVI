@@ -24,6 +24,8 @@ export interface CityView {
   /** Every instance belonging to each street prop (by index in city.props), to tip it over. */
   propInstances: Map<number, PropInstance[]>;
   windowUniforms: { uNight: { value: number } };
+  /** Building walls (Ultra gives it the sky reflection map for the window glass). */
+  facade: THREE.MeshStandardMaterial;
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -137,8 +139,97 @@ class BoxBatch {
 }
 
 /** Facade material: procedural window grid with randomly lit windows above the ground floor. */
-function facadeMaterial(uNight: { value: number }): THREE.MeshStandardMaterial {
+/** Ultra facade relief: frames, sills, mullions, brick courses; glass that mirrors the sky. */
+const HD_FACADE = (base: string) => `
+        float relY = vWPos.y - vBase;
+        float hgt = 0.0;
+        if (abs(vONormal.y) < 0.5) {
+          float u = abs(vONormal.x) > 0.5 ? vWPos.z : vWPos.x;
+          // Brick / panel courses on every wall, and grime near the pavement.
+          float course = relY / 0.32;
+          float row = floor(course);
+          float bu = u / 0.95 + mod(row, 2.0) * 0.5;
+          float mortar = max(1.0 - smoothstep(0.0, 0.08, fract(course)), 1.0 - smoothstep(0.0, 0.035, fract(bu)));
+          float hb = fract(sin(dot(vec2(floor(bu), row), vec2(41.3, 289.1))) * 15731.7);
+          diffuseColor.rgb *= 0.94 + 0.09 * hb - mortar * 0.08;
+          hgt -= mortar * 0.25;
+          diffuseColor.rgb *= 0.8 + 0.2 * smoothstep(0.0, 2.2, relY);
+          if (relY > ${base}) {
+            vec2 cell = vec2(u / 3.1, (relY - ${base}) / 3.4);
+            vec2 f = fract(cell);
+            vec2 id = floor(cell);
+            float win = step(0.16, f.x) * step(f.x, 0.84) * step(0.2, f.y) * step(f.y, 0.8);
+            // Frame: a band just outside the glass.
+            float outer = step(0.12, f.x) * step(f.x, 0.88) * step(0.16, f.y) * step(f.y, 0.84);
+            float frame = outer - win;
+            // Mullions: one upright, one transom.
+            float mull = win * max(1.0 - step(0.012, abs(f.x - 0.5)), 1.0 - step(0.014, abs(f.y - 0.64)));
+            // Sill below each window, cornice band at each floor.
+            float sill = step(0.1, f.x) * step(f.x, 0.9) * step(0.12, f.y) * step(f.y, 0.16);
+            float band = 1.0 - step(0.05, f.y);
+            float h = fract(sin(dot(id + floor(vWPos.xz / 40.0), vec2(12.9898, 78.233))) * 43758.5453);
+            vec3 frameCol = mix(vec3(0.92, 0.9, 0.86), vec3(0.16, 0.17, 0.19), step(0.5, fract(floor(vWPos.x / 40.0) * 0.37 + floor(vWPos.z / 40.0) * 0.61)));
+            diffuseColor.rgb = mix(diffuseColor.rgb, frameCol, max(frame, mull));
+            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25 + 0.05, max(sill, band * 0.6));
+            float glass = win * (1.0 - mull);
+            // Curtains / blinds in some windows, half drawn.
+            float blind = step(0.7, fract(h * 3.7)) * step(1.0 - fract(h * 5.3) * 0.6, f.y);
+            vec3 inside = mix(vec3(0.03, 0.04, 0.06), vec3(0.55, 0.5, 0.42), blind);
+            diffuseColor.rgb = mix(diffuseColor.rgb, inside, glass);
+            winMask = glass * (1.0 - blind);
+            roughnessFactor = mix(roughnessFactor, 0.04, winMask);
+            metalnessFactor = mix(metalnessFactor, 0.85, winMask);
+            vec3 lit = mix(vec3(1.0, 0.72, 0.42), vec3(0.55, 0.85, 1.0), step(0.62, fract(h * 7.3)));
+            lit = mix(lit, vec3(1.0, 0.45, 0.85), step(0.93, fract(h * 13.1)));
+            float on = step(0.42 - uNight * 0.15, h);
+            totalEmissiveRadiance += glass * on * lit * (0.08 + uNight * 0.75) * mix(1.0, 0.6, blind);
+            hgt += frame * 0.6 + sill * 1.0 + band * 0.4 - glass * 0.7;
+          }
+          normal = hdPerturb(-vViewPosition, normal, vec2(dFdx(hgt), dFdy(hgt)) * 0.06, faceDirection);
+        }`;
+
+function facadeMaterial(uNight: { value: number }, hd = false): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.05 });
+  if (hd) {
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uNight = uNight;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nattribute float aBase;\nvarying float vBase;')
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vBase = aBase;
+          vec4 wp = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            wp = instanceMatrix * wp;
+          #endif
+          vWPos = (modelMatrix * wp).xyz;
+          vONormal = normal;`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vWPos;
+          varying vec3 vONormal;
+          varying float vBase;
+          uniform float uNight;
+          vec3 hdPerturb(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDir) {
+            vec3 sx = normalize(dFdx(surf_pos));
+            vec3 sy = normalize(dFdy(surf_pos));
+            vec3 r1 = cross(sy, surf_norm);
+            vec3 r2 = cross(surf_norm, sx);
+            float det = dot(sx, r1) * faceDir;
+            vec3 grad = sign(det) * (dHdxy.x * r1 + dHdxy.y * r2);
+            return normalize(abs(det) * surf_norm - grad);
+          }`,
+        )
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n        float winMask = 0.0;\n${HD_FACADE((CEILING + 0.6).toFixed(1))}`)
+        // Walls take little sky light; window glass mirrors it.
+        .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n        #ifdef USE_ENVMAP\n        iblIrradiance *= 0.04;\n        radiance *= mix(0.04, 0.9, winMask);\n        #endif');
+    };
+    return m;
+  }
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = uNight;
     shader.vertexShader = shader.vertexShader
@@ -180,7 +271,7 @@ function facadeMaterial(uNight: { value: number }): THREE.MeshStandardMaterial {
   return m;
 }
 
-export function buildCity(city: City): CityView {
+export function buildCity(city: City, hd = false): CityView {
   const group = new THREE.Group();
   const uNight = { value: 0 };
   const bounds = city.bounds;
@@ -209,7 +300,8 @@ export function buildCity(city: City): CityView {
       facade.bases.push(s.building >= 0 ? city.buildings[s.building].base : 1e4);
     }
   }
-  group.add(facade.buildChunked(BOX, facadeMaterial(uNight), { cast: true, receive: true }));
+  const facadeMat = facadeMaterial(uNight, hd);
+  group.add(facade.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);
@@ -687,5 +779,5 @@ export function buildCity(city: City): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
-  return { group, update, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
+  return { group, update, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
 }

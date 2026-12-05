@@ -4,7 +4,12 @@
  */
 import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
-import { BOX, box, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
+import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
+import { carShellHD, paintHD, roundBox, seatedHD, wheelHD } from './vehicleHD';
+
+/** Ultra detail for the model being built (set per buildVehicle call). */
+let HD = false;
+const box: typeof plainBox = (...a) => (HD ? roundBox(...a) : plainBox(...a));
 
 export interface VehicleModel {
   root: THREE.Group;
@@ -30,14 +35,15 @@ const BRAKE_OFF = mat(0x5a0a10, { emissive: 0x400008, ei: 1 });
 const BRAKE_ON = glow(0xff2030);
 export { BRAKE_OFF, BRAKE_ON };
 
-export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
+export function buildVehicle(spec: VehicleSpec, color: number, detail = false): VehicleModel {
+  HD = detail;
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
   const L = spec.length;
   const W = spec.width;
   const H = spec.height;
-  const paintMat = mat(color, { rough: 0.35, metal: 0.45 });
+  const paintMat = HD ? paintHD(color) : mat(color, { rough: 0.35, metal: 0.45 });
   const paint: THREE.Mesh[] = [];
   const P = (x: number, y: number, z: number, w: number, h: number, l: number) => {
     const m = box(body, paintMat, x, y, z, w, h, l);
@@ -72,19 +78,25 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
     case 'suv': {
       const low = spec.body === 'super' ? 0.42 : spec.body === 'coupe' ? 0.5 : spec.body === 'suv' ? 0.62 : 0.55;
       const bh = H * low;
-      P(0, base + bh / 2, 0, W, bh, L);
-      // Bumpers.
-      box(body, DARK, 0, base + 0.18, L / 2 + 0.03, W * 0.96, 0.22, 0.12);
-      box(body, DARK, 0, base + 0.18, -L / 2 - 0.03, W * 0.96, 0.22, 0.12);
       const cabLen = spec.body === 'limo' ? L * 0.66 : spec.body === 'hatch' ? L * 0.55 : spec.body === 'super' ? L * 0.34 : spec.body === 'coupe' ? L * 0.42 : spec.body === 'suv' ? L * 0.62 : L * 0.5;
       const cabOff = spec.body === 'hatch' ? -L * 0.14 : spec.body === 'super' ? -L * 0.02 : spec.body === 'suv' ? -L * 0.1 : -L * 0.06;
       const ch = H - bh;
       seat = { x: W * 0.2, y: base + bh - 0.12, z: cabOff + cabLen * 0.08, scale: Math.min(1, ch / 0.62) };
-      box(body, GLASS, 0, base + bh + ch * 0.45, cabOff, W * 0.86, ch * 0.9, cabLen);
-      P(0, base + bh + ch * 0.93, cabOff, W * 0.84, ch * 0.14, cabLen * 0.92);
-      // Hood line + grille.
-      box(body, DARK, 0, base + bh * 0.55, L / 2 + 0.01, W * 0.5, bh * 0.35, 0.04, false);
-      lights(base + bh * 0.72, L / 2 + 0.02, -L / 2 - 0.02, W);
+      if (HD) {
+        const out = carShellHD(body, spec, paintMat, headlight, BRAKE_OFF, { base, bh, ch, cabLen, cabOff, wheelR }, seat);
+        paint.push(...out.paint);
+        brake.push(...out.brake);
+      } else {
+        P(0, base + bh / 2, 0, W, bh, L);
+        // Bumpers.
+        box(body, DARK, 0, base + 0.18, L / 2 + 0.03, W * 0.96, 0.22, 0.12);
+        box(body, DARK, 0, base + 0.18, -L / 2 - 0.03, W * 0.96, 0.22, 0.12);
+        box(body, GLASS, 0, base + bh + ch * 0.45, cabOff, W * 0.86, ch * 0.9, cabLen);
+        P(0, base + bh + ch * 0.93, cabOff, W * 0.84, ch * 0.14, cabLen * 0.92);
+        // Hood line + grille.
+        box(body, DARK, 0, base + bh * 0.55, L / 2 + 0.01, W * 0.5, bh * 0.35, 0.04, false);
+        lights(base + bh * 0.72, L / 2 + 0.02, -L / 2 - 0.02, W);
+      }
       if (spec.body === 'super' || spec.kind === 'sports' || spec.kind === 'interceptor') {
         // Rear wing.
         box(body, DARK, 0, base + bh + 0.32, -L / 2 + 0.25, W * 0.92, 0.06, 0.4);
@@ -366,9 +378,17 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
     const skin = mat(0xd9a57a, { rough: 0.8 });
     const places = spec.body === 'buggy' ? [seat.x] : [seat.x, -seat.x];
     for (const sx of places) {
-      const g = new THREE.Group();
       const shirt = new THREE.MeshStandardMaterial({ color: 0x5a8cff, roughness: 0.8 });
       const k = seat.scale;
+      if (HD) {
+        const g = seatedHD(shirt, skin, mat([0x1b1b1b, 0x3b2314, 0x6b4423, 0xd9b26f][occupants.length % 4], { rough: 0.9 }), k);
+        g.position.set(sx, seat.y, seat.z);
+        g.visible = false;
+        body.add(g);
+        occupants.push({ group: g, shirt });
+        continue;
+      }
+      const g = new THREE.Group();
       const torso = new THREE.Mesh(BOX, shirt);
       torso.scale.set(0.42 * k, 0.5 * k, 0.26 * k);
       torso.position.set(0, 0.25 * k, 0);
@@ -401,13 +421,19 @@ export function buildVehicle(spec: VehicleSpec, color: number): VehicleModel {
     for (const sdx of sides) {
       const g = new THREE.Group();
       g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : 0.12)), wheelR, z);
-      const t = new THREE.Mesh(WHEEL, TIRE);
-      t.scale.set(tireW, wheelR, wheelR);
-      t.castShadow = true;
-      g.add(t);
-      const r = new THREE.Mesh(WHEEL, spec.kind === 'lowrider' || spec.kind === 'limo' ? CHROME : RIM);
-      r.scale.set(tireW + 0.02, wheelR * 0.6, wheelR * 0.6);
-      g.add(r);
+      if (HD) {
+        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic');
+        w.scale.set(tireW * (sdx || 1), wheelR, wheelR);
+        g.add(w);
+      } else {
+        const t = new THREE.Mesh(WHEEL, TIRE);
+        t.scale.set(tireW, wheelR, wheelR);
+        t.castShadow = true;
+        g.add(t);
+        const r = new THREE.Mesh(WHEEL, spec.kind === 'lowrider' || spec.kind === 'limo' ? CHROME : RIM);
+        r.scale.set(tireW + 0.02, wheelR * 0.6, wheelR * 0.6);
+        g.add(r);
+      }
       root.add(g);
       wheels.push(g);
       if (ai === 0) frontWheels.push(g);

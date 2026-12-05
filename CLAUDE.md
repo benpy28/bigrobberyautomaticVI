@@ -10,8 +10,9 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run dev` — dev server (http://localhost:5173)
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
-- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` (graphics detail; also the
-  "Graphics" button on the start screen, saved in localStorage: low = no shadows/AA, 0.8x resolution, shorter view), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
+- URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
+  "Graphics" button on the start screen cycles Low -> High -> Ultra, saved in localStorage: low = no shadows/AA, 0.8x
+  resolution, shorter view; ultra = see "Ultra graphics" below), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
 - Browser console: `window.game.sim` / `window.game.view` for debugging
 
 ## Architecture: simulation vs. rendering (the one hard rule)
@@ -31,6 +32,19 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
 - Coordinates: XZ ground plane, +Y up. Heading 0 faces +Z; positive heading turns LEFT (matches
   `Object3D.rotation.y`). `forward(h) = (sin h, cos h)`, `right(h) = (-cos h, sin h)`.
   Steering input +1 = turn right = heading decreases.
+
+## Ultra graphics (strong desktop GPUs)
+
+Renderer-only, so the sim is identical on every setting. `src/render/ultra.ts`: EffectComposer chain (4x MSAA half-float
+-> GTAO -> bloom -> OutputPass -> a "lens" shader: speed blur, chromatic fringing, anamorphic streaks, sun shafts,
+teal/orange grade, film curve, vignette, grain). The sky shader has `LINEAR_OUT` on Ultra (an exact inverse of the
+ACES fit + sRGB) because the composer tone-maps everything once more. Glow materials are boosted x3 (`boostGlows`) so
+bloom catches them. The sky is baked into a PMREM reflection map (`updateEnvironment`) for car paint (clear-coat,
+`paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
+Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...), `vehicleHD.ts`
+(extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
+spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
+4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 
 ## Source layout
 

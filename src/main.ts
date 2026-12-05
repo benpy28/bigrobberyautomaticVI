@@ -11,7 +11,7 @@ import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
-import { loadQuality, saveQuality } from './render/quality';
+import { loadQuality, nextQuality, QUALITY_LABEL, saveQuality } from './render/quality';
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed') ?? 1337) || 1337;
@@ -57,13 +57,14 @@ window.addEventListener('pagehide', save);
 // Graphics detail (needs a reload: antialiasing is fixed when the renderer is made).
 const gfxBtn = document.getElementById('gfx');
 if (gfxBtn) {
-  gfxBtn.textContent = `Graphics: ${quality === 'low' ? 'Low' : 'High'}`;
+  gfxBtn.textContent = `Graphics: ${QUALITY_LABEL[quality]}`;
   gfxBtn.addEventListener('click', () => {
-    saveQuality(quality === 'low' ? 'high' : 'low');
+    saveQuality(nextQuality(quality));
     save();
     const url = new URL(location.href);
     url.searchParams.delete('low');
     url.searchParams.delete('high');
+    url.searchParams.delete('ultra');
     location.replace(url.toString());
   });
 }

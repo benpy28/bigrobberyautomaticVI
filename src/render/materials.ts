@@ -25,13 +25,25 @@ export function mat(color: number, opts: { rough?: number; metal?: number; emiss
 }
 
 const basic = new Map<number, THREE.MeshBasicMaterial>();
+let glowBoost = 1;
+
 export function glow(color: number): THREE.MeshBasicMaterial {
   let m = basic.get(color);
   if (!m) {
     m = new THREE.MeshBasicMaterial({ color, toneMapped: false });
+    m.color.multiplyScalar(glowBoost);
     basic.set(color, m);
   }
   return m;
+}
+
+/**
+ * Ultra: lights (sirens, lamps, neon, LEDs) become HDR-bright so the bloom pass
+ * catches them. Applies to every glow material, made now or later.
+ */
+export function boostGlows(k: number): void {
+  for (const m of basic.values()) m.color.multiplyScalar(k / glowBoost);
+  glowBoost = k;
 }
 
 /** Tinted, see-through: you can see who's driving. */

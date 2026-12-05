@@ -13,10 +13,13 @@ import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { buildCity, CityView } from './cityMesh';
 import { PeopleRenderer, Pose } from './people';
+import { PeopleRendererHD } from './peopleHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { Effects } from './effects';
 import { Sky } from './sky';
-import { BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
+import { UltraPipeline } from './ultra';
+import { setVehicleEnv } from './vehicleHD';
+import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
 const SIREN_BLUE = glow(0x2050ff);
@@ -34,7 +37,7 @@ export class GameRenderer {
   readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 1150);
   private sky: Sky;
   private cityView: CityView;
-  private people = new PeopleRenderer();
+  private people: PeopleRenderer | PeopleRendererHD;
   private vehicles = new Map<number, VehicleModel & { burnt: boolean }>();
   private effects = new Effects();
   private heli: THREE.Group;
@@ -65,16 +68,28 @@ export class GameRenderer {
 
   /** Low detail: no shadows or antialiasing, lower resolution, shorter view distance. */
   readonly low: boolean;
+  /** Ultra: cinematic post-processing chain, 4K shadows, longer view (strong GPUs). */
+  readonly ultra: boolean;
+  private cine: UltraPipeline | null = null;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  private envScene: THREE.Scene | null = null;
+  private pmrem: THREE.PMREMGenerator | null = null;
+  private envClock = -1;
+  private envWet = -1;
+  private roll = 0;
+  private lastHeading = 0;
   /** Cars and interiors past these distances aren't drawn. */
   private carDraw: number;
   private interiorDraw: number;
 
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high') {
     this.low = quality === 'low';
-    this.carDraw = this.low ? 180 : 420;
-    this.interiorDraw = this.low ? 70 : 160;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.low, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, 1.75));
+    this.ultra = quality === 'ultra';
+    this.carDraw = this.low ? 180 : this.ultra ? 700 : 420;
+    this.interiorDraw = this.low ? 70 : this.ultra ? 260 : 160;
+    // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
+    this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 2 : 1.75));
     this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -87,7 +102,30 @@ export class GameRenderer {
       this.sky.sun.castShadow = false;
       this.sky.dome.scale.setScalar(0.42); // stays inside the shorter far plane
     }
-    this.cityView = buildCity(sim.city);
+    if (this.ultra) {
+      // See further, with crisper, softer-edged sun shadows over a wider area.
+      this.camera.far = 1700;
+      this.sky.dome.scale.setScalar(1.5);
+      const sh = this.sky.sun.shadow;
+      sh.mapSize.set(4096, 4096);
+      sh.camera.left = sh.camera.bottom = -150;
+      sh.camera.right = sh.camera.top = 150;
+      sh.camera.updateProjectionMatrix();
+      sh.radius = 2.5;
+      sh.bias = -0.0004;
+      sh.normalBias = 0.4;
+      // Sky reflections: cars, glass and wet paint pick up the real sky colour.
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.envScene = new THREE.Scene();
+      this.envScene.add(new THREE.Mesh(this.sky.dome.geometry, this.sky.dome.material));
+      this.scene.environmentIntensity = 0.05;
+      boostGlows(3);
+      const skyMat = this.sky.dome.material as THREE.ShaderMaterial;
+      skyMat.defines = { ...skyMat.defines, LINEAR_OUT: 1 };
+      skyMat.needsUpdate = true;
+    }
+    this.people = this.ultra ? new PeopleRendererHD() : new PeopleRenderer();
+    this.cityView = buildCity(sim.city, this.ultra);
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
 
     // Police helicopter.
@@ -163,6 +201,11 @@ export class GameRenderer {
     this.scene.add(this.jobBeam);
 
     this.yaw = sim.player.heading;
+    if (this.ultra) {
+      this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, () => [
+        this.spotCone, this.searchRing, this.jobBeam, this.effects.group, ...(this.rain ? [this.rain] : []), ...this.cams.map((c) => c.cone),
+      ]);
+    }
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -171,6 +214,7 @@ export class GameRenderer {
     const w = window.innerWidth;
     const h = window.innerHeight;
     this.renderer.setSize(w, h, false);
+    this.cine?.setSize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
@@ -245,7 +289,16 @@ export class GameRenderer {
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this.yaw + Math.PI;
     this.camera.rotation.x = -this.pitch + this.recoil;
-    this.camera.rotation.z = 0;
+    // Ultra: the chase cam leans into corners like a camera car.
+    if (this.ultra && v) {
+      const turn = wrapAngle(v.heading - this.lastHeading) / Math.max(dt, 1e-3);
+      this.roll = damp(this.roll, clamp(turn * Math.min(1, speed(v) / 25) * 0.035, -0.06, 0.06), 4, dt);
+      this.lastHeading = v.heading;
+    } else {
+      this.roll = damp(this.roll, 0, 6, dt);
+      if (v) this.lastHeading = v.heading;
+    }
+    this.camera.rotation.z = this.roll;
     this.recoil = damp(this.recoil, 0, 10, dt);
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();
@@ -287,6 +340,8 @@ export class GameRenderer {
     const focus = new THREE.Vector3(p.x, p.y, p.z);
     const wx = sim.weather;
     this.sky.update(this.timeOfDay, focus, this.scene, wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6));
+    // Ultra lights the scene partly from the sky reflection map, so take the flat fill down.
+    if (this.ultra) this.sky.hemi.intensity *= 0.9;
     // Fog rolls in off the bay in the mornings and thins out by afternoon.
     const fog = this.scene.fog as THREE.Fog;
     const t = this.timeOfDay;
@@ -301,10 +356,15 @@ export class GameRenderer {
       fog.near = Math.min(fog.near, 110);
       fog.far = Math.min(fog.far, 430);
     }
+    if (this.ultra) {
+      fog.near *= 1.3;
+      fog.far *= 1.5;
+    }
     fog.color.lerp(new THREE.Color(w.kind === 'rain' ? 0x7d838c : 0xc9ced6), thick * 0.7);
     this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
+    this.sky.uniforms.uExposure.value = this.renderer.toneMappingExposure;
 
     this.cullInteriors();
     this.drawFallenProps();
@@ -333,7 +393,41 @@ export class GameRenderer {
       this.searchRing.scale.set(r, 1, r);
       (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.cine) {
+      this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
+      const pv = sim.playerVehicle;
+      this.cine.render(frameDt, {
+        speed: pv ? clamp((speed(pv) - 12) / 40, 0, 1) : 0,
+        night: this.sky.night,
+        wet: w.kind === 'rain' ? w.intensity : 0,
+        sunDir: this.sky.uniforms.uSunDir.value,
+        sunColor: this.sky.sun.color,
+      });
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  /** Re-bake the sky reflection map when the light has changed enough to notice. */
+  private updateEnvironment(wet: number): void {
+    if (!this.pmrem || !this.envScene) return;
+    const t = this.timeOfDay;
+    const dt = Math.abs(t - this.envClock);
+    if (this.envClock >= 0 && Math.min(dt, 1 - dt) < 0.004 && Math.abs(wet - this.envWet) < 0.1) return;
+    this.envClock = t;
+    this.envWet = wet;
+    const old = this.envRT;
+    this.envRT = this.pmrem.fromScene(this.envScene, 0.03, 0.1, 3000);
+    this.scene.environment = this.envRT.texture;
+    setVehicleEnv(this.envRT.texture);
+    // The facade shader needs its own envMap reference so window glass can mirror the sky.
+    if (this.cityView.facade.envMap !== this.envRT.texture) {
+      this.cityView.facade.envMap = this.envRT.texture;
+      this.cityView.facade.needsUpdate = !old;
+    }
+    // Wet streets and cars reflect more.
+    this.scene.environmentIntensity = 0.05 + wet * 0.12;
+    old?.dispose();
   }
 
   private rain: THREE.LineSegments | null = null;
@@ -464,7 +558,7 @@ export class GameRenderer {
         m = undefined;
       }
       if (!m) {
-        m = { ...buildVehicle(v.spec, v.color), burnt: false, color: v.color };
+        m = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
         this.vehicles.set(v.id, m);
         this.scene.add(m.root);
       }
@@ -478,7 +572,7 @@ export class GameRenderer {
       m.root.rotation.z = -Math.atan(v.slopeR);
       m.body.rotation.x = v.pitch;
       m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
-      for (const w of m.wheels) (w.children[0] as THREE.Mesh).rotation.x = v.wheelSpin, (w.children[1] as THREE.Mesh).rotation.x = v.wheelSpin;
+      for (const w of m.wheels) for (const c of w.children) c.rotation.x = v.wheelSpin;
       // Burst tyres sag (wheels are built front then rear, right side (-x) then left).
       if (v.flats && m.wheels.length >= 4) {
         const bits = [2, 1, 8, 4];
