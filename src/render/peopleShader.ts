@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import { NBONES, STRIDE } from './peopleMesh';
+import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN } from './peopleCloth';
 
 let patched = false;
 
@@ -71,6 +72,7 @@ varying vec3 vRestN;
 varying float vLimb;
 varying float vAO;
 varying vec3 vAux;
+varying float vBend;
 flat varying int vPartI;
 flat varying int vInst;
 `;
@@ -96,9 +98,17 @@ varying vec3 vRestN;
 varying float vLimb;
 varying float vAO;
 varying vec3 vAux;
+varying float vBend;
 flat varying int vPartI;
 flat varying int vInst;
+#ifdef PPL_FAR
+const bool pplFar = true;
+#else
+const bool pplFar = false;
+#endif
 float pSkin = 0.0;
+float pSpec = 1.0;
+float pThin = 0.0;
 float pRough = 0.6;
 float pMetal = 0.0;
 float pH = 0.0;
@@ -144,8 +154,12 @@ void pplSurface(inout vec3 col) {
   vec3 shoeC = o3.rgb; int shoe = int(o3.a + 0.5);
   vec3 hairC = o4.rgb; int hairP = int(o4.a + 0.5);
   vec3 accC = o5.rgb; int uni = int(o5.a + 0.5);
-  float sleeve = o6.x, legLen = o6.y, beard = o6.z; int eyeI = int(o6.w + 0.5);
-  float lipT = o7.x, age = o7.y, seed = o7.z; int pat = int(o7.w + 0.5);
+  float sleeve = o6.x, legLen = o6.y, beard = o6.z; int eyeW = int(o6.w + 0.5);
+  float lipT = o7.x, age = o7.y, seed = o7.z; int patW = int(o7.w + 0.5);
+  // packed extras (peopleLook): eye colour + watch + earrings; pattern + print + make-up + dirt
+  int eyeI = eyeW % 8; bool watch = (eyeW / 8) % 2 == 1; int earring = eyeW / 16;
+  int pat = patW % 4; int print = (patW / 4) % 8; int makeup = (patW / 32) % 4; float dirt = float(patW / 128) / 3.0;
+  float hA = fract(sin(seed * 91.7 + 3.1) * 43758.5), hB = fract(sin(seed * 47.3 + 1.7) * 24634.6);
 
   // ---------------------------------------------------- what covers this point
   // 0 skin, 1 top, 2 bottom, 3 shoe, 4 scalp hair, 5 eye, 6 sock, 7 belt, 8 glove, 9 inner shirt
@@ -155,18 +169,19 @@ void pplSurface(inout vec3 col) {
   bool skirtWearer = bot == 3 || bot == 7;
   float hemY = 0.935;              // untucked tee
   if (top == 2 || top == 7 || top == 3 || top == 11) hemY = 0.995; // tucked
-  if (top == 4) hemY = 0.9;
-  if (top == 5 || top == 8 || top == 9) hemY = 0.885;
+  if (top == 4 || top == 12 || top == 16) hemY = 0.9;
+  if (top == 5 || top == 8 || top == 9 || top == 13) hemY = 0.885;
+  if (top == 14) hemY = 0.86; // suit jacket
   if (top == 10) hemY = 0.97;
   // neckline: an opening around the neck (wider for scoop necks), plus a V for open collars
   vec2 openR = (top == 6 || top == 10 || top == 11) ? vec2(0.1, 0.1) : vec2(0.074, 0.074);
   float openD = length(vec2(p.x / openR.x, (p.z + 0.018 - ((top == 6 || top == 10 || top == 11) ? 0.025 : 0.0)) / openR.y));
-  float vBot = (top == 11 || top == 2 || top == 7) ? 1.36 : top == 5 ? 1.3 : 9.0;
+  float vBot = (top == 11 || top == 2 || top == 7 || top == 16) ? 1.36 : top == 5 ? 1.3 : 9.0;
   bool vOpen = p.z > 0.0 && abs(p.x) < (p.y - vBot) * 0.75;
   float neckY = (top == 6 || top == 10 || top == 11) ? 1.37 : 1.415;
   bool neckOpen = openD < clamp((p.y - neckY) / ((top == 6 || top == 10 || top == 11) ? 0.04 : 0.025), 0.0, 1.0) || vOpen;
   float neckLine = 1.43;
-  bool collar = top == 2 || top == 3 || top == 7;
+  bool collar = top == 2 || top == 3 || top == 7 || top == 14;
   bool hood = top == 4;
   float shoeTop = shoe == 2 ? 0.2 : shoe == 3 ? 0.055 : 0.105;
 
@@ -197,6 +212,10 @@ void pplSurface(inout vec3 col) {
   if ((part == 2 || part == 3) && belt && cls != 0 && p.y > 0.963 && p.y < (uni > 0 ? 1.005 : 0.993) && hemY > 0.96) cls = 7;
   // open jackets show the shirt underneath
   if (top == 5 && cls == 1 && (part == 2 || part == 1) && p.z > 0.0 && abs(p.x) < 0.062 + (1.42 - p.y) * 0.03 && p.y > hemY) cls = 9;
+  // a suit: the shirt in the V between the lapels and at the collar
+  float suitV = (p.y - 1.075) * 0.25;
+  if (top == 14 && cls == 1 && p.z > 0.0 && (part == 2 || part == 1) && abs(p.x) < suitV && p.y < 1.5) cls = 9;
+  if (top == 14 && cls == 1 && part == 1) cls = 9;
 
   vec3 c = vec3(0.5);
   float rough = 0.75;
@@ -210,11 +229,19 @@ void pplSurface(inout vec3 col) {
     c = skin;
     sss = 1.0;
     float mott = pplFbm(p * 55.0 + seed * 17.0);
-    c *= 0.93 + 0.14 * mott;
-    rough = 0.5;
-    // pores and fine lines up close
-    h += (pplNoise(p * 2200.0) - 0.5) * 0.00006 * fine;
-    if (part == 0 || part == 1) {
+    float mott2 = pplNoise(p * 190.0 + seed * 5.0);
+    c *= 0.92 + 0.12 * mott + 0.07 * (mott2 - 0.5);
+    rough = 0.5 + (mott2 - 0.5) * 0.1;
+    pSpec = 0.7;
+    // pores: a mid-scale cell pattern that still reads at a few metres, finer ones up close;
+    // the specular sits on the skin between the pores, so the sheen breaks up instead of a plastic sheet
+    float near = 1.0 - smoothstep(0.0015, 0.006, px);
+    float pore = pplNoise(p * 950.0);
+    h += (pore - 0.5) * 0.00007 * near + (pplNoise(p * 2200.0) - 0.5) * 0.00006 * fine;
+    pSpec *= 0.75 + 0.45 * smoothstep(0.2, 0.8, pore) * near + 0.25 * (1.0 - near);
+    // freckles on some fair skins
+    if (skin.r > 0.42 && hA > 0.72) c *= 1.0 - smoothstep(0.62, 0.8, pplNoise(p * 420.0 + seed * 3.0)) * 0.22 * (1.0 - smoothstep(1.2, 1.4, 1.75 - p.y) * 0.6);
+    if ((part == 0 || part == 1) && !pplFar) {
       float hs = mix(1.0, 0.955, fem);
       vec3 hp = (p - vec3(0.0, 1.585, -0.01)) / hs;
       float ax = abs(hp.x);
@@ -223,12 +250,52 @@ void pplSurface(inout vec3 col) {
       float nose = exp(-dot(vec2(hp.x, hp.y - 0.036), vec2(hp.x, hp.y - 0.036)) / 0.00025) * step(0.09, hp.z);
       float ear = smoothstep(0.068, 0.078, ax) * step(0.03, hp.y) * step(hp.y, 0.105);
       float red = cheek * 0.55 + nose * 0.45 + ear * 0.5;
-      c *= mix(vec3(1.0), vec3(1.06, 0.9, 0.88), red);
+      // darker skins flush less visibly
+      float fair = smoothstep(0.08, 0.4, skin.r);
+      c *= mix(vec3(1.0), vec3(1.06, 0.9, 0.88), red * mix(0.45, 1.0, fair));
+      // thin ears glow red when the light is behind them
+      pThin = ear * 0.9 + nose * 0.25;
+      // make-up: blush, then eyeliner / shadow (on the lids) and lipstick
+      if (makeup > 0) c = mix(c, c * vec3(1.12, 0.86, 0.88), cheek * 0.5 * fair);
+      // age: crow's feet, the folds from nose to mouth, bags and shadows under the eyes
+      float ageF = smoothstep(0.35, 0.95, age);
+      {
+        vec2 a0 = vec2(0.017, 0.03), a1 = vec2(0.034, -0.004);
+        vec2 q = vec2(ax, hp.y) - a0, ab = a1 - a0;
+        float tq = clamp(dot(q, ab) / dot(ab, ab), 0.0, 1.0);
+        float dl = length(q - ab * tq);
+        float fold = (1.0 - smoothstep(0.0, 0.006, dl)) * step(0.07, hp.z);
+        h -= fold * (0.0003 + 0.0009 * ageF);
+        c *= 1.0 - fold * (0.03 + 0.08 * ageF);
+        vec2 ec = vec2(ax - 0.054, hp.y - 0.08);
+        float er = length(ec);
+        float crow = sin(atan(ec.y, ec.x) * 26.0) * smoothstep(0.004, 0.008, er) * (1.0 - smoothstep(0.012, 0.022, er)) * step(0.0, ec.x + 0.004);
+        h += crow * 0.00012 * ageF * fine;
+        float bag = exp(-dot(vec2(ax - 0.033, (hp.y - 0.062) * 1.6), vec2(ax - 0.033, (hp.y - 0.062) * 1.6)) / 0.00012) * step(0.06, hp.z);
+        h += bag * (0.0002 + 0.0005 * ageF);
+        c *= mix(vec3(1.0), vec3(0.86, 0.8, 0.84), bag * (0.25 + 0.5 * max(ageF, hB * 0.6)));
+        // age spots
+        c *= 1.0 - smoothstep(0.7, 0.85, pplNoise(p * 160.0 + 9.0)) * ageF * 0.15;
+      }
+      // earrings: a stud or a small hoop on the lobe
+      if (earring > 0) {
+        vec2 lo = vec2(ax - 0.078, hp.y - 0.031);
+        float stud = 1.0 - smoothstep(0.0022, 0.003, length(vec2(lo.x * 0.6, lo.y)));
+        if (earring == 2) stud = max(stud, pplLine(length(vec2(lo.x * 0.4, lo.y + 0.006)) - 0.0065, 0.0012, px));
+        stud *= smoothstep(0.06, 0.07, ax) * step(hp.z, 0.025);
+        c = mix(c, hA > 0.5 ? vec3(0.9, 0.7, 0.35) : vec3(0.8), stud);
+        metal = mix(metal, 1.0, stud);
+        rough = mix(rough, 0.2, stud);
+        sss *= 1.0 - stud;
+        pThin *= 1.0 - stud;
+      }
       float socket = exp(-dot(vec2(ax - 0.032, hp.y - 0.075), vec2(ax - 0.032, hp.y - 0.075)) / 0.00035) * step(0.04, hp.z);
       c *= mix(vec3(1.0), vec3(0.95, 0.92, 0.93), socket * 0.4);
       // oily T-zone
       float tz = (exp(-hp.x * hp.x / 0.0012) * smoothstep(0.1, 0.125, hp.y) + exp(-hp.x * hp.x / 0.0002) * step(0.06, hp.y) + nose) * step(0.05, hp.z);
-      rough -= min(tz, 1.0) * 0.17;
+      rough -= min(tz, 1.0) * 0.14;
+      rough += cheek * 0.08;
+      pSpec *= 1.0 + min(tz, 1.0) * 0.4;
       // forehead lines with age
       h += sin(hp.y * 900.0 + pplNoise(hp * 80.0) * 4.0) * 0.00005 * age * step(0.115, hp.y) * step(hp.y, 0.15) * step(0.04, hp.z) * fine;
       // lips
@@ -237,10 +304,14 @@ void pplSurface(inout vec3 col) {
       float lower = -0.0095 + 0.0055 * mx * mx;
       float lip = pplBand(hp.y, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
       lip *= 1.0 - smoothstep(0.7, 1.0, mx);
-      vec3 lipC = skin * vec3(0.88, 0.66, 0.64);
-      if (lipT > 0.66) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.75);
+      vec3 lipC = skin * mix(vec3(0.88, 0.66, 0.64), vec3(0.95, 0.72, 0.68), 1.0 - fair);
+      // fine vertical lines on the lips
+      lipC *= 0.92 + 0.08 * sin(hp.x * 2600.0 + pplNoise(hp * 300.0) * 3.0) * fine;
+      if (makeup > 0) lipC = mix(lipC, lipC * vec3(1.15, 0.78, 0.82), 0.5);
+      if (lipT > 0.66 || makeup == 3) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.75);
       c = mix(c, lipC, lip);
       rough = mix(rough, 0.33, lip);
+      pSpec = mix(pSpec, 1.1, lip);
       float mouth = pplLine(hp.y - 0.0035 - 0.002 * mx * mx, 0.0012, px) * step(mx, 0.95) * step(0.08, hp.z);
       c = mix(c, vec3(0.04, 0.015, 0.015), mouth * 0.8);
       // eyebrows
@@ -275,13 +346,29 @@ void pplSurface(inout vec3 col) {
     } else if (armP) {
       // palms lighter, knuckles and elbows a little darker/redder, nails
       float inward = -n.x * side;
+      // elbows: a little darker and drier
+      if (part == 5 || part == 4) {
+        float elbow = exp(-pow((vLimb - 0.52) / 0.05, 2.0)) * smoothstep(0.0, 0.6, -n.z);
+        c *= 1.0 - elbow * 0.12;
+        rough += elbow * 0.1;
+        h += sin(vLimb * 400.0 + pplNoise(p * 200.0) * 3.0) * elbow * 0.00012 * (1.0 - vBend);
+      }
       if (part == 6) {
+        // knuckles darker (more so on darker skin), creases on the finger joints
+        float back = smoothstep(0.1, 0.6, -inward);
+        float knk = exp(-pow((vLimb - 1.165) / 0.018, 2.0)) * back;
+        c *= 1.0 - knk * mix(0.25, 0.1, smoothstep(0.08, 0.4, skin.r));
+        h += sin(vLimb * 900.0) * 0.00008 * smoothstep(1.13, 1.17, vLimb) * fine;
         c = mix(c, c * vec3(1.18, 1.08, 1.02) + 0.03, smoothstep(0.2, 0.7, inward) * 0.6);
         float nail = smoothstep(1.285, 1.3, vLimb) * smoothstep(0.3, 0.6, -inward);
         c = mix(c, mix(skin, vec3(0.75, 0.55, 0.52), 0.5), nail * 0.7);
         rough = mix(rough, 0.3, nail);
         c *= mix(vec3(1.0), vec3(1.03, 0.92, 0.9), exp(-pow((vLimb - 1.17) / 0.02, 2.0)) * 0.6);
       }
+    }
+    if (part == 8 || part == 7) {
+      float knee = exp(-pow((vLimb - 0.5) / 0.05, 2.0)) * smoothstep(0.0, 0.5, n.z);
+      c *= 1.0 - knee * 0.1;
     }
     // dark skin tones: less red flush, keep sheen
     sheen = skin * 0.12;
@@ -318,12 +405,18 @@ void pplSurface(inout vec3 col) {
     eye = mix(eye, vec3(0.008), 1.0 - smoothstep(0.15, 0.165, r));
     // the upper lid shadows the eyeball; lash lines
     eye *= mix(1.0, 0.62, smoothstep(vu - 0.25, vu, v));
-    float lash = smoothstep(vu - 0.09 - fem * 0.03, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035, v)) * 0.6;
+    float liner = makeup >= 2 ? 0.05 : 0.0;
+    float lash = smoothstep(vu - 0.09 - fem * 0.03 - liner, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035 + liner * 0.5, v)) * 0.6;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
-    // the lids themselves: skin, with a crease above
+    // a moist line along the lower lid
+    eye = mix(eye, skin * vec3(1.0, 0.7, 0.68), (1.0 - smoothstep(vl + 0.01, vl + 0.05, v)) * smoothstep(vl - 0.02, vl + 0.01, v) * 0.5);
+    // the lids themselves: skin, with a crease above; liner and shadow for some
     vec3 lid = skin * mix(1.0, 0.82, pplBand(v, vu + 0.16, vu + 0.26, 0.03));
+    if (makeup >= 2) lid = mix(lid, vec3(0.015, 0.01, 0.01), pplBand(v, vu - 0.02, vu + 0.06 + 0.04 * max(0.0, k), 0.02));
+    if (makeup == 3) lid = mix(lid, (hB > 0.5 ? vec3(0.16, 0.08, 0.07) : vec3(0.14, 0.07, 0.12)) * mix(1.0, 2.0, skin.r), pplBand(v, vu + 0.04, vu + 0.3, 0.06) * 0.6);
     c = mix(lid, eye, ins);
     rough = mix(0.48, 0.15, ins);
+    pSpec = mix(0.7, 1.4, ins);
     sss = 1.0 - ins;
     sheen = skin * 0.1 * (1.0 - ins);
   }
@@ -362,6 +455,16 @@ void pplSurface(inout vec3 col) {
       c *= 0.85 + 0.3 * pplFbm(p * 90.0);
     }
   }
+  if (cls == 3) {
+    // creases across the toe box, dust and scuffs (nobody's shoes are new)
+    float toeCrease = sin(p.z * 700.0 + pplNoise(p * 120.0) * 4.0) * smoothstep(0.05, 0.1, p.z - side * 0.0) * step(0.03, p.y) * step(0.4, n.y);
+    h += toeCrease * 0.00025 * (1.0 - step(0.5, float(shoe == 2)));
+    float dust = smoothstep(0.035, 0.0, p.y) * 0.5 + smoothstep(0.55, 0.85, pplFbm(p * 60.0 + seed * 3.0)) * 0.4;
+    dust *= 0.25 + dirt;
+    c = mix(c, vec3(0.2, 0.185, 0.165), clamp(dust * 0.35, 0.0, 0.5));
+    rough = mix(rough, 0.85, clamp(dust * 0.4, 0.0, 0.6));
+    pSpec = 0.6;
+  }
   // ---------------------------------------------------- socks, belts, gloves
   if (cls == 6) {
     c = seed > 0.7 ? vec3(0.02) : seed > 0.55 ? vec3(0.18) : vec3(0.72);
@@ -390,6 +493,10 @@ void pplSurface(inout vec3 col) {
     if (cls == 9) st = 0;
     rough = 0.82;
     sheen = c * 0.6 + 0.04;
+    pSpec = 0.45;
+    // dye is never perfectly even; sun fades the shoulders
+    c *= 0.95 + 0.1 * pplFbm(p * 7.0 + seed * 11.0);
+    if (isTop) c = mix(c, c * 1.12 + 0.01, smoothstep(0.4, 0.9, n.y) * 0.5);
     // weave / knit up close
     float weave = (pplNoise(p * 1600.0) - 0.5);
     h += weave * 0.00012 * fine;
@@ -403,7 +510,10 @@ void pplSurface(inout vec3 col) {
       // folds inside the elbow and under the arms; set-in sleeve and side seams; hems
       if (armP) {
         float elb = exp(-pow((vLimb - 0.53) / 0.07, 2.0));
-        h += sin(vLimb * 140.0 + pplNoise(p * 60.0) * 5.0) * 0.0012 * elb;
+        // the folds deepen and tighten as the elbow bends
+        h += sin(vLimb * (140.0 + 60.0 * vBend) + pplNoise(p * 60.0) * 5.0) * 0.0012 * elb * (0.35 + 1.5 * vBend) * mix(1.0, 1.5, step(0.0, n.z));
+        // armpit: fabric gathers under the arm
+        h += sin(atan(n.z, n.x * side) * 9.0 + vLimb * 80.0) * 0.0007 * exp(-pow(vLimb / 0.09, 2.0)) * step(0.0, -n.x * side);
         h -= exp(-pow(vLimb / 0.06, 2.0)) * 0.0006;
         float inner = step(0.0, -n.x * side);
         float seam = pplLine(n.z, 0.06, fwidth(n.z) * 1.5) * inner * 0.6;
@@ -517,11 +627,106 @@ void pplSurface(inout vec3 col) {
         c *= 1.0 - pplLine(p.y - 1.13, 0.003, px) * step(0.04, p.z) * 0.5;
         sheen = vec3(0.0);
       }
+      if (st == 13 && (part == 2 || part == 1 || armP)) {
+        // puffer: glossy nylon, quilted channels with stitched seams, a zip
+        float ch = armP ? vLimb / 0.12 : p.y / 0.085;
+        float seam = pplLine(fract(ch) - 0.5, 0.06, fwidth(ch) * 1.5);
+        float lump = 0.5 + 0.5 * cos(ch * 6.2832);
+        h += lump * 0.004 - seam * 0.0012;
+        c *= 0.85 + 0.2 * lump;
+        c *= 1.0 - seam * 0.35;
+        rough = 0.34 + 0.1 * pplNoise(p * 90.0);
+        pSpec = 0.9;
+        sheen = c * 0.25;
+        float zip = pplLine(p.x, 0.006, px) * step(0.0, p.z) * float(part == 2);
+        c = mix(c, vec3(0.03), zip);
+        h += zip * 0.001;
+      }
+      if (st == 14) {
+        // suit: wool twill (a pinstripe on some), lapels, pockets, buttons; a shirt and tie in the V
+        float tw = sin((p.y + p.x * side * 0.6) * 3000.0);
+        h += tw * 0.00005 * fine;
+        if (hA > 0.7) c = mix(c, c * 1.6 + 0.04, pplLine(fract(p.x * 55.0) - 0.5, 0.06, fwidth(p.x * 55.0) * 1.5) * 0.5 * step(-0.04, p.z));
+        rough = 0.68;
+        sheen = c * 0.35 + 0.02;
+        if (part == 2) {
+          float edge = abs(p.x) - suitV;
+          float lw = 0.032 + (p.y - 1.1) * 0.06;
+          float lapel = step(0.0, p.z) * smoothstep(-0.002, 0.002, edge) * (1.0 - smoothstep(lw, lw + 0.004, edge)) * step(1.08, p.y);
+          h += lapel * 0.0018 + pplLine(edge, 0.002, px) * step(0.0, p.z) * step(1.075, p.y) * 0.0012;
+          c *= 1.0 - pplLine(edge - lw, 0.0015, px) * step(0.0, p.z) * step(1.1, p.y) * 0.3;
+          // the notch where collar meets lapel
+          c *= 1.0 - pplLine(p.y - 1.37 + edge * 0.6, 0.0015, px) * step(0.0, edge) * step(edge, lw) * step(0.0, p.z) * 0.35;
+          // buttons and the closed front below the V
+          float bt = (1.0 - smoothstep(0.0055, 0.007, length(vec2(p.x + 0.004, p.y - 1.055)))) + (1.0 - smoothstep(0.0055, 0.007, length(vec2(p.x + 0.004, p.y - 0.975))));
+          c = mix(c, vec3(0.02), bt * step(0.0, p.z));
+          h += bt * 0.0012;
+          c *= 1.0 - pplLine(p.x - 0.008, 0.0015, px) * step(p.y, 1.075) * step(0.0, p.z) * 0.4;
+          // hip pocket flaps and a breast pocket
+          float flap = step(0.0, p.z) * step(abs(abs(p.x) - 0.105), 0.055) * pplBand(p.y, 0.94, 0.965, 0.002);
+          h += flap * 0.001;
+          c *= 1.0 - pplLine(p.y - 0.94, 0.0015, px) * step(abs(abs(p.x) - 0.105), 0.055) * step(0.0, p.z) * 0.4;
+          c *= 1.0 - pplLine(p.y - 1.33 + (p.x - 0.09) * 0.1, 0.0015, px) * step(abs(p.x - 0.09), 0.035) * step(0.0, p.z) * 0.4;
+        }
+      }
+      if (st == 15 && (part == 2 || part == 1) && p.y > 0.93 && p.y < 1.47 && !(abs(p.x) > 0.13 && p.y > 1.3 && abs(n.x) > 0.5)) {
+        // hi-vis vest: fluorescent mesh with retroreflective tape (round the waist and over the shoulders)
+        bool vneck = p.z > 0.0 && abs(p.x) < 0.04 + (p.y - 1.2) * 0.3 && p.y > 1.2;
+        if (!vneck && !neckOpen) {
+          c = accC * (0.9 + 0.15 * pplNoise(p * 700.0)) * (1.0 - dirt * 0.25);
+          h += step(0.5, fract(p.x * 400.0) * fract(p.y * 400.0)) * 0.0002 * fine + 0.0006;
+          float tape = pplBand(p.y, 1.01, 1.04, 0.002) + pplBand(p.y, 1.1, 1.13, 0.002) + step(1.14, p.y) * pplBand(abs(p.x), 0.075, 0.105, 0.002);
+          tape = min(tape, 1.0);
+          c = mix(c, vec3(0.42, 0.43, 0.44) * (1.0 - dirt * 0.3), tape);
+          rough = mix(0.7, 0.3, tape);
+          pSpec = mix(0.45, 1.6, tape);
+          sheen = mix(c * 0.4, vec3(0.6), tape);
+          c *= 1.0 - pplLine(p.x, 0.004, px) * step(0.0, p.z) * 0.5; // zip
+        }
+      }
+      if (st == 16) {
+        // scrubs: smooth poly-cotton, a chest pocket
+        rough = 0.7;
+        float pk = step(0.0, p.z) * pplLine(max(abs(p.x - 0.075) - 0.045, max(1.22 - p.y, p.y - 1.33)), 0.0015, px) * float(part == 2);
+        c *= 1.0 - pk * 0.3;
+        h -= pk * 0.0004;
+      }
+      if (st == 17 && part == 2) {
+        // apron over the shirt: a bib and a strap round the neck
+        float aw = 0.13 + max(0.0, 1.05 - p.y) * 0.4;
+        bool bib = p.z > 0.03 && abs(p.x) < aw && p.y < 1.34;
+        float strap = step(0.0, p.z) * pplBand(abs(p.x), 0.09 + (p.y - 1.34) * 0.45, 0.11 + (p.y - 1.34) * 0.45, 0.002) * step(1.33, p.y);
+        float tie = pplBand(p.y, 1.0, 1.02, 0.002) * step(p.z, 0.04);
+        if (bib || strap > 0.5 || tie > 0.5) {
+          c = accC * (0.9 + 0.15 * pplFbm(p * 60.0));
+          rough = 0.85;
+          h += 0.001 + (pplFbm(p * 30.0) - 0.5) * 0.002;
+          c *= 1.0 - pplLine(abs(p.x) - aw, 0.002, px) * 0.4;
+          c = mix(c, c * 0.7, smoothstep(0.65, 0.8, pplFbm(p * 18.0 + seed)) * 0.6); // stains
+        }
+      }
+      // a print on the chest: generic shapes, slightly cracked
+      if (print > 0 && part == 2 && p.z > 0.0 && !pplFar) {
+        vec2 q = vec2(p.x, p.y - 1.27);
+        float m = 0.0;
+        if (print == 1) m = 1.0 - smoothstep(0.044, 0.046, length(q));
+        else if (print == 2) m = step(abs(q.x), 0.08) * step(abs(q.y), 0.03) * step(0.35, fract(q.x * 38.0)) * step(0.3, fract(q.y * 48.0 + 0.5));
+        else if (print == 3) m = pplBand(q.y, 0.0, 0.035, 0.002) + pplBand(q.y, 0.05, 0.06, 0.002);
+        else if (print == 4) m = step(max(abs(q.x) - 0.06, abs(q.y) - 0.05), 0.0) * (1.0 - step(max(abs(q.x) - 0.045, abs(q.y + 0.01) - 0.025), 0.0));
+        else m = 1.0 - smoothstep(0.015, 0.017, length(q - vec2(0.085, 0.06)));
+        m *= 1.0 - smoothstep(0.55, 0.7, pplNoise(p * 700.0)) * 0.7;
+        vec3 ink = hB > 0.5 ? vec3(0.62, 0.6, 0.56) : (dot(c, vec3(0.33)) > 0.2 ? vec3(0.02) : accC);
+        c = mix(c, ink, m * 0.9);
+        rough = mix(rough, 0.6, m);
+        h += m * 0.0002;
+      }
     } else {
       // bottoms: folds behind the knee and stacking above the shoe; seams; waistband
       if (legP) {
         float knee = exp(-pow((vLimb - 0.5) / 0.06, 2.0));
-        h += sin(vLimb * 160.0 + pplNoise(p * 50.0) * 5.0) * 0.0012 * knee;
+        // behind the knee and over it as the leg bends; at the hip crease when it flexes
+        h += sin(vLimb * (160.0 + 50.0 * vBend) + pplNoise(p * 50.0) * 5.0) * 0.0012 * knee * (0.4 + 1.6 * vBend) * mix(1.4, 0.7, step(0.0, n.z));
+        h += sin(vLimb * 120.0 + pplNoise(p * 30.0) * 4.0) * 0.0009 * exp(-pow((vLimb - 0.04) / 0.05, 2.0)) * step(0.0, n.z);
         float stack = smoothstep(legLen - 0.17, legLen - 0.02, vLimb) * step(0.85, legLen);
         h += sin(vLimb * 220.0 + pplNoise(p * 40.0) * 6.0) * 0.0016 * stack;
         float outseam = pplLine(n.z, 0.05, fwidth(n.z) * 1.5) * step(0.5, n.x * side);
@@ -530,7 +735,7 @@ void pplSurface(inout vec3 col) {
         float hem = pplBand(vLimb, legLen - 0.03, legLen, 0.002);
         h += hem * 0.0007;
         c *= 1.0 - pplLine(vLimb - legLen + 0.028, 0.002, px) * 0.25;
-        if (st == 1 || st == 5) {
+        if (st == 1 || st == 5 || st == 9) {
           // pressed crease down the front
           float crease = pplLine(n.x * 0.5 + (p.x - side * (0.1 + 0.06 * vLimb)) * 0.0, 0.05, fwidth(n.x)) * step(0.5, n.z);
           h += crease * 0.0006;
@@ -583,6 +788,25 @@ void pplSurface(inout vec3 col) {
         rough = 0.5;
         sheen = c * 1.2 + 0.08;
       }
+      if (st == 9) {
+        rough = 0.68;
+        sheen = c * 0.35 + 0.02;
+        h += sin((p.y + p.x * 0.6) * 3000.0) * 0.00005 * fine;
+      }
+      if (st == 10) rough = 0.7;
+    }
+    // wear and dirt: grime at the cuffs, collar and hems, scuffed knees, the odd stain
+    if (dirt > 0.0 || hB > 0.6) {
+      float wear = dirt + 0.25;
+      float hemWear = isTop ? (armP ? smoothstep(sleeve - 0.05, sleeve, vLimb) : smoothstep(hemY + 0.03, hemY, p.y) + float(part == 1) * 0.6) : (legP ? smoothstep(legLen - 0.08, legLen, vLimb) * 1.5 : 0.0);
+      vec3 grime = vec3(0.16, 0.14, 0.11);
+      c = mix(c, c * 0.75 + grime * 0.12, clamp(hemWear * wear * 0.35, 0.0, 0.6));
+      if (!isTop && legP) c = mix(c, c * 1.12 + vec3(0.03, 0.028, 0.024), exp(-pow((vLimb - 0.5) / 0.06, 2.0)) * step(0.0, n.z) * wear * 0.4);
+      float stain = smoothstep(0.72, 0.8, pplFbm(p * 14.0 + seed * 7.0)) * dirt;
+      c = mix(c, c * 0.62 + grime * 0.05, stain * 0.7);
+      rough = mix(rough, 0.9, stain * 0.5);
+      // pilling / fuzz on worn cotton
+      sheen *= 1.0 + dirt * 0.6;
     }
     if (uni == 3 || (cls == 2 && bot == 6)) {
       // woodland camouflage
@@ -596,6 +820,26 @@ void pplSurface(inout vec3 col) {
       sheen = c * 0.3;
     }
   }
+  // a wristwatch on the left wrist (when the sleeve doesn't cover it)
+  if (watch && side > 0.0 && (part == 5 || part == 6) && vLimb > 0.91 && vLimb < 0.97 && sleeve < 0.9) {
+    float outward = n.x * side;
+    float strapB = pplBand(vLimb, 0.926, 0.956, 0.002);
+    float dial = smoothstep(0.45, 0.6, outward) * pplBand(vLimb, 0.918, 0.964, 0.002);
+    vec3 strapC = hA > 0.5 ? vec3(0.03, 0.02, 0.015) : vec3(0.35, 0.34, 0.32);
+    c = mix(c, strapC, strapB);
+    rough = mix(rough, hA > 0.5 ? 0.5 : 0.25, strapB);
+    metal = mix(metal, hA > 0.5 ? 0.0 : 1.0, strapB);
+    c = mix(c, vec3(0.6, 0.58, 0.55), dial);
+    metal = mix(metal, 1.0, dial);
+    rough = mix(rough, 0.2, dial);
+    float glass = smoothstep(0.62, 0.7, outward) * pplBand(vLimb, 0.922, 0.96, 0.002);
+    c = mix(c, hB > 0.5 ? vec3(0.02) : vec3(0.7, 0.68, 0.64), glass);
+    metal = mix(metal, 0.0, glass);
+    rough = mix(rough, 0.15, glass);
+    h += (strapB + dial) * 0.002;
+    sss *= 1.0 - max(strapB, dial);
+    pThin = 0.0;
+  }
   pSkin = sss;
   pRough = max(rough, 0.15);
   pMetal = metal;
@@ -608,7 +852,23 @@ void pplSurface(inout vec3 col) {
 /** Wrapped, red-shifted diffuse light on skin (cheap subsurface scattering). */
 function skinLighting(chunk: string): string {
   const from = 'reflectedLight.directDiffuse += irradiance * diffuseBRDF * ( 1.0 - F );';
-  if (!chunk.includes(from)) throw new Error('peopleHD: unexpected lighting chunk');
+  const spec = 'reflectedLight.directSpecular += irradiance * specularBRDF * material.multiScatteringCompensation;';
+  if (!chunk.includes(from) || !chunk.includes(spec)) throw new Error('peopleHD: unexpected lighting chunk');
+  chunk = chunk.replace(
+    spec,
+    `if ( pSkin > 0.0 ) {
+		// skin: two specular lobes (a tight oily one and a broad one), no single plastic highlight
+		PhysicalMaterial m2 = material;
+		m2.roughness = min( 1.0, material.roughness * 1.9 );
+		specularBRDF = mix( specularBRDF, 0.45 * specularBRDF + 0.75 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, m2 ), pSkin );
+	}
+	${spec}
+	if ( pThin > 0.0 ) {
+		// thin tissue (ears, nostrils) lets red light through from behind
+		float back = pow( saturate( dot( -geometryViewDir, directLight.direction ) ), 3.0 );
+		reflectedLight.directDiffuse += directLight.color * material.diffuseColor * vec3( 1.0, 0.32, 0.18 ) * pThin * back * 0.8;
+	}`,
+  );
   return chunk.replace(
     from,
     `vec3 irrD = irradiance;
@@ -624,34 +884,39 @@ function skinLighting(chunk: string): string {
   );
 }
 
-export function makeBodyMaterial(double = false): THREE.MeshPhysicalMaterial {
+/** The body material; `far` is the cheaper variant for distant people (no face or print detail). */
+export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysicalMaterial {
   patchInstancedSkinning();
   const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0, sheen: 1, sheenRoughness: 0.55, sheenColor: 0x000000 });
   m.side = double ? THREE.DoubleSide : THREE.FrontSide;
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\n${BODY_VERT_PARS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BODY_VERT_MAIN}`);
+      .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${CLOTH_VERT_FUNCS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BODY_VERT_MAIN}\n${CLOTH_VERT_MAIN}`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\n${BODY_FRAG_PARS}`)
+      .replace('#include <common>', `#include <common>\n${far ? '#define PPL_FAR\n' : ''}${BODY_FRAG_PARS}`)
       .replace('#include <lights_physical_pars_fragment>', skinLighting(THREE.ShaderChunk.lights_physical_pars_fragment))
       .replace('#include <color_fragment>', '#include <color_fragment>\npplSurface(diffuseColor.rgb);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = pRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = pMetal;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, pH, faceDirection);')
-      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.sheenColor = pSheen;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.sheenColor = pSheen;\nmaterial.specularColor *= mix(pSpec, 1.0, pMetal);\nmaterial.specularF90 = mix(mix(1.0, min(pSpec, 1.0), 0.6), 1.0, pMetal);')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vAO;\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
   };
-  m.customProgramCacheKey = () => 'peopleBodyHD' + (double ? '2' : '1');
+  m.customProgramCacheKey = () => 'peopleBodyHD' + (double ? '2' : '1') + (far ? 'f' : '');
   return m;
 }
 
 const HAIR_FRAG = /* glsl */ `
 varying vec3 vHP;
 varying float vHairAO;
+varying vec3 vHairT;
 ${NOISE}
 float hH = 0.0;
 float hRough = 0.5;
+float hShift = 0.0;
+float hGlint = 1.0;
 void hairSurface(inout vec3 col) {
   vec3 crown = vec3(0.0, 1.78, -0.03);
   vec3 d = normalize(vHP - crown + vec3(0.0, -0.06, 0.0) * smoothstep(1.7, 1.55, vHP.y));
@@ -661,9 +926,15 @@ void hairSurface(inout vec3 col) {
   float s1 = pplNoise(q * 420.0);
   float s2 = pplNoise(q * 1500.0);
   float clump = pplNoise(q * 90.0);
-  col *= (0.6 + 0.55 * clump) * (0.8 + 0.4 * mix(0.5, s2, fine)) * mix(0.55, 1.0, vHairAO);
+  // strands vary in colour (a few lighter, a few darker); roots darker; ends lighter and drier
+  float tone = 0.82 + 0.36 * pplNoise(q * 260.0 + 3.0);
+  col *= (0.6 + 0.55 * clump) * (0.8 + 0.4 * mix(0.5, s2, fine)) * mix(0.5, 1.0, vHairAO) * tone;
+  col = mix(col, col * 1.25 + 0.01, smoothstep(1.58, 1.4, vHP.y) * 0.5);
   hH = (s1 * 0.0006 + s2 * 0.00025 * fine) + clump * 0.0012;
   hRough = 0.38 + 0.2 * s1;
+  // Kajiya-Kay: highlights shifted along the strand, broken up by clumps
+  hShift = (s1 - 0.5) * 0.3 - 0.08;
+  hGlint = 0.45 + 0.9 * clump * mix(0.7, s2, fine);
 }
 vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 sx = dFdx(surfPos);
@@ -680,14 +951,51 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
 `;
 
 /** Hair: per-instance colour, strands flowing from the crown, clumps, darker roots. */
+/** Strand-direction specular (Kajiya-Kay, two lobes: a white one and a tinted one shifted towards the tip). */
+function hairLighting(chunk: string): string {
+  const spec = 'reflectedLight.directSpecular += irradiance * specularBRDF * material.multiScatteringCompensation;';
+  if (!chunk.includes(spec)) throw new Error('peopleHD: unexpected lighting chunk');
+  return chunk.replace(
+    spec,
+    `{
+		vec3 T = normalize( vHairT - geometryNormal * dot( vHairT, geometryNormal ) + 1e-5 );
+		vec3 Hh = normalize( directLight.direction + geometryViewDir );
+		vec3 T1 = normalize( T + geometryNormal * ( hShift + 0.1 ) );
+		vec3 T2 = normalize( T + geometryNormal * ( hShift - 0.12 ) );
+		float c1 = dot( T1, Hh ), c2 = dot( T2, Hh );
+		float k1 = pow( sqrt( max( 0.0, 1.0 - c1 * c1 ) ), 90.0 );
+		float k2 = pow( sqrt( max( 0.0, 1.0 - c2 * c2 ) ), 22.0 );
+		float wrapNL = saturate( dot( geometryNormal, directLight.direction ) * 0.7 + 0.3 );
+		reflectedLight.directSpecular += directLight.color * wrapNL * ( vec3( 0.07 ) * k1 + material.diffuseColor * 0.75 * k2 * hGlint );
+	}`,
+  );
+}
+
 export function makeHairMaterial(): THREE.MeshPhysicalMaterial {
-  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0, sheen: 1, sheenRoughness: 0.35, sheenColor: 0x2a2520 });
+  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0, sheen: 1, sheenRoughness: 0.35, sheenColor: 0x1a1714, specularIntensity: 0.45 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAO;\nvarying vec3 vHP;\nvarying float vHairAO;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHP = position;\nvHairAO = aAO;');
+      .replace('#include <common>', '#include <common>\nattribute float aAO;\nvarying vec3 vHP;\nvarying float vHairAO;\nvarying vec3 vHairT;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vHP = position;
+vHairAO = aAO;
+{
+  // strands run from the crown outwards and, below the ears, straight down
+  vec3 fl = normalize(position - vec3(0.0, 1.79, -0.02));
+  fl = normalize(mix(fl, vec3(0.0, -1.0, 0.0), smoothstep(1.66, 1.56, position.y)));
+  vec3 t = fl - normal * dot(fl, normal);
+  mat3 im = mat3(1.0);
+  #ifdef USE_INSTANCING
+  im = mat3(instanceMatrix);
+  #endif
+  vHairT = normalize(mat3(modelViewMatrix) * (im * t) + 1e-6);
+}`,
+      );
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\n${HAIR_FRAG}`)
+      .replace('#include <lights_physical_pars_fragment>', hairLighting(THREE.ShaderChunk.lights_physical_pars_fragment))
       .replace('#include <color_fragment>', '#include <color_fragment>\nhairSurface(diffuseColor.rgb);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = hRough;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);')
@@ -720,7 +1028,7 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
  * kind: 0 fabric (police cap: + badge), 1 knit, 2 hard (helmet, gun, phone), 3 cap
  */
 export function makeGearMaterial(kind: number, roughness: number, metalness = 0): THREE.MeshPhysicalMaterial {
-  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness, metalness, sheen: kind === 2 ? 0 : 0.6, sheenRoughness: 0.6, sheenColor: 0x202020 });
+  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness, metalness, sheen: kind === 2 || kind === 5 ? 0 : 0.6, sheenRoughness: 0.6, sheenColor: 0x202020 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vHP;')
@@ -750,6 +1058,19 @@ export function makeGearMaterial(kind: number, roughness: number, metalness = 0)
       float seam = 0.0;
       for (int i = 0; i < 3; i++) { float a = float(i) * 1.047; seam += 1.0 - smoothstep(0.0, 0.0015, abs(vHP.x * cos(a) - (vHP.z + 0.012) * sin(a))); }
       diffuseColor.rgb *= 1.0 - seam * step(1.73, vHP.y) * 0.25;`;
+    else if (kind === 4)
+      // woven fabric / nylon: weave, soft creases, a little wear
+      body = `
+      float wv = sin(vHP.x * 2600.0) * sin(vHP.y * 2600.0 + vHP.z * 2600.0);
+      fH = wv * 0.00006 + (pplFbm(vHP * 40.0) - 0.5) * 0.0025;
+      diffuseColor.rgb *= 0.86 + 0.22 * pplFbm(vHP * 25.0);`;
+    else if (kind === 5)
+      // leather: pebbled grain, darker creases, worn edges
+      body = `
+      float gr = pplNoise(vHP * 900.0);
+      fH = gr * 0.00012 + (pplFbm(vHP * 60.0) - 0.5) * 0.0012;
+      diffuseColor.rgb *= 0.8 + 0.3 * pplFbm(vHP * 50.0);
+      roughnessFactor = clamp(roughnessFactor + (gr - 0.5) * 0.2, 0.15, 1.0);`;
     else body = `fH = (pplNoise(vHP * 300.0) - 0.5) * 0.0002; diffuseColor.rgb *= 0.9 + 0.15 * pplNoise(vHP * 120.0);`;
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\n${FABRIC_FRAG}`)

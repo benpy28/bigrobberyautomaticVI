@@ -888,7 +888,7 @@ function smooth01(t: number): number {
   return s * s * (3 - 2 * s);
 }
 
-export type HairStyle = 'crop' | 'side' | 'curly' | 'afro' | 'long' | 'bob' | 'bun' | 'pony' | 'waves';
+export type HairStyle = 'crop' | 'side' | 'curly' | 'afro' | 'long' | 'bob' | 'bun' | 'pony' | 'waves' | 'slick' | 'fringe' | 'braids' | 'rows';
 
 function hash3(x: number, y: number, z: number): number {
   let h = Math.imul(Math.floor(x) | 0, 374761393) + Math.imul(Math.floor(y) | 0, 668265263) + Math.imul(Math.floor(z) | 0, 2147483647);
@@ -912,7 +912,7 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
   const fem = spec.bt.sex;
   const fh: Filter = { regions: 1 << R.head, stubs: false };
   const head = (x: number, y: number, z: number) => field(spec, x, y, z, fh);
-  const thick = { crop: 0.007, side: 0.011, curly: 0.02, afro: 0.05, long: 0.012, bob: 0.014, bun: 0.009, pony: 0.009, waves: 0.016 }[style];
+  const thick = { crop: 0.007, side: 0.011, curly: 0.02, afro: 0.05, long: 0.012, bob: 0.014, bun: 0.009, pony: 0.009, waves: 0.016, slick: 0.01, fringe: 0.006, braids: 0.01, rows: 0.0055 }[style];
   const f = (x: number, y: number, z: number): number => {
     const hl = hairline(x, z, fem);
     // taper to nothing at the hair line
@@ -923,16 +923,33 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
       // volume on top, swept to one side
       d = smin(d, ellipsoid(0.012, 1.765, 0.02, 0.07, 0.03, 0.075)(x, y, z), 0.04);
     }
+    if (style === 'slick') {
+      // combed straight back: volume over the top, flat at the sides
+      d = smin(d, ellipsoid(0, 1.77, -0.01, 0.068, 0.028, 0.09)(x, y, z), 0.035);
+      d += Math.abs(Math.sin(x * 260)) * 0.0012;
+    }
+    if (style === 'rows') {
+      // cornrows: ridges running from the hair line to the nape
+      const a = Math.atan2(x, y - 1.62);
+      d -= (Math.pow(Math.abs(Math.cos(a * 13)), 3) - 0.5) * 0.004;
+    }
     if (style === 'curly' || style === 'afro' || style === 'waves') d += (vnoise(x * 160, y * 160, z * 160) - 0.5) * (style === 'afro' ? 0.012 : 0.006);
     if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 120, y * 120, z * 120) - 0.5) * 0.014, 0.03);
     // cut away below the hairline (the face, ears and neck)
     let cut = hl - y;
-    if (style === 'long' || style === 'bob' || style === 'waves') {
+    if (style === 'fringe') {
+      // thinning on top: only a horseshoe round the sides and the back is left
+      const crownY = 1.712 + Math.max(0, -z - 0.02) * 0.6 - Math.max(0, -z - 0.08) * 1.2;
+      cut = Math.max(cut, y - crownY - (vnoise(x * 70, y * 70, z * 70) - 0.5) * 0.012);
+    }
+    if (style === 'long' || style === 'bob' || style === 'waves' || style === 'braids') {
       // a curtain falling behind the ears to the shoulders / jaw
-      const bottom = style === 'long' ? 1.43 : style === 'waves' ? 1.47 : 1.56;
+      const bottom = style === 'long' ? 1.43 : style === 'braids' ? 1.38 : style === 'waves' ? 1.47 : 1.56;
       const yy = Math.min(Math.max(y, bottom + 0.02), 1.68);
       const flare = (1.68 - yy) * (style === 'bob' ? 0.12 : 0.2);
-      const curtain = ellipsoid(0, 1.68, -0.018, 0.088 + flare, 0.1, 0.104 + flare * 0.6)(x, 1.68, z) - (style === 'waves' ? (vnoise(x * 90, y * 50, z * 90) - 0.5) * 0.02 : 0);
+      let curtain = ellipsoid(0, 1.68, -0.018, 0.088 + flare, 0.1, 0.104 + flare * 0.6)(x, 1.68, z) - (style === 'waves' ? (vnoise(x * 90, y * 50, z * 90) - 0.5) * 0.02 : 0);
+      // box braids: the curtain is a row of ropes, each a twist of three strands
+      if (style === 'braids') curtain += Math.pow(Math.abs(Math.sin(Math.atan2(x, z + 0.018) * 15 + Math.sin(y * 260) * 0.35)), 0.7) * 0.007 - 0.002;
       const shape = smax(curtain, Math.max(bottom - y, y - 1.7), 0.01);
       // keep the face and the front of the neck clear
       const face = z - lerp(0.02, -0.005, smooth01((1.66 - y) / 0.08)) - Math.abs(x) * 0.25;
@@ -966,9 +983,11 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
 }
 
 export type HatKind = 'police' | 'beanie' | 'helmet' | 'cap';
+/** Head gear built like hats (peopleGear). */
+export type HeadGear = HatKind | 'hood' | 'hardhat' | 'phones';
 
 /** Hats, in bind head space (sized over the male head). */
-export function buildHat(kind: HatKind): THREE.BufferGeometry {
+export function buildHat(kind: HeadGear): THREE.BufferGeometry {
   const yTop = 1.79;
   let f: SDF;
   if (kind === 'police') {
@@ -991,13 +1010,51 @@ export function buildHat(kind: HatKind): THREE.BufferGeometry {
     const dome = ellipsoid(0, 1.71, -0.015, 0.1, 0.112, 0.122);
     const inner = ellipsoid(0, 1.71, -0.015, 0.088, 0.1, 0.11);
     f = (x, y, z) => smax(smax(dome(x, y, z), -inner(x, y, z), 0.004), 1.665 - y + (z > 0.03 ? (z - 0.03) * 0.9 : 0), 0.006);
+  } else if (kind === 'hood') {
+    // a hood up: a soft shell round the head, open at the face, falling to the shoulders behind
+    const outer = ellipsoid(0, 1.69, -0.03, 0.112, 0.128, 0.138);
+    const inner = ellipsoid(0, 1.69, -0.03, 0.098, 0.114, 0.124);
+    const drape = cone(0, 1.62, -0.055, 0.1, 0, 1.44, -0.085, 0.15);
+    const drapeIn = cone(0, 1.62, -0.055, 0.087, 0, 1.43, -0.085, 0.138);
+    f = (x, y, z) => {
+      let d = smin(outer(x, y, z), drape(x, y, z), 0.04);
+      d = smax(d, -smin(inner(x, y, z), drapeIn(x, y, z), 0.04), 0.004);
+      // the face opening, with a rolled edge
+      const open = Math.max(-z + 0.005, Math.hypot(x / 0.079, (y - 1.628) / 0.112) - 1) * 0.08;
+      d = smax(d, -open, 0.008);
+      d = smax(d, 1.42 - y, 0.01);
+      d -= vnoise(x * 60, y * 60, z * 60) * 0.004;
+      return d;
+    };
+  } else if (kind === 'hardhat') {
+    const dome = ellipsoid(0, 1.725, -0.012, 0.108, 0.092, 0.128);
+    const inner = ellipsoid(0, 1.725, -0.012, 0.098, 0.082, 0.118);
+    const brim = ellipsoid(0, 1.728, 0.004, 0.132, 0.0055, 0.158);
+    const ridge = rbox(0, 1.81, -0.01, 0.012, 0.012, 0.1, 0.008);
+    f = (x, y, z) => {
+      const shell = smax(Math.min(dome(x, y, z), ridge(x, y, z)), -inner(x, y, z), 0.002);
+      return smax(Math.min(smax(shell, 1.726 - y, 0.002), brim(x, y, z)), -(inner(x, y, z) + 0.004), 0.002);
+    };
+  } else if (kind === 'phones') {
+    // over-ear headphones: a band over the crown and two cups
+    f = (x, y, z) => {
+      const r = (Math.hypot(x / 0.097, (y - 1.66) / 0.132) - 1) * 0.1;
+      let band = Math.hypot(r, (z + 0.008) * 0.6) - 0.0065;
+      band = smax(band, 1.665 - y, 0.004);
+      let d = band;
+      for (const s of [1, -1]) {
+        d = smin(d, ellipsoid(s * 0.089, 1.652, -0.006, 0.017, 0.038, 0.033)(x, y, z), 0.008);
+        d = Math.min(d, ellipsoid(s * 0.079, 1.652, -0.006, 0.009, 0.032, 0.028)(x, y, z));
+      }
+      return d;
+    };
   } else {
     const dome = ellipsoid(0, 1.715, -0.012, 0.088, 0.088, 0.104);
     const inner = ellipsoid(0, 1.715, -0.012, 0.08, 0.08, 0.096);
     const peak = rbox(0, 1.728, 0.118, 0.072, 0.0035, 0.05, 0.003, 0.12);
     f = (x, y, z) => Math.min(smax(smax(dome(x, y, z), -inner(x, y, z), 0.003), 1.722 - y, 0.003), smax(peak(x, y, z), -inner(x, y, z), 0.002));
   }
-  const raw = surfaceNets(f, [-0.14, 1.6, -0.16], [0.14, 1.85, 0.2], 0.004);
+  const raw = kind === 'hood' ? surfaceNets(f, [-0.19, 1.4, -0.25], [0.19, 1.85, 0.14], 0.0055) : surfaceNets(f, [-0.15, 1.58, -0.18], [0.15, 1.85, 0.2], 0.004);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(raw.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(raw.nrm, 3));

@@ -21,6 +21,10 @@ import type { BodySpec, BodyType, HairStyle, HatKind, Lod, PackedGeometry, Peopl
 import { makeBodyMaterial, makeGearMaterial, makeHairMaterial } from './peopleShader';
 import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } from './weaponsHD';
 import type { HeldId, WeaponModel } from './weaponsHD';
+import { refineLook } from './peopleLook';
+import type { Look } from './peopleLook';
+import { PeopleGear } from './peopleGear';
+import { applyProportions, PeopleAnim, proportionScale, strideOf } from './peopleAnim';
 
 function bits(seed: number): number {
   let h = (seed * 2654435761) >>> 0;
@@ -146,6 +150,8 @@ interface Traits {
   watch: number; // 0 crossed, 1 hands on hips
   outfit: Float32Array; // 32 floats
   key: string;
+  /** Proportions, walk, gear... (peopleLook). */
+  look?: Look;
 }
 
 const col = new THREE.Color();
@@ -465,6 +471,8 @@ export class PeopleRendererHD {
   private holster: Rigid;
   private holsterGun: THREE.Matrix4;
   private traits = new Map<number, Traits>();
+  private gear = new PeopleGear();
+  private anim = new PeopleAnim();
   private live = new Map<number, Live>();
   private time = 0;
   private last = 0;
@@ -490,6 +498,7 @@ export class PeopleRendererHD {
   constructor(private readonly camera?: THREE.Camera, max = 160) {
     const t0 = performance.now();
     const body = makeBodyMaterial(false);
+    const bodyFar = makeBodyMaterial(false, true);
     const skirtMat = makeBodyMaterial(true);
     const hairMat = makeHairMaterial();
     const jobs: PeopleJob[] = [];
@@ -502,11 +511,11 @@ export class PeopleRendererHD {
       const caps = [24, max, max];
       // The coarse body now; the detailed ones are sculpted in a worker and swapped in when ready.
       const far = buildBody(spec, 2);
-      this.crowds.push(([0, 1, 2] as Lod[]).map((l) => new Crowd(far, body, caps[l])));
+      this.crowds.push(([0, 1, 2] as Lod[]).map((l) => new Crowd(far, l === 2 ? bodyFar : body, caps[l])));
       this.ready.push([false, false, true]);
       if (sex === 1) this.skirts.push([new Crowd(buildSkirt(bt, 0), skirtMat, 24), new Crowd(buildSkirt(bt, 1), skirtMat, max), new Crowd(buildSkirt(bt, 1), skirtMat, max)]);
       jobs.push({ kind: 'body', sex, lod: 1 });
-      const styles: HairStyle[] = sex === 0 ? ['crop', 'side', 'curly', 'afro'] : ['long', 'bob', 'bun', 'pony', 'waves', 'afro', 'curly', 'crop'];
+      const styles: HairStyle[] = sex === 0 ? ['crop', 'side', 'curly', 'afro', 'slick', 'fringe', 'long', 'bun', 'rows'] : ['long', 'bob', 'bun', 'pony', 'waves', 'afro', 'curly', 'crop', 'braids', 'rows'];
       for (const st of styles) {
         this.hairs.set(`${sex}:${st}`, [new Rigid(new THREE.BufferGeometry(), hairMat, 32), new Rigid(new THREE.BufferGeometry(), hairMat, max)]);
         jobs.push({ kind: 'hair', sex, style: st, detail: 0.009, slot: 1 });
@@ -548,6 +557,7 @@ export class PeopleRendererHD {
     this.holsterGun = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0.013, 0, 1, 0, -0.058, 0, 0, 0, 1);
     this.holster = new Rigid(merge([box(0.045, 0.15, 0.07, 0, -0.06, 0, 0, 0.01), box(0.03, 0.05, 0.09, 0, 0.03, -0.01, -0.3, 0.008)]), makeGearMaterial(2, 0.45), max);
     this.group.add(this.holster.mesh);
+    this.group.add(this.gear.group);
     // eslint-disable-next-line no-console
     console.info(`peopleHD: coarse bodies built in ${Math.round(performance.now() - t0)} ms`);
   }
@@ -620,6 +630,7 @@ export class PeopleRendererHD {
     for (const c of this.crowds.flat()) c.begin();
     for (const c of this.skirts.flat()) c.begin();
     heldGuns.length = 0;
+    this.anim.frame(this.dt);
     if (this.camera) {
       this.camera.getWorldPosition(this.camPos);
       this.haveCam = true;
@@ -634,6 +645,7 @@ export class PeopleRendererHD {
     const key = `${p.shirt}|${p.pants}|${p.hat}|${p.skin}`;
     if (!tr || tr.key !== key) {
       tr = makeTraits(p);
+      refineLook(tr, face);
       this.traits.set(face, tr);
       if (this.traits.size > 4000) this.traits.clear();
     }
@@ -658,7 +670,8 @@ export class PeopleRendererHD {
     }
     lv.seen = this.time;
     const sp = p.pose === 'dead' ? 0 : p.speed;
-    const stride = 0.95 + 0.5 * sp;
+    const stride = strideOf(sp, tr.look, tr.height);
+    if (face === 424242) this.anim.notePlayer(p.x, p.y, p.z, p.gun);
     lv.ph = (lv.ph + (sp * this.dt) / stride) % 1;
     // shots: the muzzle timer jumps up on every shot
     const fire = p.fire ?? 0;
@@ -692,6 +705,7 @@ export class PeopleRendererHD {
     this.glasses.end();
     this.phone.end();
     this.holster.end();
+    this.gear.end();
   }
 
   // ------------------------------------------------------------ attachments
@@ -712,7 +726,7 @@ export class PeopleRendererHD {
     const law = tr.outfit[23] > 0;
     const held = this.inHand(p, tr);
     if (held) this.drawHeld(held, hand, dist);
-    if (p.pose === 'phone') this.phone.push(hand);
+    if (p.pose === 'phone' || this.anim.texting) this.phone.push(hand);
     if (law && tr.outfit[23] !== 3) {
       // holster on the right hip, with the sidearm in it unless it's in the hand
       this.M.copy(this.W[B.pelvis]).multiply(this.M2.makeTranslation(-0.175 * tr.build, -0.07, 0.0));
@@ -724,6 +738,7 @@ export class PeopleRendererHD {
         pg.moving?.push(this.M);
       }
     }
+    if (tr.look && !(p.pose === 'dead' && tr.look.gear & 0x18)) this.gear.push(tr.look, (b) => this.skin(b, tr), lod, dist);
   }
 
   /** Which weapon this person holds (null: none / fists). */
@@ -791,6 +806,9 @@ export class PeopleRendererHD {
   }
   private scaleM = new THREE.Matrix4();
   private boneScale(b: number, tr: Traits): THREE.Matrix4 {
+    return proportionScale(b, tr.look, this.boneScale0(b, tr));
+  }
+  private boneScale0(b: number, tr: Traits): THREE.Matrix4 {
     const w = tr.build;
     switch (b) {
       case B.pelvis: return this.scaleM.makeScale(lerp(1, w, 0.7), 1, lerp(1, tr.belly, 0.4));
@@ -851,9 +869,11 @@ export class PeopleRendererHD {
     off[B.shR * 3] *= lerp(1, tr.build, 0.8);
     off[B.hipL * 3] *= lerp(1, tr.build, 0.5);
     off[B.hipR * 3] *= lerp(1, tr.build, 0.5);
+    applyProportions(off, tr.look);
 
     const fem = tr.sex;
     const pose = p.pose;
+    this.anim.begin(p.face ?? 7, pose + (p.gun ? 'g' : '') + (p.speed < 0.3 ? 's' : 'm'), this.dt);
     const dead = pose === 'dead';
     const moving = pose === 'walk' || pose === 'aim' || pose === 'phone' || pose === 'punch';
     const sp = moving ? p.speed : 0;
@@ -915,11 +935,14 @@ export class PeopleRendererHD {
       this.setR(B.shL + o, sw - 0.03 * amt, 0, s * (0.1 + run * 0.1 + (tr.build - 1) * 0.4) + idle * s * 0.02 * Math.sin(t * 1.6));
       this.setR(B.elL + o, -elb, 0, 0);
       this.setR(B.wrL + o, run * 0.1, -s * lerp(0.45, 0.9, run), 0);
-      const curl = lerp(0.22, 1.25, run);
+      const curl = lerp(tr.look?.curl ?? 0.22, 1.25, run);
       this.setR(B.knL + o, 0, 0, -s * curl);
       this.setR(B.fiL + o, 0, 0, -s * curl * 1.2);
     }
 
+    if (!dead && pose !== 'cower') this.anim.legs(this.rot, off, ph, amt, run, strideOf(sp, tr.look, tr.height), tr.height);
+    this.anim.style(this.rot, tr.look, amt, run);
+    if (pose === 'walk' || pose === 'watch' || pose === 'phone') this.anim.lookAt(this.rot, tr.look, p.x, p.y, p.z, p.heading, amt, this.dt);
     // ---- poses
     const chestLocal = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
     const sh = (s: number) => new THREE.Vector3(off[(s > 0 ? B.shL : B.shR) * 3], off[(s > 0 ? B.shL : B.shR) * 3 + 1], off[(s > 0 ? B.shL : B.shR) * 3 + 2]);
@@ -1097,6 +1120,13 @@ export class PeopleRendererHD {
         armIK(-1, chestLocal(-0.17 * tr.build, -0.3, 0.03), chestLocal(-1, 0, -0.6), chestLocal(0.3, -1, 0.4), chestLocal(0, -0.4, 1));
       }
       this.addR(B.head, 0.03, 0, 0);
+    } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.look?.texting) {
+      // looking at a phone held in both hands
+      armIK(-1, chestLocal(-0.05, -0.06, 0.27), chestLocal(-1, -1, -0.3), chestLocal(0.1, 0.3, 1), chestLocal(-1, 0, 0));
+      armIK(1, chestLocal(0.02, -0.09, 0.25), chestLocal(1, -1, -0.3), chestLocal(-0.3, 0.2, 1), chestLocal(1, 0, 0));
+      this.addR(B.neck, 0.22, 0, 0);
+      this.addR(B.head, 0.32, 0, 0);
+      this.anim.texting = true;
     } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.idle === 1 && tr.outfit[7] !== 3 && tr.outfit[7] !== 7) {
       // hands in the front pockets
       for (const s of [1, -1]) armIK(s, chestLocal(s * 0.135 * tr.build, -0.37, 0.07), chestLocal(s, -0.2, -0.8), chestLocal(-s * 0.15, -1, 0.3), chestLocal(0, 0, 1));
@@ -1171,7 +1201,7 @@ export class PeopleRendererHD {
     root.compose(this.v.set(p.x, p.y + 0.01 + fall * 0.13, p.z), this.q, this.s.set(hscale, hscale, hscale));
     for (let b = 0; b < NBONES; b++) {
       const pa = PARENT[b];
-      const R = this.ikSet[b] ? this.Rq[b] : this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ'));
+      const R = this.anim.blend(b, this.ikSet[b] ? this.Rq[b] : this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ')));
       let ox = off[b * 3], oy = off[b * 3 + 1], oz = off[b * 3 + 2];
       if (b === B.pelvis) {
         ox += pelX;

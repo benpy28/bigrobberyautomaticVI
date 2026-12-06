@@ -1,0 +1,323 @@
+/**
+ * Ultra people: individual looks on top of the outfit the renderer derives from the sim's colours.
+ *
+ * Everything here is a pure function of the person's face seed (render-only, never touches the sim):
+ * body proportions and posture, a walk style, a realistic skin tone from a continuous range, dyed
+ * (not neon) fabric, hair style and greying, jobs you can read from the clothes (hi-vis workers,
+ * scrubs, aprons, suits, puffer jackets, hoods up) and accessories (bags, headphones, sunglasses,
+ * watches, earrings, make-up, prints, wear and dirt). Colours keep the sim's hue so a witness's
+ * "pink shirt" is still a pink shirt.
+ */
+import * as THREE from 'three';
+import type { HairStyle, HatKind } from './peopleMesh';
+
+/** Outfit codes shared with peopleShader (`top` / `bot` in the outfit block). */
+export const TOP = { tee: 0, long: 1, shirt: 2, polo: 3, hoodie: 4, jacket: 5, tank: 6, police: 7, swat: 8, army: 9, dress: 10, blouse: 11, sweater: 12, puffer: 13, suit: 14, hivis: 15, scrubs: 16, apron: 17 } as const;
+export const BOT = { jeans: 0, chinos: 1, shorts: 2, skirt: 3, joggers: 4, uniform: 5, cargo: 6, dressBot: 7, leggings: 8, suit: 9, scrubs: 10 } as const;
+
+/** Things worn on top of the body (PeopleGear draws them). */
+export const GEAR = { backpack: 1, shoulderBag: 2, phones: 4, shades: 8, hood: 16, hardhat: 32 } as const;
+
+export interface WalkStyle {
+  /** Stride length (phase rate is matched to it, so the feet don't slide). */
+  stride: number;
+  /** Arm swing, hip sway, forward lean (rad), bounce, shoulder roll (swagger). */
+  arms: number;
+  sway: number;
+  lean: number;
+  bounce: number;
+  roll: number;
+  /** Elbows held bent (elderly, brisk walkers). */
+  elbow: number;
+}
+
+export interface Look {
+  walk: WalkStyle;
+  /** Posture: + slouches (shoulders and head forward). */
+  slouch: number;
+  /** Proportions (1 = the base body): shoulder and hip width, leg, arm, torso and neck length. */
+  shW: number;
+  hipW: number;
+  legK: number;
+  armK: number;
+  torsoK: number;
+  neckK: number;
+  /** Relaxed finger curl. */
+  curl: number;
+  /** How readily they look at you (0..1). */
+  curious: number;
+  /** Idles looking at their phone. */
+  texting: boolean;
+  gear: number;
+  gearCol: THREE.Color;
+  bagCol: THREE.Color;
+}
+
+/** The parts of the renderer's traits a look reads and refines. */
+export interface LookHost {
+  sex: 0 | 1;
+  height: number;
+  build: number;
+  belly: number;
+  hair: HairStyle | null;
+  hairCol: THREE.Color;
+  hat: HatKind | null;
+  hatCol: THREE.Color;
+  glasses: boolean;
+  seed: number;
+  outfit: Float32Array;
+  look?: Look;
+}
+
+function mix32(x: number): number {
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d);
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b);
+  return (x ^ (x >>> 16)) >>> 0;
+}
+/** A stream of independent 0..1 numbers for one person. */
+function stream(face: number): () => number {
+  let s = mix32(face * 0x9e3779b1 + 0x632be5ab);
+  return () => {
+    s = mix32(s + 0x6d2b79f5);
+    return s / 4294967296;
+  };
+}
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+
+/**
+ * Skin albedo ramp (linear RGB), very fair to deep. Real skin keeps far more red than green or
+ * blue at every depth; the sim's six tones pick a place on it and each person moves along it.
+ */
+const SKIN_RAMP: [number, number, number][] = [
+  [0.62, 0.43, 0.35],
+  [0.55, 0.37, 0.28],
+  [0.47, 0.3, 0.2],
+  [0.38, 0.235, 0.15],
+  [0.29, 0.17, 0.1],
+  [0.19, 0.105, 0.064],
+  [0.115, 0.064, 0.041],
+  [0.068, 0.039, 0.028],
+];
+const SIM_SKIN: Record<number, number> = { 0xffdbac: 0.02, 0xf1c27d: 0.16, 0xe0ac69: 0.3, 0xc68642: 0.47, 0x8d5524: 0.68, 0x6b4226: 0.84 };
+
+function skinAt(u: number, out: number[]): void {
+  const x = clamp01(u) * (SKIN_RAMP.length - 1);
+  const i = Math.min(SKIN_RAMP.length - 2, Math.floor(x));
+  const t = x - i;
+  for (let k = 0; k < 3; k++) out[k] = lerp(SKIN_RAMP[i][k], SKIN_RAMP[i + 1][k], t);
+}
+
+const hsl = { h: 0, s: 0, l: 0 };
+const c0 = new THREE.Color();
+/** A dyed-fabric version of a sim colour: same hue, real-world saturation and value, per person. */
+function dye(o: Float32Array, at: number, rnd: () => number, strength = 1): void {
+  c0.setRGB(o[at], o[at + 1], o[at + 2]);
+  c0.getHSL(hsl);
+  const grey = hsl.s < 0.12;
+  const s = grey ? hsl.s : hsl.s * lerp(0.42, 0.78, rnd()) * strength + hsl.s * (1 - strength);
+  let l = hsl.l * lerp(0.62, 1.0, rnd());
+  if (!grey) l = Math.min(l, 0.42);
+  else if (l > 0.5) l = lerp(0.48, 0.62, rnd()); // whites are off-white
+  c0.setHSL((hsl.h + (rnd() - 0.5) * 0.03 + 1) % 1, s, l);
+  o[at] = c0.r;
+  o[at + 1] = c0.g;
+  o[at + 2] = c0.b;
+}
+function setHex(o: Float32Array, at: number, hex: number): void {
+  c0.setHex(hex);
+  o[at] = c0.r;
+  o[at + 1] = c0.g;
+  o[at + 2] = c0.b;
+}
+
+const PLAYER = 424242;
+
+/**
+ * Refine a person's traits in place (called once per person, when their traits are made).
+ * `face` is the person's stable seed.
+ */
+export function refineLook(tr: LookHost, face: number): Look {
+  const r = stream(face);
+  const o = tr.outfit;
+  const fem = tr.sex === 1;
+  const uni = o[23];
+  const age = o[29];
+  const player = face === PLAYER;
+  const civ = uni === 0 && !player;
+  let top = o[3];
+  let bot = o[7];
+  let gear = 0;
+
+  // ---- skin: a continuous range of real tones and undertones
+  {
+    // recover the sim tone from the renderer's albedo (darker skins have a lower red)
+    const red = o[8];
+    let u = red > 0.83 ? SIM_SKIN[0xffdbac] : red > 0.66 ? SIM_SKIN[0xf1c27d] : red > 0.47 ? SIM_SKIN[0xe0ac69] : red > 0.25 ? SIM_SKIN[0xc68642] : red > 0.12 ? SIM_SKIN[0x8d5524] : SIM_SKIN[0x6b4226];
+    u += (r() - 0.5) * 0.16;
+    if (u > 0.8) u += r() * 0.14;
+    const sk = [0, 0, 0];
+    skinAt(u, sk);
+    // undertone: pink, golden or olive
+    const ut = r();
+    if (ut < 0.33) (sk[0] *= 1.04), (sk[2] *= 1.05), (sk[1] *= 0.98);
+    else if (ut < 0.66) (sk[1] *= 1.03), (sk[2] *= 0.9);
+    else (sk[0] *= 0.96), (sk[1] *= 1.02);
+    // older people a touch sallower
+    const sallow = Math.max(0, age - 0.6) * 0.12;
+    o[8] = sk[0] * (1 - sallow);
+    o[9] = sk[1];
+    o[10] = sk[2] * (1 - sallow * 0.5);
+  }
+
+  // ---- jobs and garments you can read
+  const roll = r();
+  if (civ) {
+    if (roll < 0.05) {
+      top = TOP.hivis;
+      bot = r() < 0.6 ? BOT.cargo : BOT.jeans;
+      o[15] = 2; // boots
+      setHex(o, 12, r() < 0.5 ? 0x4a3420 : 0x161412);
+      o[24] = r() < 0.5 ? 0.28 : 1;
+      if (r() < 0.55) gear |= GEAR.hardhat;
+    } else if (roll < 0.08) {
+      top = TOP.scrubs;
+      bot = BOT.scrubs;
+      o[24] = 0.26;
+      o[25] = 0.97;
+      o[15] = r() < 0.6 ? 4 : 0;
+    } else if (roll < 0.11) {
+      top = TOP.apron;
+      if (bot === BOT.skirt || bot === BOT.dressBot || bot === BOT.shorts) bot = BOT.chinos;
+      o[24] = r() < 0.5 ? 0.62 : 0.27;
+    } else if (roll < (fem ? 0.16 : 0.23) && top !== TOP.dress) {
+      top = TOP.suit;
+      bot = fem && (bot === BOT.skirt) ? BOT.skirt : BOT.suit;
+      o[24] = 1;
+      o[25] = 0.97;
+      if (!fem) o[15] = 1;
+    } else if (roll < (fem ? 0.24 : 0.3) && (top === TOP.jacket || top === TOP.hoodie || top === TOP.long || top === TOP.sweater)) {
+      top = TOP.puffer;
+      o[24] = 1;
+    }
+  }
+  if (civ) {
+    dye(o, 0, r);
+    dye(o, 4, r, 0.7);
+  }
+  if (top === TOP.suit) {
+    // suit cloth: charcoal, navy, grey, black, a brown or a beige; the shirt shows at the front
+    const suits = [0x26282d, 0x1f2638, 0x4a4d52, 0x141416, 0x5b4636, 0x8a7d68, 0x2e3440];
+    const shirt = [o[0], o[1], o[2]];
+    setHex(o, 0, suits[Math.floor(r() * suits.length)]);
+    o[4] = o[0];
+    o[5] = o[1];
+    o[6] = o[2];
+    // the shirt (accent) keeps the sim hue, pale
+    o[20] = lerp(shirt[0], 0.62, 0.55);
+    o[21] = lerp(shirt[1], 0.62, 0.55);
+    o[22] = lerp(shirt[2], 0.62, 0.55);
+  }
+  if (top === TOP.hivis) {
+    // vest colour lives in the accent: fluorescent yellow or orange
+    setHex(o, 20, r() < 0.65 ? 0xd8f020 : 0xff6a10);
+  }
+  if (top === TOP.apron) setHex(o, 20, [0x141414, 0x2b4a32, 0x5a3a24, 0xd8d4cc, 0x1d2a44][Math.floor(r() * 5)]);
+  if (bot === BOT.scrubs) {
+    o[4] = o[0];
+    o[5] = o[1];
+    o[6] = o[2];
+  }
+  o[3] = top;
+  o[7] = bot;
+
+  // ---- hair: more styles, greying with age
+  if (civ && !tr.hat) {
+    const dark = o[8] < 0.22;
+    const h = r();
+    if (!fem) {
+      if (age > 0.62 && h < 0.3) tr.hair = 'fringe';
+      else if (h < 0.08) tr.hair = 'slick';
+      else if (h < 0.13) tr.hair = 'long';
+      else if (h < 0.17) tr.hair = 'bun';
+      else if (h < 0.22 && dark) tr.hair = 'rows';
+    } else {
+      if (h < 0.12 && dark) tr.hair = 'braids';
+      else if (h < 0.17 && dark) tr.hair = 'rows';
+    }
+  }
+  if (tr.hair === 'fringe') o[19] = 4;
+  if (!player) {
+    const grey = clamp01((age - 0.55) / 0.4) * lerp(0.6, 1, r());
+    if (grey > 0) {
+      const g = lerp(0.42, 0.62, r());
+      tr.hairCol.lerp(c0.setRGB(g, g * 0.97, g * 0.93), grey);
+      o[16] = tr.hairCol.r;
+      o[17] = tr.hairCol.g;
+      o[18] = tr.hairCol.b;
+    }
+  }
+
+  // ---- hoods, hard hats and accessories
+  if (civ && top === TOP.hoodie && !tr.hat && r() < 0.28) gear |= GEAR.hood;
+  if (gear & (GEAR.hood | GEAR.hardhat)) {
+    // hair that fits under it
+    if (tr.hair && tr.hair !== 'crop' && tr.hair !== 'rows') tr.hair = fem ? 'crop' : 'crop';
+    o[19] = 3;
+  }
+  const young = age < 0.55;
+  if (civ) {
+    const a = r();
+    if (young && a < 0.16) gear |= GEAR.backpack;
+    else if (a < (fem ? 0.36 : 0.2)) gear |= GEAR.shoulderBag;
+    if (young && !(gear & (GEAR.hood | GEAR.hardhat)) && !tr.hat && r() < 0.1) gear |= GEAR.phones;
+    if (!tr.glasses && r() < 0.12) gear |= GEAR.shades;
+  } else if (uni === 1 && r() < 0.25) gear |= GEAR.shades;
+
+  // ---- shader-only details (packed into spare bits of the outfit)
+  const watch = r() < (top === TOP.suit ? 0.7 : 0.35) ? 1 : 0;
+  const earring = fem ? (r() < 0.5 ? 1 + Math.floor(r() * 2) : 0) : r() < 0.07 ? 1 : 0;
+  o[27] = (o[27] % 8) + 8 * watch + 16 * earring;
+  let print = 0;
+  if (civ && (top === TOP.tee || top === TOP.hoodie || top === TOP.sweater || top === TOP.tank) && o[31] % 4 === 0 && r() < 0.45) print = 1 + Math.floor(r() * 5);
+  const makeup = fem && civ ? (r() < 0.6 ? 1 + Math.floor(r() * 3) : 0) : 0;
+  let dirt = Math.floor(r() * r() * 3);
+  if (top === TOP.hivis) dirt = 2 + Math.floor(r() * 2);
+  if (top === TOP.suit || uni > 0) dirt = 0;
+  o[31] = (o[31] % 4) + 4 * print + 32 * makeup + 128 * dirt;
+
+  // ---- body, posture and walk
+  const sh = fem ? lerp(0.93, 1.04, r()) : lerp(0.94, 1.09, r());
+  const hip = fem ? lerp(0.98, 1.14, r()) : lerp(0.94, 1.04, r());
+  const legK = lerp(0.95, 1.05, r());
+  const torsoK = lerp(0.96, 1.04, r());
+  const slouch = lerp(-0.03, 0.08, r()) + Math.max(0, age - 0.7) * 0.35;
+  const w = r();
+  let walk: WalkStyle;
+  if (age > 0.88 && !player && uni === 0) walk = { stride: 0.78, arms: 0.45, sway: 0.6, lean: 0.12, bounce: 0.5, roll: 0, elbow: 0.25 };
+  else if (w < 0.28) walk = { stride: 1.08, arms: 1.25, sway: 0.85, lean: 0.05, bounce: 1.1, roll: 0, elbow: 0.2 };
+  else if (w < 0.55) walk = { stride: 0.92, arms: 0.75, sway: 1.15, lean: -0.01, bounce: 0.9, roll: 0, elbow: 0 };
+  else if (w < 0.68 && !fem && young) walk = { stride: 1.0, arms: 1.1, sway: 0.9, lean: -0.02, bounce: 1.2, roll: 1, elbow: 0.05 };
+  else walk = { stride: 1, arms: 1, sway: 1, lean: 0.02, bounce: 1, roll: 0, elbow: 0.05 };
+  if (uni > 0) walk = { stride: 1.04, arms: 0.9, sway: 0.7, lean: 0.02, bounce: 1, roll: 0.3, elbow: 0.12 };
+  const bagC = new THREE.Color().setHex([0x111111, 0x2a2a2e, 0x4a2e1c, 0x6b4a2e, 0x1d2a44, 0x8a1c2c, 0x3b4a3a, 0xb8a890][Math.floor(r() * 8)]);
+  const look: Look = {
+    walk,
+    slouch,
+    shW: sh,
+    hipW: hip,
+    legK,
+    armK: lerp(0.97, 1.03, r()) * (0.5 + legK * 0.5),
+    torsoK,
+    neckK: lerp(0.9, 1.1, r()),
+    curl: lerp(0.38, 0.62, r()),
+    curious: civ ? lerp(0.2, 1, r()) : 0.6,
+    texting: civ && young && r() < 0.22,
+    gear,
+    gearCol: new THREE.Color(o[0], o[1], o[2]),
+    bagCol: bagC,
+  };
+  if (gear & GEAR.hardhat) look.gearCol.setHex(r() < 0.5 ? 0xe8e4d8 : r() < 0.5 ? 0xf2c020 : 0xe85a10);
+  tr.look = look;
+  return look;
+}
