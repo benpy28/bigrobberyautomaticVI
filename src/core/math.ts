@@ -71,6 +71,9 @@ export function pointInAABB(x: number, z: number, b: AABB): boolean {
  * Push a circle out of an AABB. Returns the push vector (zero if no overlap)
  * plus the contact normal.
  */
+/** Shared "no contact" result (most queries miss: no allocation for them). Never mutate. */
+const CIRCLE_MISS: Readonly<{ hit: boolean; px: number; pz: number; nx: number; nz: number }> = Object.freeze({ hit: false, px: 0, pz: 0, nx: 0, nz: 0 });
+
 export function circleVsAABB(
   cx: number,
   cz: number,
@@ -82,7 +85,7 @@ export function circleVsAABB(
   let dx = cx - qx;
   let dz = cz - qz;
   const d2 = dx * dx + dz * dz;
-  if (d2 > r * r) return { hit: false, px: 0, pz: 0, nx: 0, nz: 0 };
+  if (d2 > r * r) return CIRCLE_MISS;
   if (d2 > 1e-9) {
     const d = Math.sqrt(d2);
     const nx = dx / d;

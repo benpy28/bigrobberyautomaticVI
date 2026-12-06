@@ -252,6 +252,25 @@ export function speed(v: VehicleState): number {
 }
 
 /** Collision circles along the car's long axis (front, middle, back). */
+/** collisionCircles written into `out` (reused objects); returns how many (2 or 3). */
+export function collisionCirclesInto(v: VehicleState, out: { x: number; z: number; r: number }[]): number {
+  const fx = Math.sin(v.heading);
+  const fz = Math.cos(v.heading);
+  const r = v.spec.width / 2 + 0.05;
+  const off = Math.max(0, v.spec.length / 2 - r);
+  out[0].x = v.x + fx * off;
+  out[0].z = v.z + fz * off;
+  out[0].r = r;
+  out[1].x = v.x - fx * off;
+  out[1].z = v.z - fz * off;
+  out[1].r = r;
+  if (off <= r * 0.8) return 2;
+  out[2].x = v.x;
+  out[2].z = v.z;
+  out[2].r = r;
+  return 3;
+}
+
 export function collisionCircles(v: VehicleState): { x: number; z: number; r: number }[] {
   const f = forward(v.heading);
   const r = v.spec.width / 2 + 0.05;
@@ -451,6 +470,9 @@ function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta
 }
 
 /** One tyre-model integration sub-step. */
+/** Old cars and bikes: no stability control. */
+const NO_ESC: ReadonlySet<string> = new Set(['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally']);
+
 function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): void {
   const s = v.spec;
   const m = s.mass;
@@ -507,7 +529,7 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   }
   // Stability control (modern cars): cut power when the car starts sliding sideways.
   // Old cars and bikes have no stability control.
-  const hasEsc = !['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally'].includes(s.kind);
+  const hasEsc = !NO_ESC.has(s.kind);
   if (hasEsc && !v.handbrake && Fdrive > 0 && Math.abs(vF) > 5 && Math.abs(vL) / Math.abs(vF) > 0.1) Fdrive *= 0.25;
   const drivenN = dt === 'fwd' ? Nf : dt === 'rwd' ? Nr : Nf + Nr;
   let wheelspin = false;
@@ -695,19 +717,34 @@ function resolveWorld(v: VehicleState, city: City): void {
     v.z = c.z;
     impactAt(v, v.x, v.z - nz * r, 0, nz);
   }
+  // (Runs for every car every sub-step: no closure or circle arrays allocated here.)
   for (let iter = 0; iter < 2; iter++) {
-    for (const circ of collisionCircles(v)) {
-      city.forEachSolidNear(circ.x, circ.z, circ.r + 1, v.y + 0.25, v.y + v.spec.height, (b) => {
-        const hit = circleVsAABB(circ.x, circ.z, circ.r, b.box as AABB);
-        if (!hit.hit) return;
-        v.x += hit.px;
-        v.z += hit.pz;
-        circ.x += hit.px;
-        circ.z += hit.pz;
-        impactAt(v, circ.x - hit.nx * circ.r, circ.z - hit.nz * circ.r, hit.nx, hit.nz);
-      }, v.spec.width > 1);
+    const n = collisionCirclesInto(v, worldCircles);
+    for (let k = 0; k < n; k++) {
+      const circ = worldCircles[k];
+      worldV = v;
+      worldCirc = circ;
+      city.forEachSolidNear(circ.x, circ.z, circ.r + 1, v.y + 0.25, v.y + v.spec.height, worldHit, v.spec.width > 1);
     }
   }
+  worldV = null;
+  worldCirc = null;
+}
+
+const worldCircles = [{ x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }];
+let worldV: VehicleState | null = null;
+let worldCirc: { x: number; z: number; r: number } | null = null;
+/** resolveWorld's per-solid test (module-level so it isn't re-created per call). */
+function worldHit(b: { box: AABB }): void {
+  const v = worldV!;
+  const circ = worldCirc!;
+  const hit = circleVsAABB(circ.x, circ.z, circ.r, b.box);
+  if (!hit.hit) return;
+  v.x += hit.px;
+  v.z += hit.pz;
+  circ.x += hit.px;
+  circ.z += hit.pz;
+  impactAt(v, circ.x - hit.nx * circ.r, circ.z - hit.nz * circ.r, hit.nx, hit.nz);
 }
 
 /** Cross term used for 2D rigid-body impulses in our yaw convention. */

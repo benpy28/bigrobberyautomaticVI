@@ -98,6 +98,33 @@ export function spawnPose(city: City, a: number, b: number, t: number): { x: num
   return { x: g.x0 + (g.x1 - g.x0) * t, z: g.z0 + (g.z1 - g.z0) * t, heading: Math.atan2(g.dx, g.dz) };
 }
 
+/** Scratch for stepTraffic's obstacle scan (one module-level object: no closure per car per step). */
+const scanState = {
+  vx: 0, vz: 0, fx: 0, fz: 0, rx: 0, rz: 0, scan2: 0, halfLen: 0, decel: 5, target: 0,
+  brakingFor: 'none' as TrafficBrain['brakingFor'], honkPlayer: false,
+  /** The vehicle we're braking for (null: a person, or nothing) and the gap to it. */
+  blocker: null as VehicleState | null, blockGap: Infinity,
+};
+
+/** Something at (ox, oz) ahead in our path: slow so we can stop short of it. */
+function consider(sc: typeof scanState, ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen: number, o: VehicleState | null): void {
+  const rx = ox - sc.vx;
+  const rz = oz - sc.vz;
+  if (rx * rx + rz * rz > sc.scan2) return;
+  const fd = rx * sc.fx + rz * sc.fz;
+  const ld = rx * sc.rx + rz * sc.rz;
+  if (fd <= 0 || Math.abs(ld) > halfWidth) return;
+  const gap = fd - sc.halfLen - otherHalfLen - 2.2;
+  const lim = Math.sqrt(2 * sc.decel * Math.max(0, gap));
+  if (lim < sc.target) {
+    sc.target = lim;
+    sc.brakingFor = 'obstacle';
+    sc.blocker = o;
+    sc.blockGap = gap;
+    if (isPlayer && gap < 6) sc.honkPlayer = true;
+  }
+}
+
 export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: number): VehicleInput {
   brain.panic = Math.max(0, brain.panic - dt);
   const honking = brain.honk > 0;
@@ -172,33 +199,35 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const f = forward(v.heading);
   const r = right(v.heading);
   const scan = 10 + Math.max(0, vf) * 0.9;
-  let blocker: VehicleState | null = null;
-  let blockGap = Infinity;
-  const consider = (ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen = 0.4, o: VehicleState | null = null) => {
-    const rx = ox - v.x;
-    const rz = oz - v.z;
-    if (rx * rx + rz * rz > scan * scan) return;
-    const fd = rx * f.x + rz * f.z;
-    const ld = rx * r.x + rz * r.z;
-    if (fd <= 0 || Math.abs(ld) > halfWidth) return;
-    const gap = fd - v.spec.length * 0.5 - otherHalfLen - 2.2;
-    const lim = Math.sqrt(2 * (panicking ? 8 : 5) * Math.max(0, gap));
-    if (lim < target) {
-      target = lim;
-      brain.brakingFor = 'obstacle';
-      blocker = o;
-      blockGap = gap;
-      if (isPlayer && gap < 6 && brain.honk === 0) brain.honk = 1.5;
-    }
-  };
+  const sc = scanState;
+  sc.vx = v.x;
+  sc.vz = v.z;
+  sc.fx = f.x;
+  sc.fz = f.z;
+  sc.rx = r.x;
+  sc.rz = r.z;
+  sc.scan2 = scan * scan;
+  sc.halfLen = v.spec.length * 0.5;
+  sc.decel = panicking ? 8 : 5;
+  sc.target = target;
+  sc.brakingFor = brain.brakingFor;
+  sc.honkPlayer = false;
+  sc.blocker = null;
+  sc.blockGap = Infinity;
   const ot = brain.overtake ?? null;
   for (const o of ctx.vehicles) {
     if (o === v || dist2(o.x, o.z, v.x, v.z) > scan * scan) continue;
     if (ot && o.id === ot.id) continue; // going round it
-    consider(o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
+    consider(sc, o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
   }
-  if (ctx.player.onFoot && ctx.player.alive) consider(ctx.player.x, ctx.player.z, 1.8, true);
-  if (!panicking) for (const p of ctx.peds) if (p.alive) consider(p.x, p.z, 1.6, false);
+  if (ctx.player.onFoot && ctx.player.alive) consider(sc, ctx.player.x, ctx.player.z, 1.8, true, 0.4, null);
+  if (!panicking) for (const p of ctx.peds) if (p.alive) consider(sc, p.x, p.z, 1.6, false, 0.4, null);
+  target = sc.target;
+  brain.brakingFor = sc.brakingFor;
+  if (sc.honkPlayer && brain.honk === 0) brain.honk = 1.5;
+  const blocker = sc.blocker;
+  const blockGap = sc.blockGap;
+  sc.blocker = null; // (don't hold on to a car between calls)
 
   // Stuck behind something that isn't going anywhere (not a queue at the lights): after a while,
   // a honk, then round it through the next lane over once it's clear, and back into the lane.

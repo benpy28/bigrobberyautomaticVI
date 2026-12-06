@@ -2,7 +2,7 @@
  * Pedestrians: civilians wander the sidewalk graph and flee from gunfire,
  * collisions and violence. Cops on foot (role 'cop') are driven by police.ts.
  */
-import { circleVsAABB, damp, wrapAngle } from '../core/math';
+import { AABB, circleVsAABB, damp, wrapAngle } from '../core/math';
 import { chooseNextNode } from '../world/graph';
 import { footWaypoint } from './navigation';
 import type { City } from '../world/city';
@@ -284,19 +284,26 @@ export function integrate(p: PedState, tvx: number, tvz: number, dt: number, cit
   const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
   p.x = c.x;
   p.z = c.z;
-  city.forEachSolidNear(p.x, p.z, 1, p.y + 0.3, p.y + 1.7, (b) => {
-    const hit = circleVsAABB(p.x, p.z, PED_RADIUS, b.box);
-    if (hit.hit) {
-      p.x += hit.px;
-      p.z += hit.pz;
-      // Slide along walls when fleeing so peds don't get pinned.
-      const vn = p.vx * hit.nx + p.vz * hit.nz;
-      if (vn < 0) {
-        p.vx -= vn * hit.nx;
-        p.vz -= vn * hit.nz;
-      }
+  wallPed = p;
+  city.forEachSolidNear(p.x, p.z, 1, p.y + 0.3, p.y + 1.7, pushOffWall);
+  wallPed = null;
+}
+
+/** integrate's per-solid push-out (module-level: it runs for every person every step, no closure per call). */
+let wallPed: { x: number; z: number; vx: number; vz: number } | null = null;
+function pushOffWall(b: { box: AABB }): void {
+  const p = wallPed!;
+  const hit = circleVsAABB(p.x, p.z, PED_RADIUS, b.box);
+  if (hit.hit) {
+    p.x += hit.px;
+    p.z += hit.pz;
+    // Slide along walls when fleeing so peds don't get pinned.
+    const vn = p.vx * hit.nx + p.vz * hit.nz;
+    if (vn < 0) {
+      p.vx -= vn * hit.nx;
+      p.vz -= vn * hit.nz;
     }
-  });
+  }
 }
 
 /** Someone in the water swims (slowly) for the nearest quay steps or bank and climbs out. */
