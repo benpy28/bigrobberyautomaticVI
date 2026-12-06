@@ -709,7 +709,7 @@ GSurf gGround(vec3 baseMap, float fw) {
     float wS = clamp(1.0 - wG - wP - kerbTop, 0.0, 1.0);
     if (wP > 0.001) {
       int st = style == 3 ? 0 : style;
-      GSurf pv = gPave(p, inBand ? p.x : across, inBand ? p.y : along, vec2(float(bx), float(bz)), st, style == 3 ? tint * 1.12 : tint, fw);
+      GSurf pv = gPave(p, inBand ? p.x : across, inBand ? p.y : along, vec2(float(bx), float(bz)), st, style == 3 ? tint * 1.05 : tint, fw);
       if (style == 3 && !inBand) pv.col = mix(pv.col, pv.col * 0.9, gJoints(along, 1.5, 0.006, fw));
       gAdd(s, pv, wP * wRaised);
     }
@@ -789,7 +789,7 @@ export function groundMaterialHD(
   for (const k of city.blocks) {
     const style = paving[k.district];
     tmp.setHex(DISTRICTS[k.district].mapColor);
-    const base = style === 2 ? new THREE.Color(0.3, 0.29, 0.265) : style === 5 ? new THREE.Color(0.26, 0.255, 0.245) : new THREE.Color(0.31, 0.305, 0.295);
+    const base = style === 2 ? new THREE.Color(0.3, 0.29, 0.265) : style === 5 ? new THREE.Color(0.26, 0.255, 0.245) : new THREE.Color(0.27, 0.265, 0.255);
     base.lerp(tmp.multiplyScalar(0.35), 0.06);
     const o = (k.bz * BLOCKS + k.bx) * 4;
     blocks[o] = Math.round(Math.min(1, base.r) * 255);
