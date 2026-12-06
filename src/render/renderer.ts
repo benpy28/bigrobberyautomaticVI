@@ -21,6 +21,7 @@ import { PeopleRendererHD } from './peopleHD';
 import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
+import { RainFx } from './rain';
 import { Effects } from './effects';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
@@ -195,6 +196,8 @@ export class GameRenderer {
     }
     // Real headlight beams for the nearest cars (a fixed set of lights; none on Low).
     this.headPool = this.low ? null : new HeadlightPool(this.scene, this.ultra ? 6 : 4);
+    this.rainFx = new RainFx(sim.city);
+    this.scene.add(this.rainFx.group);
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     freezeStatic(this.cityView.group);
@@ -285,7 +288,7 @@ export class GameRenderer {
     this.yaw = sim.player.heading;
     if (this.ultra) {
       this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, () => [
-        this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, ...(this.rain ? [this.rain] : []), ...this.cams.map((c) => c.cone),
+        this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
       ]);
     }
     this.resize();
@@ -415,8 +418,6 @@ export class GameRenderer {
       sp.position.set(tm ? 2 : -2, 2, -2);
       extra.add(sp);
     }
-    // Rain streaks (made on first use).
-    this.updateRain(0, this.camera.position);
     // In front of the camera so the warm-up frame really draws it.
     this.camera.updateMatrixWorld();
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -655,7 +656,18 @@ export class GameRenderer {
       fog.near = 1e6;
       fog.far = 2e6;
     }
-    if (!this.ultra) this.updateRain(frameDt, focus);
+    // Is the camera inside a building (below its roof)? Rain stops; on Ultra no haze and tighter bloom.
+    {
+      const cp = this.camera.position;
+      const bi = sim.city.buildingAt(cp.x, cp.z);
+      const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
+      this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
+      const gust = w.kind === 'rain' ? w.intensity : 0;
+      const windX = (2.5 + Math.sin(this.elapsed * 0.05) * 2) * gust;
+      const windZ = Math.cos(this.elapsed * 0.037) * 2.5 * gust;
+      // Ultra draws its own GPU rain (fxHD); these streaks are for Low/High.
+      this.rainFx.update(frameDt, cp, w.kind === 'rain' && !this.ultra ? w.intensity : 0, inside || !!sim.metro, windX, windZ);
+    }
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
@@ -692,11 +704,6 @@ export class GameRenderer {
       const wantFocus = aiming && !sim.playerVehicle ? this.aimDist : this.boomLen + (sim.playerVehicle ? 0.5 : 0);
       this.focusDist = damp(this.focusDist, wantFocus, 6, frameDt);
       this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
-      // Is the camera inside a building (below its roof)? No haze in there, and tighter bloom.
-      const cp = this.camera.position;
-      const bi = sim.city.buildingAt(cp.x, cp.z);
-      const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
-      this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
       this.psky!.prepare(this.renderer);
       this.updateLampLights(this.sky.night, frameDt);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
@@ -945,46 +952,7 @@ export class GameRenderer {
   envBakes = 0;
 
   private headPool: HeadlightPool | null = null;
-  private rain: THREE.LineSegments | null = null;
-
-  /** Rain streaks in a box around the player (purely visual; Math.random is fine here). */
-  private updateRain(dt: number, focus: THREE.Vector3): void {
-    const w = this.sim.weather;
-    const amount = w.kind === 'rain' ? w.intensity : 0;
-    if (!this.rain) {
-      const n = 2200;
-      const pos = new Float32Array(n * 6);
-      for (let i = 0; i < n; i++) {
-        const x = (Math.random() - 0.5) * 70;
-        const y = Math.random() * 40;
-        const z = (Math.random() - 0.5) * 70;
-        pos.set([x, y, z, x + 0.05, y - 0.7, z + 0.05], i * 6);
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      this.rain = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xaab4c4, transparent: true, opacity: 0, depthWrite: false }));
-      this.rain.frustumCulled = false;
-      this.scene.add(this.rain);
-    }
-    const r = this.rain;
-    r.visible = amount > 0.02;
-    if (!r.visible) return;
-    (r.material as THREE.LineBasicMaterial).opacity = 0.35 * amount;
-    const pos = r.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const arr = pos.array as Float32Array;
-    const fall = 26 * dt;
-    for (let i = 0; i < arr.length; i += 6) {
-      arr[i + 1] -= fall;
-      arr[i + 4] -= fall;
-      if (arr[i + 4] < -2) {
-        const y = 38 + Math.random() * 4;
-        arr[i + 1] = y;
-        arr[i + 4] = y - 0.7;
-      }
-    }
-    pos.needsUpdate = true;
-    r.position.set(focus.x, focus.y - 4, focus.z);
-  }
+  private rainFx: RainFx;
 
   /** Props currently drawn knocked over (index → the fall it's showing). */
   private shownFallen = new Map<number, FallenProp>();
