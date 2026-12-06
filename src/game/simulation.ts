@@ -136,6 +136,23 @@ export const MOVING_VIOLATIONS = false;
 export const CRASH_HURT_JOLT = 14;
 export const BARRICADE_DELAY = 40;
 
+/** Damage multiplier by where a round lands. A head shot from the pistol (34 x 4 = 136) drops a civilian or a patrol officer. */
+export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
+
+/**
+ * Which part of a person a round hits, from its height above their feet and how far it passes
+ * from their centre line (metres). Null = it passes by. A cowering person is about 1.1 m tall.
+ */
+export function bodyPart(y: number, side: number, crouched = false): keyof typeof PART_DAMAGE | null {
+  const top = crouched ? 1.15 : 1.82;
+  const neck = crouched ? 0.8 : 1.5;
+  if (y < 0 || y > top) return null;
+  if (y > neck) return side < 0.17 ? 'head' : null; // the head is narrow: wide of it is a miss
+  if (side > 0.42) return null;
+  if (side > 0.27) return 'arm';
+  return y < (crouched ? 0.35 : 0.85) ? 'leg' : 'torso';
+}
+
 export class Simulation {
   readonly bus = new EventBus();
   readonly city: City;
@@ -1193,15 +1210,15 @@ export class Simulation {
     };
     for (const p of this.peds) {
       if (!p.alive) continue;
-      const t2 = rayCircle(s.ox, s.oz, hx, hz, p.x, p.z, 0.5);
+      const t2 = rayCircle(s.ox, s.oz, hx, hz, p.x, p.z, 0.45);
       if (t2 < 0) continue;
+      // Judge the hit where the round passes the body's centre line, not where it grazes the outer cylinder.
+      const tc = ((p.x - s.ox) * hx + (p.z - s.oz) * hz) / h;
       const t = t2 / h;
-      const y = s.oy + s.dy * t;
-      if (y < p.y || y > p.y + 1.9) continue;
-      // Where it hit: head, torso, an arm (off to the side) or a leg.
       const side = Math.abs((p.x - s.ox) * hz - (p.z - s.oz) * hx);
-      const part = y > p.y + 1.55 ? 'head' : y < p.y + 0.9 ? 'leg' : side > 0.24 ? 'arm' : 'torso';
-      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * (part === 'head' ? 2.5 : part === 'torso' ? 1 : 0.6), hx * s.weapon.knockback, hz * s.weapon.knockback, part));
+      const part = bodyPart(s.oy + s.dy * tc - p.y, side, p.mode === 'cower');
+      if (!part) continue;
+      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], hx * s.weapon.knockback, hz * s.weapon.knockback, part));
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
