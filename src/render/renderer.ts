@@ -35,7 +35,7 @@ import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, updateDents } from './vehicleHD';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
-import { CityShadow, NEAR_SHADOW_LAYER } from './cityShadow';
+import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
 import { UltraPipeline } from './ultra';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
@@ -1363,7 +1363,9 @@ export class GameRenderer {
       const m: VehicleModel & { burnt: boolean; color: number; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
       m.root.name = 'car';
       m.geos = claimModel(m.root);
-      if (this.ultra) smallCastersNearOnly(m.root);
+      // Ultra: the full-detail model is only drawn within ~46 m (the merged copy takes over past
+      // LOD_MID), all of it inside the near cascade (~60 m): it never needs to cast into the far one.
+      if (this.ultra) nearShadowOnly(m.root);
       this.vehicles.set(v.id, m);
       this.scene.add(m.root);
       built++;
@@ -1400,6 +1402,11 @@ export class GameRenderer {
       // Ultra: past ~70 m a car is drawn from a merged copy of its model (vehicleLod.ts).
       if (this.ultra) {
         const st = (m.lod ??= newLodState());
+        if (st.failed && !m.root.userData.farCast) {
+          // No merged copy for this model: it stays in full detail at any distance, so it casts far too.
+          m.root.userData.farCast = true;
+          bigCastersFar(m.root);
+        }
         if (!st.failed) {
           // An untouched parked car is the same picture merged: from closer, and shadows near only.
           const lv = lodLevel(st.level, camD, parked);
@@ -1546,7 +1553,7 @@ export class GameRenderer {
    * (vehicleLod.ts) looks the same, so it can be used from much closer.
    */
   private untouchedParked(v: import('../vehicle/vehicle').VehicleState, m: VehicleModel & { burnt: boolean; doorS?: DoorState }): boolean {
-    if (!this.sim.parked.has(v.id) || v.driver !== 'none' || !v.alive || m.burnt) return false;
+    if (!this.sim.parked.has(v.id) || v.driver !== 'none' || !v.alive || m.burnt || v.alarm > 0) return false;
     if (v.vx !== 0 || v.vz !== 0 || v.tip !== 0 || v.flats !== 0 || v.glass !== 0) return false;
     const d = v.damage;
     if (d.front !== 0 || d.rear !== 0 || d.left !== 0 || d.right !== 0) return false;
@@ -1701,8 +1708,8 @@ export class GameRenderer {
  * Instance matrices and colours (knocked-over props move), dynamic buffers, interleaved data and
  * anything with `geometry.userData.keepArrays` are left alone. Returns the bytes that will be freed.
  */
-/** Parts under ~0.5 m (handles, mirrors, lamps, trim, interior) cast into the near shadow cascade only. */
-function smallCastersNearOnly(root: THREE.Object3D): void {
+/** Parts of 0.5 m and up cast into both cascades again (smaller ones stay near only). */
+function bigCastersFar(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
   const s = new THREE.Vector3();
   root.traverse((o) => {
@@ -1711,7 +1718,7 @@ function smallCastersNearOnly(root: THREE.Object3D): void {
     const g = mesh.geometry;
     if (!g.boundingSphere) g.computeBoundingSphere();
     mesh.getWorldScale(s);
-    if ((g.boundingSphere?.radius ?? 9) * Math.max(s.x, s.y, s.z) < 0.5) mesh.layers.set(NEAR_SHADOW_LAYER);
+    if ((g.boundingSphere?.radius ?? 9) * Math.max(s.x, s.y, s.z) >= 0.5) mesh.layers.set(0);
   });
 }
 

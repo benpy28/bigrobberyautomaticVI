@@ -84,7 +84,7 @@ describe('new car models per frame', () => {
 describe('level by distance', () => {
   it('a moving car merges at LOD_MID, an untouched parked one from LOD_MID_PARKED, both with hysteresis', () => {
     const { lodLevel, LOD_MID, LOD_MID_PARKED, LOD_FAR } = L;
-    expect(LOD_MID_PARKED).toBeLessThan(LOD_MID);
+    expect(LOD_MID_PARKED).toBeLessThanOrEqual(LOD_MID);
     expect(lodLevel(0, LOD_MID - 1)).toBe(0);
     expect(lodLevel(0, LOD_MID + 1)).toBe(1);
     expect(lodLevel(1, LOD_MID - 2)).toBe(1); // stays merged just inside the line
@@ -143,6 +143,42 @@ describe('glass on the merged copy', () => {
       seen.add(String(live));
     }
     expect(seen.size).toBeGreaterThan(1); // the cars really differ
+  });
+});
+
+describe('lamps of a parked car', () => {
+  it('are merged into one mesh per dark look on an untouched parked car, live again when it is used', () => {
+    const spec = SPECS.sedan;
+    const m = buildVehicle(spec, spec.colors[0], true);
+    const st = L.newLodState();
+    L.lodFrame();
+    const drawn = () => {
+      let n = 0;
+      m.root.traverseVisible((o) => {
+        if ((o as import('three').Mesh).isMesh) n++;
+      });
+      return n;
+    };
+    const liveLamps = () => {
+      let n = 0;
+      m.root.traverseVisible((o) => {
+        if (m.brake.includes(o as import('three').Mesh)) n++;
+      });
+      return n;
+    };
+    L.applyLod(spec, m, st, 1, false, false);
+    const moving = drawn();
+    expect(liveLamps()).toBe(m.brake.length);
+    expect(st.lampMeshes.every((l) => !l.visible)).toBe(true);
+    L.applyLod(spec, m, st, 1, false, true);
+    expect(liveLamps()).toBe(0);
+    expect(st.lampMeshes.length).toBeGreaterThan(0);
+    expect(st.lampMeshes.every((l) => l.visible)).toBe(true);
+    expect(drawn()).toBeLessThan(moving);
+    // Someone gets in: back to the live lamps.
+    L.applyLod(spec, m, st, 1, false, false);
+    expect(liveLamps()).toBe(m.brake.length);
+    expect(drawn()).toBe(moving);
   });
 });
 

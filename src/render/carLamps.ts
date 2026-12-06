@@ -81,6 +81,19 @@ export function isLampMesh(o: THREE.Object3D): boolean {
   return mesh.material === HEAD_ON || (!!rev && mesh.material === rev);
 }
 
+/**
+ * The look a lamp has on an empty parked car (always dark: nobody to switch it on), for the far-detail
+ * merge of parked cars (vehicleLod.ts). Null: not one of the switched lamps.
+ */
+export function darkLampMaterial(m: VehicleModel, o: THREE.Object3D): THREE.Material | null {
+  const mesh = o as THREE.Mesh;
+  if (!mesh.isMesh) return null;
+  if (m.brake.includes(mesh)) return TAIL_DARK;
+  if (mesh.material === HEAD_ON || mesh.material === HEAD_OFF) return HEAD_OFF;
+  const rev = hdLampMaterial('reverse');
+  return rev && mesh.material === rev ? rev : null;
+}
+
 /** Find (or add) a model's lamps. Built once per model. */
 function rigFor(m: VehicleModel, v: VehicleState): Rig {
   const cached = m.body.userData.lampRig as Rig | undefined;

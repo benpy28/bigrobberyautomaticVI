@@ -2616,6 +2616,8 @@ function holeDiscX(): THREE.BufferGeometry {
   return (discX ??= new THREE.CylinderGeometry(0.5, 0.5, 1, 14).rotateZ(Math.PI / 2));
 }
 const _ray = new THREE.Raycaster();
+// Car meshes may be on the near-shadow layer (renderer.ts): hit every layer.
+_ray.layers.enableAll();
 const _hd = new THREE.Vector3();
 const _ho = new THREE.Vector3();
 const _ht = new THREE.Vector3();

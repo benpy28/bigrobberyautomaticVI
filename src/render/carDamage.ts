@@ -39,6 +39,8 @@ interface Dangle {
 }
 
 const _ray = new THREE.Raycaster();
+// Car meshes may be on the near-shadow layer (renderer.ts): hit every layer.
+_ray.layers.enableAll();
 const _o = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _inv = new THREE.Matrix4();

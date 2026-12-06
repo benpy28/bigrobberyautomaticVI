@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { VehicleModel } from './vehicleModel';
-import { isLampMesh } from './carLamps';
+import { darkLampMaterial, isLampMesh } from './carLamps';
 import { prof } from './frameProfiler';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { farGeometry } from './vehicleHD';
@@ -26,10 +26,11 @@ import { farGeometry } from './vehicleHD';
 export const LOD_MID = 38;
 export const LOD_FAR = 95;
 /**
- * A parked car that has never been touched goes to the merged copy from this close: its wheels don't
- * turn, it has no dents or holes, so the merged copy is the same picture (the kerbs are lined with them).
+ * Where an untouched parked car goes to the merged copy. It was 16 m, but side by side the merged copy
+ * still shows at 16-20 m (the side glass reads lighter, the pillar edges dashed), so it's back at the
+ * moving cars' distance; a parked car's copy still casts near shadows only and has its lamps merged.
  */
-export const LOD_MID_PARKED = 16;
+export const LOD_MID_PARKED = LOD_MID;
 
 /**
  * Shared materials for the baked plain parts (colour per vertex), in a few roughness steps so the
@@ -65,11 +66,22 @@ interface Slot {
   /** Left out at the far level (small parts). */
   small: boolean;
 }
+interface LampSlot {
+  geo: THREE.BufferGeometry;
+  /** The dark look (head, tail and reversing lamps of an empty car). */
+  material: THREE.Material;
+  /** Traversal indices of the live lamp meshes it stands in for. */
+  idx: number[];
+  /** As the live lamps (part of the program key: a mismatch would compile a variant in play). */
+  receive: boolean;
+}
 interface Template {
   meshCount: number;
   /** Per traversal index: which slot the mesh went into (-1: kept as the live mesh). */
   slotOf: Int16Array;
   slots: Slot[];
+  /** The lamps merged in their dark look: used instead of the live lamps on an untouched parked car. */
+  lamps: LampSlot[];
 }
 
 export interface LodState {
@@ -80,8 +92,10 @@ export interface LodState {
   hidden: THREE.Object3D[];
   meshes: THREE.Mesh[];
   burnt: boolean;
-  /** The proxy casts into the near shadow cascade only (a parked car). */
+  /** An untouched parked car: the proxy casts into the near shadow cascade only, its lamps are merged. */
   nearShadow: boolean;
+  /** The merged dark lamps (shown with the proxy on a parked car). */
+  lampMeshes: THREE.Mesh[];
   /** This model can't use a proxy: always full detail. */
   failed: boolean;
   /** Small per-car extras (cabin clutter): left out at the far level, like the template's small parts. */
@@ -190,6 +204,34 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     slotOf[i] = groupIdx.get(gk)!;
   });
   if (!order.length) return null;
+  // The switched lamps, merged per dark look: an empty parked car's lamps never change.
+  const lampGroups = new Map<string, { material: THREE.Material; receive: boolean; geos: THREE.BufferGeometry[]; idx: number[] }>();
+  meshes.forEach((mesh, i) => {
+    if (!live.has(mesh) || !mesh.visible || Array.isArray(mesh.material)) return;
+    for (let p = mesh.parent; p && p !== m.root; p = p.parent) if (!p.visible) return;
+    const dm = darkLampMaterial(m, mesh);
+    const g = mesh.geometry;
+    if (!dm || !g.attributes.position || g.morphAttributes.position) return;
+    const lk = `${dm.uuid}|${mesh.receiveShadow}`;
+    let grp = lampGroups.get(lk);
+    if (!grp) lampGroups.set(lk, (grp = { material: dm, receive: mesh.receiveShadow, geos: [], idx: [] }));
+    rel.multiplyMatrices(rootInv, mesh.matrixWorld);
+    // Position and normal only, unindexed: lamps of different shapes merge.
+    const c = bakePlain(g, WHITE);
+    c.deleteAttribute('color');
+    c.applyMatrix4(rel);
+    if (rel.determinant() < 0) flipWinding(c);
+    grp.geos.push(c);
+    grp.idx.push(i);
+  });
+  const lamps: LampSlot[] = [];
+  for (const grp of lampGroups.values()) {
+    const geo = grp.geos.length === 1 ? grp.geos[0] : mergeGeometries(grp.geos, false);
+    if (!geo) continue;
+    if (geo !== grp.geos[0]) for (const g of grp.geos) g.dispose();
+    geo.computeBoundingSphere();
+    lamps.push({ geo, material: grp.material, idx: grp.idx, receive: grp.receive });
+  }
   const slots: Slot[] = [];
   for (const gk of order) {
     const grp = groups.get(gk)!;
@@ -204,7 +246,7 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     }
     slots.push({ geo: merged, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared });
   }
-  return { meshCount: meshes.length, slotOf, slots };
+  return { meshCount: meshes.length, slotOf, slots, lamps };
 }
 
 /**
@@ -228,6 +270,8 @@ function plainMaterial(mt: THREE.Material, isPaint: boolean): THREE.Material | n
   if (mt.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return null;
   return restMaterial(sm.roughness, sm.metalness);
 }
+
+const WHITE = new THREE.Color(1, 1, 1);
 
 /** Position + normal + the material's colour per vertex, unindexed (so any parts merge). */
 function bakePlain(g: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeometry {
@@ -272,7 +316,7 @@ function flipWinding(g: THREE.BufferGeometry): void {
 }
 
 export function newLodState(): LodState {
-  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, nearShadow: false, failed: false, extras: null };
+  return { level: 0, proxy: null, proxyMeshes: [], lampMeshes: [], hidden: [], meshes: [], burnt: false, nearShadow: false, failed: false, extras: null };
 }
 
 /** Which level a car at `dist` metres should be drawn at (`parked`: an untouched parked car). */
@@ -318,6 +362,14 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
       st.proxy.add(pm);
       st.proxyMeshes.push(pm);
     }
+    for (const l of t.lamps) {
+      const lm = new THREE.Mesh(l.geo, l.material);
+      lm.name = 'lod-part';
+      lm.receiveShadow = l.receive;
+      lm.matrixAutoUpdate = false;
+      st.proxy.add(lm);
+      st.lampMeshes.push(lm);
+    }
     m.root.add(st.proxy);
   }
   // This car's own materials (its paint, burnt or not, cracked glass...).
@@ -335,6 +387,16 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     if (t.slotOf[i] >= 0 && mesh.visible) {
       mesh.visible = false;
       st.hidden.push(mesh);
+    }
+  });
+  // An untouched parked car: its lamps (dark) are merged too, one mesh per look instead of one per lamp.
+  t.lamps.forEach((l, j) => {
+    const lm = st.lampMeshes[j];
+    lm.visible = nearShadow;
+    if (!nearShadow) return;
+    for (const i of l.idx) {
+      const mesh = st.meshes[i];
+      if (mesh.visible) (mesh.visible = false), st.hidden.push(mesh);
     }
   });
   // Far: the people in the seats can't be seen through the glass any more.
