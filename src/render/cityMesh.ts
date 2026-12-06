@@ -8,6 +8,8 @@ import { metroStations } from '../world/metro';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
+import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
+import { mergeStatic } from './staticMerge';
 import { Building, City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
@@ -39,6 +41,8 @@ export interface CityView {
   streamInteriors?: (camera: THREE.Camera, dt: number) => void;
   /** Ultra: stand-ins of every interior material for the shader precompile (interiorsHD.ts). */
   interiorStandIns?: () => THREE.Object3D[];
+  /** Small static detail hidden past a range from the camera (rangeCull.ts; the renderer culls it). */
+  ranged: RangeItem[];
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -170,6 +174,7 @@ export function buildCity(city: City, hd = false): CityView {
     return addRaw(...objs);
   };
   const uNight = { value: 0 };
+  const ranged: RangeItem[] = [];
   const bounds = city.bounds;
   const D = bounds.maxZ - bounds.minZ;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
@@ -378,7 +383,10 @@ export function buildCity(city: City, hd = false): CityView {
   section = 'roofs';
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   section = 'trim';
-  group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
+  const trimGroup = trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true });
+  group.add(trimGroup);
+  // Door steps, roof masts and clutter: specks past half a kilometre.
+  ranged.push(...rangeItems(trimGroup, 500));
   section = 'neon';
   const neonMesh = neon.build(BOX, hd ? nightGlow(uNight, 0.22, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
@@ -396,6 +404,7 @@ export function buildCity(city: City, hd = false): CityView {
     sign.position.set(d.x + f.x * 0.35, l.building.base + 3.9, d.z + f.z * 0.35);
     sign.rotation.y = d.facing;
     group.add(sign);
+    ranged.push(rangeItem(sign, 260));
     // Floor marker ring at the counter.
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.15, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: new THREE.Color(LOC_COLORS[l.kind] ?? '#ffffff'), transparent: true, opacity: 0.8, toneMapped: false }));
     ring.position.set(l.x, l.building.base + 0.12, l.z);
@@ -435,7 +444,9 @@ export function buildCity(city: City, hd = false): CityView {
     for (let y = 0.4; y < h; y += 0.45) put(0, y, 0, 0.64, 0.04, 0.04);
     for (let y = 4.2; y < h - 1; y += 4.2) put(0, y, 0.1, 1.8, 0.06, 0.9);
   }
-  group.add(esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false }));
+  const escGroup = esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false });
+  group.add(escGroup);
+  ranged.push(...rangeItems(escGroup, 450));
 
   section = 'metro';
   // ---- Metro entrances: a stairwell with railings and a lit sign.
@@ -496,7 +507,10 @@ export function buildCity(city: City, hd = false): CityView {
     post.position.set(0, 1.05, -1.5);
     g.add(post);
     g.position.set(st.x, gy, st.z);
+    // Ultra: one mesh per material (it was ~25 boxes), and only drawn within 250 m.
+    if (hd) mergeStatic(g);
     group.add(g);
+    ranged.push(rangeItem(g, 250));
   }
 
   section = 'fort';
@@ -632,7 +646,10 @@ export function buildCity(city: City, hd = false): CityView {
   }
   for (const [m, b] of shelterBatches) {
     const glass = shelterHD && m === shelterHD.glass;
-    group.add(b.buildChunked(BOX, m, { cast: !glass, receive: true }));
+    const chunks = b.buildChunked(BOX, m, { cast: !glass, receive: true });
+    group.add(chunks);
+    // A shelter is a few pixels past ~300 m: each chunk was a draw per material out to the far plane.
+    ranged.push(...rangeItems(chunks, 300));
   }
 
   section = 'streetHD';
@@ -880,5 +897,5 @@ export function buildCity(city: City, hd = false): CityView {
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns, ranged };
 }

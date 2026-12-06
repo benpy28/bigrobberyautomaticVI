@@ -42,6 +42,7 @@ import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
 import { programReport, shaderWatch } from './shaderWatch';
+import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
@@ -1327,6 +1328,8 @@ export class GameRenderer {
       if (!bs) continue;
       o.visible = bs.center.distanceTo(c) - bs.radius < this.interiorDraw;
     }
+    // Small street and building detail: hidden past its range (rangeCull.ts).
+    cullByRange(this.cityView.ranged, c.x, c.z);
   }
 
   private pendingV: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
@@ -1629,6 +1632,11 @@ export class GameRenderer {
     for (let i = 0; i < cams.length; i++) {
       const c = cams[i];
       const v = this.cams[i];
+      // A 45 cm box on a wall indoors: not worth its draws past 80 m (the scanner cone shows further).
+      const cp = this.camera.position;
+      const dx = c.x - cp.x;
+      const dz = c.z - cp.z;
+      v.group.visible = (scanner && c.alive) || dx * dx + dz * dz < 80 * 80;
       v.led.visible = c.alive && Math.floor(this.elapsed * 2) % 2 === 0;
       v.group.rotation.x = c.alive ? 0.35 : 1.2;
       v.group.rotation.z = c.alive ? 0 : 0.6;
