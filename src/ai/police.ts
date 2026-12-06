@@ -122,6 +122,8 @@ export interface PoliceIntel {
   dangerous?: boolean;
   /** Seconds the suspect has been stopped (on foot counts as stopped). */
   stoppedFor?: number;
+  /** The suspect is at the wheel (officers on foot jump out of the car's path). */
+  driving?: boolean;
 }
 
 export interface PoliceAction {
@@ -263,7 +265,9 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     // officers don't step out in front of a car that's about to floor it.
     if (intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
-    if (u.seesPlayer && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0) {
+    // Below 3 stars only at a dangerous suspect (armed, shooting, a killing), whatever their record.
+    const armedThreat = intel.stars >= 3 || (intel.dangerous ?? true);
+    if (u.seesPlayer && armedThreat && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0) {
       u.shootCd = ctx.rng.range(0.8, 1.4);
       act.shoot = clamp(0.5 - d / 90 - intel.playerSpeed / 120 + intel.stars * 0.04, 0.05, 0.55);
     }
@@ -343,6 +347,19 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     const s = d > 14 ? 6.0 : 4.2;
     tvx = ((wp.x - p.x) / wd) * s;
     tvz = ((wp.z - p.z) / wd) * s;
+  }
+  // The suspect's car pulls away or comes at them: get out of its path, sideways.
+  if (intel.driving && intel.playerSpeed > 1.5) {
+    const sp = intel.playerSpeed;
+    const rx = p.x - player.x;
+    const rz = p.z - player.z;
+    const along = (rx * intel.playerVx + rz * intel.playerVz) / sp;
+    const across = (rx * intel.playerVz - rz * intel.playerVx) / sp;
+    if (along > -1 && along < 3 + sp * 0.8 && Math.abs(across) < 2.8) {
+      const sgn = across >= 0 ? 1 : -1;
+      tvx = (intel.playerVz / sp) * sgn * 6.5;
+      tvz = (-intel.playerVx / sp) * sgn * 6.5;
+    }
   }
   integrate(p, tvx, tvz, dt, city);
   if (sees) p.heading = Math.atan2(player.x - p.x, player.z - p.z);

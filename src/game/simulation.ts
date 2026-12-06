@@ -565,6 +565,7 @@ export class Simulation {
       lethalFrom: this.threat().lethalFrom,
       stoppedFor: this.playerStoppedFor,
       dangerous: this.isDangerous(),
+      driving: !!v && this.mode.mode === 'driving',
     };
   }
 
@@ -652,7 +653,7 @@ export class Simulation {
   // ---------------------------------------------------------------- crimes
 
   /** A crime happened. Works out who saw it; police only react to what they know. */
-  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean } = {}): void {
+  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean } = {}): void {
     if (this.death) return;
     const policeSaw = this.computePoliceSight();
     const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
@@ -697,7 +698,9 @@ export class Simulation {
       }
     }
     this.bus.emit('crime', { crime: c, x, z });
-    if (c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire') this.violentAt = this.time;
+    // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
+    // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).
+    if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire') && !extra.byCar) this.violentAt = this.time;
     addCrime(this.record, c, false);
     if (c === 'pedKilled' || c === 'policeKilled' || c === 'vehicularManslaughter') {
       // Someone will find the body eventually, unless they already saw it happen.
@@ -2038,7 +2041,7 @@ export class Simulation {
               this.lastVehicularKill = p.id;
               // Already counted as a hit a moment ago? The death replaces it rather than stacking.
               if (p.role !== 'cop' && this.recentlyHit.get(p.id) !== undefined && this.time - this.recentlyHit.get(p.id)! < 6) this.wanted.heat = Math.max(0, this.wanted.heat - CRIME_HEAT.pedHit * this.wanted.heatMult);
-              this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
+              this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z, { byCar: true });
             } else {
               if (p.role !== 'cop') this.recentlyHit.set(p.id, this.time);
               this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });

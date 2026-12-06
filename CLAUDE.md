@@ -188,7 +188,7 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   hurt at 40, usually dead at 70+ into something solid; a car hitting you knocks you off. NPC riders are
   thrown off too and hurt like a pedestrian hit (`throwRider`).
 - Officers are proportionate and smart (`tests/policesmart.test.ts`): below 3 stars they only shoot at a dangerous
-  suspect (`sim.isDangerous()`: gun out, shooting in the last 30 s, a killing in the last 2 min); an unarmed driver is
+  suspect (`sim.isDangerous()`: gun out, shooting in the last 30 s, a killing in the last 2 min, but not someone you ran down: `crime(..., { byCar })`), whatever your record (`lethalFrom`); an unarmed driver is
   chased and arrested, not shot. Below 3 stars a pursuer shadows your car at `followGap` (22 m at 1 star, 16 m at 2)
   instead of tailgating; PIT from 3. Police cars don't use nitro either. Crews get out only once your car has been
   stopped 2 s (`intel.stoppedFor`), and if you drive off they run back (`sim.copCar`, `unit.recall`), get in and carry
