@@ -27,13 +27,14 @@ beforeAll(async () => {
 describe('vehicle LOD templates', () => {
   it('every car of a kind shares one template and goes far without a rebuild', () => {
     const kinds: VehicleKind[] = ['sedan', 'compact', 'hatch', 'wagon', 'minivan', 'taxi'];
-    const { applyLod, lodTemplates, newLodState } = L;
+    const { applyLod, lodFrame, lodTemplates, newLodState } = L;
     const before = lodTemplates();
     for (const k of kinds) {
       const spec = SPECS[k];
       for (let i = 0; i < 40; i++) {
         const m = buildVehicle(spec, spec.colors[i % spec.colors.length], true);
         const st = newLodState();
+        lodFrame(); // one merge per frame at most: each car here is a new frame
         expect(applyLod(spec, m, st, 2, false)).toBe(true);
         expect(st.failed).toBe(false);
         // Back to full detail shows everything again.
