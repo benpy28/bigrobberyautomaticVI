@@ -13,7 +13,7 @@ import { MOON_E, SKY_SAMPLE_GLSL, SkyLUT, SUN_E, sunTransmittance } from './atmo
 const DOME_FRAG = /* glsl */ `
   ${SKY_SAMPLE_GLSL}
   uniform float uSunE, uMoonE, uNight, uOvercast, uCover, uTime, uBake;
-  uniform vec3 uSunT, uSunCloud, uMoonCloud, uCityGlow, uGround;
+  uniform vec3 uSunT, uSunCloud, uMoonCloud, uCityGlow, uGround, uCityLit, uCityShade;
   varying vec3 vDir;
 
   float hash12(vec2 p) {
@@ -147,7 +147,21 @@ const DOME_FRAG = /* glsl */ `
     // Below the horizon. In view: past the edge of the world there is only haze, so it stays the colour
     // of the horizon. In the reflection map: the ground and sea, lit, giving a little bounce light.
     float below = smoothstep(0.0, -0.06, dir.y);
-    if (uBake > 0.5) L = mix(L, uGround + L * 0.3, below);
+    if (uBake > 0.5) {
+      // In the reflection map only: the city round the horizon. Seen from a street, the low band of
+      // the sky is buildings; the faces turned to the sun glow warm (more so higher up, where low sun
+      // clears the rooftops), the others sit in shade. This gives shaded streets a directional, warm
+      // bounce from the sunlit side and keeps the cool sky fill from overhead, and windows and paint
+      // reflect a lit city rather than open sky.
+      vec2 dh = length(dir.xz) > 1e-4 ? normalize(dir.xz) : vec2(1.0, 0.0);
+      float lambert = max(0.0, -dot(dh, uSunDirW.xz));
+      float e = max(dir.y, 0.0);
+      float litFrac = mix(0.15, 0.85, smoothstep(0.0, 0.3, e));
+      vec3 city = uCityShade + uCityLit * lambert * litFrac;
+      float cover = 0.6 * (1.0 - smoothstep(0.0, 0.45, e)) * smoothstep(-0.08, 0.0, dir.y);
+      L = mix(L, city, cover);
+      L = mix(L, uGround + L * 0.3, below);
+    }
     else {
       vec3 hz = normalize(vec3(dir.x, 0.012, dir.z));
       vec3 Lh = skyLUT(hz, uSunDirW, 0.0) * uSunE + skyLUT(hz, uMoonDirW, 1.0) * uMoonE + uCityGlow;
@@ -172,6 +186,10 @@ export interface AtmosState {
   height: number;
   /** Rough scene luminance from the light alone: the auto-exposure stays near it. */
   keyLum: number;
+  /** 0..1 extra murk in the air (mist, fog, rain). */
+  haze: number;
+  /** Radiance of the lit ground below the horizon in the reflection map (bounce from below). */
+  ground: THREE.Color;
 }
 
 export class PhysicalSky {
@@ -195,6 +213,8 @@ export class PhysicalSky {
     uMoonCloud: { value: new THREE.Color() },
     uCityGlow: { value: new THREE.Color() },
     uGround: { value: new THREE.Color() },
+    uCityLit: { value: new THREE.Color() },
+    uCityShade: { value: new THREE.Color() },
     /** Same as uSunDirW (the renderer reads this name on both skies). */
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
   };
@@ -232,6 +252,8 @@ export class PhysicalSky {
       density: 1 / 2600,
       height: 160,
       keyLum: 0.3,
+      haze: 0,
+      ground: this.uniforms.uGround.value,
     };
   }
 
@@ -294,10 +316,15 @@ export class PhysicalSky {
     // The ground and sea below the horizon in the reflection map: a little bounce light from below.
     u.uGround.value.setRGB(0.42, 0.34, 0.26).multiplyScalar(((direct * 0.7 + skyIrr) * 0.55) / Math.PI);
     u.uGround.value.add(this.tmpC.copy(u.uCityGlow.value).multiplyScalar(0.5));
+    // Facades in the reflection map's horizon band: lit by the sun (Lambert in the shader) or by the sky.
+    u.uCityLit.value.copy(sunUp ? sunCol : moonCol).multiply(this.tmpC.setRGB(0.46, 0.38, 0.3)).multiplyScalar(1 / Math.PI);
+    u.uCityShade.value.setRGB(0.3, 0.29, 0.28).multiplyScalar((skyIrr * 0.5) / Math.PI);
+    u.uCityShade.value.add(this.tmpC.copy(u.uCityGlow.value).multiplyScalar(1.5));
 
     const a = this.atmos;
     a.moonE = moonE;
     a.overcast = overcast;
+    a.haze = haze;
     a.density = (1 / 2600) * (1 + haze * 10 + rain * 4);
     a.height = 140 + haze * 80;
     a.keyLum = Math.max(0.004, (0.2 / Math.PI) * (direct * 0.75 + skyIrr));

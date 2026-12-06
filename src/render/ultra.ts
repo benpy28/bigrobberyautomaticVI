@@ -2,22 +2,27 @@
  * Ultra graphics: a photographic post-processing chain for strong GPUs.
  * Renderer-only (reads nothing it writes back to the simulation).
  *
- *   scene (4x MSAA, half-float HDR, physical light units)
- *   -> GTAO ambient occlusion (contact shadows in corners, under cars, round furniture)
+ *   scene (4x MSAA, half-float HDR, physical light units, sub-pixel jitter for TAA)
+ *   -> GTAO ambient occlusion (contact shadows in corners, under cars, round furniture); its depth and
+ *      view normals feed everything after
  *   -> metering: centre-weighted log-average luminance, eye adaptation in a 1x1 target (all on the GPU)
- *   -> "film": AO, depth of field, camera motion blur, aerial perspective from the sky table, exposure
+ *   -> indirect light (ssgi.ts): half-res screen-space bounce + directional occlusion, accumulated
+ *   -> "light": AO on the indirect light only, bounce, wet-road reflections, aerial perspective
+ *   -> TAA (taa.ts): settles shimmer on fine detail and the noise of the passes above
+ *   -> "film": depth of field, camera motion blur, exposure
  *   -> HDR bloom (a little glare round lamps, sirens and the sun)
- *   -> "camera": white balance, AgX tone curve with a gentle look, night vision shift, vignette,
- *      grain, faint lateral fringing, letterbox for cinematic mode
+ *   -> "camera": light sharpening, white balance, AgX tone curve with a gentle look, night vision
+ *      shift, vignette, grain, faint lateral fringing at the edges, letterbox for cinematic mode
  */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { SKY_SAMPLE_GLSL } from './atmosphere';
+import { SKY_AIR_GLSL, setSkyAir, skyAirUniforms } from './atmosphere_glsl';
+import { GIPass } from './ssgi';
+import { TAAPass } from './taa';
 import type { AtmosState } from './skyPhysical';
 
 /** Mid-grey the exposure aims for at L_REF, a daylight scene luminance. */
@@ -25,11 +30,11 @@ const KEY = 0.2;
 const L_REF = 0.3;
 /**
  * How much of a darker light level the exposure makes up for: 0.3 over the day/night cycle (night is
- * ~20x darker than noon but only shows ~2.5x darker: it stays night), 0.6 for what the meter sees on
- * screen at a given time (a shady street, a dark interior), within a stop or so.
+ * ~20x darker than noon but only shows ~2.5x darker: it stays night), 0.7 for what the meter sees on
+ * screen at a given time (a shady street, a dark interior), up to a stop down or 1.3 stops up.
  */
 const ADAPT_TIME = 0.3;
-const ADAPT_VIEW = 0.6;
+const ADAPT_VIEW = 0.7;
 
 const VERT = /* glsl */ `
   varying vec2 vUv;
@@ -87,7 +92,7 @@ const AdaptShader = {
       // from it for what is actually on screen (partially, and at most about a stop).
       float anchor = log2(uAnchor);
       float target = anchor - ${ADAPT_VIEW.toFixed(2)} * (avgLog - log2(uKeyLum));
-      target = clamp(target, anchor - 1.0, anchor + 0.8);
+      target = clamp(target, anchor - 1.0, anchor + 1.3);
       float prev = texture2D(tPrev, vec2(0.5)).r;
       // Eyes open up slowly and stop down quickly.
       float rate = target > prev ? 1.1 : 2.6;
@@ -139,12 +144,225 @@ class MeterPass extends Pass {
   }
 }
 
+
 /**
- * HDR "film" pass, before bloom, using the AO pass's depth buffer:
- *  - ambient occlusion from GTAO, stronger in shade than in sunlight;
+ * The scene, drawn into its own 4x multisampled HDR target and resolved into the chain: only this
+ * pass pays for MSAA, every pass after it works on plain single-sample targets.
+ */
+class ScenePass extends Pass {
+  readonly target: THREE.WebGLRenderTarget;
+  private copy = new FullScreenQuad(
+    new THREE.ShaderMaterial({
+      uniforms: { tIn: { value: null } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: `uniform sampler2D tIn; varying vec2 vUv; void main() { gl_FragColor = texture2D(tIn, vUv); }`,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  constructor(private readonly scene: THREE.Scene, private readonly camera: THREE.Camera, samples: number) {
+    super();
+    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples });
+  }
+  setSize(w: number, h: number): void {
+    this.target.setSize(w, h);
+  }
+  render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget): void {
+    renderer.setRenderTarget(this.target);
+    renderer.clear();
+    renderer.render(this.scene, this.camera);
+    (this.copy.material as THREE.ShaderMaterial).uniforms.tIn.value = this.target.texture;
+    renderer.setRenderTarget(writeBuffer);
+    this.copy.render(renderer);
+  }
+  dispose(): void {
+    this.target.dispose();
+  }
+}
+
+/**
+ * HDR "light" pass, straight after the scene (still jittered; the TAA after it settles all of this):
+ *  - ambient occlusion on the indirect light only. The colour is split into an albedo estimate times
+ *    the sky light this surface gets (from the atmosphere); GTAO, with a multi-bounce tint, takes away
+ *    only that part, so corners deepen in shade without greying sunlit walls;
+ *  - screen-space indirect light (ssgi.ts) times the same albedo: bounce and large-scale occlusion;
+ *  - screen-space reflections on wet ground: the sky the road was reflecting is swapped for what is
+ *    really there (buildings, lamps, cars), fading back to the sky where the ray leaves the screen;
+ *  - aerial perspective: height haze whose colour is the sky behind it, read from the sky table.
+ */
+const LightShader = {
+  name: 'PhotoLight',
+  uniforms: {
+    ...skyAirUniforms(),
+    tDiffuse: { value: null as THREE.Texture | null },
+    tDepth: { value: null as THREE.Texture | null },
+    tNormal: { value: null as THREE.Texture | null },
+    tAO: { value: null as THREE.Texture | null },
+    tGI: { value: null as THREE.Texture | null },
+    uGround: { value: new THREE.Color() },
+    uDensity: { value: 1 / 2600 },
+    uHeight: { value: 150 },
+    uClear: { value: 45 },
+    uAO: { value: 1 },
+    uGI: { value: 1 },
+    uWet: { value: 0 },
+    uNear: { value: 0.1 },
+    uFar: { value: 1000 },
+    uProj: { value: new THREE.Matrix4() },
+    uProjInv: { value: new THREE.Matrix4() },
+    uCamWorld: { value: new THREE.Matrix4() },
+    uCamPos: { value: new THREE.Vector3() },
+    uFrame: { value: 0 },
+    uDebug: { value: 0 },
+    uNight: { value: 0 },
+  },
+  vertexShader: VERT,
+  fragmentShader: /* glsl */ `
+    #include <packing>
+    ${SKY_AIR_GLSL}
+    uniform float uDebug, uNight;
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tDepth;
+    uniform sampler2D tNormal;
+    uniform sampler2D tAO;
+    uniform sampler2D tGI;
+    uniform vec3 uGround;
+    uniform float uNear, uFar, uDensity, uHeight, uClear, uAO, uGI, uWet, uFrame;
+    uniform mat4 uProj, uProjInv, uCamWorld;
+    uniform vec3 uCamPos;
+    varying vec2 vUv;
+
+    vec3 viewPos(vec2 uv, float d) {
+      vec4 v = uProjInv * vec4(uv * 2.0 - 1.0, min(d, 0.99999) * 2.0 - 1.0, 1.0);
+      return v.xyz / v.w;
+    }
+    float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+    float skyAmbDebug(vec3 a) { return skyLuma(a); }
+
+    void main() {
+      vec2 uv = vUv;
+      float d = texture2D(tDepth, uv).x;
+      vec3 col = texture2D(tDiffuse, uv).rgb;
+      if (d >= 0.99999) { gl_FragColor = vec4(col, 1.0); return; }
+      vec3 P = viewPos(uv, d);
+      vec3 world = (uCamWorld * vec4(P, 1.0)).xyz;
+      vec3 nV = normalize(texture2D(tNormal, uv).xyz * 2.0 - 1.0);
+      vec3 nW = normalize(mat3(uCamWorld) * nV);
+
+      // Sky light this surface gets (what the reflection map gives a diffuse surface facing nW).
+      vec2 sh = length(uSunDirW.xz) > 1e-3 ? normalize(uSunDirW.xz) : vec2(1.0, 0.0);
+      vec3 skyUp = 0.5 * (skyAir(normalize(vec3(sh.x, 1.3, sh.y))) + skyAir(normalize(vec3(-sh.x, 1.3, -sh.y))));
+      vec3 amb = mix(uGround + skyUp * 0.3, skyUp, 0.5 + 0.5 * nW.y);
+      // Albedo estimate: the colour over that light, capped (sunlit or lamp-lit surfaces read as
+      // bright, not as white).
+      vec3 alb = col / max(amb, vec3(1e-7));
+      float am = max(alb.r, max(alb.g, alb.b));
+      alb *= min(1.0, 0.55 / max(am, 1e-6));
+      // Lit by more than the sky (sun, lamps): the hue is the surface's own, not col / sky.
+      vec3 own = col / max(max(col.r, max(col.g, col.b)), 1e-7) * 0.55;
+      alb = mix(alb, own, smoothstep(0.55, 1.4, am));
+      vec3 indirect = alb * amb;
+
+      // Ambient occlusion on the indirect light only, with the multi-bounce tint (Jimenez 2016).
+      float ao = texture2D(tAO, uv).r;
+      ao = mix(1.0, ao * ao * (3.0 - 2.0 * ao), uAO);
+      vec3 ma = 2.0404 * alb - 0.3324;
+      vec3 mb = -4.7951 * alb + 0.6417;
+      vec3 mc = 2.7552 * alb + 0.6903;
+      vec3 aoc = max(vec3(ao), ((ao * ma + mb) * ao + mc) * ao);
+      vec3 lit = col - indirect * (1.0 - aoc);
+
+      // Indirect bounce and large-scale occlusion.
+      vec3 gi = texture2D(tGI, uv).rgb;
+      lit += alb * gi * uGI * mix(1.0, aoc.g, 0.5);
+      col = max(lit, col * 0.2);
+      if (uDebug > 0.5) {
+        gl_FragColor = vec4(uDebug < 1.5 ? max(amb * 0.5 + gi, 0.0) : uDebug < 2.5 ? alb * skyAmbDebug(amb) : vec3(aoc.g) * skyAmbDebug(amb), 1.0);
+        return;
+      }
+
+      // Wet ground: screen-space reflections.
+      if (uWet > 0.01 && nW.y > 0.7) {
+        vec3 V = normalize(P);
+        float NoV = max(dot(nV, -V), 0.0);
+        float F = 0.03 + 0.97 * pow(1.0 - NoV, 5.0);
+        float fr = mod(uFrame, 64.0);
+        float j = ign(gl_FragCoord.xy + 5.588238 * fr);
+        float j2 = ign(gl_FragCoord.yx + 3.13 * fr + 17.0);
+        // By day a pixel about as bright as the sky it reflects is a puddle (a mirror).
+        vec3 skyR = skyAir(mat3(uCamWorld) * reflect(V, nV));
+        float pud = smoothstep(0.6, 1.2, skyLuma(col) / max(skyLuma(skyR), 1e-6)) * (1.0 - uNight);
+        // A little roughness: the reflection is soft and stretched (TAA averages the jitter).
+        vec3 nR = normalize(nV + (vec3(j, j2, fract(j + j2)) - 0.5) * mix(0.03, 0.006, pud));
+        vec3 R = reflect(V, nR);
+        vec3 O = P + nV * 0.05;
+        // The march offset is the same for the whole frame (neighbours agree on hit or miss: no speckle).
+        float t = 0.25 * (1.0 + fract(fr * 0.618034) * 0.22);
+        vec2 hit = vec2(-1.0);
+        float ht = 0.0;
+        for (int i = 0; i < 28; i++) {
+          vec3 Q = O + R * t;
+          vec4 c = uProj * vec4(Q, 1.0);
+          if (c.w <= 0.0) break;
+          vec2 suv = c.xy / c.w * 0.5 + 0.5;
+          if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
+          float sd = texture2D(tDepth, suv).x;
+          float dz = perspectiveDepthToViewZ(sd, uNear, uFar) - Q.z;
+          if (dz > 0.0 && dz < 0.4 + t * 0.12 && sd < 0.99999) {
+            float a = t / 1.22;
+            float b = t;
+            for (int k = 0; k < 4; k++) {
+              float m = 0.5 * (a + b);
+              vec3 Qm = O + R * m;
+              vec4 cm = uProj * vec4(Qm, 1.0);
+              vec2 um = cm.xy / cm.w * 0.5 + 0.5;
+              float dm = perspectiveDepthToViewZ(texture2D(tDepth, um).x, uNear, uFar) - Qm.z;
+              if (dm > 0.0) b = m; else a = m;
+            }
+            vec4 cb = uProj * vec4(O + R * b, 1.0);
+            hit = cb.xy / cb.w * 0.5 + 0.5;
+            ht = b;
+            break;
+          }
+          t *= 1.22;
+        }
+        if (hit.x >= 0.0) {
+          vec2 e = smoothstep(0.0, 0.08, hit) * smoothstep(1.0, 0.92, hit);
+          float fade = e.x * e.y * (1.0 - smoothstep(60.0, 90.0, ht));
+          vec3 Lr = texture2D(tDiffuse, hit).rgb;
+          // The ground shader reflects the sky at about 1.8x Fresnel when wet; swap in what's there.
+          float k = min(0.9, F * 1.8) * uWet * fade;
+          vec3 wetC = max(col + k * (Lr - skyR), col * 0.15);
+          // A puddle: all of it.
+          vec3 pudC = mix(col, Lr * 0.85 + col * 0.04, fade * uWet);
+          col = mix(wetC, pudC, pud);
+        }
+      }
+
+      // Aerial perspective: thicker air low down, coloured like the sky behind it.
+      vec3 ray = world - uCamPos;
+      float dist0 = length(ray);
+      vec3 dir = ray / max(dist0, 1e-3);
+      // The first stretch of air stays clear (no milky veil up close), less so in fog.
+      float dist = max(dist0 - uClear, 0.0) * 1.15;
+      float h0 = max(uCamPos.y, 0.0);
+      float h1 = max(world.y, 0.0);
+      float dh = h1 - h0;
+      float k0 = exp(-h0 / uHeight);
+      float od = abs(dh) > 0.5 ? uDensity * dist * uHeight * (k0 - exp(-h1 / uHeight)) / dh : uDensity * dist * k0;
+      float T = exp(-max(od, 0.0));
+      col = col * T + skyAir(dir) * (1.0 - T);
+
+      col = clamp(col, 0.0, 6e4);
+      if (any(isnan(col))) col = vec3(0.0);
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+};
+
+/**
+ * HDR "film" pass, after TAA and before bloom:
  *  - depth of field: focus on the player / car / crosshair, scatter-as-gather so sharp things don't halo;
  *  - camera motion blur: each pixel re-projected with last frame's camera, blurred along the motion;
- *  - aerial perspective: height haze whose colour is the sky behind it, read from the sky table;
  *  - exposure from the eye adaptation.
  */
 const FilmShader = {
@@ -152,25 +370,13 @@ const FilmShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
-    tAO: { value: null as THREE.Texture | null },
     tExposure: { value: null as THREE.Texture | null },
-    uSkyLUT: { value: null as THREE.Texture | null },
-    uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
-    uMoonDirW: { value: new THREE.Vector3(0, -1, 0) },
-    uSunE: { value: 1 },
-    uMoonE: { value: 0 },
-    uCityGlow: { value: new THREE.Color() },
-    uOvercast: { value: 0 },
-    uDensity: { value: 1 / 2600 },
-    uHeight: { value: 150 },
-    uAO: { value: 0.8 },
     uRes: { value: new THREE.Vector2(1, 1) },
     uNear: { value: 0.1 },
     uFar: { value: 1000 },
     uProjInv: { value: new THREE.Matrix4() },
     uCamWorld: { value: new THREE.Matrix4() },
     uPrevViewProj: { value: new THREE.Matrix4() },
-    uCamPos: { value: new THREE.Vector3() },
     uMotion: { value: 0 },
     uFocus: { value: 6 },
     uAperture: { value: 0 },
@@ -181,17 +387,12 @@ const FilmShader = {
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
     #include <packing>
-    ${SKY_SAMPLE_GLSL}
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
-    uniform sampler2D tAO;
     uniform sampler2D tExposure;
     uniform vec2 uRes;
     uniform float uNear, uFar, uMotion, uFocus, uAperture, uMaxCoc, uTime, uNearBlur;
-    uniform float uSunE, uMoonE, uOvercast, uDensity, uHeight, uAO;
-    uniform vec3 uCityGlow;
     uniform mat4 uProjInv, uCamWorld, uPrevViewProj;
-    uniform vec3 uCamPos;
     varying vec2 vUv;
 
     float rawDepth(vec2 uv) { return texture2D(tDepth, uv).x; }
@@ -213,33 +414,14 @@ const FilmShader = {
       return min(uMaxCoc, uAperture * abs(k) * uRes.y / 1080.0 * 14.0);
     }
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-    float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-
-    // The sky in a direction without sun, moon, stars or clouds: what the haze scatters towards you.
-    vec3 skyAir(vec3 dir) {
-      vec3 d = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
-      vec3 L = skyLUT(d, uSunDirW, 0.0) * uSunE + skyLUT(d, uMoonDirW, 1.0) * uMoonE;
-      L += uCityGlow * (exp(-d.y * 7.0) * 0.85 + 0.15);
-      vec3 hd = normalize(vec3(dir.x, 0.35, dir.z));
-      vec3 hor = skyLUT(hd, uSunDirW, 0.0) * uSunE + skyLUT(hd, uMoonDirW, 1.0) * uMoonE;
-      L = mix(L, vec3(luma(hor)) * vec3(0.93, 0.97, 1.03) * 0.55 + uCityGlow * 1.5, uOvercast * 0.9);
-      return L;
-    }
 
     void main() {
       vec2 uv = vUv;
       float d = rawDepth(uv);
       float z = linDepth(uv);
-      bool sky = d >= 0.99999;
       vec3 world = worldAt(uv, d);
       vec3 col = texture2D(tDiffuse, uv).rgb;
       float jitter = hash(uv * uRes + uTime);
-
-      // Ambient occlusion (contact shadows in corners, under ledges and cars), slightly deepened.
-      if (!sky) {
-        float ao = texture2D(tAO, uv).r;
-        col *= mix(1.0, ao * ao * (3.0 - 2.0 * ao), uAO);
-      }
 
       // Depth of field.
       float c0 = coc(z);
@@ -280,22 +462,6 @@ const FilmShader = {
         }
       }
 
-      // Aerial perspective: thicker air low down, coloured like the sky behind it.
-      if (!sky) {
-        vec3 ray = world - uCamPos;
-        float dist0 = length(ray);
-        vec3 dir = ray / max(dist0, 1e-3);
-        // The first stretch of air stays clear (no milky veil up close); distance recedes beyond it.
-        float dist = max(dist0 - 45.0, 0.0) * 1.15;
-        float h0 = max(uCamPos.y, 0.0);
-        float h1 = max(world.y, 0.0);
-        float dh = h1 - h0;
-        float k0 = exp(-h0 / uHeight);
-        float od = abs(dh) > 0.5 ? uDensity * dist * uHeight * (k0 - exp(-h1 / uHeight)) / dh : uDensity * dist * k0;
-        float T = exp(-max(od, 0.0));
-        col = col * T + skyAir(dir) * (1.0 - T);
-      }
-
       col *= exp2(texture2D(tExposure, vec2(0.5)).r);
       // Never pass a NaN or a runaway value on to the bloom.
       col = clamp(col, 0.0, 40.0);
@@ -315,12 +481,13 @@ const CameraShader = {
     uWB: { value: new THREE.Vector3(1, 1, 1) },
     uBars: { value: 0 },
     uSpeed: { value: 0 },
+    uSharp: { value: 0 },
   },
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 uRes;
-    uniform float uTime, uNight, uBars, uSpeed;
+    uniform float uTime, uNight, uBars, uSpeed, uSharp;
     uniform vec3 uWB;
     varying vec2 vUv;
 
@@ -363,6 +530,20 @@ const CameraShader = {
       // Faint lateral colour fringing towards the corners, as real lenses have.
       float ca = (0.0006 + uSpeed * 0.0012) * r * r;
       vec3 col = vec3(texture2D(tDiffuse, uv - c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + c * ca).b);
+      // Light sharpening to restore what the TAA softens, limited to the local range (no halos).
+      if (uSharp > 0.0) {
+        vec2 tx = 1.0 / uRes;
+        vec3 c0 = texture2D(tDiffuse, uv).rgb;
+        vec3 a = texture2D(tDiffuse, uv + vec2(tx.x, 0.0)).rgb;
+        vec3 b = texture2D(tDiffuse, uv - vec2(tx.x, 0.0)).rgb;
+        vec3 d = texture2D(tDiffuse, uv + vec2(0.0, tx.y)).rgb;
+        vec3 e = texture2D(tDiffuse, uv - vec2(0.0, tx.y)).rgb;
+        vec3 lo = min(c0, min(min(a, b), min(d, e)));
+        vec3 hi = max(c0, max(max(a, b), max(d, e)));
+        vec3 sharp = c0 + (c0 - 0.25 * (a + b + d + e)) * uSharp * 2.0;
+        col += clamp(sharp, lo, hi) - c0;
+        col = max(col, 0.0);
+      }
 
       col *= uWB;
       // Night vision: in very dim light colour fades and shifts blue (the eye's rods take over).
@@ -428,14 +609,25 @@ export interface CineFrame {
 
 export class UltraPipeline {
   readonly composer: EffectComposer;
+  private scenePass: ScenePass;
   private gtao: GTAOPass;
   private meter: MeterPass;
+  private gi: GIPass;
+  private light: ShaderPass;
+  private taa: TAAPass;
   private bloom: UnrealBloomPass;
   private cam: ShaderPass;
   private film: ShaderPass;
   private prevVP = new THREE.Matrix4();
+  private curVP = new THREE.Matrix4();
+  private proj0 = new THREE.Matrix4();
+  private proj0Inv = new THREE.Matrix4();
+  private projJ = new THREE.Matrix4();
+  private projJInv = new THREE.Matrix4();
+  private px = new THREE.Vector2(1, 1);
   private hasPrev = false;
   private time = 0;
+  private frame = 0;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -444,13 +636,16 @@ export class UltraPipeline {
     noAO: () => THREE.Object3D[],
   ) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: 4 });
+    this.px.copy(size);
+    // The chain itself is single-sampled: only the scene pass is multisampled.
+    const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
     this.composer = new EffectComposer(renderer, target);
-    this.composer.addPass(new RenderPass(scene, camera));
+    this.scenePass = new ScenePass(scene, camera, 4);
+    this.composer.addPass(this.scenePass);
     const saved = new Map<THREE.Object3D, boolean>();
     this.composer.addPass(new Toggle(noAO, false, saved));
     this.gtao = new GTAOPass(scene, camera, size.x, size.y);
-    // The film pass applies the AO itself, so this pass only renders it.
+    // The light pass applies the AO itself, so this pass only renders it.
     this.gtao.output = GTAOPass.OUTPUT.Off;
     this.gtao.needsSwap = false;
     this.gtao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2.5, scale: 1.35, samples: 16, distanceFallOff: 0.9 });
@@ -459,8 +654,13 @@ export class UltraPipeline {
     this.composer.addPass(new Toggle(noAO, true, saved));
     this.meter = new MeterPass();
     this.composer.addPass(this.meter);
+    this.gi = new GIPass();
+    this.composer.addPass(this.gi);
+    this.light = new ShaderPass(LightShader);
+    this.composer.addPass(this.light);
+    this.taa = new TAAPass();
+    this.composer.addPass(this.taa);
     this.film = new ShaderPass(FilmShader);
-    this.film.uniforms.tDepth.value = this.gtao.depthTexture;
     this.composer.addPass(this.film);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.2, 0.6, 0.9);
     this.composer.addPass(this.bloom);
@@ -468,26 +668,47 @@ export class UltraPipeline {
     this.composer.addPass(this.cam);
   }
 
+  /** Debug switches (browser console: `game.view.cine.set({ gi: false })`). */
+  set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number }): void {
+    if (o.debug !== undefined) this.light.uniforms.uDebug.value = o.debug;
+    if (o.gi !== undefined) this.gi.enabled = o.gi;
+    if (o.taa !== undefined) {
+      this.taa.enabled = o.taa;
+      this.taa.resetHistory();
+    }
+    if (o.ssr !== undefined) this.ssr = o.ssr;
+    if (o.ao !== undefined) this.ao = o.ao;
+  }
+  private ssr = true;
+  private ao = true;
+
   setSize(w: number, h: number, pixelRatio: number): void {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(w, h);
-    (this.cam.uniforms.uRes.value as THREE.Vector2).set(w * pixelRatio, h * pixelRatio);
-    (this.film.uniforms.uRes.value as THREE.Vector2).set(w * pixelRatio, h * pixelRatio);
-    this.film.uniforms.tDepth.value = this.gtao.depthTexture;
+    this.px.set(Math.floor(w * pixelRatio), Math.floor(h * pixelRatio));
+    (this.cam.uniforms.uRes.value as THREE.Vector2).copy(this.px);
+    (this.film.uniforms.uRes.value as THREE.Vector2).copy(this.px);
   }
 
-  /** Snap the exposure instead of adapting (teleports, the first frame). */
+  /** Snap the exposure and drop the temporal history (teleports, the first frame). */
   resetExposure(): void {
     this.meter.reset = true;
+    this.taa.resetHistory();
+    this.gi.resetHistory();
   }
 
   render(dt: number, f: CineFrame): void {
     this.time += dt;
+    this.frame++;
     const a = f.atmos;
 
     // Exposure: the GPU meter adapts, anchored to what the light alone predicts.
     this.meter.dt = dt;
-    this.meter.anchor = (KEY / L_REF) * Math.pow(a.keyLum / L_REF, -ADAPT_TIME);
+    // A camera (and the eye) exposes the low sun of morning and golden hour almost like midday: up to
+    // 0.75 stop more than the day/night slope alone, fading out again through dusk so night stays night.
+    const lr = Math.log2(a.keyLum / L_REF);
+    const twilight = THREE.MathUtils.smoothstep(-lr, 0, 2.5) * (1 - THREE.MathUtils.smoothstep(-lr, 3.6, 4.8));
+    this.meter.anchor = (KEY / L_REF) * Math.pow(a.keyLum / L_REF, -ADAPT_TIME) * Math.pow(2, 0.75 * twilight);
     this.meter.keyLum = a.keyLum;
 
     const u = this.cam.uniforms;
@@ -495,6 +716,7 @@ export class UltraPipeline {
     u.uNight.value = f.night;
     u.uBars.value = f.bars;
     u.uSpeed.value = f.speed;
+    u.uSharp.value = this.taa.enabled ? 0.4 : 0;
     // White balance: daylight-neutral by day; at night partly balanced for the warm street lamps, so
     // sodium still reads orange and moonlight reads cool.
     (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.03, 1 - f.night * 0.01, 1 + f.night * 0.05);
@@ -504,27 +726,74 @@ export class UltraPipeline {
     this.bloom.threshold = 1.0;
     this.bloom.radius = 0.55 + f.night * 0.15;
 
+    // Camera matrices: the unjittered ones for re-projection, and this frame's sub-pixel jitter.
     const cam = this.camera;
     cam.updateMatrixWorld();
+    this.proj0.copy(cam.projectionMatrix);
+    this.proj0Inv.copy(cam.projectionMatrixInverse);
+    this.curVP.multiplyMatrices(this.proj0, cam.matrixWorldInverse);
+    if (!this.hasPrev) this.prevVP.copy(this.curVP);
+    this.projJ.copy(this.proj0);
+    if (this.taa.enabled) {
+      const j = this.taa.nextJitter();
+      this.projJ.elements[8] += (j.x * 2) / this.px.x;
+      this.projJ.elements[9] += (j.y * 2) / this.px.y;
+    }
+    this.projJInv.copy(this.projJ).invert();
+
+    const depth = this.gtao.depthTexture;
+    const normal = this.gtao.normalTexture;
+    const exposure = this.meter.exposure;
+
+    const g = this.gi;
+    g.depth = depth;
+    g.normal = normal;
+    g.exposure = exposure;
+    g.proj.copy(this.projJ);
+    g.projInv.copy(this.projJInv);
+    g.camWorld.copy(cam.matrixWorld);
+    g.prevViewProj.copy(this.prevVP);
+    g.near = cam.near;
+    g.far = cam.far;
+    g.atmos = a;
+
+    const lu = this.light.uniforms;
+    setSkyAir(lu, a);
+    lu.tDepth.value = depth;
+    lu.tNormal.value = normal;
+    lu.tAO.value = this.gtao.pdRenderTarget.texture;
+    lu.tGI.value = g.texture;
+    (lu.uGround.value as THREE.Color).copy(a.ground);
+    lu.uDensity.value = a.density;
+    lu.uHeight.value = a.height;
+    lu.uClear.value = 45 * (1 - a.haze * 0.85);
+    lu.uAO.value = this.ao ? 1 : 0;
+    lu.uGI.value = g.enabled ? 1 : 0;
+    lu.uWet.value = this.ssr ? f.wet : 0;
+    lu.uNear.value = cam.near;
+    lu.uFar.value = cam.far;
+    (lu.uProj.value as THREE.Matrix4).copy(this.projJ);
+    (lu.uProjInv.value as THREE.Matrix4).copy(this.projJInv);
+    (lu.uCamWorld.value as THREE.Matrix4).copy(cam.matrixWorld);
+    (lu.uCamPos.value as THREE.Vector3).copy(cam.position);
+    lu.uFrame.value = this.frame;
+    lu.uNight.value = f.night;
+
+    const t = this.taa;
+    t.depth = depth;
+    t.exposure = exposure;
+    t.projInv.copy(this.projJInv);
+    t.camWorld.copy(cam.matrixWorld);
+    t.prevViewProj.copy(this.prevVP);
+
     const fu = this.film.uniforms;
-    fu.tAO.value = this.gtao.pdRenderTarget.texture;
-    fu.tExposure.value = this.meter.exposure;
-    fu.uSkyLUT.value = a.lut;
-    (fu.uSunDirW.value as THREE.Vector3).copy(a.sunDir);
-    (fu.uMoonDirW.value as THREE.Vector3).copy(a.moonDir);
-    fu.uSunE.value = a.sunE;
-    fu.uMoonE.value = a.moonE;
-    (fu.uCityGlow.value as THREE.Color).copy(a.cityGlow);
-    fu.uOvercast.value = a.overcast;
-    fu.uDensity.value = a.density;
-    fu.uHeight.value = a.height;
-    fu.uAO.value = 1.0;
+    fu.tDepth.value = depth;
+    fu.tExposure.value = exposure;
     fu.uNear.value = cam.near;
     fu.uFar.value = cam.far;
-    (fu.uProjInv.value as THREE.Matrix4).copy(cam.projectionMatrixInverse);
+    (fu.uProjInv.value as THREE.Matrix4).copy(this.proj0Inv);
     (fu.uCamWorld.value as THREE.Matrix4).copy(cam.matrixWorld);
-    (fu.uCamPos.value as THREE.Vector3).copy(cam.position);
-    (fu.uPrevViewProj.value as THREE.Matrix4).copy(this.hasPrev ? this.prevVP : this.prevVP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    (fu.uPrevViewProj.value as THREE.Matrix4).copy(this.prevVP);
     fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, 1 / 60 / Math.max(dt, 1e-3)) * 0.5 : 0;
     fu.uFocus.value = f.focus;
     // Normal play: a faint softening of the far background only. Cinematic mode: a real shallow focus.
@@ -533,8 +802,14 @@ export class UltraPipeline {
     fu.uMaxCoc.value = cine ? 9 : 2.5;
     fu.uNearBlur.value = cine ? 1 : 0;
     fu.uTime.value = this.time % 100;
+
+    // Draw with the jittered projection, then put the camera back as it was.
+    cam.projectionMatrix.copy(this.projJ);
+    cam.projectionMatrixInverse.copy(this.projJInv);
     this.composer.render(dt);
-    this.prevVP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    cam.projectionMatrix.copy(this.proj0);
+    cam.projectionMatrixInverse.copy(this.proj0Inv);
+    this.prevVP.copy(this.curVP);
     this.hasPrev = true;
   }
 }

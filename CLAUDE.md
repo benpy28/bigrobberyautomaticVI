@@ -35,8 +35,14 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
 
 ## Ultra graphics (strong desktop GPUs)
 
-Renderer-only, so the sim is identical on every setting. `src/render/ultra.ts`: EffectComposer chain (4x MSAA half-float
--> GTAO -> "film" pass -> bloom -> OutputPass -> "lens" pass). Film (HDR, uses GTAO's depth buffer): per-pixel
+Renderer-only, so the sim is identical on every setting. `src/render/ultra.ts`: EffectComposer chain (scene in its own
+4x MSAA half-float target, sub-pixel jittered -> GTAO (its depth + view normals feed the rest) -> exposure meter ->
+`ssgi.ts` half-res screen-space bounce + directional occlusion, temporally accumulated -> "light" pass (AO on the
+indirect light only via an albedo estimate, bounce, SSR on wet ground and puddles, aerial haze) -> `taa.ts` TAA
+(camera re-projection, variance clipping; no per-object motion vectors) -> "film" -> bloom -> "camera" (sharpen,
+AgX)). Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
+reflection-map bake adds a "city ring" (sunlit / shaded facades round the horizon) so shade gets directional warm
+bounce. Film (HDR, uses GTAO's depth buffer): per-pixel
 camera motion blur (re-projection with last frame's view-projection; off while aiming), depth of field (focus = player,
 car or crosshair distance; scatter-as-gather so sharp foreground never halos), sun haze; it clamps output (no NaN/Inf
 reaches bloom). Lens: chromatic fringing, sharpening, lens-flare ghosts + halo, anamorphic streaks, sun shafts,
