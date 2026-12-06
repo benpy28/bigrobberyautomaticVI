@@ -10,6 +10,8 @@ import { GroundLamps, groundMaterialHD, GroundUniforms } from './groundShader';
 import type { WaterLampUniforms } from './water';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
+import { WALL } from '../world/interiors';
+import { cutRooms } from './terrainCut';
 
 export interface TerrainView {
   mesh: THREE.Mesh;
@@ -50,9 +52,6 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     let h = city.terrain(x, z);
-    // Push the ground below building floors so hills never poke into rooms.
-    const bi = city.buildingAt(x, z);
-    if (bi >= 0) h = Math.min(h, city.buildings[bi].base - 0.2);
     // Shore slopes down under the bay.
     if (x > city.beach.maxX - 6) h = -Math.min(4, (x - (city.beach.maxX - 6)) * 0.4);
     // Canals, the river and lakes: a channel under the water (bridges are drawn as decks).
@@ -61,6 +60,25 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     pos.setY(i, h);
   }
   geo.computeVertexNormals();
+  // Keep the ground under building floors: triangles reaching into a room are split along its walls
+  // and the inside lowered (lowering only the grid vertices left slopes rising through the floor).
+  {
+    const cut = cutRooms(
+      {
+        position: pos.array as Float32Array,
+        normal: geo.attributes.normal.array as Float32Array,
+        uv: geo.attributes.uv.array as Float32Array,
+        index: Uint32Array.from(geo.index!.array),
+      },
+      city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
+    );
+    geo.setAttribute('position', new THREE.BufferAttribute(cut.position, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(cut.normal, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(cut.uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(cut.index, 1));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+  }
 
   const tex = paintGround(city, minX, maxX, minZ, maxZ, hd);
   if (hd) {
