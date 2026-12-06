@@ -464,7 +464,6 @@ function legacyWeapon(size: number): HeldId {
   return size <= 0.5 ? 'knife' : size >= 2 ? 'rifle' : size >= 1.55 ? 'bat' : size >= 1.3 ? 'smg' : 'pistol';
 }
 
-const NEAR = 10;
 /** Wounds are drawn within this distance (m). */
 const WOUND_DRAW = 45;
 /** Blood soaked into clothes (a dark wine stain) and the hole itself. */
@@ -476,7 +475,31 @@ const GROUND_DOWN = 0.6;
 /** Animation level of detail: posed every frame within LOD_FULL m, every 3rd frame past LOD_THIRD m. */
 const LOD_FULL = 30;
 const LOD_THIRD = 65;
-const MID = 48;
+/**
+ * Body level of detail by distance (m): the detailed sculpt (~80k triangles) only for the player and
+ * anyone within `near`; the 1.6 cm mesh (~20k) out to `mid`; past it the 3.5 cm one (~4k), which is
+ * still finer than a pixel there at 1440p. Exported (and mutable) for A/B checks in the console.
+ */
+export const PEOPLE_LOD = { near: 6, mid: 30 };
+/** The body level for a person `dist` metres from the camera (the player always gets the best one). */
+export function bodyLod(dist: number, player: boolean): Lod {
+  if (player && dist < 25) return 0;
+  return dist < PEOPLE_LOD.near ? 0 : dist < PEOPLE_LOD.mid ? 1 : 2;
+}
+
+/**
+ * View cull for one person (render only). Anyone close is always drawn (their shadow can fall into
+ * view and the camera can swing onto them); further out the test sphere is padded by the length of
+ * a low sun's shadow, so a person just off screen still casts onto the street you can see.
+ */
+export const CULL_ALWAYS = 14;
+export const CULL_PAD = 5;
+export function personInView(fr: THREE.Frustum, s: THREE.Sphere, x: number, y: number, z: number, dist: number): boolean {
+  if (dist < CULL_ALWAYS) return true;
+  s.center.set(x, y + 0.9, z);
+  s.radius = 1.1 + CULL_PAD;
+  return fr.intersectsSphere(s);
+}
 
 export class PeopleRendererHD {
   readonly group = new THREE.Group();
@@ -524,6 +547,13 @@ export class PeopleRendererHD {
   private s = new THREE.Vector3();
   private M = new THREE.Matrix4();
   private M2 = new THREE.Matrix4();
+
+  private frustum = new THREE.Frustum();
+  private projView = new THREE.Matrix4();
+  private cullSphere = new THREE.Sphere();
+  private cullOn = false;
+  /** People skipped by the view cull this frame (perf overlay). */
+  culled = 0;
 
   constructor(private readonly camera?: THREE.Camera, max = 160) {
     const t0 = performance.now();
@@ -661,6 +691,7 @@ export class PeopleRendererHD {
     this.last = now;
     this.time += this.dt;
     this.frame++;
+    this.culled = 0;
     for (const c of this.crowds.flat()) c.begin();
     for (const c of this.skirts.flat()) c.begin();
     heldGuns.length = 0;
@@ -668,6 +699,10 @@ export class PeopleRendererHD {
     if (this.camera) {
       this.camera.getWorldPosition(this.camPos);
       this.haveCam = true;
+      // View cull (render only): people well outside the view are neither posed nor drawn.
+      this.camera.updateMatrixWorld();
+      this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      this.cullOn = true;
     }
     // forget people not drawn for a while
     if (this.frame % 300 === 0) for (const [k, l] of this.live) if (this.time - l.seen > 10) this.live.delete(k);
@@ -691,7 +726,13 @@ export class PeopleRendererHD {
       this.haveCam = true;
     }
     const dist = this.camPos.distanceTo(this.v.set(p.x, p.y + 1, p.z));
-    let lod: Lod = dist < NEAR ? 0 : dist < MID ? 1 : 2;
+    if (this.cullOn && face !== 424242 && !personInView(this.frustum, this.cullSphere, p.x, p.y, p.z, dist)) {
+      this.culled++;
+      // (still part of the crowd the people on screen glance at)
+      if (p.pose !== 'dead') this.anim.noteCrowd(p.x, p.y, p.z);
+      return;
+    }
+    let lod: Lod = bodyLod(dist, face === 424242);
     const crowd = this.crowds[tr.sex];
     if (lod === 0 && crowd[0].count >= crowd[0].cap) lod = 1;
     const ready = this.ready[tr.sex];
@@ -766,7 +807,8 @@ export class PeopleRendererHD {
 
   private attachments(p: PersonDraw, tr: Traits, lod: Lod, dist: number): void {
     const head = this.skin(B.head, tr);
-    if (tr.hair && lod < 2) {
+    // (hair out to 48 m whatever the body level: the coarse body has none of its own)
+    if (tr.hair && (lod < 2 || dist < 48)) {
       const set = this.hairs.get(`${tr.sex}:${tr.hair}`);
       if (set) {
         const near = lod === 0 && set[0].count < 32 && this.hairReady.has(set[0]);
