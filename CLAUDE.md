@@ -19,6 +19,11 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
   verdict, draws/tris/programs/memory, a frame-time graph, player/world state and floating damage numbers (sim events
   `pedHit` / `vehicleHit`). Remembered in localStorage; `?perf` opens it. Sim timing goes through the optional
   `sim.profiler` hook (null = free).
+- Sim step cost in Node: `BENCH=1 npx vitest run tests/step.measure.test.ts` (`tests/helpers/stepBench.ts`: a car slid
+  across the map at 50 m/s, a runner, teleports; per-step CPU time by profiler section). `tests/stepbudget.test.ts`
+  pins the per-step work (spawns, graph searches). Keep per-entity hot loops allocation-free (no closures/objects per
+  car or person per step: GC pauses), declare optional `PedState` fields in `spawnPed`, and do one-off builds (like
+  the kerb spots) in the constructor, not on a first tick.
 
 ## Architecture: simulation vs. rendering (the one hard rule)
 
