@@ -7,6 +7,7 @@ import { chooseNextNode } from '../world/graph';
 import { footWaypoint } from './navigation';
 import type { City } from '../world/city';
 import type { AiContext } from './context';
+import { CLIMB_REACH, landingNear, nearestBank, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 
 /**
  * walk  - wandering the sidewalk graph
@@ -83,6 +84,8 @@ export interface PedState {
   post?: { x: number; z: number };
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
+  /** In the water (knocked off a quay): swimming for the nearest bank. */
+  swimming?: boolean;
 }
 
 export const PED_RADIUS = 0.35;
@@ -94,6 +97,10 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
   const { city } = ctx;
   if (!p.alive) {
     stepCorpse(p, dt, city);
+    return;
+  }
+  if (p.swimming) {
+    swimToBank(p, city, dt);
     return;
   }
   let tvx = 0;
@@ -265,7 +272,11 @@ export function integrate(p: PedState, tvx: number, tvz: number, dt: number, cit
   const sp = Math.hypot(p.vx, p.vz);
   if (sp > 0.2) p.heading = wrapAngle(p.heading + wrapAngle(Math.atan2(p.vx, p.vz) - p.heading) * Math.min(1, dt * 10));
   p.phase += sp * dt * 1.8;
-  p.y = city.groundHeight(p.x, p.z);
+  const ground = city.groundHeight(p.x, p.z);
+  // Over water (not on a bridge): in it, swimming. Swimmers pass under bridges.
+  const wl = swimSurfaceAt(city, p.x, p.z, p.swimming ? -1e3 : ground);
+  p.swimming = wl !== null;
+  p.y = wl !== null ? wl - SWIM_DEPTH : ground;
   const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
   p.x = c.x;
   p.z = c.z;
@@ -282,6 +293,33 @@ export function integrate(p: PedState, tvx: number, tvz: number, dt: number, cit
       }
     }
   });
+}
+
+/** Someone in the water swims (slowly) for the nearest quay steps or bank and climbs out. */
+export function swimToBank(p: PedState, city: City, dt: number): void {
+  const out = landingNear(city, p.x, p.z, CLIMB_REACH);
+  if (out) {
+    p.x = out.x;
+    p.z = out.z;
+    p.y = city.groundHeight(out.x, out.z);
+    p.vx = 0;
+    p.vz = 0;
+    p.swimming = false;
+    p.navX = undefined;
+    p.navZ = undefined;
+    return;
+  }
+  p.navT = (p.navT ?? 0) - dt;
+  if (p.navT <= 0 || p.navX === undefined || p.navZ === undefined) {
+    const b = nearestBank(city, p.x, p.z);
+    p.navX = b?.x ?? p.x;
+    p.navZ = b?.z ?? p.z;
+    p.navT = 2;
+  }
+  const dx = p.navX - p.x;
+  const dz = p.navZ - p.z;
+  const d = Math.hypot(dx, dz) || 1;
+  integrate(p, (dx / d) * 1.1, (dz / d) * 1.1, dt, city);
 }
 
 export function stepCorpse(p: PedState, dt: number, city: City): void {

@@ -13,7 +13,7 @@ import type { Interactable } from '../world/interiors';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming,
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
@@ -24,6 +24,7 @@ import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from 
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { insideBase } from '../world/military';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
+import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { StreetProps } from '../world/knockdown';
@@ -468,7 +469,7 @@ export class Simulation {
       player: {
         x: this.player.x, z: this.player.z, vx: vel.vx, vz: vel.vz,
         heading: v ? v.heading : this.player.heading, vehicleId: v ? v.id : null,
-        onFoot: this.playerOnFoot, alive: this.death === null,
+        onFoot: this.playerOnFoot, alive: this.death === null, swimming: this.player.swimming,
       },
     };
   }
@@ -851,6 +852,7 @@ export class Simulation {
         }
         v.driver = 'player';
         v.siren = false;
+        p.swimming = false;
         this.lastVehicleId = v.id;
         if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: v.spec.kind === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME };
         this.parked.delete(v.id);
@@ -859,12 +861,27 @@ export class Simulation {
         const v = this.vehicleById(e.vehicleId)!;
         this.hotwire = null;
         if (v.driver === 'player') v.driver = 'none';
-        const land = this.landingFor(v) ?? { x: this.city.beach.maxX - 1, z: v.z };
-        p.x = land.x;
-        p.z = land.z;
-        p.y = this.city.groundHeight(p.x, p.z);
+        const land = this.landingFor(v);
+        if (land) {
+          p.x = land.x;
+          p.z = land.z;
+          p.y = this.city.groundHeight(p.x, p.z);
+          p.heading = -Math.PI / 2;
+          p.swimming = false;
+        } else {
+          // Lost the boat out on the water: you're in the water where it was, swimming.
+          const f = right(v.heading);
+          p.x = v.x - f.x * (v.spec.width / 2 + 0.6);
+          p.z = v.z - f.z * (v.spec.width / 2 + 0.6);
+          if (swimSurfaceAt(this.city, p.x, p.z, -99) === null) {
+            p.x = v.x;
+            p.z = v.z;
+          }
+          p.y = (swimSurfaceAt(this.city, p.x, p.z, -99) ?? WATER_Y) - SWIM_DEPTH;
+          p.heading = v.heading;
+          startSwimming(p);
+        }
         p.vx = p.vz = 0;
-        p.heading = -Math.PI / 2;
         this.bus.emit('vehicleExited', { vehicleId: v.id });
       } else if (e.type === 'exited') {
         const v = this.vehicleById(e.vehicleId);
@@ -914,7 +931,9 @@ export class Simulation {
           if (input.digit >= 0) selectWeapon(p, input.digit);
           if (input.cycleWeapon) selectWeapon(p, -2);
         }
+        const wasSwimming = p.swimming;
         stepPlayerOnFoot(p, input, dt, this.city);
+        if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         this.keepOffPoles(p, PLAYER_RADIUS);
         const shots = updateWeapon(p, input, () => this.rng.next());
         if (shots.length) this.resolvePlayerAttack(shots);
@@ -1740,7 +1759,7 @@ export class Simulation {
         }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
         if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
-        if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
+        if (act.arresting && this.playerOnFoot && !this.player.swimming && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
     this.lap('peds');
@@ -2906,29 +2925,10 @@ export class Simulation {
   }
 
   /** Where you step ashore from a boat (the nearest quay, bank or the beach), or null if too far out. */
-  landingFor(v: VehicleState): { x: number; z: number } | null {
-    const w = this.city.waterAt(v.x, v.z);
-    if (!w) {
-      // The bay: only near the beach.
-      if (v.x > this.city.beach.maxX + 8) return null;
-      return { x: this.city.beach.maxX - 1, z: Math.max(this.city.beach.minZ + 1, Math.min(this.city.beach.maxZ - 1, v.z)) };
-    }
-    const options = [
-      { d: v.z - w.box.minZ, x: v.x, z: w.box.minZ - 1.0 },
-      { d: w.box.maxZ - v.z, x: v.x, z: w.box.maxZ + 1.0 },
-    ];
-    if (w.kind === 'lake') {
-      options.push({ d: v.x - w.box.minX, x: w.box.minX - 1.0, z: v.z }, { d: w.box.maxX - v.x, x: w.box.maxX + 1.0, z: v.z });
-    }
-    options.sort((a, b) => a.d - b.d);
-    for (const o of options) {
-      if (o.d > 4) break;
-      // Not into a building or another stretch of water.
-      if (this.city.buildingAt(o.x, o.z) >= 0 || this.city.waterAt(o.x, o.z)) continue;
-      return { x: o.x, z: o.z };
-    }
-    return null;
+  landingFor(v: { x: number; z: number }): { x: number; z: number } | null {
+    return landingNear(this.city, v.x, v.z, 4);
   }
+
 
   // ------------------------------------------------------------ the army
 

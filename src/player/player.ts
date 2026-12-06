@@ -6,6 +6,7 @@
 import { circleVsAABB, clamp, damp, forward, right, wrapAngle } from '../core/math';
 import type { InputFrame } from '../core/input';
 import type { City } from '../world/city';
+import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_DRAIN, SWIM_SPRINT_SPEED, swimSurfaceAt } from './swim';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
@@ -101,6 +102,8 @@ export interface PlayerState {
   /** 100 = full / rested, 0 = starving / exhausted. */
   hunger: number;
   energy: number;
+  /** In the water (canal, river, lake or the bay): slow, no guns, head at the surface. */
+  swimming: boolean;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
@@ -108,7 +111,7 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
-    punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0,
+    punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
   };
 }
 
@@ -131,13 +134,16 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     p.vz *= fr;
     p.x += p.vx * dt;
     p.z += p.vz * dt;
-    const g = city ? city.surfaceAt(p.x, p.z, p.y) : 0;
+    const wl = city ? swimSurfaceAt(city, p.x, p.z, p.y) : null;
+    const g = wl !== null ? wl - SWIM_DEPTH : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= g) {
       p.y = g;
       p.vy = 0;
       p.onGround = true;
+      // Knocked into the water: you come up swimming.
+      if (wl !== null) startSwimming(p);
     }
     if (city) collidePlayer(p, city);
     tickBuffs(p, dt);
@@ -146,6 +152,11 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     p.sinceShot = (p.sinceShot ?? 9) + dt;
     return;
   }
+  if (p.swimming && city) {
+    stepSwim(p, input, dt, city);
+    return;
+  }
+  p.swimming = false;
   const cf = forward(input.cameraYaw);
   const cr = right(input.cameraYaw);
   let mx = cf.x * input.moveZ + cr.x * input.moveX;
@@ -183,8 +194,9 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   }
   p.x += p.vx * dt;
   p.z += p.vz * dt;
-  // Roofs are walkable once you're up there.
-  const g = city ? city.surfaceAt(p.x, p.z, p.y) : 0;
+  // Roofs are walkable once you're up there. Over water (off a quay) there's nothing to stand on.
+  const wl = city ? swimSurfaceAt(city, p.x, p.z, p.y) : null;
+  const g = wl !== null ? wl - SWIM_DEPTH : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
   if (p.onGround) {
     if (g >= p.y - 0.4) p.y = g;
     else p.onGround = false;
@@ -192,7 +204,13 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   if (!p.onGround) {
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
-    if (p.y <= g) {
+    if (p.y <= g && wl !== null) {
+      // Into the water (no fall damage): swim.
+      p.y = g;
+      p.vy = 0;
+      p.onGround = true;
+      startSwimming(p);
+    } else if (p.y <= g) {
       // Fall damage for long drops.
       if (p.vy < -13) {
         damagePlayer(p, (-p.vy - 13) * 6);
@@ -214,6 +232,106 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   regen(p, dt);
 }
 
+/** Into the water: guns away (they'd be soaked and you need your arms). */
+export function startSwimming(p: PlayerState): void {
+  p.swimming = true;
+  p.down = 0;
+  p.weapon = weaponIndex('fists');
+  p.aimTimer = 0;
+  p.sprinting = false;
+}
+
+/**
+ * Swimming: slow (a flat-out crawl drains energy), head at the surface, no guns. Quay walls
+ * are hard edges; swim into a low bank (the beach) to walk out, or press E / Space within reach
+ * of a quay, bank or steps to climb out. You never drown: with no way out in reach, keep swimming.
+ */
+export function stepSwim(p: PlayerState, input: InputFrame, dt: number, city: City): void {
+  p.weapon = weaponIndex('fists');
+  p.aimTimer = 0;
+  p.punchAnim = 0;
+  p.muzzleFlash = 0;
+  const cf = forward(input.cameraYaw);
+  const cr = right(input.cameraYaw);
+  let mx = cf.x * input.moveZ + cr.x * input.moveX;
+  let mz = cf.z * input.moveZ + cr.z * input.moveX;
+  const mag = Math.hypot(mx, mz);
+  if (mag > 1) {
+    mx /= mag;
+    mz /= mag;
+  }
+  p.sprinting = input.sprint && mag > 0.1 && p.energy > 0;
+  if (p.sprinting) p.energy = Math.max(0, p.energy - SWIM_SPRINT_DRAIN * dt);
+  const spd = p.sprinting ? SWIM_SPRINT_SPEED : SWIM_SPEED;
+  p.vx = damp(p.vx, mx * spd, 3, dt);
+  p.vz = damp(p.vz, mz * spd, 3, dt);
+  if (mag > 0.1) p.heading = wrapAngle(p.heading + wrapAngle(Math.atan2(mx, mz) - p.heading) * Math.min(1, dt * 5));
+  p.walkPhase += Math.hypot(p.vx, p.vz) * dt * 1.2 + dt * 0.8;
+  const here = swimSurfaceAt(city, p.x, p.z, p.y) ?? p.y + SWIM_DEPTH;
+  // Climb out at a quay, bank or steps within reach.
+  if (input.rob || input.jump) {
+    const l = landingNear(city, p.x, p.z, CLIMB_REACH);
+    if (l) {
+      leaveWater(p, l.x, l.z, city);
+      finishStep(p, dt);
+      return;
+    }
+  }
+  const tryMove = (nx: number, nz: number): 'water' | 'out' | 'blocked' => {
+    const wl = swimSurfaceAt(city, nx, nz, p.y);
+    if (wl !== null) return 'water';
+    // Land: walk out if the bank is low (the beach); a quay or a high bank is a wall.
+    const bank = city.groundHeight(nx, nz);
+    return bank - here <= LOW_BANK && city.buildingAt(nx, nz) < 0 ? 'out' : 'blocked';
+  };
+  const nx = p.x + p.vx * dt;
+  const nz = p.z + p.vz * dt;
+  const r = tryMove(nx, nz);
+  if (r === 'out') {
+    leaveWater(p, nx, nz, city);
+    finishStep(p, dt);
+    return;
+  }
+  if (r === 'water') {
+    p.x = nx;
+    p.z = nz;
+  } else if (tryMove(nx, p.z) === 'water') {
+    p.x = nx;
+    p.vz = 0;
+  } else if (tryMove(p.x, nz) === 'water') {
+    p.z = nz;
+    p.vx = 0;
+  } else {
+    p.vx = 0;
+    p.vz = 0;
+  }
+  const wl = swimSurfaceAt(city, p.x, p.z, p.y) ?? here;
+  p.y = wl - SWIM_DEPTH;
+  p.vy = 0;
+  p.onGround = true;
+  collidePlayer(p, city);
+  finishStep(p, dt);
+}
+
+function leaveWater(p: PlayerState, x: number, z: number, city: City): void {
+  p.x = x;
+  p.z = z;
+  p.y = city.groundHeight(x, z);
+  p.vx = 0;
+  p.vz = 0;
+  p.vy = 0;
+  p.onGround = true;
+  p.swimming = false;
+}
+
+function finishStep(p: PlayerState, dt: number): void {
+  tickBuffs(p, dt);
+  p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+  p.fireQueued = 0;
+  p.sinceShot = (p.sinceShot ?? 9) + dt;
+  regen(p, dt);
+}
+
 export function tickBuffs(p: PlayerState, dt: number): void {
   const b = p.buffs;
   b.speed = Math.max(0, b.speed - dt);
@@ -228,9 +346,16 @@ export function regen(p: PlayerState, dt: number): void {
 }
 
 export function collidePlayer(p: PlayerState, city: City): void {
-  const c = city.clampToBounds(p.x, p.z, PLAYER_RADIUS);
-  p.x = c.x;
-  p.z = c.z;
+  if (p.swimming) {
+    // Out in the bay the city's edge (the beach) isn't the limit.
+    const b = city.bounds;
+    p.x = clamp(p.x, b.minX + PLAYER_RADIUS, city.beach.maxX + 400);
+    p.z = clamp(p.z, b.minZ - 140, b.maxZ + 140);
+  } else {
+    const c = city.clampToBounds(p.x, p.z, PLAYER_RADIUS);
+    p.x = c.x;
+    p.z = c.z;
+  }
   city.forEachSolidNear(p.x, p.z, 1.5, p.y + 0.3, p.y + 1.8, (b) => {
     const hit = circleVsAABB(p.x, p.z, PLAYER_RADIUS, b.box);
     if (!hit.hit) return;
@@ -270,6 +395,7 @@ export function carriedCount(p: PlayerState): number {
 
 /** Select a carried weapon by index, or cycle with index -2. Returns true if changed. */
 export function selectWeapon(p: PlayerState, index: number): boolean {
+  if (p.swimming) return false;
   if (index === -2) {
     for (let k = 1; k <= WEAPONS.length; k++) {
       const i = (p.weapon + k) % WEAPONS.length;
@@ -295,6 +421,8 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
  * this step. `rand` returns [0,1) (deterministic RNG).
  */
 export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number): ShotRequest[] {
+  // No shooting (or punching) while swimming.
+  if (p.swimming) return [];
   const w = WEAPONS[p.weapon];
   // Knocked flat (hit by a car, a blast): no shooting or punching from the ground.
   if (p.down > 0) return [];

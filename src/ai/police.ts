@@ -24,7 +24,8 @@ import { clamp, dist, forward, right } from '../core/math';
 import { brakeDecel, forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 import { avoidWalls, corridorClear, crestSpeed, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
-import { integrate, PedState, stepCorpse } from './peds';
+import { integrate, PedState, stepCorpse, swimToBank } from './peds';
+import { landingNear, nearestBank } from '../player/swim';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 
 export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond' | 'stop';
@@ -292,6 +293,10 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     stepCorpse(p, dt, ctx.city);
     return res;
   }
+  if (p.swimming) {
+    swimToBank(p, ctx.city, dt);
+    return res;
+  }
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
   p.muzzle = Math.max(0, p.muzzle - dt);
   const { player, city } = ctx;
@@ -301,8 +306,16 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   }
   // Searching: go to the alley / doorway the coordinator assigned.
   const searching = !sees && !intel.liveFix && p.coverX !== undefined && p.coverZ !== undefined;
-  const tx = sees || intel.liveFix ? player.x : searching ? p.coverX! : intel.knownX;
-  const tz = sees || intel.liveFix ? player.z : searching ? p.coverZ! : intel.knownZ;
+  let tx = sees || intel.liveFix ? player.x : searching ? p.coverX! : intel.knownX;
+  let tz = sees || intel.liveFix ? player.z : searching ? p.coverZ! : intel.knownZ;
+  if (player.swimming && (sees || intel.liveFix)) {
+    // They don't jump in after you: they wait on the quay nearest you.
+    const bank = landingNear(city, player.x, player.z, 6) ?? nearestBank(city, player.x, player.z);
+    if (bank) {
+      tx = bank.x;
+      tz = bank.z;
+    }
+  }
   const d = dist(p.x, p.z, tx, tz);
   const lethal = intel.stars >= (intel.lethalFrom ?? 2) && (intel.dangerous ?? true);
   // Keep a firing distance when shooting; close in to cuff otherwise.
@@ -338,7 +351,7 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     p.muzzle = 0.06;
     res.shoot = clamp(0.55 - d / 70 - intel.playerSpeed / 60, 0.05, 0.5);
   }
-  res.arresting = d < 1.8 && intel.playerSpeed < 3;
+  res.arresting = d < 1.8 && intel.playerSpeed < 3 && !player.swimming;
   return res;
 }
 

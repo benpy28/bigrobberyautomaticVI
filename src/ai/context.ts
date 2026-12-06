@@ -19,5 +19,7 @@ export interface AiContext {
     vehicleId: number | null;
     onFoot: boolean;
     alive: boolean;
+    /** In the water: officers on foot wait at the quay instead of following. */
+    swimming?: boolean;
   };
 }
