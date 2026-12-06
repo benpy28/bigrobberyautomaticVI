@@ -1,0 +1,1017 @@
+/**
+ * Ultra people: procedural human bodies, sculpted as signed distance fields and polygonised once at
+ * start-up (surface nets), then skinned to a 23-bone skeleton.
+ *
+ * The body is a smooth blend of anatomical volumes (pelvis, ribcage, pecs, deltoids, biceps, calves,
+ * kneecaps...), so joints are one continuous skin instead of capsules poking out of each other. Each
+ * volume belongs to a bone; skin weights come from how close a vertex is to the volumes of each bone
+ * (restricted to that bone's neighbours), so the skin bends smoothly at knees, elbows and hips.
+ * Detail where it matters: the head (jaw, cheekbones, brow ridge, nose with nostrils, lips, ears,
+ * eye sockets) and the hands (palm, four fingers, thumb) are polygonised on finer grids than the body
+ * and overlap it slightly at the neck and wrists. Eyeballs are separate spheres; the eyelids are painted
+ * on them by the shader. Ambient occlusion is baked into the vertices from the field.
+ *
+ * Coordinates: metres, feet at y = 0, facing +Z, +X is the person's left. The animation skeleton is
+ * an "I-pose" (arms hanging straight down, palms in, thumbs forward); the mesh is built in an A-pose
+ * (arms out, legs slightly apart) so armpits and thighs are modelled cleanly.
+ *
+ * Pure geometry (no rendering state); three is only used for BufferGeometry.
+ */
+import * as THREE from 'three';
+
+// ---------------------------------------------------------------- skeleton
+
+export const B = {
+  pelvis: 0, spine: 1, chest: 2, neck: 3, head: 4,
+  shL: 5, elL: 6, wrL: 7, knL: 8, fiL: 9,
+  shR: 10, elR: 11, wrR: 12, knR: 13, fiR: 14,
+  hipL: 15, kneeL: 16, ankL: 17, toeL: 18,
+  hipR: 19, kneeR: 20, ankR: 21, toeR: 22,
+} as const;
+export const NBONES = 23;
+/** Matrices per instance in the bone texture: 23 bones + 2 slots (8 texels) of outfit data. */
+export const STRIDE = 25;
+export const PARENT = [-1, 0, 1, 2, 3, 2, 5, 6, 7, 8, 2, 10, 11, 12, 13, 0, 15, 16, 17, 0, 19, 20, 21];
+
+/** Body parts (shader classes). */
+export const P = { head: 0, neck: 1, torso: 2, pelvis: 3, uarm: 4, farm: 5, hand: 6, thigh: 7, shin: 8, foot: 9, eye: 10, skirt: 11 } as const;
+
+export interface BodyType {
+  sex: 0 | 1;
+  /** I-pose joint positions. */
+  joints: Float32Array;
+  /** A-pose: arm and leg spread (radians). */
+  armA: number;
+  legA: number;
+  /** Bind matrices (A-pose world frame of each bone) and their inverses. */
+  bind: THREE.Matrix4[];
+  bindInv: THREE.Matrix4[];
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** Joint layout for a male (f = 0) or female (f = 1) body. */
+export function makeBodyType(sex: 0 | 1): BodyType {
+  const f = sex;
+  const shX = lerp(0.178, 0.158, f);
+  const shY = lerp(1.43, 1.415, f);
+  const hipX = lerp(0.088, 0.093, f);
+  const j: number[][] = [];
+  j[B.pelvis] = [0, 0.97, 0];
+  j[B.spine] = [0, 1.07, -0.01];
+  j[B.chest] = [0, 1.27, -0.015];
+  j[B.neck] = [0, 1.47, -0.03];
+  j[B.head] = [0, 1.585, -0.01];
+  const upper = lerp(0.3, 0.285, f);
+  const fore = lerp(0.255, 0.24, f);
+  const palm = lerp(0.085, 0.078, f);
+  for (const s of [1, -1]) {
+    const o = s > 0 ? 0 : 5;
+    j[B.shL + o] = [s * shX, shY, -0.035];
+    j[B.elL + o] = [s * shX, shY - upper, -0.045];
+    j[B.wrL + o] = [s * shX, shY - upper - fore, -0.03];
+    j[B.knL + o] = [s * shX, shY - upper - fore - palm, -0.02];
+    j[B.fiL + o] = [s * shX, shY - upper - fore - palm - 0.045, -0.02];
+    const l = s > 0 ? 0 : 4;
+    j[B.hipL + l] = [s * hipX, 0.92, 0];
+    j[B.kneeL + l] = [s * (hipX + 0.004), 0.495, 0.005];
+    j[B.ankL + l] = [s * (hipX + 0.004), 0.075, -0.02];
+    j[B.toeL + l] = [s * (hipX + 0.004), 0.015, lerp(0.125, 0.115, f)];
+  }
+  const joints = new Float32Array(NBONES * 3);
+  j.forEach((p, i) => joints.set(p, i * 3));
+  const bt: BodyType = { sex, joints, armA: 0.36, legA: 0.075, bind: [], bindInv: [] };
+  for (let b = 0; b < NBONES; b++) {
+    const { root, angle } = chainOf(bt, b);
+    const p = new THREE.Vector3(joints[b * 3], joints[b * 3 + 1], joints[b * 3 + 2]);
+    // A-pose: rotate the limb chain about its root joint.
+    const r = new THREE.Matrix4().makeRotationZ(angle);
+    const q = p.clone().sub(root).applyMatrix4(r).add(root);
+    const m = new THREE.Matrix4().makeTranslation(q.x, q.y, q.z).multiply(r);
+    bt.bind.push(m);
+    bt.bindInv.push(m.clone().invert());
+  }
+  return bt;
+}
+
+/** The limb chain a bone belongs to: its root joint and A-pose angle (0 for the torso and head). */
+function chainOf(bt: BodyType, b: number): { root: THREE.Vector3; angle: number } {
+  const J = (i: number) => new THREE.Vector3(bt.joints[i * 3], bt.joints[i * 3 + 1], bt.joints[i * 3 + 2]);
+  if (b >= B.shL && b <= B.fiL) return { root: J(B.shL), angle: bt.armA };
+  if (b >= B.shR && b <= B.fiR) return { root: J(B.shR), angle: -bt.armA };
+  if (b >= B.hipL && b <= B.toeL) return { root: J(B.hipL), angle: bt.legA };
+  if (b >= B.hipR && b <= B.toeR) return { root: J(B.hipR), angle: -bt.legA };
+  return { root: new THREE.Vector3(), angle: 0 };
+}
+
+// ---------------------------------------------------------------- SDF primitives (no allocation)
+
+function smin(a: number, b: number, k: number): number {
+  if (k <= 0) return Math.min(a, b);
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+}
+function smax(a: number, b: number, k: number): number {
+  return -smin(-a, -b, k);
+}
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+
+type SDF = ((x: number, y: number, z: number) => number) & { b?: number[] };
+
+/** Attach a bounding sphere (centre, radius) to an SDF (for culling far-away volumes). */
+function bound(f: SDF, cx: number, cy: number, cz: number, r: number): SDF {
+  f.b = [cx, cy, cz, r];
+  return f;
+}
+/** The same bounds as `src` (wrapped SDFs that only change the surface by millimetres). */
+function sameB(f: SDF, src: SDF, pad = 0.005): SDF {
+  if (src.b) f.b = [src.b[0], src.b[1], src.b[2], src.b[3] + pad];
+  return f;
+}
+
+function ellipsoid(cx: number, cy: number, cz: number, rx: number, ry: number, rz: number): SDF {
+  return bound((x, y, z) => {
+    const px = (x - cx) / rx, py = (y - cy) / ry, pz = (z - cz) / rz;
+    const k0 = Math.sqrt(px * px + py * py + pz * pz);
+    const qx = px / rx, qy = py / ry, qz = pz / rz;
+    const k1 = Math.sqrt(qx * qx + qy * qy + qz * qz);
+    return k1 < 1e-9 ? -Math.min(rx, ry, rz) : (k0 * (k0 - 1)) / k1;
+  }, cx, cy, cz, Math.max(rx, ry, rz));
+}
+
+/** Round cone between a (radius ra) and b (radius rb) (iq). */
+function cone(ax: number, ay: number, az: number, ra: number, bx: number, by: number, bz: number, rb: number): SDF {
+  const bax = bx - ax, bay = by - ay, baz = bz - az;
+  const l2 = bax * bax + bay * bay + baz * baz;
+  const rr = ra - rb;
+  const a2 = l2 - rr * rr;
+  const il2 = 1 / l2;
+  return bound((x, y, z) => {
+    const pax = x - ax, pay = y - ay, paz = z - az;
+    const yy = pax * bax + pay * bay + paz * baz;
+    const z0 = yy - l2;
+    const cx = pax * l2 - bax * yy, cy = pay * l2 - bay * yy, cz = paz * l2 - baz * yy;
+    const x2 = cx * cx + cy * cy + cz * cz;
+    const y2 = yy * yy * l2;
+    const z2 = z0 * z0 * l2;
+    const k = Math.sign(rr) * rr * rr * x2;
+    if (Math.sign(z0) * a2 * z2 > k) return Math.sqrt(x2 + z2) * il2 - rb;
+    if (Math.sign(yy) * a2 * y2 < k) return Math.sqrt(x2 + y2) * il2 - ra;
+    return (Math.sqrt(x2 * a2 * il2) + yy * rr) * il2 - ra;
+  }, (ax + bx) / 2, (ay + by) / 2, (az + bz) / 2, Math.sqrt(l2) / 2 + Math.max(ra, rb));
+}
+
+function capsule(ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): SDF {
+  return cone(ax, ay, az, r, bx, by, bz, r);
+}
+
+/** Rounded box, rotated by `rx` about X around its centre. */
+function rbox(cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, r: number, rx = 0): SDF {
+  const c = Math.cos(rx), s = Math.sin(rx);
+  return bound((x, y, z) => {
+    let py = y - cy, pz = z - cz;
+    const ty = c * py + s * pz;
+    pz = -s * py + c * pz;
+    py = ty;
+    const qx = Math.abs(x - cx) - hx, qy = Math.abs(py) - hy, qz = Math.abs(pz) - hz;
+    const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
+    return Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, qy, qz), 0) - r;
+  }, cx, cy, cz, Math.hypot(hx, hy, hz) + r);
+}
+
+/** Ellipsoid rotated about the Z axis and then the Y axis (for ears, collar points...). */
+function ellipsoidR(cx: number, cy: number, cz: number, rx: number, ry: number, rz: number, angZ: number, angY = 0): SDF {
+  const e = ellipsoid(0, 0, 0, rx, ry, rz);
+  const cz1 = Math.cos(-angZ), sz1 = Math.sin(-angZ), cy1 = Math.cos(-angY), sy1 = Math.sin(-angY);
+  return bound((x, y, z) => {
+    let px = x - cx, py = y - cy, pz = z - cz;
+    // undo Y then Z rotation
+    const tx = cy1 * px + sy1 * pz;
+    pz = -sy1 * px + cy1 * pz;
+    px = tx;
+    const ux = cz1 * px - sz1 * py;
+    py = sz1 * px + cz1 * py;
+    px = ux;
+    return e(px, py, pz);
+  }, cx, cy, cz, Math.max(rx, ry, rz));
+}
+
+// ---------------------------------------------------------------- body description
+
+/** Region a volume is polygonised in (near LOD builds them separately at different resolutions). */
+const enum R {
+  body = 0,
+  head = 1,
+  hand = 2,
+}
+
+interface Prim {
+  d: SDF;
+  bone: number;
+  /** Second bone blended in along y (for the neck: neck -> head). */
+  bone2?: number;
+  y0?: number;
+  y1?: number;
+  part: number;
+  /** Smooth-union radius into its chain. */
+  k: number;
+  region: R;
+  /** Subtract (carve) instead of add. */
+  carve?: boolean;
+  /** Only in detail regions: the bit of forearm/neck the hand/head mesh overlaps. */
+  stub?: boolean;
+  /** Bounding sphere (filled in by finishSpec). */
+  b: number[];
+}
+
+interface Chain {
+  /** Root joint and A-pose angle: points are rotated back into the I-pose to evaluate. */
+  rx: number;
+  ry: number;
+  angle: number;
+  /** Smooth union with the torso. */
+  k: number;
+  prims: Prim[];
+  /** Limb coordinate: 0 at the root joint, 1 at the wrist/ankle (I-pose y). */
+  y0: number;
+  y1: number;
+  limb: boolean;
+  ca: number;
+  sa: number;
+  b: number[];
+}
+
+export interface BodySpec {
+  bt: BodyType;
+  torso: Chain;
+  chains: Chain[];
+}
+
+/** Sculpt a body (I-pose coordinates). f = 0 male, 1 female. */
+export function bodySpec(bt: BodyType): BodySpec {
+  const f = bt.sex;
+  const J = (b: number) => [bt.joints[b * 3], bt.joints[b * 3 + 1], bt.joints[b * 3 + 2]];
+  const torso: Prim[] = [];
+  const T = (d: SDF, bone: number, part: number, k: number, region = R.body, extra: Partial<Prim> = {}) => torso.push({ d, bone, part, k, region, b: [], ...extra });
+
+  // --- torso
+  const wHip = lerp(0.162, 0.178, f);
+  T(ellipsoid(0, 0.955, -0.005, wHip, 0.11, lerp(0.105, 0.11, f)), B.pelvis, P.pelvis, 0);
+  for (const s of [1, -1]) T(ellipsoid(s * 0.068, 0.9, lerp(-0.048, -0.056, f), lerp(0.085, 0.092, f), lerp(0.098, 0.105, f), lerp(0.072, 0.08, f)), B.pelvis, P.pelvis, 0.05);
+  // lower abdomen + waist
+  T(ellipsoid(0, 1.075, 0.003, lerp(0.142, 0.123, f), 0.12, lerp(0.098, 0.088, f)), B.spine, P.torso, 0.08);
+  // ribcage
+  T(ellipsoid(0, 1.255, -0.01, lerp(0.162, 0.142, f), 0.175, lerp(0.112, 0.1, f)), B.chest, P.torso, 0.08);
+  // upper back / lats
+  T(ellipsoid(0, 1.3, -0.045, lerp(0.172, 0.148, f), 0.13, 0.08), B.chest, P.torso, 0.06);
+  // chest: pecs (m) / breasts (f)
+  for (const s of [1, -1]) {
+    if (f) T(ellipsoid(s * 0.058, 1.285, 0.062, 0.062, 0.058, 0.055), B.chest, P.torso, 0.045);
+    else T(ellipsoid(s * 0.072, 1.315, 0.058, 0.085, 0.058, 0.048), B.chest, P.torso, 0.05);
+  }
+  // shoulder girdle and trapezius
+  const sh = J(B.shL);
+  T(capsule(-sh[0] + 0.04, sh[1] - 0.03, -0.045, sh[0] - 0.04, sh[1] - 0.03, -0.045, lerp(0.046, 0.04, f)), B.chest, P.torso, 0.06);
+  T(cone(0, 1.43, -0.06, lerp(0.058, 0.05, f), 0, 1.34, -0.065, 0.09), B.chest, P.torso, 0.06);
+  // trapezius: from the base of the neck down to the shoulder
+  for (const s of [1, -1]) T(cone(s * 0.025, 1.44, -0.05, 0.03, s * (sh[0] - 0.04), sh[1] - 0.012, -0.045, 0.026), B.chest, P.torso, 0.05);
+  // neck (body version: a hair thinner at the top, where the head mesh overlaps it)
+  const neckR0 = lerp(0.062, 0.052, f), neckR1 = lerp(0.055, 0.047, f);
+  const neckBody = cone(0, 1.39, -0.035, neckR0, 0, 1.6, -0.005, neckR1);
+  T(sameB((x, y, z) => neckBody(x, y, z) + 0.002 * clamp01((y - 1.49) / 0.02), neckBody), B.neck, P.neck, 0.04, R.body, { bone2: B.head, y0: 1.52, y1: 1.6 });
+  // --- head (own region)
+  const H = (d: SDF, part: number = P.head, k = 0.02, carve = false) => T(d, B.head, part, k, R.head, { carve });
+  T(sameB((x, y, z) => neckBody(x, y, z) - 0.001, neckBody), B.neck, P.neck, 0, R.head, { bone2: B.head, y0: 1.52, y1: 1.6 });
+  if (!f) H(ellipsoid(0, 1.522, 0.042, 0.011, 0.016, 0.011), P.neck, 0.015); // Adam's apple
+  const hs = lerp(1, 0.955, f); // head size
+  const hy = 1.585;
+  const hz = -0.01;
+  const E = (cx: number, cy: number, cz: number, rx: number, ry: number, rz: number) => ellipsoid(cx * hs, hy + (cy - hy) * hs, hz + (cz - hz) * hs, rx * hs, ry * hs, rz * hs);
+  const S = (v: number) => v * hs;
+  const Y = (y: number) => hy + (y - hy) * hs;
+  const Z = (z: number) => hz + (z - hz) * hs;
+  H(E(0, 1.696, -0.013, 0.0755, 0.089, 0.097), P.head, 0); // cranium
+  H(E(0, 1.636, 0.026, 0.06, 0.07, 0.064), P.head, 0.03); // midface
+  H(E(0, 1.595, 0.026, lerp(0.05, 0.044, f), 0.04, 0.06), P.head, 0.035); // jaw
+  for (const s of [1, -1]) {
+    H(E(s * lerp(0.041, 0.038, f), 1.6, -0.01, 0.014, 0.036, 0.026), P.head, 0.03); // mandible angle
+    H(E(s * 0.05, 1.649, 0.052, 0.024, 0.017, 0.024), P.head, 0.03); // cheekbone
+    H(E(s * 0.03, 1.617, 0.066, 0.027, 0.026, 0.025), P.head, 0.03); // cheek
+    H(E(s * 0.038, 1.603, 0.048, 0.03, 0.03, 0.03), P.head, 0.03); // buccal fullness
+  }
+  H(E(0, lerp(1.565, 1.568, f), 0.071, lerp(0.022, 0.018, f), 0.019, 0.02), P.head, 0.03); // chin
+  H(capsule(S(-0.036), Y(1.692), Z(0.083), S(0.036), Y(1.692), Z(0.083), S(lerp(0.0135, 0.01, f))), P.head, 0.02); // brow ridge
+  // eye sockets (carved), eyeballs sit in them
+  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0915, 0.018, 0.0115, 0.0125), P.head, 0.014, true);
+  // nose: bridge, tip, wings, nostrils
+  H(cone(0, Y(1.682), Z(0.085), S(0.0095), 0, Y(1.626), Z(0.116), S(0.0115)), P.head, 0.018);
+  H(E(0, 1.621, 0.114, 0.0125, 0.012, 0.012), P.head, 0.008);
+  for (const s of [1, -1]) {
+    H(E(s * 0.0135, 1.618, 0.103, 0.0105, 0.0085, 0.011), P.head, 0.008);
+    H(E(s * 0.0072, 1.6115, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
+  }
+  // muzzle, lips, mouth line
+  H(E(0, 1.6, 0.077, 0.036, 0.034, 0.03), P.head, 0.025);
+  H(E(0, 1.5935, 0.0985, 0.025, lerp(0.0075, 0.0085, f), 0.011), P.head, 0.008);
+  H(E(0, 1.583, 0.096, 0.022, lerp(0.0078, 0.0092, f), 0.0115), P.head, 0.008);
+  H(E(0, 1.5885, 0.1065, 0.024, 0.0014, 0.012), P.head, 0.002, true);
+  // ears: shell, then the bowl carved out
+  for (const s of [1, -1]) {
+    H(ellipsoidR(S(s * 0.077), Y(1.652), Z(-0.004), S(0.011), S(0.031), S(0.02), s * 0.18, s * 0.35), P.head, 0.012);
+    H(ellipsoidR(S(s * 0.0845), Y(1.656), Z(-0.001), S(0.006), S(0.022), S(0.012), s * 0.18, s * 0.35), P.head, 0.004, true);
+  }
+
+  // --- arms
+  const chains: Chain[] = [];
+  for (const s of [1, -1]) {
+    const o = s > 0 ? 0 : 5;
+    const [sx, sy, sz] = J(B.shL + o);
+    const [ex, ey, ez] = J(B.elL + o);
+    const [wx, wy, wz] = J(B.wrL + o);
+    const [kx, ky] = J(B.knL + o);
+    const [, fy] = J(B.fiL + o);
+    const prims: Prim[] = [];
+    const A = (d: SDF, bone: number, part: number, k: number, region = R.body, extra: Partial<Prim> = {}) => prims.push({ d, bone, part, k, region, b: [], ...extra });
+    const r0 = lerp(0.048, 0.04, f), r1 = lerp(0.038, 0.032, f);
+    A(ellipsoid(sx + s * 0.01, sy - 0.045, sz, lerp(0.054, 0.046, f), lerp(0.078, 0.07, f), lerp(0.058, 0.05, f)), B.shL + o, P.uarm, 0); // deltoid
+    A(cone(sx, sy - 0.02, sz, r0, ex, ey, ez, r1), B.shL + o, P.uarm, 0.03);
+    A(ellipsoid(sx - s * 0.003, sy - 0.16, sz + 0.018, lerp(0.04, 0.032, f), 0.085, lerp(0.042, 0.035, f)), B.shL + o, P.uarm, 0.03); // biceps
+    A(ellipsoid(sx, ey - 0.005, ez - 0.006, lerp(0.037, 0.031, f), 0.035, lerp(0.037, 0.032, f)), B.elL + o, P.farm, 0.03); // elbow
+    const fr0 = lerp(0.041, 0.035, f), fr1 = lerp(0.027, 0.024, f);
+    const foreBody = cone(ex, ey - 0.01, ez, fr0, wx, wy + 0.025, wz, fr1);
+    A(sameB((x, y, z) => foreBody(x, y, z) + 0.002 * clamp01((wy + 0.03 - y) / 0.015), foreBody), B.elL + o, P.farm, 0.03);
+    A(ellipsoid(sx, ey - 0.07, ez + 0.006, lerp(0.043, 0.036, f), 0.075, lerp(0.04, 0.035, f)), B.elL + o, P.farm, 0.04); // forearm muscles
+    // --- hand (own region; palm faces the body, thumb forward)
+    const hsz = lerp(1, 0.92, f);
+    const Hd = (d: SDF, bone: number, k: number, extra: Partial<Prim> = {}) => A(d, bone, P.hand, k, R.hand, extra);
+    Hd(sameB((x, y, z) => foreBody(x, y, z) - 0.001, foreBody), B.elL + o, 0, { stub: true });
+    Hd(ellipsoid(wx, wy + 0.012, wz, 0.02 * hsz, 0.03, 0.027 * hsz), B.wrL + o, 0.015); // wrist
+    Hd(rbox(wx + s * 0.002, (wy + ky) / 2, wz + 0.004, 0.006 * hsz, (wy - ky) / 2 - 0.006, 0.031 * hsz, 0.011 * hsz), B.wrL + o, 0.018);
+    Hd(ellipsoid(wx - s * 0.008, wy - 0.035, wz + 0.024 * hsz, 0.014 * hsz, 0.03, 0.019 * hsz), B.wrL + o, 0.012); // thenar
+    // fingers: index (front, +z) .. pinky
+    const fl = [0.072, 0.08, 0.076, 0.06];
+    const fz = [0.026, 0.009, -0.008, -0.024];
+    const frr = [0.0092, 0.0095, 0.009, 0.008];
+    for (let i = 0; i < 4; i++) {
+      const z0 = wz + fz[i] * hsz;
+      const y0 = ky + (i === 0 || i === 3 ? 0.006 : 0);
+      const L = fl[i] * hsz;
+      const yMid = y0 - L * 0.48;
+      Hd(capsule(kx, y0 + 0.012, z0, kx, yMid, z0, frr[i] * hsz), B.knL + o, 0.006);
+      Hd(cone(kx, yMid, z0, frr[i] * hsz, kx - s * 0.002, y0 - L + 0.008, z0, frr[i] * 0.85 * hsz), B.fiL + o, 0.004);
+      void fy;
+    }
+    // thumb
+    Hd(cone(wx - s * 0.004, wy - 0.022, wz + 0.03 * hsz, 0.0125 * hsz, wx - s * 0.008, wy - 0.06, wz + 0.05 * hsz, 0.0105 * hsz), B.wrL + o, 0.01);
+    Hd(cone(wx - s * 0.008, wy - 0.06, wz + 0.05 * hsz, 0.0105 * hsz, wx - s * 0.011, wy - 0.093, wz + 0.058 * hsz, 0.0088 * hsz), B.wrL + o, 0.005);
+    chains.push({ rx: sx, ry: sy, angle: s * bt.armA, k: 0.05, prims, y0: sy, y1: wy, limb: true, ca: 1, sa: 0, b: [] });
+  }
+
+  // --- legs
+  for (const s of [1, -1]) {
+    const o = s > 0 ? 0 : 4;
+    const [hx, hyy, hzz] = J(B.hipL + o);
+    const [kx, ky, kz] = J(B.kneeL + o);
+    const [ax, ay, az] = J(B.ankL + o);
+    const [, , tz] = J(B.toeL + o);
+    const prims: Prim[] = [];
+    const L = (d: SDF, bone: number, part: number, k: number) => prims.push({ d, bone, part, k, region: R.body, b: [] });
+    L(cone(hx, hyy + 0.01, hzz, lerp(0.088, 0.092, f), kx, ky + 0.03, kz, lerp(0.055, 0.052, f)), B.hipL + o, P.thigh, 0);
+    L(ellipsoid(hx + s * 0.01, 0.74, 0.03, lerp(0.07, 0.068, f), 0.15, lerp(0.06, 0.058, f)), B.hipL + o, P.thigh, 0.05); // quads
+    L(ellipsoid(hx + s * 0.025, 0.86, -0.01, lerp(0.068, 0.078, f), 0.1, 0.08), B.hipL + o, P.thigh, 0.05); // outer hip
+    L(ellipsoid(kx, ky, kz + 0.008, 0.05, 0.05, 0.05), B.kneeL + o, P.shin, 0.04); // knee
+    L(ellipsoid(kx, ky + 0.012, kz + 0.04, 0.034, 0.04, 0.025), B.kneeL + o, P.shin, 0.02); // kneecap
+    L(cone(kx, ky - 0.02, kz, lerp(0.05, 0.047, f), ax, ay + 0.04, az, lerp(0.032, 0.029, f)), B.kneeL + o, P.shin, 0.03);
+    L(ellipsoid(kx + s * 0.004, 0.355, -0.033, lerp(0.05, 0.046, f), 0.11, lerp(0.05, 0.046, f)), B.kneeL + o, P.shin, 0.05); // calf
+    L(ellipsoid(ax, ay + 0.01, az, 0.032, 0.03, 0.035), B.ankL + o, P.foot, 0.03); // ankle
+    // shoe: heel, body, toe box, sole (front half bends at the ball of the foot)
+    const fs = lerp(1, 0.9, f);
+    L(ellipsoid(ax, 0.05, az - 0.03 * fs, 0.039 * fs, 0.045, 0.045 * fs), B.ankL + o, P.foot, 0.03);
+    L(rbox(ax, 0.047, az + 0.062 * fs, 0.029 * fs, 0.021, 0.068 * fs, 0.017), B.ankL + o, P.foot, 0.035);
+    L(ellipsoid(ax, 0.037, tz - 0.014, 0.041 * fs, 0.027, 0.06 * fs), B.toeL + o, P.foot, 0.035);
+    L(rbox(ax, 0.011, az + 0.03 * fs, 0.039 * fs, 0.007, 0.078 * fs, 0.007), B.ankL + o, P.foot, 0.012);
+    L(rbox(ax, 0.011, tz - 0.016, 0.041 * fs, 0.007, 0.06 * fs, 0.007), B.toeL + o, P.foot, 0.012);
+    chains.push({ rx: hx, ry: hyy, angle: s * bt.legA, k: 0.05, prims, y0: hyy, y1: ay, limb: true, ca: 1, sa: 0, b: [] });
+  }
+  return finishSpec({ bt, torso: { rx: 0, ry: 0, angle: 0, k: 0, prims: torso, y0: 0, y1: 1, limb: false, ca: 1, sa: 0, b: [] }, chains });
+}
+
+// ---------------------------------------------------------------- field evaluation
+
+interface Filter {
+  regions: number; // bit mask of R
+  stubs: boolean;
+}
+const ALL: Filter = { regions: 7, stubs: false };
+
+function chainLocal(c: Chain, x: number, y: number, z: number, out: number[]): void {
+  if (c.angle === 0) {
+    out[0] = x; out[1] = y; out[2] = z;
+    return;
+  }
+  const px = x - c.rx, py = y - c.ry;
+  out[0] = c.ca * px - c.sa * py + c.rx;
+  out[1] = c.sa * px + c.ca * py + c.ry;
+  out[2] = z;
+}
+
+const BIG = 1e3;
+const tmp3 = [0, 0, 0];
+
+/** Lower bound of a volume's distance (its bounding sphere). */
+function lowB(b: number[], x: number, y: number, z: number): number {
+  const dx = x - b[0], dy = y - b[1], dz = z - b[2];
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) - b[3];
+}
+
+const use = (p: Prim, flt: Filter) => (flt.regions & (1 << p.region)) !== 0 && !(p.stub && !flt.stubs);
+
+function chainField(c: Chain, x: number, y: number, z: number, flt: Filter, cap: number): number {
+  chainLocal(c, x, y, z, tmp3);
+  const lx = tmp3[0], ly = tmp3[1], lz = tmp3[2];
+  // the whole chain is too far away to matter
+  if (lowB(c.b, lx, ly, lz) > cap) return BIG;
+  let d = BIG;
+  // Additive volumes first, then carvings. Volumes further than the blend radius can't change the result.
+  for (const p of c.prims) {
+    if (p.carve || !use(p, flt)) continue;
+    if (d < BIG && lowB(p.b, lx, ly, lz) >= d + p.k) continue;
+    d = d >= BIG ? p.d(lx, ly, lz) : smin(d, p.d(lx, ly, lz), p.k);
+  }
+  if (d >= BIG) return BIG;
+  for (const p of c.prims) {
+    if (!p.carve || !use(p, flt)) continue;
+    if (lowB(p.b, lx, ly, lz) >= p.k - d) continue;
+    d = smax(d, -p.d(lx, ly, lz), p.k);
+  }
+  return d;
+}
+
+export function field(spec: BodySpec, x: number, y: number, z: number, flt: Filter = ALL): number {
+  const t = chainField(spec.torso, x, y, z, flt, BIG);
+  let d = t;
+  for (const c of spec.chains) {
+    const cd = chainField(c, x, y, z, flt, t >= BIG ? d : Math.min(d, t + c.k));
+    if (cd >= BIG) continue;
+    d = Math.min(d, t >= BIG ? cd : smin(t, cd, c.k));
+  }
+  return d;
+}
+
+/** Bounding spheres of the prims (from their SDFs) and chains; call once per spec. */
+function finishSpec(spec: BodySpec): BodySpec {
+  for (const c of [spec.torso, ...spec.chains]) {
+    c.ca = Math.cos(-c.angle);
+    c.sa = Math.sin(-c.angle);
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of c.prims) {
+      if (!p.d.b) throw new Error('peopleMesh: volume without bounds');
+      p.b = p.d.b;
+      for (let k = 0; k < 3; k++) {
+        lo[k] = Math.min(lo[k], p.b[k] - p.b[3]);
+        hi[k] = Math.max(hi[k], p.b[k] + p.b[3]);
+      }
+    }
+    if (!c.prims.length) (lo = [0, 0, 0]), (hi = [0, 0, 0]);
+    c.b = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2];
+  }
+  return spec;
+}
+
+// ---------------------------------------------------------------- surface nets
+
+export interface RawMesh {
+  pos: number[];
+  nrm: number[];
+  idx: number[];
+}
+
+/**
+ * Polygonise f < 0 inside [min, max] with cell size h (surface nets: one vertex per cell that the
+ * surface crosses, projected onto the surface; normals from the field gradient). Narrow band: the
+ * field is only evaluated exactly near the surface (a coarse pass finds it).
+ */
+export function surfaceNets(f: SDF, min: number[], max: number[], h: number, normalF: SDF = f): RawMesh {
+  const nx = Math.ceil((max[0] - min[0]) / h) + 1;
+  const ny = Math.ceil((max[1] - min[1]) / h) + 1;
+  const nz = Math.ceil((max[2] - min[2]) / h) + 1;
+  const C = 4;
+  const cx = Math.ceil((nx - 1) / C) + 1, cy = Math.ceil((ny - 1) / C) + 1, cz = Math.ceil((nz - 1) / C) + 1;
+  const coarse = new Float32Array(cx * cy * cz);
+  for (let k = 0; k < cz; k++)
+    for (let j = 0; j < cy; j++)
+      for (let i = 0; i < cx; i++) coarse[i + cx * (j + cy * k)] = f(min[0] + i * C * h, min[1] + j * C * h, min[2] + k * C * h);
+  const band = C * h * 1.3;
+  const F = new Float32Array(nx * ny * nz);
+  for (let k = 0; k < nz; k++) {
+    const ck = Math.min(cz - 1, Math.round(k / C));
+    const z = min[2] + k * h;
+    for (let j = 0; j < ny; j++) {
+      const cj = Math.min(cy - 1, Math.round(j / C));
+      const y = min[1] + j * h;
+      for (let i = 0; i < nx; i++) {
+        const ci = Math.min(cx - 1, Math.round(i / C));
+        const c = coarse[ci + cx * (cj + cy * ck)];
+        F[i + nx * (j + ny * k)] = Math.abs(c) > band ? c : f(min[0] + i * h, y, z);
+      }
+    }
+  }
+  const vid = new Int32Array(nx * ny * nz).fill(-1);
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const at = (i: number, j: number, k: number) => F[i + nx * (j + ny * k)];
+  const corner = [0, 0, 0, 0, 0, 0, 0, 0];
+  const E = 0.0004;
+  for (let k = 0; k < nz - 1; k++)
+    for (let j = 0; j < ny - 1; j++)
+      for (let i = 0; i < nx - 1; i++) {
+        let inside = 0;
+        for (let c = 0; c < 8; c++) {
+          const v = at(i + (c & 1), j + ((c >> 1) & 1), k + ((c >> 2) & 1));
+          corner[c] = v;
+          if (v < 0) inside++;
+        }
+        if (inside === 0 || inside === 8) continue;
+        // Average of the edge crossings.
+        let sx = 0, sy = 0, sz = 0, n = 0;
+        for (let c = 0; c < 8; c++)
+          for (const bit of [1, 2, 4]) {
+            if (c & bit) continue;
+            const a = corner[c], b = corner[c | bit];
+            if (a < 0 === b < 0) continue;
+            const t = a / (a - b);
+            const ox = (c & 1) + (bit === 1 ? t : 0);
+            const oy = ((c >> 1) & 1) + (bit === 2 ? t : 0);
+            const oz = ((c >> 2) & 1) + (bit === 4 ? t : 0);
+            sx += ox; sy += oy; sz += oz; n++;
+          }
+        let px = min[0] + (i + sx / n) * h, py = min[1] + (j + sy / n) * h, pz = min[2] + (k + sz / n) * h;
+        // Project onto the surface (one Newton step, kept inside the cell's neighbourhood).
+        {
+          const d = f(px, py, pz);
+          const gx = (f(px + E, py, pz) - d) / E;
+          const gy = (f(px, py + E, pz) - d) / E;
+          const gz = (f(px, py, pz + E) - d) / E;
+          const g2 = gx * gx + gy * gy + gz * gz;
+          if (g2 > 1e-8) {
+            let st = d / g2;
+            const step = Math.abs(st) * Math.sqrt(g2);
+            if (step > h * 0.7) st *= (h * 0.7) / step;
+            px -= gx * st; py -= gy * st; pz -= gz * st;
+          }
+        }
+        const n0 = normalF(px, py, pz);
+        const gx = normalF(px + E, py, pz) - n0;
+        const gy = normalF(px, py + E, pz) - n0;
+        const gz = normalF(px, py, pz + E) - n0;
+        const gl = Math.hypot(gx, gy, gz) || 1;
+        vid[i + nx * (j + ny * k)] = pos.length / 3;
+        pos.push(px, py, pz);
+        nrm.push(gx / gl, gy / gl, gz / gl);
+      }
+  const idx: number[] = [];
+  const V = (i: number, j: number, k: number) => vid[i + nx * (j + ny * k)];
+  const quad = (a: number, b: number, c: number, d: number, flip: boolean) => {
+    if (a < 0 || b < 0 || c < 0 || d < 0) return;
+    if (flip) [b, d] = [d, b];
+    // split along the shorter diagonal
+    const dac = dist2(pos, a, c), dbd = dist2(pos, b, d);
+    if (dac < dbd) idx.push(a, b, c, a, c, d);
+    else idx.push(a, b, d, b, c, d);
+  };
+  for (let k = 1; k < nz - 1; k++)
+    for (let j = 1; j < ny - 1; j++)
+      for (let i = 1; i < nx - 1; i++) {
+        const v0 = at(i, j, k) < 0;
+        if (i < nx - 1 && v0 !== at(i + 1, j, k) < 0) quad(V(i, j - 1, k - 1), V(i, j, k - 1), V(i, j, k), V(i, j - 1, k), !v0);
+        if (j < ny - 1 && v0 !== at(i, j + 1, k) < 0) quad(V(i - 1, j, k - 1), V(i - 1, j, k), V(i, j, k), V(i, j, k - 1), !v0);
+        if (k < nz - 1 && v0 !== at(i, j, k + 1) < 0) quad(V(i - 1, j - 1, k), V(i, j - 1, k), V(i, j, k), V(i - 1, j, k), !v0);
+      }
+  // Make every triangle face along the field gradient.
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+    const ux = pos[b * 3] - pos[a * 3], uy = pos[b * 3 + 1] - pos[a * 3 + 1], uz = pos[b * 3 + 2] - pos[a * 3 + 2];
+    const vx = pos[c * 3] - pos[a * 3], vy = pos[c * 3 + 1] - pos[a * 3 + 1], vz = pos[c * 3 + 2] - pos[a * 3 + 2];
+    const nx2 = uy * vz - uz * vy, ny2 = uz * vx - ux * vz, nz2 = ux * vy - uy * vx;
+    const s = nx2 * (nrm[a * 3] + nrm[b * 3] + nrm[c * 3]) + ny2 * (nrm[a * 3 + 1] + nrm[b * 3 + 1] + nrm[c * 3 + 1]) + nz2 * (nrm[a * 3 + 2] + nrm[b * 3 + 2] + nrm[c * 3 + 2]);
+    if (s < 0) {
+      idx[t + 1] = c;
+      idx[t + 2] = b;
+    }
+  }
+  return { pos, nrm, idx };
+}
+
+function dist2(p: number[], a: number, b: number): number {
+  const dx = p[a * 3] - p[b * 3], dy = p[a * 3 + 1] - p[b * 3 + 1], dz = p[a * 3 + 2] - p[b * 3 + 2];
+  return dx * dx + dy * dy + dz * dz;
+}
+
+// ---------------------------------------------------------------- skinning + attributes
+
+interface Baked {
+  pos: number[];
+  nrm: number[];
+  idx: number[];
+  skinI: number[];
+  skinW: number[];
+  part: number[];
+  limb: number[];
+  ao: number[];
+  aux: number[];
+}
+
+function newBaked(): Baked {
+  return { pos: [], nrm: [], idx: [], skinI: [], skinW: [], part: [], limb: [], ao: [], aux: [] };
+}
+
+/** Neighbouring bones a vertex of `b` may also be weighted to. */
+function neighbours(b: number): number[] {
+  const out = [b];
+  if (PARENT[b] >= 0) out.push(PARENT[b]);
+  for (let i = 0; i < NBONES; i++) if (PARENT[i] === b) out.push(i);
+  return out;
+}
+const NEIGH = Array.from({ length: NBONES }, (_, b) => neighbours(b));
+
+/** Skin weights, part and limb coordinate for a vertex of the given filter. */
+const wts = new Float32Array(NBONES);
+const cand: { p: Prim; d: number; ly: number }[] = Array.from({ length: 256 }, () => ({ p: null as unknown as Prim, d: 0, ly: 0 }));
+function bakeVertex(spec: BodySpec, x: number, y: number, z: number, flt: Filter, out: Baked): void {
+  // Closest additive volume decides the part and the primary bone.
+  let best = BIG;
+  let bestP: Prim | null = null;
+  let bestC: Chain = spec.torso;
+  let n = 0;
+  for (const c of [spec.torso, ...spec.chains]) {
+    chainLocal(c, x, y, z, tmp3);
+    const lx = tmp3[0], ly = tmp3[1], lz = tmp3[2];
+    if (lowB(c.b, lx, ly, lz) > best + 0.1) continue;
+    for (const p of c.prims) {
+      if (p.carve || !use(p, flt)) continue;
+      if (lowB(p.b, lx, ly, lz) > best + 0.1) continue;
+      const d = p.d(lx, ly, lz);
+      const e = cand[n++];
+      e.p = p; e.d = d; e.ly = ly;
+      if (d < best) {
+        best = d;
+        bestP = p;
+        bestC = c;
+      }
+    }
+  }
+  const prim = bestP!;
+  const allowed = NEIGH[prim.bone];
+  wts.fill(0);
+  const sigma = prim.region === R.hand ? 0.008 : 0.02;
+  for (let i = 0; i < n; i++) {
+    const { p, d, ly } = cand[i];
+    if (!allowed.includes(p.bone)) continue;
+    const wt = Math.exp(-Math.max(0, d - best) / sigma);
+    if (p.bone2 !== undefined) {
+      const s = clamp01((ly - p.y0!) / (p.y1! - p.y0!));
+      const sm = s * s * (3 - 2 * s);
+      wts[p.bone] = Math.max(wts[p.bone], wt * (1 - sm));
+      wts[p.bone2] = Math.max(wts[p.bone2], wt * sm);
+    } else wts[p.bone] = Math.max(wts[p.bone], wt);
+  }
+  // Top four.
+  const top = [-1, -1, -1, -1];
+  for (let b = 0; b < NBONES; b++) {
+    if (wts[b] <= 0) continue;
+    for (let k = 0; k < 4; k++) {
+      if (top[k] < 0 || wts[b] > wts[top[k]]) {
+        for (let m = 3; m > k; m--) top[m] = top[m - 1];
+        top[k] = b;
+        break;
+      }
+    }
+  }
+  let sum = 0;
+  for (const b of top) if (b >= 0) sum += wts[b];
+  for (const b of top) {
+    out.skinI.push(b >= 0 ? b : 0);
+    out.skinW.push(b >= 0 ? wts[b] / sum : 0);
+  }
+  out.part.push(prim.part);
+  let limb = 0;
+  if (bestC.limb) {
+    chainLocal(bestC, x, y, z, tmp3);
+    limb = (bestC.y0 - tmp3[1]) / (bestC.y0 - bestC.y1);
+  }
+  out.limb.push(limb);
+}
+
+/** Baked ambient occlusion from the full body field (iq's SDF AO). */
+function bakeAO(spec: BodySpec, x: number, y: number, z: number, nx: number, ny: number, nz: number): number {
+  let occ = 0;
+  let sca = 1;
+  for (let i = 1; i <= 4; i++) {
+    const hh = 0.004 + 0.016 * i;
+    const d = field(spec, x + nx * hh, y + ny * hh, z + nz * hh);
+    occ += (hh - Math.min(hh, d)) * sca;
+    sca *= 0.75;
+  }
+  // Floor contact for the shoes.
+  const fl = Math.max(0, 1 - y / 0.06) * Math.max(0, -ny) * 0.4;
+  return clamp01(1 - occ * 8 - fl) * 0.85 + 0.15;
+}
+
+function appendRaw(spec: BodySpec, raw: RawMesh, flt: Filter, out: Baked): void {
+  const base = out.pos.length / 3;
+  for (let v = 0; v < raw.pos.length / 3; v++) {
+    const x = raw.pos[v * 3], y = raw.pos[v * 3 + 1], z = raw.pos[v * 3 + 2];
+    const nx = raw.nrm[v * 3], ny = raw.nrm[v * 3 + 1], nz = raw.nrm[v * 3 + 2];
+    out.pos.push(x, y, z);
+    out.nrm.push(nx, ny, nz);
+    bakeVertex(spec, x, y, z, flt, out);
+    out.ao.push(bakeAO(spec, x, y, z, nx, ny, nz));
+    out.aux.push(0, 0, 0);
+  }
+  for (const i of raw.idx) out.idx.push(base + i);
+}
+
+/** Eyeball centres (bind space) for a body. */
+export function eyeCentres(bt: BodyType): number[][] {
+  const hs = lerp(1, 0.955, bt.sex);
+  const y = 1.585 + (1.6665 - 1.585) * hs;
+  const z = -0.01 + 0.0795 * hs;
+  return [[0.032 * hs, y, z], [-0.032 * hs, y, z]];
+}
+export const EYE_R = 0.0118;
+
+function appendEyes(bt: BodyType, segs: number, out: Baked): void {
+  for (const [cx, cy, cz] of eyeCentres(bt)) {
+    const g = new THREE.SphereGeometry(EYE_R, segs, Math.max(6, Math.round(segs * 0.75)));
+    g.rotateX(Math.PI / 2); // poles front/back
+    const p = g.getAttribute('position');
+    const n = g.getAttribute('normal');
+    const base = out.pos.length / 3;
+    const side = cx > 0 ? 1 : -1;
+    for (let v = 0; v < p.count; v++) {
+      out.pos.push(p.getX(v) + cx, p.getY(v) + cy, p.getZ(v) + cz);
+      out.nrm.push(n.getX(v), n.getY(v), n.getZ(v));
+      out.skinI.push(B.head, 0, 0, 0);
+      out.skinW.push(1, 0, 0, 0);
+      out.part.push(P.eye);
+      out.limb.push(0);
+      out.ao.push(1);
+      // eyeball-local direction; x mirrored so +x is always towards the outer corner
+      out.aux.push((p.getX(v) / EYE_R) * side, p.getY(v) / EYE_R, p.getZ(v) / EYE_R);
+    }
+    const ix = g.getIndex()!;
+    for (let i = 0; i < ix.count; i++) out.idx.push(base + ix.getX(i));
+    g.dispose();
+  }
+}
+
+function toGeometry(b: Baked): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nrm, 3));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(b.skinI, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(b.skinW, 4));
+  g.setAttribute('aPart', new THREE.Float32BufferAttribute(b.part, 1));
+  g.setAttribute('aLimb', new THREE.Float32BufferAttribute(b.limb, 1));
+  g.setAttribute('aAO', new THREE.Float32BufferAttribute(b.ao, 1));
+  g.setAttribute('aAux', new THREE.Float32BufferAttribute(b.aux, 3));
+  const n = b.pos.length / 3;
+  g.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(b.idx, 1) : new THREE.Uint16BufferAttribute(b.idx, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.2);
+  return g;
+}
+
+export type Lod = 0 | 1 | 2;
+
+/**
+ * Body geometry. LOD 0: body 1 cm, head 3.5 mm, hands 3 mm (separate overlapping meshes);
+ * LOD 1: one mesh at 1.5 cm + eyeballs; LOD 2: 3.5 cm, no eyes.
+ */
+export function buildBody(spec: BodySpec, lod: Lod): THREE.BufferGeometry {
+  const out = newBaked();
+  const bt = spec.bt;
+  const lo = [-0.5, -0.02, -0.2];
+  const hi = [0.5, 1.84, 0.22];
+  if (lod === 0) {
+    const fb: Filter = { regions: 1 << R.body, stubs: false };
+    appendRaw(spec, surfaceNets((x, y, z) => Math.max(field(spec, x, y, z, fb), y - 1.62), lo, hi, 0.012, (x, y, z) => field(spec, x, y, z, fb)), fb, out);
+    const fh: Filter = { regions: 1 << R.head, stubs: true };
+    const clipY = 1.478;
+    appendRaw(spec, surfaceNets((x, y, z) => Math.max(field(spec, x, y, z, fh), clipY - y), [-0.11, 1.46, -0.13], [0.11, 1.82, 0.15], 0.004, (x, y, z) => field(spec, x, y, z, fh)), fh, out);
+    const fd: Filter = { regions: 1 << R.hand, stubs: true };
+    for (const c of spec.chains.slice(0, 2)) {
+      // clip the hand mesh a little above the wrist, across the forearm
+      const wy = c.y1 + 0.045;
+      const clip = (x: number, y: number, z: number) => {
+        chainLocal(c, x, y, z, tmp3);
+        return Math.max(field(spec, x, y, z, fd), tmp3[1] - wy);
+      };
+      // bounding box of the hand in bind space
+      const ca = Math.cos(c.angle), sa = Math.sin(c.angle);
+      const pts = [[c.rx - 0.07, c.y1 + 0.06], [c.rx + 0.07, c.y1 + 0.06], [c.rx - 0.07, c.y1 - 0.16], [c.rx + 0.07, c.y1 - 0.16]].map(([px, py]) => {
+        const dx = px - c.rx, dy = py - c.ry;
+        return [ca * dx - sa * dy + c.rx, sa * dx + ca * dy + c.ry];
+      });
+      const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+      appendRaw(spec, surfaceNets(clip, [Math.min(...xs) - 0.01, Math.min(...ys) - 0.01, -0.11], [Math.max(...xs) + 0.01, Math.max(...ys) + 0.01, 0.1], 0.0035, (x, y, z) => field(spec, x, y, z, fd)), fd, out);
+    }
+    appendEyes(bt, 16, out);
+  } else {
+    const h = lod === 1 ? 0.016 : 0.035;
+    appendRaw(spec, surfaceNets((x, y, z) => field(spec, x, y, z), lo, hi, h), ALL, out);
+    if (lod === 1) appendEyes(bt, 10, out);
+  }
+  return toGeometry(out);
+}
+
+/**
+ * A skirt (A-line, waist to knee) as an open, double-sided shell. Skinned to the pelvis at the top and
+ * increasingly to the thigh on each side towards the hem, so it swings with the legs.
+ */
+export function buildSkirt(bt: BodyType, lod: Lod, length = 0.46): THREE.BufferGeometry {
+  const out = newBaked();
+  const seg = lod === 0 ? 48 : 20;
+  const rows = lod === 0 ? 14 : 6;
+  const top = 1.005;
+  for (let r = 0; r <= rows; r++) {
+    const t = r / rows;
+    const y = top - t * length;
+    const rx = lerp(0.142, 0.19, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.03 : 0.03);
+    const rz = lerp(0.112, 0.15, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.008 : 0.008);
+    for (let s = 0; s <= seg; s++) {
+      const a = (s / seg) * Math.PI * 2;
+      // soft folds towards the hem
+      const fold = 1 + Math.sin(a * 9) * 0.035 * t;
+      const x = Math.sin(a) * rx * fold;
+      const z = Math.cos(a) * rz * fold - 0.01 - (t < 0.4 ? 0 : 0) + (Math.cos(a) < 0 ? -0.025 * Math.min(1, t * 3) : 0);
+      out.pos.push(x, y, z);
+      const nx = Math.sin(a) / rx, nz = Math.cos(a) / rz;
+      const nl = Math.hypot(nx, nz, 0.25);
+      out.nrm.push(nx / nl, 0.25 / nl, nz / nl);
+      const side = clamp01(0.5 + x / 0.08);
+      const legW = clamp01((t - 0.05) / 0.9) * 0.85;
+      out.skinI.push(B.pelvis, B.hipL, B.hipR, 0);
+      out.skinW.push(1 - legW, legW * side, legW * (1 - side), 0);
+      out.part.push(P.skirt);
+      out.limb.push(t);
+      out.ao.push(lerp(0.75, 1, t));
+      out.aux.push(0, 0, 0);
+    }
+  }
+  for (let r = 0; r < rows; r++)
+    for (let s = 0; s < seg; s++) {
+      const a = r * (seg + 1) + s;
+      const b = a + seg + 1;
+      out.idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  void bt;
+  return toGeometry(out);
+}
+
+// ---------------------------------------------------------------- hair, hats (rigid, head space)
+
+/** Hair line height (bind space) around the head: low at the nape, a little lower on the sides. */
+export function hairline(x: number, z: number, female: number): number {
+  const a = Math.abs(Math.atan2(x, z + 0.01)); // 0 front .. PI back
+  const front = lerp(1.737, 1.742, female);
+  const side = lerp(1.69, 1.675, female);
+  const back = 1.605;
+  if (a < 1.3) return lerp(front, side, smooth01((a - 0.55) / 0.75));
+  return lerp(side, back, smooth01((a - 1.75) / 0.9));
+}
+function smooth01(t: number): number {
+  const s = clamp01(t);
+  return s * s * (3 - 2 * s);
+}
+
+export type HairStyle = 'crop' | 'side' | 'curly' | 'afro' | 'long' | 'bob' | 'bun' | 'pony' | 'waves';
+
+function hash3(x: number, y: number, z: number): number {
+  let h = Math.imul(Math.floor(x) | 0, 374761393) + Math.imul(Math.floor(y) | 0, 668265263) + Math.imul(Math.floor(z) | 0, 2147483647);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x: number, y: number, z: number): number {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), uz = fz * fz * (3 - 2 * fz);
+  let r = 0;
+  for (let c = 0; c < 8; c++) {
+    const dx = c & 1, dy = (c >> 1) & 1, dz = (c >> 2) & 1;
+    r += hash3(ix + dx, iy + dy, iz + dz) * (dx ? ux : 1 - ux) * (dy ? uy : 1 - uy) * (dz ? uz : 1 - uz);
+  }
+  return r;
+}
+
+/** Hair as a solid shell over the scalp; shaped per style. */
+export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THREE.BufferGeometry {
+  const fem = spec.bt.sex;
+  const fh: Filter = { regions: 1 << R.head, stubs: false };
+  const head = (x: number, y: number, z: number) => field(spec, x, y, z, fh);
+  const thick = { crop: 0.007, side: 0.011, curly: 0.02, afro: 0.05, long: 0.012, bob: 0.014, bun: 0.009, pony: 0.009, waves: 0.016 }[style];
+  const f = (x: number, y: number, z: number): number => {
+    const hl = hairline(x, z, fem);
+    // taper to nothing at the hair line
+    const above = y - hl;
+    const t = thick * smooth01((above + 0.004) / 0.03);
+    let d = head(x, y, z) - t - 0.0015;
+    if (style === 'side') {
+      // volume on top, swept to one side
+      d = smin(d, ellipsoid(0.012, 1.765, 0.02, 0.07, 0.03, 0.075)(x, y, z), 0.04);
+    }
+    if (style === 'curly' || style === 'afro' || style === 'waves') d += (vnoise(x * 160, y * 160, z * 160) - 0.5) * (style === 'afro' ? 0.012 : 0.006);
+    if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 120, y * 120, z * 120) - 0.5) * 0.014, 0.03);
+    // cut away below the hairline (the face, ears and neck)
+    let cut = hl - y;
+    if (style === 'long' || style === 'bob' || style === 'waves') {
+      // a curtain falling behind the ears to the shoulders / jaw
+      const bottom = style === 'long' ? 1.43 : style === 'waves' ? 1.47 : 1.56;
+      const yy = Math.min(Math.max(y, bottom + 0.02), 1.68);
+      const flare = (1.68 - yy) * (style === 'bob' ? 0.12 : 0.2);
+      const curtain = ellipsoid(0, 1.68, -0.018, 0.088 + flare, 0.1, 0.104 + flare * 0.6)(x, 1.68, z) - (style === 'waves' ? (vnoise(x * 90, y * 50, z * 90) - 0.5) * 0.02 : 0);
+      const shape = smax(curtain, Math.max(bottom - y, y - 1.7), 0.01);
+      // keep the face and the front of the neck clear
+      const face = z - lerp(0.02, -0.005, smooth01((1.66 - y) / 0.08)) - Math.abs(x) * 0.25;
+      const hang = smax(shape, face, 0.012);
+      d = smin(d, hang, 0.02);
+      cut = smin(cut, hang, 0.01);
+      cut = Math.max(cut, -0.5);
+    }
+    if (style === 'bun') d = smin(d, ellipsoid(0, 1.765, -0.105, 0.038, 0.034, 0.034)(x, y, z), 0.02);
+    if (style === 'pony') {
+      d = smin(d, ellipsoid(0, 1.715, -0.108, 0.022, 0.02, 0.02)(x, y, z), 0.015);
+      d = smin(d, cone(0, 1.71, -0.115, 0.022, 0, 1.55, -0.13, 0.012)(x, y, z) + (vnoise(x * 120, y * 40, z * 120) - 0.5) * 0.006, 0.02);
+      cut = Math.min(cut, cone(0, 1.73, -0.11, 0.03, 0, 1.53, -0.13, 0.02)(x, y, z));
+    }
+    return smax(d, cut, 0.006);
+  };
+  const raw = surfaceNets(f, [-0.18, 1.38, -0.2], [0.18, 1.9, 0.16], detail);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(raw.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(raw.nrm, 3));
+  const ao: number[] = [];
+  for (let v = 0; v < raw.pos.length / 3; v++) {
+    const x = raw.pos[v * 3], y = raw.pos[v * 3 + 1], z = raw.pos[v * 3 + 2];
+    // darker near the scalp and underneath
+    const depth = clamp01(head(x, y, z) / Math.max(0.004, thick));
+    ao.push(lerp(0.55, 1, depth) * (raw.nrm[v * 3 + 1] < -0.3 ? 0.8 : 1));
+  }
+  g.setAttribute('aAO', new THREE.Float32BufferAttribute(ao, 1));
+  g.setIndex(raw.idx);
+  return g;
+}
+
+export type HatKind = 'police' | 'beanie' | 'helmet' | 'cap';
+
+/** Hats, in bind head space (sized over the male head). */
+export function buildHat(kind: HatKind): THREE.BufferGeometry {
+  const yTop = 1.79;
+  let f: SDF;
+  if (kind === 'police') {
+    const crown = (x: number, y: number, z: number) => {
+      const r = 0.104 + (y - 1.72) * 0.18;
+      const e = Math.hypot(x / 1.0, (z + 0.01) / 1.12) - r;
+      return smax(e, Math.max(1.735 - y, y - (yTop + 0.015)), 0.006);
+    };
+    const band = (x: number, y: number, z: number) => smax(Math.hypot(x, (z + 0.01) / 1.1) - 0.1, Math.abs(y - 1.75) - 0.018, 0.003);
+    const visor = rbox(0, 1.738, 0.115, 0.075, 0.003, 0.04, 0.003, 0.35);
+    f = (x, y, z) => {
+      const shell = smax(Math.min(crown(x, y, z), band(x, y, z)), -(Math.hypot(x, (z + 0.01) / 1.1) - 0.088 + Math.max(0, 1.76 - y)), 0.002);
+      return Math.min(shell, smax(visor(x, y, z), -(Math.hypot(x, (z + 0.01) / 1.1) - 0.095), 0.002));
+    };
+  } else if (kind === 'beanie') {
+    const dome = ellipsoid(0, 1.705, -0.012, 0.087, 0.105, 0.108);
+    const inner = ellipsoid(0, 1.705, -0.012, 0.079, 0.097, 0.1);
+    f = (x, y, z) => smax(smax(dome(x, y, z), -inner(x, y, z), 0.003), 1.672 - y + (z > 0 ? 0 : -0.012 * Math.min(1, -z * 12)), 0.004);
+  } else if (kind === 'helmet') {
+    const dome = ellipsoid(0, 1.71, -0.015, 0.1, 0.112, 0.122);
+    const inner = ellipsoid(0, 1.71, -0.015, 0.088, 0.1, 0.11);
+    f = (x, y, z) => smax(smax(dome(x, y, z), -inner(x, y, z), 0.004), 1.665 - y + (z > 0.03 ? (z - 0.03) * 0.9 : 0), 0.006);
+  } else {
+    const dome = ellipsoid(0, 1.715, -0.012, 0.088, 0.088, 0.104);
+    const inner = ellipsoid(0, 1.715, -0.012, 0.08, 0.08, 0.096);
+    const peak = rbox(0, 1.728, 0.118, 0.072, 0.0035, 0.05, 0.003, 0.12);
+    f = (x, y, z) => Math.min(smax(smax(dome(x, y, z), -inner(x, y, z), 0.003), 1.722 - y, 0.003), smax(peak(x, y, z), -inner(x, y, z), 0.002));
+  }
+  const raw = surfaceNets(f, [-0.14, 1.6, -0.16], [0.14, 1.85, 0.2], 0.004);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(raw.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(raw.nrm, 3));
+  g.setIndex(raw.idx);
+  return g;
+}
+
+// ---------------------------------------------------------------- worker messages
+
+export type PeopleJob = { kind: 'body'; sex: 0 | 1; lod: Lod } | { kind: 'hair'; sex: 0 | 1; style: HairStyle; detail: number; slot: 0 | 1 };
+export interface PackedGeometry {
+  attrs: Record<string, { array: Float32Array | Uint16Array; itemSize: number }>;
+  index: Uint16Array | Uint32Array;
+}
+export function unpack(p: PackedGeometry): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(p.attrs)) g.setAttribute(name, new THREE.BufferAttribute(a.array, a.itemSize));
+  g.setIndex(new THREE.BufferAttribute(p.index, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.2);
+  return g;
+}

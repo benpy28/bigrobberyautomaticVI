@@ -156,7 +156,7 @@ export class GameRenderer {
       this.scene.environmentIntensity = 1;
       boostGlows(3);
     }
-    this.people = this.ultra ? new PeopleRendererHD() : new PeopleRenderer();
+    this.people = this.ultra ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
       this.setupLampLights();
