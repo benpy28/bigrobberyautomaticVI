@@ -244,11 +244,11 @@ export class GroundFx {
           break;
         case 'sand':
           // A rooster tail of sand off every wheel, plus a light haze.
-          if (emit((sp * 1.6 + slip * 30) * big)) {
+          if (emit((sp * 3 + slip * 30) * big)) {
             const k = 0.25 + Math.random() * 0.2;
-            this.spawn({ x: w.x, y: y + 0.15, z: w.z, vx: bx * k + (Math.random() - 0.5) * 1.5, vy: 1.2 + Math.random() * (1.5 + slip * 3), vz: bz * k + (Math.random() - 0.5) * 1.5, color: Math.random() < 0.5 ? 0xc4a574 : 0xb39463, life: 0.7 + Math.random() * 0.5, size: 0.2 + Math.random() * 0.2, grow: 0.8, a: 0.85, hard: 1, grav: 7, drag: 0.8, floor: y });
+            this.spawn({ x: w.x, y: y + 0.15, z: w.z, vx: bx * k + (Math.random() - 0.5) * 1.5, vy: 1.2 + Math.random() * (1.5 + slip * 3), vz: bz * k + (Math.random() - 0.5) * 1.5, color: Math.random() < 0.5 ? 0xc4a574 : 0xb39463, life: 0.7 + Math.random() * 0.5, size: 0.24 + Math.random() * 0.26, grow: 0.9, a: 0.9, hard: 1, grav: 7, drag: 0.8, floor: y });
           }
-          if (emit((sp * 0.5 + slip * 6) * big)) this.spawn({ x: w.x, y: y + 0.3, z: w.z, vx: bx * 0.1, vy: 0.5, vz: bz * 0.1, color: 0xd9c49c, life: 1.8, size: 1.0 * big, grow: 1.4, a: 0.3, drag: 1.4 });
+          if (emit((sp * 0.5 + slip * 6) * big)) this.spawn({ x: w.x, y: y + 0.3, z: w.z, vx: bx * 0.1, vy: 0.5, vz: bz * 0.1, color: 0xcfb88e, life: 2.2, size: 1.4 * big, grow: 1.5, a: 0.38, drag: 1.4 });
           break;
         case 'grass':
         case 'mud':

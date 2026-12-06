@@ -16,6 +16,7 @@ import { forwardSpeed } from '../vehicle/vehicle';
 import { glow, mat } from './materials';
 import { BRAKE_OFF, BRAKE_ON, type VehicleModel } from './vehicleModel';
 import { hdLampMaterial } from './vehicleHD';
+import { lampBroken } from './carDamage';
 
 const HEAD_ON = glow(0xfff6d8);
 /** An unlit headlamp: a clear lens over a reflector. */
@@ -152,22 +153,30 @@ export function updateLamps(m: VehicleModel, v: VehicleState, env: LampEnv, sign
   const blink = Math.floor((env.elapsed + (v.id % 7) * 0.13) * 3) % 2 === 0;
   const bl = blink && (hazard || signal < 0);
   const br = blink && (hazard || signal > 0);
-  const frontDead = v.damage.front > 0.4;
-  const rearDead = v.damage.rear > 0.4;
-  const key = `${m.body.userData.dmgKey ?? ''}${on ? 1 : 0}${braking ? 1 : 0}${reversing ? 1 : 0}${bl ? 1 : 0}${br ? 1 : 0}${frontDead ? 1 : 0}${rearDead ? 1 : 0}${alarm && blink ? 1 : 0}`;
+  // Each lamp goes out on its own when it's smashed (parts.ts lightFL..lightRR, via carDamage.ts).
+  const headL = lampBroken(v, 1, 1);
+  const headR = lampBroken(v, -1, 1);
+  const frontDead = headL && headR;
+  const rearDead = lampBroken(v, 1, -1) && lampBroken(v, -1, -1);
+  let lamps = 0;
+  for (let i = 14; i < 18; i++) if (v.parts[i] >= 0.4) lamps |= 1 << i;
+  const key = `${m.body.userData.dmgKey ?? ''}${on ? 1 : 0}${braking ? 1 : 0}${reversing ? 1 : 0}${bl ? 1 : 0}${br ? 1 : 0}${frontDead ? 1 : 0}${rearDead ? 1 : 0}${alarm && blink ? 1 : 0}|${lamps}`;
   if (key === rig.state) return on && !frontDead;
   rig.state = key;
-  if (!frontDead) for (const h of rig.head) h.material = on ? HEAD_ON : HEAD_OFF;
-  for (const b of m.brake) b.material = rearDead ? LIGHT_DEAD : braking || (alarm && blink) ? BRAKE_ON : on ? BRAKE_OFF : TAIL_DARK;
+  for (const h of rig.head) h.material = lampBroken(v, h.position.x, 1) ? LIGHT_DEAD : on ? HEAD_ON : HEAD_OFF;
+  for (const b of m.brake) b.material = lampBroken(v, b.position.x, -1) ? LIGHT_DEAD : braking || (alarm && blink) ? BRAKE_ON : on ? BRAKE_OFF : TAIL_DARK;
   rig.reverse.forEach((r, i) => {
+    const dead = lampBroken(v, r.position.x, -1);
     const off = rig.reverseOff[i];
-    if (off) r.material = reversing && !rearDead ? rig.reverseOn : off;
-    else r.visible = reversing && !rearDead;
+    if (off) r.material = reversing && !dead ? rig.reverseOn : off;
+    else r.visible = reversing && !dead;
   });
-  for (const b of rig.blinkL) b.visible = bl;
-  for (const b of rig.blinkR) b.visible = br;
+  // Indicators in a smashed lamp cluster don't blink.
+  for (const b of rig.blinkL) b.visible = bl && !lampBroken(v, b.position.x, b.position.z);
+  for (const b of rig.blinkR) b.visible = br && !lampBroken(v, b.position.x, b.position.z);
   return on && !frontDead;
 }
+
 
 /** Where a car's headlight beam starts, in body space. */
 export function beamOrigin(m: VehicleModel): THREE.Vector3 | null {

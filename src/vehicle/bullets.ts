@@ -9,6 +9,7 @@
  * same 16% health floor as everywhere else.
  */
 import type { VehicleState } from './vehicle';
+import { partsBullet } from './parts';
 
 export type CarSide = 'front' | 'rear' | 'left' | 'right';
 export type CarPart = 'body' | 'glass' | 'tyre' | 'engine' | 'tank';
@@ -104,6 +105,8 @@ export function bulletHitsCar(v: VehicleState, sx: number, sz: number, rand: () 
       break;
     default:
       v.damage[side] = Math.min(1, v.damage[side] + 0.012);
+      // A mirror or a lamp can be shot off; panels only dent (parts.ts).
+      partsBullet(v, side, along);
       hurt(2.5);
   }
   if (!open) {

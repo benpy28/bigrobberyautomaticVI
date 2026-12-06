@@ -31,6 +31,7 @@ import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { StreetProps } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
 import { Foliage } from '../world/foliage';
+import { DebrisField } from '../vehicle/parts';
 import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
@@ -820,6 +821,9 @@ export class Simulation {
     this.stepImpacts(dt);
     this.stepCrashInjuries();
     this.stepContacts(dt);
+    // Bodywork that came off in crashes lies in the road; cars knock it about (parts.ts).
+    for (const v of this.vehicles) this.debris.collect(v);
+    this.debris.step(dt, this.vehicles, this.city, this.px, this.pz);
     this.lap('vehicles');
     this.stepPerception(dt);
     // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
@@ -1933,6 +1937,8 @@ export class Simulation {
    * the like are knocked flying; a tank flattens the lot.
    */
   readonly streetProps: StreetProps;
+  /** Bumpers, doors, bonnets, mirrors and hubcaps that came off in crashes (parts.ts). */
+  readonly debris = new DebrisField();
   /** Bushes and hedges a car can drive through (foliage.ts). */
   readonly foliage: Foliage;
 
@@ -4865,6 +4871,9 @@ export class Simulation {
         if (last && last.alive) {
           last.health = last.spec.maxHealth;
           last.burning = 0;
+          // New panels, bumpers, mirrors and lamps.
+          last.parts.fill(0);
+          last.dragging = 0;
           this.notify(`${last.spec.label} repaired`);
         } else this.notify('No car to repair. Money well spent');
         break;

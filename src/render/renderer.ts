@@ -26,6 +26,9 @@ import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
 import { RainFx } from './rain';
 import { Effects } from './effects';
 import { FoliageView } from './foliageView';
+import { partState } from '../vehicle/parts';
+import { DebrisView, lampBroken, updateDangling } from './carDamage';
+import { dentPaint, updateDents } from './vehicleHD';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER } from './cityShadow';
@@ -67,6 +70,7 @@ export class GameRenderer {
   private frameDt = 0;
   private effects = new Effects();
   private foliageView: FoliageView;
+  private debrisView = new DebrisView();
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
   private heliTail: THREE.Mesh;
@@ -218,7 +222,8 @@ export class GameRenderer {
     this.effects.group.name ||= 'effects';
     this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra);
     this.foliageView.group.name ||= 'foliage';
-    this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group);
+    this.debrisView.group.name ||= 'debris';
+    this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group, this.debrisView.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     for (const g of [this.people.group, this.effects.group, ...(this.gunWall ? [this.gunWall] : [])]) keepGeometries(g);
     freezeStatic(this.cityView.group);
@@ -728,6 +733,7 @@ export class GameRenderer {
     this.cityView.streamInteriors?.(this.camera, frameDt);
     this.drawFallenProps();
     this.foliageView.update(sim.time);
+    this.debrisView.update(sim);
     this.drawVehicles(frameDt);
     this.drawPeople();
     this.drawHeli();
@@ -1230,7 +1236,13 @@ export class GameRenderer {
         }
       }
       // The driver's door: open while the player gets in or out or a driver is dragged out.
-      if (m.door) {
+      // A driver's door that's hanging loose or gone (parts.ts) is drawn by carDamage.ts instead.
+      const flDoor = partState(v, 'doorFL');
+      if (m.door && flDoor !== 'intact' && flDoor !== 'dented') {
+        m.door.pivot.visible = false;
+        m.door.hole.visible = false;
+        if (m.doorS) m.doorS = newDoor();
+      } else if (m.door) {
         const md = sim.mode;
         let want = md.vehicleId === v.id && (md.mode === 'entering' || md.mode === 'exiting');
         const until = this.doorOpenUntil.get(v.id);
@@ -1256,6 +1268,21 @@ export class GameRenderer {
         const fzz = Math.cos(vp[3]);
         const behind = (vp[0] - cam.x) * cf.x + (vp[2] - cam.z) * cf.z > 8 ? 60 : 0; // (dirV points back from the pivot)
         this.headPool.offer(v.id, vp[0] + fx * fz, vp[1] + (o ? o.y : 0.7), vp[2] + fzz * fz, vp[3], camD + behind - (v.driver === 'player' ? 1000 : 0));
+      }
+      // Hanging doors, bonnets and bumpers (carDamage.ts); Ultra: dents pressed into the panels.
+      updateDangling(m, v, this.frameDt, this.elapsed, this.effects.ground);
+      if (this.ultra && m.placeHole && v.alive) {
+        const dk = v.parts.reduce((s, d) => s + d, 0);
+        if (dk > 0.15 && m.body.userData.dentSum !== dk) {
+          m.body.userData.dentSum = dk;
+          if (!m.body.userData.dents) {
+            m.body.userData.dentFrom = m.paint[0].material;
+            m.body.userData.dents = dentPaint(m.paint[0].material as THREE.MeshPhysicalMaterial);
+          }
+          updateDents(m.body.userData.dents, v);
+        }
+        const dm = m.body.userData.dents as THREE.Material | undefined;
+        if (dm) for (const pm of m.paint) if (pm.material === m.body.userData.dentFrom) pm.material = dm;
       }
       if (!v.alive && !m.burnt) {
         m.burnt = true;
@@ -1582,7 +1609,9 @@ function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').Vehicle
 function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
   const d = v.damage;
   addBulletHoles(m, v);
-  const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}|${v.glass}`;
+  let lamps = 0;
+  for (let i = 14; i < 18; i++) if (v.parts[i] >= 0.4) lamps |= 1 << i;
+  const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}|${v.glass}|${lamps}`;
   if (m.body.userData.dmgKey === key) return;
   m.body.userData.dmgKey = key;
   const halfL = v.spec.length / 2;
@@ -1613,7 +1642,8 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     const front = base.p.z > halfL * 0.85;
     const rear = base.p.z < -halfL * 0.85;
     const isLight = base.m === glow(0xfff6d8) || m.brake.includes(mesh);
-    if (isLight && ((front && d.front > 0.4) || (rear && d.rear > 0.4))) mesh.material = LIGHT_DEAD;
+    // Each lamp breaks on its own (parts.ts): no light from a smashed one.
+    if (isLight && (front || rear) && lampBroken(v, base.p.x, base.p.z)) mesh.material = LIGHT_DEAD;
     else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = m.cracked ?? CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }

@@ -27,6 +27,7 @@ import { fuelBurn, usesFuel } from './fuel';
 import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
+import { PARTS, partsImpact } from './parts';
 import { surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
@@ -140,6 +141,10 @@ export interface VehicleState {
   toppled: boolean;
   /** Extra rolling resistance (x g) from bodywork dragging on the road (a hanging bumper). */
   dragging: number;
+  /** Damage 0..1 per body part (parts.ts PARTS): dented, hanging loose, fallen off. */
+  parts: number[];
+  /** Parts that fell off this step (indices into PARTS); the simulation drops them in the road. */
+  shed: number[];
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -150,7 +155,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
-    glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0,
+    glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
   };
 }
 
@@ -685,6 +690,7 @@ export function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz
   }
   if (impact > 4) {
     crashDamage(v, (impact - 4) * 2.4);
+    partsImpact(v, px, pz, impact);
     v.damage[zone] = Math.min(1, v.damage[zone] + (impact - 4) * 0.035);
   }
 }
@@ -769,6 +775,8 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
         if (dva > a.jolt) (a.jolt = dva), (a.joltZone = za);
         if (dvb > b.jolt) (b.jolt = dvb), (b.joltZone = zb);
         if (impact > 5) {
+          partsImpact(a, px, pz, impact, Math.min(1.5, Math.sqrt(mb / ma)));
+          partsImpact(b, px, pz, impact, Math.min(1.5, Math.sqrt(ma / mb)));
           a.damage[za] = Math.min(1, a.damage[za] + (impact - 5) * 0.03 * (mb / ma) ** 0.5);
           b.damage[zb] = Math.min(1, b.damage[zb] + (impact - 5) * 0.03 * (ma / mb) ** 0.5);
         }

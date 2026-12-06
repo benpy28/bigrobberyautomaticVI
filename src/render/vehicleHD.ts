@@ -14,6 +14,8 @@
  *
  * All shapes, liveries and lettering are original. Nothing here touches the simulation.
  */
+import { PART_INDEX, partAnchor, type PartId } from '../vehicle/parts';
+import type { VehicleState } from '../vehicle/vehicle';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { VehicleSpec } from '../vehicle/specs';
@@ -2914,4 +2916,60 @@ export function seatedHD(shirt: THREE.MeshStandardMaterial, skin: THREE.Material
 /** The shared material of an HD lamp part, once a car has used it (the renderer finds reversing lamps by it). */
 export function hdLampMaterial(key: 'reverse' | 'amber'): THREE.Material | undefined {
   return M.get(key);
+}
+
+// ------------------------------------------------------------------ crash dents (Ultra)
+
+const DENT_VERT = /* glsl */ `
+{
+  // Crash dents: push the shell in around each damaged panel (parts.ts), a little uneven.
+  float dd = 0.0;
+  for ( int i = 0; i < 6; i++ ) {
+    vec4 D = uDent[ i ];
+    float r = length( bodyPos - D.xyz );
+    float k = 1.0 - smoothstep( 0.0, 0.85, r );
+    dd += D.w * k * k * ( 0.7 + 0.3 * sin( bodyPos.x * 23.0 + bodyPos.z * 17.0 + bodyPos.y * 11.0 + float( i ) ) );
+  }
+  transformed -= normalize( objectNormal ) * dd;
+}
+`;
+
+/**
+ * A per-car copy of a paint material with a dent field in the vertex shader (one program
+ * for every dented car). Only made once a car is actually damaged.
+ */
+export function dentPaint(base: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalMaterial {
+  const m = base.clone();
+  const dents = Array.from({ length: 6 }, () => new THREE.Vector4(0, -10, 0, 0));
+  m.userData.dents = dents;
+  const prev = base.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    prev.call(base, sh, r);
+    sh.uniforms.uDent = { value: dents };
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', 'uniform vec4 uDent[ 6 ];\nvoid main() {')
+      .replace('#include <project_vertex>', DENT_VERT + '#include <project_vertex>');
+  };
+  m.customProgramCacheKey = () => 'carpaint-dent';
+  return m;
+}
+
+const DENT_PANELS: PartId[] = ['bumperF', 'bumperR', 'bonnet', 'boot', 'doorFL', 'doorFR', 'doorRL', 'doorRR'];
+
+/** Point the dent field at the six worst-hit panels (body space: left is +x, front +z). */
+export function updateDents(m: THREE.MeshPhysicalMaterial, v: VehicleState): void {
+  const dents = m.userData.dents as THREE.Vector4[];
+  const list = DENT_PANELS.map((p) => ({ p, d: v.parts[PART_INDEX[p]] })).filter((e) => e.d > 0.1).sort((a, b) => b.d - a.d).slice(0, 6);
+  for (let i = 0; i < 6; i++) {
+    const e = list[i];
+    if (!e) {
+      dents[i].set(0, -10, 0, 0);
+      continue;
+    }
+    const a = partAnchor(v, e.p);
+    const deep = (e.p.startsWith('bumper') ? 0.13 : 0.09) * Math.min(1, e.d);
+    // Bumper and end dents sit a little inside the very end of the car.
+    const f = e.p === 'bumperF' ? a.f - 0.15 : e.p === 'bumperR' ? a.f + 0.15 : a.f;
+    dents[i].set(-a.r, a.y, f, deep);
+  }
 }
