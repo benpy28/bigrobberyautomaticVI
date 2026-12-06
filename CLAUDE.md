@@ -326,7 +326,8 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 - A car stopped 4 s behind a stationary obstacle (parked/abandoned car, wreck, the player's stopped car)
   honks once, then goes round it through the next lane when it's clear for a safe distance and gets back
-  in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light.
+  in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light; hotheads
+  (and anyone already wound up) stay behind your car and fume instead (road rage).
 - Horns: `sim.honks` ({x, z, vehicleId, start}) each step for audio; people in the road ahead of a horn
   step aside.
 - No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:

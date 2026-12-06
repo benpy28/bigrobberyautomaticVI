@@ -28,6 +28,8 @@ export interface TrafficBrain {
   turnSignal: -1 | 0 | 1;
   /** Seconds sat behind something that isn't going anywhere (a parked car, a wreck, a stopped player). */
   blockedT?: number;
+  /** A hothead or a driver already wound up: they sit behind the player's car and fume (road rage) rather than go round it. */
+  fuming?: boolean;
   /** Set on the step a honk starts (the simulation reports horns from it). */
   honked?: boolean;
   /** Going round a stationary obstacle: who, and how far along ('back' = reversing for room first). */
@@ -205,7 +207,7 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // A car sat at the stop line on a red is waiting for the lights, not abandoned.
   const redAhead = city.lightState(brain.to, g.axis, ctx.time) !== 'green';
   const atLights = (o: VehicleState) => redAhead && stopLine - ((o.x - g.x0) * g.dx + (o.z - g.z0) * g.dz) < 14;
-  if (!ot && !panicking && block && stationaryObstacle(block) && !atLights(block) && Math.abs(vf) < 1 && blockGap < 6) {
+  if (!ot && !panicking && block && stationaryObstacle(block) && !atLights(block) && !(brain.fuming && block.driver === 'player') && Math.abs(vf) < 1 && blockGap < 6) {
     brain.blockedT = (brain.blockedT ?? 0) + dt;
     if (brain.blockedT > OVERTAKE_AFTER) {
       if (brain.blockedT - dt <= OVERTAKE_AFTER && brain.honk === 0) brain.honk = 0.6;

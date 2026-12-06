@@ -1803,6 +1803,8 @@ export class Simulation {
     for (const [id, b] of this.traffic) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'npc') continue;
+      // Hotheads (and anyone already wound up) don't go round you: they stay and fume.
+      b.fuming = this.temperOf(id) > 0.62 || (this.rage.get(id)?.mode ?? 'calm') !== 'calm';
       let inp = stepTraffic(b, v, ctx, dt);
       if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
       // Someone's pulling at the door: the car's held (unless they floor it).
