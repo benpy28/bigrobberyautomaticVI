@@ -20,6 +20,7 @@ import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { beltLine, bodyTop } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { insideBase } from '../world/military';
@@ -34,7 +35,7 @@ import { Foliage } from '../world/foliage';
 import { DebrisField } from '../vehicle/parts';
 import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
 import {
-  driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
+  driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHitPart, frontSeats, seatWorld, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
   rageAction, rageFor, rageGetsOut, rammingInput, RESIST_EXTRA,
 } from '../ai/drivers';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
@@ -186,6 +187,8 @@ export function limbCanKill(health: number, maxHealth: number, wounds: number): 
   return wounds >= 3 || health <= maxHealth * 0.4;
 }
 
+/** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
+export const BAIL_DELAY = 0.5;
 export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
 
 /**
@@ -820,6 +823,7 @@ export class Simulation {
     this.collectHonks(input);
     this.reactToHorns();
     this.stepJack(dt);
+    if (this.bailing.size) this.stepBailing();
     this.lap('other');
     this.stepVehicles(dt);
     this.stepImpacts(dt);
@@ -1128,6 +1132,8 @@ export class Simulation {
   private hornWas = false;
   private hornEdge = false;
   private passengerHealth = new Map<number, number>();
+  /** Wounded civilian drivers getting out (vehicle id -> sim time they're out). */
+  private bailing = new Map<number, number>();
   private deadPassengers = new Set<number>();
   /** Road rage per traffic car: how wound up the driver is, and what they're doing about it. */
   readonly rage = new Map<number, { rage: number; mode: 'calm' | 'shout' | 'chase'; t: number; stuck: number }>();
@@ -1326,11 +1332,12 @@ export class Simulation {
   }
 
   /** A round through the glass hits the passenger. */
-  private hitPassenger(v: VehicleState, amount: number): void {
+  private hitPassenger(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso'): void {
     const cop = v.driver === 'police';
     const hp = (this.passengerHealth.get(v.id) ?? 100) - amount;
     this.passengerHealth.set(v.id, hp);
     this.lastPlayerHit.set(v.id, this.time);
+    this.occupantHitEvent(v, 1, amount, part, hp);
     if (hp > 0) {
       this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
       const u = this.police.get(v.id);
@@ -1432,11 +1439,13 @@ export class Simulation {
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
-      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + v.spec.height, tMax);
+      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + bodyTop(v.spec), tMax);
       if (t < 0) continue;
       const y = s.oy + s.dy * t;
       // Above the beltline is glass: it shatters, and the round hurts whoever it passes (front seats).
-      const window = y > v.y + v.spec.height * 0.55 && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
+      // Heights are the drawn body's (bodyBox.ts: the shell sits on its wheels), so a round aimed at a
+      // driver's head meets the glass instead of passing over a box that stops at spec.height.
+      const window = y > v.y + beltLine(v.spec) && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
       const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
       // Tyres: low down, at an axle, at the edge of the car.
       const px = s.ox + s.dx * t - v.x;
@@ -1449,13 +1458,15 @@ export class Simulation {
       else if (window) {
         const dl = Math.hypot(s.dx, s.dy, s.dz) || 1;
         const live = (v.driver === 'npc' || v.driver === 'police') && !v.deadDriver;
-        const who = occupantHit(v, [live, this.hasPassenger(v)], s.ox, s.oy, s.oz, s.dx / dl, s.dy / dl, s.dz / dl);
+        const who = occupantHitPart(v, [live, this.hasPassenger(v)], s.ox, s.oy, s.oz, s.dx / dl, s.dy / dl, s.dz / dl);
         const hx = s.ox + s.dx * t;
         const hz = s.oz + s.dz * t;
         consider(t, () => {
           this.shatter(v, s.ox, s.oz, hx, y, hz);
-          if (who === 0) this.hitOccupant(v, s.weapon.damage * this.damageMult());
-          else if (who === 1) this.hitPassenger(v, s.weapon.damage * this.damageMult());
+          if (!who) return;
+          const dmg = s.weapon.damage * this.damageMult() * PART_DAMAGE[who.part];
+          if (who.seat === 0) this.hitOccupant(v, dmg, who.part);
+          else this.hitPassenger(v, dmg, who.part);
         });
       }
       else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
@@ -1618,13 +1629,40 @@ export class Simulation {
     }
   }
 
+  /** Wounded drivers whose moment is up get out and run for cover (keys left in). */
+  private stepBailing(): void {
+    for (const [id, at] of this.bailing) {
+      if (this.time < at) continue;
+      this.bailing.delete(id);
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'npc' || v.deadDriver) continue;
+      this.traffic.delete(v.id);
+      const l = right(v.heading);
+      const ped = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
+      ped.health = Math.max(5, Math.min(ped.health, v.occupantHealth * 0.6));
+      scare(ped, this.px, this.pz, 1, 14);
+      this.sendToCover(ped, this.px, this.pz);
+      v.driver = 'none';
+      this.keyed.add(v.id);
+    }
+  }
+
+  /** Someone in a front seat was hit: the same hit marker / debug number as a pedestrian, at their seat. */
+  private occupantHitEvent(v: VehicleState, seat: number, amount: number, part: 'head' | 'torso', health: number): void {
+    const st = frontSeats(v.spec)[Math.min(seat, 1)];
+    const p = seatWorld(v, st);
+    const y = part === 'head' ? v.y + st.head : p.y;
+    this.sparks.push({ x: p.x, y, z: p.z, t: 0.12, big: false });
+    this.bus.emit('pedHit', { pedId: -1, vehicleId: v.id, amount, part, health: Math.max(0, health), maxHealth: 100, x: p.x, y, z: p.z });
+  }
+
   /** A bullet through the window. Killing the driver leaves the car coasting and the body to loot. */
-  private hitOccupant(v: VehicleState, amount: number): void {
+  private hitOccupant(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso'): void {
     if (v.driver === 'player' || v.driver === 'none') return;
-    this.sparks.push({ x: v.x, y: v.y + v.spec.height * 0.8, z: v.z, t: 0.12, big: false });
     this.lastPlayerHit.set(v.id, this.time);
     const cop = v.driver === 'police';
     v.occupantHealth -= amount;
+    this.occupantHitEvent(v, 0, amount, part, v.occupantHealth);
     if (v.occupantHealth > 0) {
       this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
       const u = this.police.get(v.id);
@@ -1634,21 +1672,18 @@ export class Simulation {
         return;
       }
       // A wounded civilian: slow enough, they bail out and run (keys left in); fast, they floor it.
+      // Getting out takes a moment (belt, door), so the rest of a burst or a shotgun blast still lands.
       if (v.driver === 'npc' && speed(v) < 10 && !this.cableCars.has(v.id)) {
-        this.traffic.delete(v.id);
-        const l = right(v.heading);
-        const ped = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
-        ped.health = Math.max(5, Math.min(ped.health, v.occupantHealth * 0.6));
-        scare(ped, this.px, this.pz, 1, 14);
-        this.sendToCover(ped, this.px, this.pz);
-        v.driver = 'none';
-        this.keyed.add(v.id);
+        if (!this.bailing.has(v.id)) this.bailing.set(v.id, this.time + BAIL_DELAY);
+        const b = this.traffic.get(v.id);
+        if (b) b.panic = 12;
         return;
       }
       const b = this.traffic.get(v.id);
       if (b) b.panic = 12;
       return;
     }
+    this.bailing.delete(v.id);
     const l = right(v.heading);
     // They die in their seat; the car rolls to a stop with the keys in it.
     v.deadDriver = cop ? 'cop' : 'civ';

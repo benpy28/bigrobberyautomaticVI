@@ -12,6 +12,7 @@
  *    get out to fight (now and then with a gun) when you stop.
  */
 import type { VehicleSpec } from '../vehicle/specs';
+import { bodyLift } from '../vehicle/bodyBox';
 export { JACK_MAX_SPEED } from '../core/stateMachine';
 /** Extra seconds of struggle when the driver holds on to the wheel. */
 export const RESIST_EXTRA = 1.4;
@@ -30,8 +31,10 @@ export interface Seat {
   lf: number;
   /** Metres to the right of the centre line (+ = right). */
   lr: number;
-  /** Chest height above the car's base. */
+  /** Chest height above the car's base (v.y; the body sits `bodyLift` up on its wheels). */
   y: number;
+  /** Head (centre) height above the car's base. */
+  head: number;
 }
 
 /** Where the front seats are in this kind of car (driver first, front-left; then the passenger). */
@@ -41,10 +44,14 @@ export function frontSeats(spec: Pick<VehicleSpec, 'body' | 'length' | 'width' |
   const H = spec.height;
   const cab = spec.body === 'van' || spec.body === 'bus' || spec.body === 'truck';
   const lf = cab ? L / 2 - (spec.body === 'bus' ? 1.3 : 0.9) : spec.body === 'pickup' ? L * 0.1 : spec.body === 'hatch' ? -L * 0.1 : -L * 0.04;
-  const y = cab ? H * 0.5 : H * 0.62;
+  // Where the seated models are drawn (vehicleModel.ts / vehicleHD.ts): on the seat at about the
+  // beltline, chest ~0.3 m up, head ~0.3 m above that (between the Low/High and Ultra figures).
+  const lift = bodyLift(spec);
+  const y = lift + (cab ? H * (spec.body === 'bus' ? 0.32 : 0.42) + 0.3 : H * 0.55 + 0.15);
+  const head = y + 0.32;
   return [
-    { lf, lr: -W * 0.21, y },
-    { lf, lr: W * 0.21, y },
+    { lf, lr: -W * 0.21, y, head },
+    { lf, lr: W * 0.21, y, head },
   ];
 }
 
@@ -65,8 +72,43 @@ export function seatWorld(v: { x: number; y: number; z: number; heading: number 
   return { x: v.x + fx * s.lf - fz * s.lr, y: v.y + s.y, z: v.z + fz * s.lf + fx * s.lr };
 }
 
-/** A person's head and chest fit in about this radius (m). */
-export const OCCUPANT_RADIUS = 0.36;
+/** A seated person's chest and shoulders fit in about this radius (m)... */
+export const OCCUPANT_RADIUS = 0.3;
+/** ...and their head in this one, centred `Seat.head` up. */
+export const HEAD_RADIUS = 0.2;
+
+export interface OccupantHit {
+  /** 0 the driver, 1 the passenger. */
+  seat: number;
+  part: 'head' | 'torso';
+}
+
+/**
+ * Who a round through the glass hits, and where: the first person along its path
+ * whose head or chest it passes close to. null: nobody (the window just shatters).
+ */
+export function occupantHitPart(
+  v: { x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'body' | 'length' | 'width' | 'height'> },
+  occupied: readonly boolean[],
+  ox: number, oy: number, oz: number, dx: number, dy: number, dz: number,
+): OccupantHit | null {
+  const seats = frontSeats(v.spec);
+  let best: OccupantHit | null = null;
+  let bestT = Infinity;
+  seats.forEach((s, i) => {
+    if (!occupied[i]) return;
+    const p = seatWorld(v, s);
+    const hy = v.y + s.head;
+    const head = rayPointDistance(ox, oy, oz, dx, dy, dz, p.x, hy, p.z) < HEAD_RADIUS;
+    if (!head && rayPointDistance(ox, oy, oz, dx, dy, dz, p.x, p.y, p.z) >= OCCUPANT_RADIUS) return;
+    const t = (p.x - ox) * dx + ((head ? hy : p.y) - oy) * dy + (p.z - oz) * dz;
+    if (t > 0 && t < bestT) {
+      bestT = t;
+      best = { seat: i, part: head ? 'head' : 'torso' };
+    }
+  });
+  return best;
+}
 
 /**
  * Which occupant (if any) a round through the glass hits: 0 the driver, 1 the
@@ -78,21 +120,7 @@ export function occupantHit(
   occupied: readonly boolean[],
   ox: number, oy: number, oz: number, dx: number, dy: number, dz: number,
 ): number {
-  const seats = frontSeats(v.spec);
-  // The first person along the round's path takes it.
-  let best = -1;
-  let bestT = Infinity;
-  seats.forEach((s, i) => {
-    if (!occupied[i]) return;
-    const p = seatWorld(v, s);
-    if (rayPointDistance(ox, oy, oz, dx, dy, dz, p.x, p.y, p.z) >= OCCUPANT_RADIUS) return;
-    const t = (p.x - ox) * dx + (p.y - oy) * dy + (p.z - oz) * dz;
-    if (t > 0 && t < bestT) {
-      bestT = t;
-      best = i;
-    }
-  });
-  return best;
+  return occupantHitPart(v, occupied, ox, oy, oz, dx, dy, dz)?.seat ?? -1;
 }
 
 /** A driver's temper (0 calm .. 1 hothead), fixed for a car in a given city. */

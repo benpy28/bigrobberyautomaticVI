@@ -216,6 +216,11 @@ export class GameRenderer {
     sim.bus.on('pedHit', (e) => {
       const dx = e.x - sim.player.x, dz = e.z - sim.player.z;
       const wpn = WEAPONS[sim.player.weapon];
+      // someone seated in a car (pedId -1): blood at the seat, no wound set (they aren't drawn as a person)
+      if (e.pedId < 0) {
+        if (!wpn.melee) this.blood.hit(e.x, e.y, e.z, dx, dz, Math.min(2, 0.7 + e.amount / 40));
+        return;
+      }
       let ws = this.woundSets.get(e.pedId);
       if (!ws) this.woundSets.set(e.pedId, (ws = newWoundSet(e.pedId)));
       const q = sim.peds.find((pp) => pp.id === e.pedId);
