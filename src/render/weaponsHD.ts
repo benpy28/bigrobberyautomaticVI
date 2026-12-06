@@ -1264,7 +1264,9 @@ interface WallCity {
  */
 export function gunWallDisplay(city: WallCity): THREE.Group {
   const group = new THREE.Group();
-  const placed = new Map<HeldId, THREE.Matrix4[]>();
+  // One group per store (the renderer shows only the stores near the camera: every gun model on every
+  // wall in the city is ~2.4M triangles).
+  const stores = new Map<number, Map<HeldId, THREE.Matrix4[]>>();
   const counters = new Map<number, number>();
   const up = new THREE.Vector3(0, 1, 0);
   for (const s of city.solids) {
@@ -1292,20 +1294,28 @@ export function gunWallDisplay(city: WallCity): THREE.Group {
     const M = new THREE.Matrix4().makeBasis(n, up, t);
     const pos = new THREE.Vector3(cx, (s.minY + s.maxY) / 2 + 0.03, cz).addScaledVector(n, 0.07).sub(c.applyMatrix4(new THREE.Matrix4().extractRotation(M)));
     M.setPosition(pos);
+    let placed = stores.get(s.building);
+    if (!placed) stores.set(s.building, (placed = new Map()));
     if (!placed.has(id)) placed.set(id, []);
     placed.get(id)!.push(M);
   }
-  for (const [id, ms] of placed) {
-    const m = weaponModels().get(id)!;
-    for (const geo of [m.body, m.moving?.geo]) {
-      if (!geo) continue;
-      const im = new THREE.InstancedMesh(geo, weaponMaterial(), ms.length);
-      const ax = geo !== m.body && m.moving?.axis ? m.moving.axis : null;
-      ms.forEach((M, i) => im.setMatrixAt(i, ax ? M.clone().multiply(new THREE.Matrix4().makeTranslation(ax[0], ax[1], ax[2])) : M));
-      im.computeBoundingSphere();
-      im.receiveShadow = true;
-      group.add(im);
+  for (const [bi, placed] of stores) {
+    const store = new THREE.Group();
+    const b = city.buildings[bi];
+    store.userData.center = new THREE.Vector3((b.box.minX + b.box.maxX) / 2, b.base, (b.box.minZ + b.box.maxZ) / 2);
+    for (const [id, ms] of placed) {
+      const m = weaponModels().get(id)!;
+      for (const geo of [m.body, m.moving?.geo]) {
+        if (!geo) continue;
+        const im = new THREE.InstancedMesh(geo, weaponMaterial(), ms.length);
+        const ax = geo !== m.body && m.moving?.axis ? m.moving.axis : null;
+        ms.forEach((M, i) => im.setMatrixAt(i, ax ? M.clone().multiply(new THREE.Matrix4().makeTranslation(ax[0], ax[1], ax[2])) : M));
+        im.computeBoundingSphere();
+        im.receiveShadow = true;
+        store.add(im);
+      }
     }
+    group.add(store);
   }
   return group;
 }

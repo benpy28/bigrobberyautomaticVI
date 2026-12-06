@@ -21,6 +21,7 @@ import type { Building, City } from '../world/city';
 import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL, type Interactable, type InteriorKind, type Solid } from '../world/interiors';
 import { buildVehicle } from './vehicleModel';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
+import { prof } from './frameProfiler';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
@@ -2425,13 +2426,19 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     const want = chunks
       .map((c) => ({ c, d: Math.hypot(c.cx - cx, c.cz - cz) }))
       .sort((a, b) => a.d - b.d);
-    // A few milliseconds a frame for streaming; a little more when a chunk close by is still missing (never a long stall).
+    // A few milliseconds a frame for streaming (rooms are built one at a time, the chunk's meshes once
+    // it's done); a little more when a chunk close by is still missing. Never a long stall: this used
+    // to allow 30 ms, which showed as a hitch whenever you drove into a new part of town.
     const now = performance.now();
-    const urgent = want.some(({ c, d }) => !c.built && d < 70);
-    const deadline = now + (urgent ? 30 : 5);
+    const urgent = want.some(({ c, d }) => !c.built && d < 45);
+    const deadline = now + (urgent ? 8 : 3.5);
     for (const { c, d } of want) {
       if (!c.built && d < BUILD_R) {
-        if (performance.now() < deadline) buildChunk(c, deadline);
+        if (performance.now() < deadline) {
+          const t = performance.now();
+          const doneNow = buildChunk(c, deadline);
+          prof.note(`interior chunk ${doneNow ? 'done' : 'part'} ${(performance.now() - t).toFixed(0)} ms`);
+        }
       } else if ((c.built || c.parts) && d > DROP_R) dropChunk(c);
       if (c.built) {
         for (const ch of c.group.children) {

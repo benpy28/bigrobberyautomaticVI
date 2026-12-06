@@ -157,15 +157,25 @@ class BoxBatch {
 
 export function buildCity(city: City, hd = false): CityView {
   const group = new THREE.Group();
+  group.name = 'city';
+  // Dev labels (drawStats.ts): everything added to the city is named after the section that made it.
+  let section = 'terrain';
+  const addRaw = group.add.bind(group);
+  group.add = (...objs: THREE.Object3D[]) => {
+    for (const o of objs) if (!o.name) o.name = section;
+    return addRaw(...objs);
+  };
   const uNight = { value: 0 };
   const bounds = city.bounds;
   const D = bounds.maxZ - bounds.minZ;
   const cz = (bounds.minZ + bounds.maxZ) / 2;
 
+  section = 'terrain';
   // ---- Ground: sculpted hills with the street plan painted on.
   const terrain = buildTerrain(city, hd);
   group.add(terrain.mesh);
 
+  section = 'facade';
   // ---- Buildings: walls, lintels and upper floors with the window shader.
   const facade = new BoxBatch();
   const aBase = facade.attr('aBase', 1);
@@ -208,10 +218,12 @@ export function buildCity(city: City, hd = false): CityView {
     rInfo.push(...infos[i]);
     rBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
   };
+  section = 'furniture';
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);
 
+  section = 'water';
   // ---- Water in the city: canals, the river and lakes, with stone quays and bridge decks.
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x2f6f85, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.9 });
   // Ultra: rippled, reflective water (water.ts): murky green canals and river, bluer lakes.
@@ -340,21 +352,31 @@ export function buildCity(city: City, hd = false): CityView {
       }
     }
   }
+  section = 'dressBuildings';
   group.add(dressBuildings(city, hd ? { uNight, uTime } : undefined));
+  section = 'buildingDetail';
   if (hd) group.add(buildingDetail(city, uNight));
+  section = 'streetDressing';
   if (hd) group.add(buildStreetDressing(city));
+  section = 'floors';
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
+  section = 'interiorsHD';
   // Ultra: modelled interiors (interiorsHD.ts) instead of the furniture boxes and flat floors.
   const interiorsHD = hd ? buildInteriorsHD(city, uNight) : null;
   if (interiorsHD) group.add(interiorsHD.group);
+  section = 'roofs';
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
+  section = 'trim';
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
+  section = 'neon';
   const neonMesh = neon.build(BOX, hd ? nightGlow(uNight, 0.22, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
+  section = 'blades';
   if (hd) group.add(blades.build(BOX, bladeSignMaterial(uNight), { cast: true, receive: true }));
 
   const rings: THREE.Mesh[] = [];
+  section = 'shopSigns';
   // ---- Shop signs (canvas text) above location doors.
   for (const l of city.locations) {
     const d = l.building.door;
@@ -388,6 +410,7 @@ export function buildCity(city: City, hd = false): CityView {
     }
   }
 
+  section = 'fireEscapes';
   // ---- Fire escapes: rails, rungs and a landing every floor.
   // (All fire escapes are one instanced batch: built from separate meshes they cost ~50k draw calls.)
   const esc = new BoxBatch();
@@ -404,6 +427,7 @@ export function buildCity(city: City, hd = false): CityView {
   }
   group.add(esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false }));
 
+  section = 'metro';
   // ---- Metro entrances: a stairwell with railings and a lit sign.
   const metroHD = hd
     ? { stone: new THREE.MeshStandardMaterial({ color: 0x55575a, roughness: 0.7 }), steel: new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.35, metalness: 0.8 }) }
@@ -465,6 +489,7 @@ export function buildCity(city: City, hd = false): CityView {
     group.add(g);
   }
 
+  section = 'fort';
   // ---- Fort Bayview: chain-link fence, posts, a guard booth and a sign at the gate.
   if (city.base) {
     const fenceMat = hd ? chainLinkMaterial() : new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
@@ -530,6 +555,7 @@ export function buildCity(city: City, hd = false): CityView {
     group.add(pad);
   }
 
+  section = 'busShelters';
   // ---- Bus stop shelters.
   // Ultra: a modern shelter: slim dark frame, clear glass, a lit advertising panel at one end.
   const shelterHD = hd
@@ -541,17 +567,19 @@ export function buildCity(city: City, hd = false): CityView {
     }
     : null;
   let shelterN = 0;
+  // Ultra: every shelter's parts go into one instanced batch per material (built from separate
+  // meshes they were ~200 draw calls in view and ~750 in the shadow map).
+  const shelterBatches = new Map<THREE.Material, BoxBatch>();
   for (const st of busStops(city)) {
     const gy = city.groundHeight(st.sx, st.sz);
     if (shelterHD) {
-      const sh = new THREE.Group();
+      const ry = Math.atan2(st.x - st.sx, st.z - st.sz);
+      const c = Math.cos(ry);
+      const s = Math.sin(ry);
       const part = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
-        const o = new THREE.Mesh(BOX, m);
-        o.scale.set(w, h, d);
-        o.position.set(x, y, z);
-        o.castShadow = m !== shelterHD.glass;
-        sh.add(o);
-        return o;
+        let b = shelterBatches.get(m);
+        if (!b) shelterBatches.set(m, (b = new BoxBatch()));
+        b.add(st.sx + x * c + z * s, gy + y, st.sz - x * s + z * c, w, h, d, 0xffffff, ry);
       };
       part(shelterHD.frame, 3.4, 0.08, 1.5, 0, 2.48, -0.05);
       part(shelterHD.glass, 3.3, 0.03, 1.4, 0, 2.43, -0.05);
@@ -567,9 +595,6 @@ export function buildCity(city: City, hd = false): CityView {
       // Stop flag on a pole at the kerb end.
       part(shelterHD.frame, 0.06, 2.8, 0.06, 2.1, 1.4, 0.5);
       part(shelterHD.flag, 0.04, 0.5, 0.42, 2.1, 2.55, 0.5);
-      sh.position.set(st.sx, gy, st.sz);
-      sh.rotation.y = Math.atan2(st.x - st.sx, st.z - st.sz);
-      group.add(sh);
       continue;
     }
     const shelter = new THREE.Group();
@@ -595,7 +620,12 @@ export function buildCity(city: City, hd = false): CityView {
     shelter.rotation.y = Math.atan2(st.x - st.sx, st.z - st.sz);
     group.add(shelter);
   }
+  for (const [m, b] of shelterBatches) {
+    const glass = shelterHD && m === shelterHD.glass;
+    group.add(b.buildChunked(BOX, m, { cast: !glass, receive: true }));
+  }
 
+  section = 'streetHD';
   // ---- Traffic lights: a head on the near-right corner of every approach.
   // Ultra: modelled street furniture, trees and signals (streetHD.ts) replace the boxes below.
   const propInstances = new Map<number, PropInstance[]>();
@@ -644,6 +674,7 @@ export function buildCity(city: City, hd = false): CityView {
   const lampMesh = street ? street.trafficLens : lamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   if (!street) group.add(lampMesh);
 
+  section = 'props';
   // ---- Props: street lamps, palms, hydrants, benches.
   const lampPole = new BoxBatch();
   const bulbs = new BoxBatch();
@@ -732,7 +763,9 @@ export function buildCity(city: City, hd = false): CityView {
   group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
   group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
   }
+  section = 'landmarks';
   group.add(buildLandmarks(city, hd ? { uNight, uTime } : undefined));
+  section = 'pools';
   // Warm pools of light under lamps (cheap fake: additive discs).
   const pool = new BoxBatch();
   pool.registry = propInstances;
@@ -750,6 +783,7 @@ export function buildCity(city: City, hd = false): CityView {
   if (street) street.poolMat.visible = false;
 
 
+  section = 'beach';
   // ---- Beach, lifeguard towers, ocean.
   const beach = city.beach;
 
@@ -826,5 +860,6 @@ export function buildCity(city: City, hd = false): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
+  group.add = addRaw;
   return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])] };
 }

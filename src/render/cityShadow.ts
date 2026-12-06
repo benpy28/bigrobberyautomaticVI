@@ -7,7 +7,7 @@
  * `camera.far` (buildings 600 m away keep their shadows). Same fitting as three's: bounding spheres
  * of the frustum slices, snapped to the texel grid so nothing shimmers as the camera moves.
  */
-import { Matrix4, OrthographicCamera, PerspectiveCamera, Vector3, Light } from 'three';
+import { Matrix4, OrthographicCamera, PerspectiveCamera, Vector3, Light, type Object3D, type Frustum } from 'three';
 import { SunLightShadow } from 'three/examples/jsm/lights/SunLightShadow.js';
 
 const orient = new Matrix4();
@@ -18,6 +18,17 @@ const center = new Vector3();
 const nearC = [new Vector3(), new Vector3(), new Vector3(), new Vector3()];
 const farC = [new Vector3(), new Vector3(), new Vector3(), new Vector3()];
 const corners = Array.from({ length: 8 }, () => new Vector3());
+
+/**
+ * Layer for small shadow casters (street furniture, railings, car trim...): they are drawn in the main
+ * view and cast into the near cascade only. In the far cascade (texels of ~25 cm and up) their shadow
+ * is a speck at best, and there were thousands of them. The main camera must enable this layer.
+ */
+export const NEAR_SHADOW_LAYER = 2;
+/** Put an object (and its subtree) on the near-shadow layer only. */
+export function nearShadowOnly(o: Object3D): void {
+  o.traverse((c) => c.layers.set(NEAR_SHADOW_LAYER));
+}
 
 interface Internals {
   _cameras: OrthographicCamera[];
@@ -50,13 +61,29 @@ export class CityShadow extends SunLightShadow {
   private farDir = new Vector3();
   private viewDir = new Vector3();
 
+  constructor() {
+    super();
+    // three draws the shadow map with this camera's layers whenever any bit past 0 is set, and keeps
+    // the same Layers object for every cascade: getFrustum (asked once per cascade, just before it is
+    // drawn) switches the mask so the far cascade leaves the near-only layer out.
+    this.camera.layers.enable(NEAR_SHADOW_LAYER);
+  }
+
+  override getFrustum(cascadeIndex = 0): Frustum {
+    if (cascadeIndex === 0) this.camera.layers.enable(NEAR_SHADOW_LAYER);
+    else this.camera.layers.disable(NEAR_SHADOW_LAYER);
+    return super.getFrustum(cascadeIndex);
+  }
+
   /** Called by the renderer once per frame before rendering: decide whether the far cascade is due. */
   planFrame(viewCamera: PerspectiveCamera): void {
     viewCamera.getWorldDirection(this.viewDir);
-    const moved = viewCamera.position.distanceToSquared(this.farPos) > 12 * 12;
-    const turned = this.viewDir.dot(this.farDir) < Math.cos((1.5 * Math.PI) / 180);
     this.farAge++;
-    this.skipFar = !(moved || turned || this.farAge >= this.farEvery);
+    // How far the far slice has drifted since it was drawn: the camera's move plus the turn swung out to
+    // the middle of the slice (~350 m). It was fitted with ~20 m of slack (radius x 1.05).
+    const moved = viewCamera.position.distanceTo(this.farPos);
+    const turned = Math.acos(Math.min(1, Math.max(-1, this.viewDir.dot(this.farDir))));
+    this.skipFar = !(moved + turned * 350 > 14 || this.farAge >= this.farEvery);
     this.inShadowRender = true;
   }
 
@@ -81,6 +108,8 @@ export class CityShadow extends SunLightShadow {
 
   override updateMatrices(light: Light, viewCamera?: PerspectiveCamera): void {
     this.inShadowRender = false;
+    // (three reads the layers right after this: the near-only bit must be on then; see getFrustum.)
+    this.camera.layers.enable(NEAR_SHADOW_LAYER);
     if (viewCamera === undefined) return;
     const self = this as unknown as Internals;
     const n = this.skipFar ? 1 : 2;

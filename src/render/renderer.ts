@@ -27,13 +27,14 @@ import { RainFx } from './rain';
 import { Effects } from './effects';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
-import { CityShadow } from './cityShadow';
+import { CityShadow, NEAR_SHADOW_LAYER } from './cityShadow';
 import { UltraPipeline } from './ultra';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
-import { admitBuild, applyLod, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
+import { captureDraws, type DrawReport } from './drawStats';
+import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -59,7 +60,7 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[] }>();
   /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
@@ -131,7 +132,8 @@ export class GameRenderer {
     this.ultra = quality === 'ultra';
     this.effects.ultra = this.ultra;
     this.carDraw = this.low ? 180 : this.ultra ? 700 : 420;
-    this.interiorDraw = this.low ? 70 : this.ultra ? 260 : 160;
+    // (Ultra: past ~150 m a shop window is a few pixels tall; the rooms behind it are ~150 draw calls.)
+    this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
     this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 1.4 : 1.75));
@@ -144,6 +146,8 @@ export class GameRenderer {
     // The scene itself never moves: without this, its own matrix update flags every object in the
     // world for a full world-matrix recompute on every render call.
     this.scene.matrixAutoUpdate = false;
+    // Small casters live on their own layer (near shadow cascade only): the view still draws them.
+    this.camera.layers.enable(NEAR_SHADOW_LAYER);
     if (this.ultra) {
       // Physical sky and light; the post chain draws the haze (aerial perspective), so the plain
       // distance fog is pushed out of reach.
@@ -196,7 +200,10 @@ export class GameRenderer {
     }
     // the driver's door swings open while a driver is dragged out (and a moment after)
     sim.bus.on('driverEjected', (e) => this.doorOpenUntil.set(e.vehicleId, this.elapsed + 0.9));
-    if (this.ultra) this.scene.add(gunWallDisplay(sim.city));
+    if (this.ultra) {
+      this.gunWall = Object.assign(gunWallDisplay(sim.city), { name: 'gunWall' });
+      this.scene.add(this.gunWall);
+    }
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
       this.setupLampLights();
@@ -205,8 +212,11 @@ export class GameRenderer {
     this.headPool = this.low ? null : new HeadlightPool(this.scene, this.ultra ? 6 : 4);
     this.rainFx = new RainFx(sim.city);
     this.scene.add(this.rainFx.group);
+    this.people.group.name ||= 'people';
+    this.effects.group.name ||= 'effects';
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
+    for (const g of [this.people.group, this.effects.group, ...(this.gunWall ? [this.gunWall] : [])]) keepGeometries(g);
     freezeStatic(this.cityView.group);
     if (this.ultra) this.effects.enableHD(this.camera);
 
@@ -251,6 +261,7 @@ export class GameRenderer {
       this.heliRotor = hd.rotor;
       this.heliTail = hd.tail;
       this.heli.visible = false;
+      this.heli.name = 'heli';
       this.scene.add(this.heli);
     }
 
@@ -280,6 +291,7 @@ export class GameRenderer {
       g.rotation.order = 'YXZ';
       g.rotation.y = c.heading;
       g.rotation.x = 0.35;
+      g.name = 'cctv';
       this.scene.add(g);
       this.cams.push({ group: g, led, cone });
     }
@@ -403,7 +415,7 @@ export class GameRenderer {
       if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
     }
     // Looks a car can take on later (materials swapped in at runtime).
-    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS];
+    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
@@ -470,6 +482,15 @@ export class GameRenderer {
     }
     this.cine.resetExposure();
     console.info(`precompile: ${this.renderer.info.programs?.length ?? 0} programs in ${(performance.now() - t0).toFixed(0)} ms`);
+  }
+
+  /** Dev: draw calls and triangles per object group over the next frames (console: `await game.view.drawStats(30)`). */
+  async drawStats(frames = 30, depth = 2): Promise<DrawReport> {
+    const r = await captureDraws(this.renderer, this.scene, frames, depth);
+    console.table(r.main.slice(0, 40));
+    console.table(r.shadow.slice(0, 30));
+    console.info('totals', r.totals);
+    return r;
   }
 
   resize(): void {
@@ -943,6 +964,7 @@ export class GameRenderer {
       this.envRT = this.pmrem.fromScene(this.envScene, 0.02, 0.1, 3000);
     }
     this.envBakes++;
+    prof.note('reflection map bake');
     if (bake) bake.value = 0;
     if (!first) return;
     const tex = this.envRT!.texture;
@@ -1052,9 +1074,14 @@ export class GameRenderer {
     for (const m of touched) m.instanceMatrix.needsUpdate = true;
   }
 
+  /** Ultra: the gun wall displays, one group per gun store. */
+  private gunWall: THREE.Group | null = null;
+
   /** Furniture chunks far from the camera are behind walls anyway: skip them. */
   private cullInteriors(): void {
     const c = this.camera.position;
+    // Guns on a store's wall: only from close by (through the door or the window).
+    if (this.gunWall) for (const g of this.gunWall.children) g.visible = (g.userData.center as THREE.Vector3).distanceTo(c) < 70;
     for (const o of this.cityView.interiors) {
       const bs = (o as THREE.InstancedMesh).boundingSphere;
       if (!bs) continue;
@@ -1078,6 +1105,7 @@ export class GameRenderer {
       if (m) {
         // Resprayed: rebuild the model in the new colour.
         this.scene.remove(m.root);
+        releaseModel(m);
         this.vehicles.delete(v.id);
       }
       pend.push({ v, d: Math.hypot(v.x - cam.x, v.z - cam.z) });
@@ -1085,12 +1113,18 @@ export class GameRenderer {
     if (!pend.length) return;
     pend.sort((a, b) => a.d - b.d);
     const t0 = performance.now();
+    let built = 0;
     for (const { v, d } of pend) {
       if (!admitBuild(performance.now() - t0, d, this.carDraw, v === this.sim.playerVehicle)) continue;
-      const m = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
+      const m: VehicleModel & { burnt: boolean; color: number; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
+      m.root.name = 'car';
+      m.geos = claimModel(m.root);
+      if (this.ultra) smallCastersNearOnly(m.root);
       this.vehicles.set(v.id, m);
       this.scene.add(m.root);
+      built++;
     }
+    if (built) prof.note(`${built} car model${built > 1 ? 's' : ''} ${(performance.now() - t0).toFixed(0)} ms`);
     pend.length = 0;
   }
 
@@ -1099,6 +1133,7 @@ export class GameRenderer {
     const seen = this.seenV;
     seen.clear();
     const flash = Math.floor(this.elapsed * 6) % 2 === 0;
+    lodFrame();
     const wx = sim.weather;
     const lampEnv = { dark: this.sky.night > 0.35 || (wx.kind === 'fog' && wx.intensity > 0.45) || (wx.kind === 'rain' && wx.intensity > 0.6), elapsed: this.elapsed };
     const cam = this.camera.position;
@@ -1205,6 +1240,7 @@ export class GameRenderer {
     for (const [id, m] of this.vehicles) {
       if (seen.has(id)) continue;
       this.scene.remove(m.root);
+      releaseModel(m);
       this.vehicles.delete(id);
     }
   }
@@ -1335,6 +1371,66 @@ export class GameRenderer {
  * Instance matrices and colours (knocked-over props move), dynamic buffers, interleaved data and
  * anything with `geometry.userData.keepArrays` are left alone. Returns the bytes that will be freed.
  */
+/** Parts under ~0.5 m (handles, mirrors, lamps, trim, interior) cast into the near shadow cascade only. */
+function smallCastersNearOnly(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true);
+  const s = new THREE.Vector3();
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.castShadow) return;
+    const g = mesh.geometry;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    mesh.getWorldScale(s);
+    if ((g.boundingSphere?.radius ?? 9) * Math.max(s.x, s.y, s.z) < 0.5) mesh.layers.set(NEAR_SHADOW_LAYER);
+  });
+}
+
+/**
+ * Car models build some geometry of their own (underglow pools, signs, decals, special bodies...).
+ * three keeps every geometry it has drawn (GL buffers + a reference in its geometry/binding-state
+ * tables) until dispose() is called, so a removed car that isn't disposed leaks all of it, and with
+ * traffic despawning constantly that grew by thousands of geometries over a few minutes of driving.
+ * A geometry only ever used by one model is that car's own and is disposed with it; shared ones (per-
+ * kind templates, wheel and rim caches, LOD proxies, anything in the city) are kept. Disposing is
+ * always safe for drawing (three re-uploads a disposed geometry if it is drawn again), except for
+ * geometry whose CPU arrays were freed after upload (the city): that is marked `noDispose`.
+ */
+const geoModels = new WeakMap<THREE.BufferGeometry, number>();
+
+function modelGeometries(root: THREE.Object3D): THREE.BufferGeometry[] {
+  const set = new Set<THREE.BufferGeometry>();
+  root.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g && (g as { isBufferGeometry?: boolean }).isBufferGeometry) set.add(g);
+  });
+  return [...set];
+}
+
+/** Count a new model's geometries; returns them for releaseModel. */
+function claimModel(root: THREE.Object3D): THREE.BufferGeometry[] {
+  const geos = modelGeometries(root);
+  for (const g of geos) geoModels.set(g, (geoModels.get(g) ?? 0) + 1);
+  return geos;
+}
+
+/** Dispose the geometry a removed car model never shared with any other model. */
+function releaseModel(m: { geos?: THREE.BufferGeometry[] }): void {
+  for (const g of m.geos ?? []) {
+    if (geoModels.get(g) === 1 && !g.userData.noDispose) {
+      geoModels.delete(g);
+      g.dispose();
+    }
+  }
+  m.geos = undefined;
+}
+
+function keepGeometries(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g) g.userData.noDispose = true;
+  });
+}
+
 function releaseStaticArrays(root: THREE.Object3D): number {
   const MIN = 128 * 1024;
   let bytes = 0;
@@ -1354,6 +1450,7 @@ function releaseStaticArrays(root: THREE.Object3D): number {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || (mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) return;
     const g = mesh.geometry;
+    if (g) g.userData.noDispose = true;
     if (!g || done.has(g) || g.userData.keepArrays || g.morphAttributes.position) return;
     done.add(g);
     if (!g.boundingSphere) g.computeBoundingSphere();

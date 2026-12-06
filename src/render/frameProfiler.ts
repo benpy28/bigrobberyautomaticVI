@@ -39,6 +39,19 @@ export class FrameProfiler {
   private pending: { q: WebGLQuery; s: FrameSection; end: boolean }[] = [];
   private pool: WebGLQuery[] = [];
   private hooked = false;
+  /** Known one-off work this frame (chunk builds, template merges, env bakes...), for the hitch log. */
+  private notes: string[] = [];
+
+  /** Record a piece of one-off work done this frame (shown if the frame turns out to be a hitch). */
+  note(text: string): void {
+    if (this.active && this.notes.length < 12) this.notes.push(text);
+  }
+  /** This frame's notes (and forget them). */
+  takeNotes(): string[] {
+    const n = this.notes;
+    this.notes = [];
+    return n;
+  }
 
   get hasGpuTimer(): boolean {
     return !!this.ext;

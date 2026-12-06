@@ -950,9 +950,9 @@ const CELL = 260;
 /** Detail levels: how far away a batch is still drawn. */
 const FAR = 2400;
 /** Silhouette pieces on ordinary buildings: the fog has them by here. */
-const WIDE = 1300;
-const MID = 560;
-const NEAR = 280;
+const WIDE = 900;
+const MID = 330;
+const NEAR = 140;
 
 class Batch {
   private data: number[] = [];
@@ -1011,7 +1011,7 @@ class Batch {
       mesh.matrixAutoUpdate = false;
       out.add(mesh);
       const [cx, cz] = key.split(',').map((v) => (Number(v) + 0.5) * CELL);
-      chunks.push({ mesh, x: cx, z: cz, range: this.range + CELL * 0.75 });
+      chunks.push({ mesh, x: cx, z: cz, range: this.range });
     }
   }
 }
@@ -2224,8 +2224,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     u.uTime.value = performance.now() / 1000;
     facadeTime.value = u.uTime.value;
     for (const c of chunks) {
-      const dx = c.x - p.x;
-      const dz = c.z - p.z;
+      const dx = Math.max(0, Math.abs(c.x - p.x) - CELL / 2);
+      const dz = Math.max(0, Math.abs(c.z - p.z) - CELL / 2);
       c.mesh.visible = dx * dx + dz * dz < c.range * c.range;
     }
   };

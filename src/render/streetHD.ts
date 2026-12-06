@@ -17,6 +17,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { City } from '../world/city';
 import { right } from '../core/math';
 import type { PropInstance } from './cityMesh';
+import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { dressingTreeSpots } from './streetDressing';
 import { buildStreetClutter } from './streetClutter';
 
@@ -675,7 +676,7 @@ export class Batch {
       c.y = city.terrain(c.x, c.z);
       const lod = new THREE.LOD();
       lod.position.copy(c);
-      for (const [geo, dist] of this.levels) {
+      for (const [lvl, [geo, dist]] of this.levels.entries()) {
         if (!geo) {
           lod.addLevel(new THREE.Object3D(), dist);
           continue;
@@ -698,7 +699,11 @@ export class Batch {
             l.push({ mesh, index: i, matrix: it.m, hide: hideTagged });
           }
         });
-        mesh.castShadow = this.cast;
+        // Only the full-detail level casts (the distant levels are 140 m+ away: their shadows are
+        // specks in the far cascade). Small props cast into the near cascade only.
+        mesh.castShadow = this.cast && lvl === 0;
+        if (!geo.boundingSphere) geo.computeBoundingSphere();
+        if (mesh.castShadow && (geo.boundingSphere?.radius ?? 9) < 1.6) mesh.layers.set(NEAR_SHADOW_LAYER);
         mesh.receiveShadow = true;
         mesh.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -1561,7 +1566,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       if (!sm) {
         const hiM = makeSignal(armLen, near, true);
         const loM = makeSignal(armLen, near, false);
-        sm = { ...hiM, batch: new Batch([[hiM.hi, 0], [loM.hi, 170], [null, 1100]], hard, true) };
+        sm = { ...hiM, batch: new Batch([[hiM.hi, 0], [loM.hi, 170], [null, 600]], hard, true) };
         signalModels.set(key, sm);
       }
       const world = trsY(px, gy, pz, h);
@@ -1615,8 +1620,8 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     return id === 'strip' || id === 'coral' || id === 'heights' || id === 'palmcrest' || id === 'harbor';
   };
   const lampModels = [modernLamp(false), modernLamp(true), heritageLamp()];
-  const lampBatches = lampModels.map((lm) => new Batch([[lm.hi, 0], [lm.lo, 150], [null, 1000]], hard, true));
-  const lampLens = lampModels.map((lm) => new Batch([[lm.lens, 0], [null, 1300]], lampLensMat, false));
+  const lampBatches = lampModels.map((lm) => new Batch([[lm.hi, 0], [lm.lo, 150], [null, 600]], hard, true));
+  const lampLens = lampModels.map((lm) => new Batch([[lm.lens, 0], [null, 600]], lampLensMat, false));
   const signs = new Batch([[(() => {
     const s = new Geo();
     s.add(new THREE.PlaneGeometry(0.46, 0.46), M(0, 0, 0.012), 0xffffff);
@@ -1631,14 +1636,14 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
 
   // Two growth forms per species, so a row of street trees is never a row of clones.
   const trees = SPECIES.flatMap((sp, i) => [makeTree(sp, 101 + i * 37), makeTree(sp, 977 + i * 53)]);
-  const treeWood = trees.map((t) => new Batch([[t.wood, 0], [t.woodLo, 140]], hard, true));
-  const treeLeaves = trees.map((t) => new Batch([[t.leaves, 0], [t.leavesLo, 140]], leafMat, true));
+  const treeWood = trees.map((t) => new Batch([[t.wood, 0], [t.woodLo, 140], [null, 650]], hard, true));
+  const treeLeaves = trees.map((t) => new Batch([[t.leaves, 0], [t.leavesLo, 140], [null, 650]], leafMat, true));
   const palms = [makePalm('queen', 9), makePalm('date', 21)];
   const palmTrunk = palms.map((p) => new Batch([[p.trunk, 0], [p.trunkLo, 150]], hard, true));
   const palmFronds = palms.map((p) => new Batch([[p.fronds, 0], [p.frondsLo, 150]], frondMat, true));
   const grate = new Batch([[new THREE.PlaneGeometry(1.5, 1.5).rotateX(-Math.PI / 2).setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 0.5, 1, 0, 0, 0.5, 0], 2)), 0], [null, 140]], groundMat, false);
   const litter = new Batch([[new THREE.PlaneGeometry(3.6, 3.6).rotateX(-Math.PI / 2).setAttribute('uv', new THREE.Float32BufferAttribute([0.5, 1, 1, 1, 0.5, 0, 1, 0], 2)), 0], [null, 110]], groundMat, false);
-  const SMALL = 230;
+  const SMALL = 160;
   const small = {
     hydrant: new Batch([[hydrant(), 0], [null, SMALL]], hard, true),
     bin: new Batch([[litterBin(), 0], [null, SMALL]], hard, true),
