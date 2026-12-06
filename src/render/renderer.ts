@@ -159,7 +159,6 @@ export class GameRenderer {
     this.people = this.ultra ? new PeopleRendererHD() : new PeopleRenderer();
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
-      this.lightFacadesFromSky();
       this.setupLampLights();
     }
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
@@ -536,24 +535,6 @@ export class GameRenderer {
     const gl = this.renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
-  }
-
-  /**
-   * Ultra: the sky reflection map is the ambient light now (physical units), so facade walls must take
-   * it at full strength like every other surface. The facade shader was written for a near-black
-   * reflection map and scales its sky light right down; undo that here (no-op if it changes).
-   */
-  private lightFacadesFromSky(): void {
-    const m = this.cityView.facade;
-    const prev = m.onBeforeCompile;
-    m.onBeforeCompile = (shader, r) => {
-      prev.call(m, shader, r);
-      shader.fragmentShader = shader.fragmentShader
-        .replace('iblIrradiance *= 0.04;', 'iblIrradiance *= 1.0;')
-        .replace('radiance *= mix(0.04, 0.9, winMask);', 'radiance *= mix(0.35, 1.0, winMask);');
-    };
-    m.customProgramCacheKey = () => 'facade-physical-sky';
-    m.needsUpdate = true;
   }
 
   /** Re-bake the sky reflection map when the light has changed enough to notice. */

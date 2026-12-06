@@ -269,8 +269,8 @@ export function buildCity(city: City, hd = false): CityView {
       roofCap(b, bx, by + b.height + 0.3, bz, bw + 0.3, 0.6, bd + 0.3, new THREE.Color(b.color).multiplyScalar(0.8).getHex());
       roofCap(b, bx, by + b.height + 0.35, bz, bw - 0.6, 0.62, bd - 0.6, 0x3b3946);
     }
-    if (b.roof === 1 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') trim.add(bx + bw * 0.2, by + b.height + 1.6, bz, 2.2, 2.6, 2.2, 0x7c5a3a);
-    if (b.roof === 2 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') for (let i = 0; i < 3; i++) trim.add(bx - bw * 0.25 + i * 1.6, by + b.height + 1, bz + bd * 0.2, 1.2, 0.9, 1.2, 0xb8c2cc);
+    if (!hd && b.roof === 1 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') trim.add(bx + bw * 0.2, by + b.height + 1.6, bz, 2.2, 2.6, 2.2, 0x7c5a3a);
+    if (!hd && b.roof === 2 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') for (let i = 0; i < 3; i++) trim.add(bx - bw * 0.25 + i * 1.6, by + b.height + 1, bz + bd * 0.2, 1.2, 0.9, 1.2, 0xb8c2cc);
     if (b.roof === 3 && b.height > 30 && b.style !== 'pyramid') {
       trim.add(bx, by + b.height + 6, bz, 0.25, 12, 0.25, 0x999999);
       neon.add(bx, by + b.height + 12.2, bz, 0.5, 0.5, 0.5, 0xff2030);
