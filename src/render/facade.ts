@@ -263,17 +263,22 @@ FLay fLayout(float cls, float sd) {
     L.cell = 2.1 + 0.4 * j; L.winW = 0.95; L.flH = 3.3; L.sill = 0.75; L.winH = 2.05; L.panes = vec2(1.0, 2.0); L.casing = 0.15; L.rev = 0.12;
     L.frame = vec3(0.78, 0.77, 0.73);
   } else if (cls < 4.5) {
-    L.cell = 1.5; L.winW = 1.44; L.flH = 3.9 + 0.3 * j; L.sill = 0.03; L.winH = L.flH - 0.06; L.panes = vec2(1.0, 1.0);
+    L.cell = 3.1; L.winW = 3.04; L.winH = 3.34; L.panes = vec2(j < 0.5 ? 2.0 : 3.0, 1.0);
     L.rev = 0.05; L.roomK = 4.0; L.depth = 9.0; L.frame = vec3(0.2, 0.21, 0.22); L.kind = 1.0;
   } else if (cls < 5.5) {
-    L.cell = 1.6; L.winW = 1.48; L.flH = 3.8; L.sill = 1.0; L.winH = 1.75; L.panes = vec2(1.0, 1.0);
+    L.cell = 3.1; L.winW = 2.9; L.winH = 1.8; L.panes = vec2(2.0, 1.0);
     L.rev = 0.22; L.roomK = 4.0; L.depth = 8.0; L.frame = vec3(0.06, 0.065, 0.07); L.kind = 1.0;
   } else if (cls < 6.5) {
-    L.cell = 3.4 + 0.6 * j; L.winW = 2.1 + 0.3 * j2; L.flH = 4.4; L.sill = 1.1; L.winH = 2.4; L.arch = 0.28; L.panes = vec2(4.0, 6.0);
+    L.cell = 3.1; L.winW = 2.1 + 0.3 * j2; L.winH = 2.3; L.arch = 0.28; L.panes = vec2(4.0, 6.0);
     L.rev = 0.38; L.roomK = 3.0; L.depth = 9.0; L.frame = vec3(0.04, 0.045, 0.05); L.kind = 2.0;
   } else {
     L.cell = 3.2 + 0.6 * j; L.winW = 1.3 + 0.2 * j2; L.flH = 3.3; L.sill = 0.9; L.winH = 1.7; L.panes = vec2(2.0, 1.0); L.rev = 0.28;
   }
+  // Shared grid: 3.4 m storeys; every window is centred in its storey.
+  L.flH = 3.4;
+  L.winW = min(L.winW, cls > 1.5 && cls < 2.5 ? 1.5 : 3.04);
+  L.winH = min(L.winH, 3.34);
+  L.sill = 1.7 - L.winH * 0.5;
   return L;
 }
 
@@ -520,19 +525,22 @@ vec3 dayEmis = vec3(0.0);
         col = mix(col, vec3(0.3, 0.31, 0.33), cop);
       }
 
-      // ---- Windows.
-      float fy = relY - gfTop;
-      float nC = max(1.0, floor(fw / L.cell));
-      float cw = fw / nC;
-      float ci = clamp(floor(u / cw), 0.0, nC - 1.0);
-      float lx = u - ci * cw;
-      bool gf = fy < 0.0;
+      // ---- Windows. The grid is shared with the building-detail geometry (pilasters, balconies, AC units,
+      // fins): 3.1 m bays along the world axis, 3.4 m storeys from CEILING + 0.6, window centres mid-cell.
+      float cw = 3.1;
+      float uw = az ? vWPos.z : vWPos.x;
+      float fy = relY - gfTop - 0.6;
+      float ci = floor(uw / cw);
+      float lx = uw - ci * cw;
+      bool gf = relY < gfTop;
       float row = gf ? -1.0 : floor(fy / L.flH);
       float ly = gf ? relY : fy - row * L.flH;
-      float nR = floor((topY - gfTop - 0.75 - L.sill - L.winH) / L.flH) + 1.0;
+      float nR = floor((topY - gfTop - 0.6 - 0.75 - L.sill - L.winH) / L.flH) + 1.0;
+      float uc = u - lx + cw * 0.5; // the window centre along this facade
       float sillY = gf ? 1.0 : L.sill;
       float oh = gf ? min(L.winH, gfTop - 1.5) : L.winH;
-      bool hasWin = !blank && (gf ? ((!isFront || (frontGF && abs((ci + 0.5) * cw - fw * 0.5) > L.winW * 0.5 + 1.25)) && !tower && relY > -0.5) : row < nR);
+      bool fits = uc - L.winW * 0.5 > 0.3 && uc + L.winW * 0.5 < fw - 0.3;
+      bool hasWin = !blank && fits && (gf ? ((!isFront || (frontGF && abs(uc - fw * 0.5) > L.winW * 0.5 + 1.25)) && !tower && relY > -0.5) : (row >= 0.0 && row < nR));
       float ow = L.winW;
       float x0 = (cw - ow) * 0.5;
       vec2 o = vec2(lx - x0, ly - sillY);
@@ -541,8 +549,8 @@ vec3 dayEmis = vec3(0.0);
       // How many window cells one pixel spans: far away the whole grid is box-filtered instead.
       float far = smoothstep(0.18, 0.5, max(wu / cw, wy / L.flH));
       float covNear = fBand(o.x, 0.0, ow, wu) * fBand(o.y, 0.0, ohx, wy);
-      float covFar = fPulse(u / cw, x0 / cw, (x0 + ow) / cw, wu / cw) * fPulse(fy / L.flH, L.sill / L.flH, (L.sill + L.winH) / L.flH, wy / L.flH)
-        * step(gfTop, relY) * step(relY, topY - 0.75) * (blank ? 0.0 : 1.0);
+      float covFar = fPulse(uw / cw, x0 / cw, (x0 + ow) / cw, wu / cw) * fPulse(fy / L.flH, L.sill / L.flH, (L.sill + L.winH) / L.flH, wy / L.flH)
+        * step(gfTop + 0.6, relY) * step(relY, topY - 0.75) * step(0.3, u) * step(u, fw - 0.3) * (blank ? 0.0 : 1.0);
       float cov = hasWin ? mix(covNear, covFar, far) : covFar * far;
       if (hasWin) {
         // Surrounds on the wall: casing, sill (with its shadow and rain streaks), lintel or arch.
@@ -614,11 +622,11 @@ vec3 dayEmis = vec3(0.0);
         float fwid = tower ? 0.03 : 0.055;
         float frameM = 1.0 - fBand(g.x, fwid, ow - fwid, wu) * fBand(g.y, fwid, gTop - fwid, wy);
         vec2 pn = vec2(g.x / ow * L.panes.x, g.y / oh * L.panes.y);
-        float hwx = 0.011 * L.panes.x / ow;
+        float hwx = (tower ? 0.03 : 0.011) * L.panes.x / ow;
         float hwy = 0.011 * L.panes.y / oh;
         float bars = max(fPulse(pn.x + hwx, 0.0, 2.0 * hwx, wu * L.panes.x / ow), fPulse(pn.y + hwy, 0.0, 2.0 * hwy, wy * L.panes.y / oh));
         float rail = fBand(g.y, oh * 0.5 - 0.028, oh * 0.5 + 0.028, wy) * step(1.5, L.panes.y) * (cls > 5.5 && cls < 6.5 ? 0.0 : 1.0);
-        float fm = clamp(max(max(frameM, bars * det), rail), 0.0, 1.0) * inG;
+        float fm = clamp(max(max(frameM, bars * (tower ? 1.0 : det)), rail), 0.0, 1.0) * inG;
         float gl = inG * (1.0 - fm);
         // Spandrel bands of a curtain wall: the same glass with an opaque back pan.
         float spandrel = cls > 3.5 && cls < 4.5 ? 1.0 - fBand(g.y, 0.85, L.flH - 0.45, wy) : 0.0;
@@ -627,7 +635,7 @@ vec3 dayEmis = vec3(0.0);
         float k = L.roomK;
         float roomI = floor(ci / k);
         float rx0 = roomI * k * cw;
-        float rw = min(k * cw, fw - rx0);
+        float rw = k * cw;
         float rdp = min(L.depth, bdep * 0.45);
         float rh = gf ? gfTop - 0.3 : L.flH - 0.3;
         vec3 rp = vec3(ci * cw + x0 + g.x - rx0, sillY + g.y, 0.0);
