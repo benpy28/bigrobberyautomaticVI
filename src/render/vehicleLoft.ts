@@ -212,7 +212,8 @@ export function section(d: Design, z: number): Section {
   if (arch > 0) bot = Math.max(bot, arch);
   bot = Math.min(bot, top - 0.04);
   let yMax = d.sill + (d.belt - d.sill) * d.bulge;
-  yMax = clamp(Math.max(yMax, bot + 0.035), bot + 0.02, top - 0.02);
+  // Over the arches the opening's lip is a short turned-in edge, not a deep underside.
+  yMax = clamp(Math.max(yMax, bot + (arch > 0 && bot >= arch - 1e-6 ? 0.022 : 0.035)), bot + 0.02, top - 0.02);
   return { hw, yBot: bot, yMax, yTop: top };
 }
 
@@ -337,21 +338,32 @@ function emitGrid(kit: Kit, g: Grid, pick: (c: THREE.Vector3, n: THREE.Vector3, 
   const nn = new THREE.Vector3();
   const e1 = new THREE.Vector3();
   const e2 = new THREE.Vector3();
+  const fn = new THREE.Vector3();
   for (let i = 0; i < S - 1; i++) {
     for (let j = 0; j < jMax; j++) {
       const j2 = (j + 1) % R;
       const a = g.p[i][j], b = g.p[i + 1][j], cc = g.p[i + 1][j2], dd = g.p[i][j2];
       c.copy(a).add(b).add(cc).add(dd).multiplyScalar(0.25);
       nn.copy(g.n[i][j]).add(g.n[i + 1][j]).add(g.n[i + 1][j2]).add(g.n[i][j2]).normalize();
-      const key = pick(c, nn, i, j);
+      // The face's own normal (the quad's diagonals), oriented like the smooth normals.
+      e1.subVectors(cc, a);
+      e2.subVectors(dd, b);
+      fn.crossVectors(e1, e2);
+      if (fn.lengthSq() > 1e-16) {
+        fn.normalize();
+        if (fn.dot(nn) < 0) fn.negate();
+      } else fn.copy(nn);
+      // Classify by the face itself, not by normals smoothed across a hard edge (the arch lips).
+      const key = pick(c, fn.dot(nn) > 0.8 ? nn : fn, i, j);
       if (!key) continue;
       e1.subVectors(b, a);
       e2.subVectors(cc, a);
       const flip = e1.cross(e2).dot(nn) < 0;
       const uvs = uvOf ? [uvOf(i, j), uvOf(i + 1, j), uvOf(i + 1, j2), uvOf(i, j2)] : null;
+      // Hard edges: a vertex normal far from the face's own normal is replaced by it.
+      const N = [g.n[i][j], g.n[i + 1][j], g.n[i + 1][j2], g.n[i][j2]].map((v) => (v.dot(fn) < 0.5 ? fn.clone() : v));
       const T = (x: number, y: number, z: number) => {
         const P = [a, b, cc, dd];
-        const N = [g.n[i][j], g.n[i + 1][j], g.n[i + 1][j2], g.n[i][j2]];
         const o = flip ? [x, z, y] : [x, y, z];
         kit.tri(key, P[o[0]], P[o[1]], P[o[2]], N[o[0]], N[o[1]], N[o[2]], uvs ? [...uvs[o[0]], ...uvs[o[1]], ...uvs[o[2]]] : undefined);
       };

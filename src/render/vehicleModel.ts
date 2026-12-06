@@ -96,6 +96,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   let placeHole: VehicleModel['placeHole'];
   let cracked: THREE.Material | undefined;
   let rimHD: RimDesign | undefined;
+  let rimDust = 0;
   if (HD && hasBodyHD(spec)) {
     // Ultra: lofted body with real lamps, glass, trim and interior (vehicleHD.ts).
     const out = bodyHD(body, root, spec, color, wheelR);
@@ -106,6 +107,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     seat = out.seat;
     axlesHD = out.axles;
     rimHD = out.rim;
+    rimDust = out.rimDust;
     placeHole = out.placeHole;
     cracked = crackedHD();
     // Only the lowrider has neons: a faint soft pool, the rest just sit on their contact shadow.
@@ -457,7 +459,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const g = new THREE.Group();
       g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : axlesHD ? tireW / 2 + 0.008 : 0.12)), wheelR, z);
       if (HD) {
-        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic', rimHD);
+        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic', rimHD, rimDust);
         w.scale.set(tireW * (sdx || 1), wheelR, wheelR);
         g.add(w);
       } else {

@@ -61,29 +61,89 @@ const GROUND_GLSL = /* glsl */ `
 const groundU = { value: new THREE.Vector4(0.035, 0.035, 0.038, 0.85) };
 
 /**
+ * The pane material is shared (the renderer swaps it for cracked glass by identity), so per-car
+ * glass state rides on constant vertex attributes: `gcar` (dirt, tint) per car, `gwipe` (wiper
+ * pivots and lengths) and `gscr` (windscreen base) per kind. Other users of the material read zeros.
+ */
+/** Road film on the glass: dust and spray, a clean fan where each wiper sweeps the windscreen. */
+const GLASS_DIRT = /* glsl */ `
+float gDirt = 0.0;
+if ( vGC.x > 0.0 && dot( vGN, vGN ) > 0.25 ) {
+  vec3 gp = vGP;
+  float n = gnoise( gp * vec3( 8.0, 15.0, 8.0 ) );
+  float n2 = gnoise( gp * 55.0 );
+  if ( vGN.z > 0.3 && gp.z > 0.0 ) {
+    float up = length( vec2( gp.y - vGS.x, gp.z - vGS.y ) );
+    float wiped = 0.0;
+    float rim = 0.0;
+    for ( int i = 0; i < 2; i++ ) {
+      float px = i == 0 ? vGW.x : vGW.z;
+      float len = i == 0 ? vGW.y : vGW.w;
+      vec2 q = vec2( px - gp.x, up );
+      float r = length( q );
+      float a = atan( q.y, q.x );
+      float arc = smoothstep( 0.05, 0.09, r ) * ( 1.0 - smoothstep( len - 0.015, len + 0.015, r ) ) * ( 1.0 - smoothstep( 1.9, 2.0, a ) );
+      wiped = max( wiped, arc );
+      rim = max( rim, ( 1.0 - smoothstep( 0.0, 0.03, abs( r - len - 0.02 ) ) ) * step( a, 2.0 ) );
+    }
+    gDirt = vGC.x * ( ( 0.35 + 0.45 * n ) * ( 1.0 - wiped * 0.92 ) + rim * 0.35 );
+  } else if ( vGN.z < -0.3 ) {
+    gDirt = vGC.x * ( 0.3 + 0.45 * n );
+  } else {
+    gDirt = vGC.x * ( 0.12 + 0.4 * ( 1.0 - smoothstep( vGS.x, vGS.x + 0.3, gp.y ) ) ) * ( 0.5 + 0.5 * n );
+  }
+  gDirt = clamp( gDirt * ( 0.7 + 0.3 * n2 ), 0.0, 0.85 );
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.16, 0.145, 0.12 ), gDirt );
+}
+`;
+
+/**
  * Car glass: tinted, with Fresnel opacity (see-through face on, a mirror at grazing angles) and
  * reflections that aren't faded by the transparency. Keeps roughness >= 0.12 (sun glints).
+ * The car glass (`dirt`) also carries per-car road film and tint.
  */
-function glassShader(m: THREE.MeshStandardMaterial, opacity: number, useWin = false): void {
+function glassShader(m: THREE.MeshStandardMaterial, opacity: number, useWin = false, dirt = false): void {
   m.premultipliedAlpha = true;
   const u = { value: opacity };
   m.onBeforeCompile = (s) => {
     s.uniforms.uGround = groundU;
     s.uniforms.uGlassA = u;
     s.vertexShader = s.vertexShader
-      .replace('void main() {', 'attribute float win;\nattribute float win2;\nvarying float vWin;\nvarying float vTint;\nvoid main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWin = win;\nvTint = win2;');
+      .replace('void main() {', 'attribute float win;\nattribute float win2;\nattribute vec3 bodyPos;\nattribute vec3 bodyN;\nattribute vec2 gcar;\nattribute vec4 gwipe;\nattribute vec2 gscr;\nvarying float vWin;\nvarying float vTint;\nvarying vec3 vGP;\nvarying vec3 vGN;\nvarying vec2 vGC;\nvarying vec4 vGW;\nvarying vec2 vGS;\nvoid main() {')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWin = win;\nvTint = win2;\nvGP = bodyPos;\nvGN = bodyN;\nvGC = gcar;\nvGW = gwipe;\nvGS = gscr;');
     s.fragmentShader = s.fragmentShader
-      .replace('void main() {', 'uniform vec4 uGround;\nuniform float uGlassA;\nvarying float vWin;\nvarying float vTint;\nvoid main() {' + (useWin ? '\nif ( vWin < 0.0 ) discard;' : ''))
+      .replace(
+        'void main() {',
+        `uniform vec4 uGround;
+uniform float uGlassA;
+varying float vWin;
+varying float vTint;
+varying vec3 vGP;
+varying vec3 vGN;
+varying vec2 vGC;
+varying vec4 vGW;
+varying vec2 vGS;
+float ghash( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
+float gnoise( vec3 x ) {
+  vec3 i = floor( x ); vec3 f = fract( x ); f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( mix( ghash( i ), ghash( i + vec3( 1, 0, 0 ) ), f.x ), mix( ghash( i + vec3( 0, 1, 0 ) ), ghash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
+              mix( mix( ghash( i + vec3( 0, 0, 1 ) ), ghash( i + vec3( 1, 0, 1 ) ), f.x ), mix( ghash( i + vec3( 0, 1, 1 ) ), ghash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z );
+}
+void main() {` + (useWin ? '\nif ( vWin < 0.0 ) discard;' : ''),
+      )
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + (dirt ? GLASS_DIRT : 'float gDirt = 0.0;'))
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.7, gDirt );')
       .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + GROUND_GLSL)
       .replace(
         '#include <opaque_fragment>',
         `float fres = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 4.0 );
-        float ga = mix( vTint > 0.5 ? max( uGlassA, 0.86 ) : uGlassA, 1.0, fres );
-        gl_FragColor = vec4( totalDiffuse * ga + reflectedLight.directSpecular * 0.45 + reflectedLight.indirectSpecular + totalEmissiveRadiance, ga );`,
+        float ga = mix( vTint > 0.5 || vGC.y > 0.5 ? max( uGlassA, 0.86 ) : uGlassA, 1.0, fres );
+        ga = mix( ga, 1.0, gDirt * 0.85 );
+        float gs = 1.0 - gDirt * 0.65;
+        gl_FragColor = vec4( totalDiffuse * ga + ( reflectedLight.directSpecular * 0.45 + reflectedLight.indirectSpecular ) * gs + totalEmissiveRadiance, ga );`,
       );
   };
-  m.customProgramCacheKey = () => 'carglass' + (useWin ? 'w' : '');
+  m.customProgramCacheKey = () => 'carglass' + (useWin ? 'w' : '') + (dirt ? 'd' : '');
 }
 
 /**
@@ -146,7 +206,7 @@ function initMaterials(): void {
   GLASS.roughness = 0.12;
   GLASS.metalness = 0;
   GLASS.opacity = 1;
-  glassShader(GLASS, 0.66, true);
+  glassShader(GLASS, 0.66, true, true);
   GLASS.needsUpdate = true;
   CHROME.roughness = 0.14;
 }
@@ -156,6 +216,38 @@ function std(key: string, make: () => THREE.Material): THREE.Material {
   let m = M.get(key);
   if (!m) M.set(key, (m = make()));
   return m;
+}
+
+let seatTex: THREE.CanvasTexture | null = null;
+/** Seat upholstery: fluted centre panels between stitched bolsters (UVs are per box face). */
+function seatTexture(): THREE.CanvasTexture {
+  if (seatTex) return seatTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#a0a0a0';
+  g.fillRect(0, 0, 128, 128);
+  g.fillStyle = '#8c8c8c';
+  g.fillRect(28, 0, 72, 128);
+  for (let y = 6; y < 128; y += 14) {
+    g.fillStyle = '#6e6e6e';
+    g.fillRect(28, y, 72, 3);
+  }
+  g.strokeStyle = '#c8c8c8';
+  g.setLineDash([3, 3]);
+  g.lineWidth = 1.2;
+  for (const x of [26, 102]) {
+    g.beginPath();
+    g.moveTo(x, 0);
+    g.lineTo(x, 128);
+    g.stroke();
+  }
+  g.fillStyle = '#5a5a5a';
+  g.fillRect(24, 0, 2, 128);
+  g.fillRect(102, 0, 2, 128);
+  seatTex = new THREE.CanvasTexture(c);
+  seatTex.colorSpace = THREE.SRGBColorSpace;
+  return seatTex;
 }
 
 /** Shared non-paint materials by key. */
@@ -171,7 +263,15 @@ function material(key: string): THREE.Material {
     case 'gloss': return std(key, () => track(new THREE.MeshPhysicalMaterial({ color: 0x050607, roughness: 0.22, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.13 })));
     case 'satin': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.5, metalness: 0.2 })));
     case 'plastic': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.78 }));
-    case 'under': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: 0.95 }));
+    case 'under': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x131314, roughness: 0.95 }));
+    case 'archLiner': return std(key, () => {
+      // Wheel-arch liner: dark grey textured plastic that still shows its shape in the light.
+      const m = new THREE.MeshStandardMaterial({ color: 0x2c2b2a, roughness: 0.9, side: THREE.DoubleSide });
+      return m;
+    });
+    case 'plasticOld': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x4a4a4b, roughness: 0.92 }));
+    case 'gauge': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x08090b, roughness: 0.3, emissive: 0x4a6a80, emissiveIntensity: 0.35 }));
+    case 'screen': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.15, metalness: 0.2, emissive: 0x1a2a3a, emissiveIntensity: 0.6 }));
     case 'liner': return std(key, () => {
       // Headliner: cut out where the windows are, like the paint it lines.
       const m = new THREE.MeshStandardMaterial({ color: 0x45433f, roughness: 0.92 });
@@ -185,8 +285,12 @@ function material(key: string): THREE.Material {
       return m;
     });
     case 'cabin': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x131315, roughness: 0.85 }));
-    case 'seat': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x26272b, roughness: 0.92 }));
-    case 'leather': return std(key, () => new THREE.MeshPhysicalMaterial({ color: 0x4a2f1f, roughness: 0.5, sheen: 0.3 }));
+    case 'seat': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x3a3b40, roughness: 0.92, map: seatTexture(), bumpMap: seatTexture(), bumpScale: 1.5 }));
+    case 'leather': return std(key, () => new THREE.MeshPhysicalMaterial({ color: 0x6a4630, roughness: 0.5, sheen: 0.3, map: seatTexture(), bumpMap: seatTexture(), bumpScale: 1.5 }));
+    case 'paper': return std(key, () => new THREE.MeshStandardMaterial({ color: 0xe8e4d8, roughness: 0.9 }));
+    case 'cup': return std(key, () => new THREE.MeshStandardMaterial({ color: 0xf2efe8, roughness: 0.6 }));
+    case 'freshener': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x2f9e44, roughness: 0.8, side: THREE.DoubleSide }));
+    case 'bag': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 0.85 }));
     case 'rubber': return std(key, () => new THREE.MeshStandardMaterial({ color: 0x0d0d0e, roughness: 0.85 }));
     case 'lampBlack': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0x07080a, roughness: 0.3, metalness: 0.4 })));
     case 'reflector': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0xc3c8cf, roughness: 0.16, metalness: 1 })));
@@ -198,7 +302,32 @@ function material(key: string): THREE.Material {
     case 'redLens': return std(key, () => track(new THREE.MeshPhysicalMaterial({ color: 0x9a0610, roughness: 0.18, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.13, emissive: 0x2e0004 })));
     case 'amber': return std(key, () => track(new THREE.MeshPhysicalMaterial({ color: 0xb85a00, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.13, emissive: 0x1a0a00 })));
     case 'reverse': return std(key, () => track(new THREE.MeshPhysicalMaterial({ color: 0xcfd2d6, roughness: 0.15, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.13 })));
-    case 'grille': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0x0a0b0d, roughness: 0.4, metalness: 0.3 })));
+    case 'grille': return std(key, () => {
+      // Grille / intake mesh: a diamond lattice in body space, open cells dark, the web catching light.
+      const m = track(new THREE.MeshStandardMaterial({ color: 0x0a0b0d, roughness: 0.4, metalness: 0.3 }));
+      m.onBeforeCompile = (sh) => {
+        sh.vertexShader = sh.vertexShader
+          .replace('void main() {', 'attribute vec3 bodyPos;\nvarying vec3 vMP;\nvoid main() {')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMP = bodyPos;');
+        sh.fragmentShader = sh.fragmentShader
+          .replace('void main() {', 'varying vec3 vMP;\nfloat pWeb = 0.0;\nvoid main() {')
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            {
+              vec2 g = vec2( vMP.x + vMP.z * 0.5, vMP.y ) * 48.0;
+              vec2 q = vec2( g.x + g.y, g.x - g.y );
+              vec2 f = abs( fract( q ) - 0.5 );
+              float k = 1.0 - smoothstep( 0.3, 0.7, length( fwidth( q ) ) );
+              pWeb = mix( 0.35, smoothstep( 0.3, 0.4, max( f.x, f.y ) ), k );
+              diffuseColor.rgb = mix( vec3( 0.002 ), diffuseColor.rgb * 2.2, pWeb );
+            }`,
+          )
+          .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( 1.0, roughnessFactor, pWeb );');
+      };
+      m.customProgramCacheKey = () => 'cargrille';
+      return m;
+    });
     case 'mirror': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0x9aa1a9, roughness: 0.12, metalness: 1 })));
     case 'rack': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0x2a2c30, roughness: 0.4, metalness: 0.6 })));
     case 'alu': return std(key, () => track(new THREE.MeshStandardMaterial({ color: 0xa7abb1, roughness: 0.35, metalness: 1 })));
@@ -234,6 +363,8 @@ interface PaintInfo {
   fuel: [number, number, number, number];
   arch: [number, number, number, number];
   body: [number, number, number, number];
+  /** Surfacing: shoulder crease height at z = 0, its rise towards the rear (m per m), lower-door scoop height, on/off. */
+  shape: [number, number, number, number];
   yMax: number;
 }
 
@@ -254,6 +385,9 @@ varying vec3 vBP;
 varying vec3 vBN;
 varying float vWinA;
 varying float vWinB;
+varying vec3 vUpV;
+varying vec3 vFwdV;
+varying vec3 vSideV;
 `;
 
 const PAINT_FRAG_PARS = /* glsl */ `
@@ -276,6 +410,12 @@ uniform float uDirt;
 uniform float uLivY;
 uniform sampler2D uLivery;
 uniform float uHasLivery;
+uniform vec4 uWear;
+uniform vec4 uWear2;
+uniform vec4 uShape;
+varying vec3 vUpV;
+varying vec3 vFwdV;
+varying vec3 vSideV;
 
 float vhash( vec3 p ) { p = fract( p * 0.3183099 + 0.1 ); p *= 17.0; return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) ); }
 float vnoise( vec3 x ) {
@@ -294,6 +434,8 @@ const PAINT_COLOR = /* glsl */ `
 float pGap = 0.0;
 float pDirt = 0.0;
 float pFrame = 0.0;
+float pWear = 0.0;
+float pFade = 0.0;
 float vWin = max( vWinA, vWinB );
 if ( vWin > 0.0 ) discard;
 {
@@ -356,7 +498,41 @@ if ( vWin > 0.0 ) discard;
   float tail = ( 1.0 - smoothstep( -0.4, -0.7, -vBN.z ) * 0.0 ) * smoothstep( -0.45, -0.8, vBN.z ) * ( 1.0 - smoothstep( uBody.y, uBody.z, bp.y ) );
   float streak = smoothstep( 0.35, 0.8, vnoise( bp * vec3( 30.0, 1.5, 30.0 ) ) ) * ( 1.0 - smoothstep( uBody.y, uBody.z + 0.2, bp.y ) );
   pDirt = clamp( uDirt * ( low * ( 0.55 + 0.45 * n2 ) + arch * 0.8 + tail * 0.6 + streak * 0.25 ), 0.0, 0.92 );
+  // Sun-faded paint on old cars: chalky and flat, worst on the roof and bonnet.
+  pFade = uWear.w * ( 0.5 + 0.5 * top ) * ( 0.7 + 0.6 * vnoise( bp * 2.3 ) );
+  float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
+  diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( lum ), vec3( 0.32 ), 0.35 ), clamp( pFade * 0.75, 0.0, 0.8 ) );
   diffuseColor.rgb = mix( diffuseColor.rgb, uDirtCol, pDirt );
+  // Dust: a pale film low down, on the tail and settled on the flat tops.
+  float dn = vnoise( bp * vec3( 6.0, 13.0, 6.0 ) );
+  float dLow = 1.0 - smoothstep( uBody.y + 0.05, uBody.z - 0.05 + 0.12 * dn, bp.y );
+  float dTail = smoothstep( -0.3, -0.75, vBN.z );
+  float dTop = top * ( 0.3 + 0.7 * vnoise( bp * vec3( 4.0, 4.0, 2.5 ) + 5.0 ) );
+  float pDust = clamp( uWear.x * ( dLow * ( 0.45 + 0.55 * dn ) + dTail * ( 0.35 + 0.4 * n2 ) + dTop * 0.45 ), 0.0, 0.75 ) * ( 1.0 - pDirt );
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.27, 0.24, 0.2 ), pDust );
+  // Squashed insects on the nose.
+  float fr = smoothstep( 0.4, 0.8, vBN.z ) * smoothstep( uBody.w - 0.7, uBody.w - 0.15, bp.z );
+  float bug = smoothstep( 0.78, 0.88, vnoise( bp * 85.0 ) ) * smoothstep( 0.35, 0.65, vnoise( bp * 7.0 + 3.0 ) );
+  float pBug = uWear.y * fr * bug;
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.03, 0.028, 0.012 ), pBug * 0.9 );
+  // Scuffed bumper corners: scratched-through clear coat and rubber marks; door-edge hairlines.
+  float corner = smoothstep( uBody.w - 0.5, uBody.w - 0.12, abs( bp.z ) ) * smoothstep( uBody.x - 0.4, uBody.x - 0.08, ax ) * ( 1.0 - smoothstep( uBump.x + 0.02, uBump.x + 0.22, bp.y ) );
+  float hair = smoothstep( 0.8, 0.86, vnoise( vec3( bp.y * 320.0, bp.z * 9.0 + bp.x * 9.0, bp.x * 3.0 ) ) );
+  float scr = hair * smoothstep( 0.4, 0.7, vnoise( bp * 11.0 + 1.7 ) );
+  float scuff = smoothstep( 0.55, 0.72, vnoise( bp * vec3( 16.0, 30.0, 16.0 ) + 7.0 ) );
+  float pScr = uWear.z * corner * max( scr, scuff * 0.7 );
+  float pLine = uWear.z * 0.5 * side * hair * smoothstep( 0.62, 0.75, vnoise( bp * 4.0 + 11.0 ) ) * step( uSeam2.x + 0.1, bp.y ) * step( bp.y, uSeam2.z - 0.08 );
+  diffuseColor.rgb = mix( diffuseColor.rgb, scuff > scr ? vec3( 0.04 ) : diffuseColor.rgb * 0.4 + vec3( 0.28 ), max( pScr, pLine ) );
+  // A bird's visit on the roof or bonnet.
+  float pBird = 0.0;
+  if ( uWear2.z > 0.5 ) {
+    vec2 q = vec2( bp.x - uWear2.x, bp.z - uWear2.y );
+    float r = length( q * vec2( 1.0, 0.75 ) ) + 0.02 * vnoise( bp * 45.0 );
+    float r2 = length( q - vec2( 0.09, -0.06 ) ) + 0.01 * vnoise( bp * 60.0 );
+    pBird = max( 1.0 - smoothstep( 0.03, 0.04, r ), 1.0 - smoothstep( 0.012, 0.018, r2 ) ) * smoothstep( 0.4, 0.7, vBN.y );
+    diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( 0.06, 0.06, 0.05 ), vec3( 0.62, 0.62, 0.58 ), smoothstep( 0.006, 0.016, min( r, r2 + 0.01 ) ) ), pBird );
+  }
+  pWear = max( max( pDust * 0.9, pBug ), max( max( pScr, pLine * 0.6 ), max( pBird, pFade * 0.6 ) ) );
   diffuseColor.rgb *= 1.0 - 0.94 * pGap;
   // Window surrounds: a black (or chrome) frame round every pane.
   float fw = max( fwidth( vWin ), 1e-5 );
@@ -366,8 +542,58 @@ if ( vWin > 0.0 ) discard;
 }
 `;
 
-function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THREE.Texture | null, finish: 'metal' | 'solid' | 'matte'): THREE.MeshPhysicalMaterial {
-  const key = `${kind}|${color}|${finish}`;
+/**
+ * Surfacing the loft can't carry, as normal bends in the paint shader: a sharp shoulder crease rising
+ * to the rear, a shallow scoop along the lower doors, rolled lips round the wheel openings, and
+ * metallic flake up close. Fades out where it would be smaller than a pixel.
+ */
+const PAINT_SHAPE = /* glsl */ `
+vec3 pShapeD = vec3( 0.0 );
+{
+  vec3 bp = vBP;
+  float sideF = smoothstep( 0.55, 0.85, abs( vBN.x ) ) * ( 1.0 - pFrame );
+  float k = 1.0 - smoothstep( 0.008, 0.025, fwidth( bp.y ) );
+  if ( uShape.w > 0.5 && sideF * k > 0.0 ) {
+    float ends = 1.0 - smoothstep( uBody.w - 0.45, uBody.w - 0.1, abs( bp.z ) );
+    float t = bp.y - ( uShape.x - uShape.y * bp.z );
+    float ridge = clamp( t / 0.009, -1.0, 1.0 ) * ( 1.0 - smoothstep( 0.009, 0.026, abs( t ) ) );
+    float between = smoothstep( uArch.y + uArch.z + 0.05, uArch.y + uArch.z + 0.3, bp.z ) * ( 1.0 - smoothstep( uArch.x - uArch.z - 0.3, uArch.x - uArch.z - 0.05, bp.z ) );
+    float t2 = ( bp.y - uShape.z ) / 0.09;
+    float scoop = -sin( 3.14159 * clamp( t2, -1.0, 1.0 ) ) * between;
+    float axz = abs( bp.z - uArch.x ) < abs( bp.z - uArch.y ) ? uArch.x : uArch.y;
+    vec2 rv = vec2( bp.z - axz, bp.y - uArch.w );
+    float da = length( rv );
+    vec2 rd = rv / max( da, 1e-4 );
+    float t3 = da - uArch.z - 0.028;
+    float lip = clamp( t3 / 0.012, -1.0, 1.0 ) * ( 1.0 - smoothstep( 0.012, 0.03, abs( t3 ) ) ) * step( uArch.w - 0.08, bp.y );
+    pShapeD = ( vUpV * ( 0.42 * ridge * ends + 0.13 * scoop ) + ( vFwdV * rd.x + vUpV * rd.y ) * 0.38 * lip ) * sideF * k;
+  }
+  if ( uShape.w > 0.5 && k > 0.0 ) {
+    // Bonnet: two shallow power creases running back from the lamps.
+    float topF = smoothstep( 0.45, 0.75, vBN.y ) * step( uHood.x, bp.z ) * ( 1.0 - pFrame );
+    float tb = abs( bp.x ) - uBody.x * 0.42;
+    float rb = clamp( tb / 0.012, -1.0, 1.0 ) * ( 1.0 - smoothstep( 0.012, 0.04, abs( tb ) ) );
+    pShapeD += vSideV * sign( bp.x ) * 0.3 * rb * topF;
+    // Bumper tops: a crisp ledge where the bumper cover meets the wings, front and rear.
+    float endF = step( uBump.z, bp.z ) + step( bp.z, uBump.w );
+    float tl = bp.y - ( bp.z > 0.0 ? uBump.x : uBump.y ) - 0.012;
+    float rl = clamp( tl / 0.008, -1.0, 1.0 ) * ( 1.0 - smoothstep( 0.008, 0.022, abs( tl ) ) );
+    pShapeD += vUpV * 0.35 * rl * endF * ( 1.0 - smoothstep( 0.5, 0.75, vBN.y ) );
+    normal = normalize( normal + pShapeD );
+  }
+  if ( uWear2.w > 0.5 ) {
+    // Metallic flake: tiny tilted mirrors in the base coat, under the clear coat.
+    float fp = length( fwidth( vBP ) );
+    float kf = 1.0 - smoothstep( 0.0004, 0.0018, fp );
+    vec3 q = floor( vBP * 650.0 );
+    vec3 h = vec3( vhash( q ), vhash( q + 13.1 ), vhash( q + 27.7 ) ) - 0.5;
+    normal = normalize( normal + h * 0.35 * kf * ( 1.0 - pWear ) );
+  }
+}
+`;
+
+function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THREE.Texture | null, finish: 'metal' | 'solid' | 'matte', look: Look): THREE.MeshPhysicalMaterial {
+  const key = `${kind}|${color}|${finish}|${look.wear}|${look.chrome ? 1 : 0}`;
   let m = paintCache.get(key);
   if (m) return m;
   const metal = finish === 'metal';
@@ -380,7 +606,7 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
     envMapIntensity: 1,
   }));
   const s = info.seams.concat([99, 99, 99, 99]).slice(0, 4);
-  const dirt = finish === 'matte' ? 0.8 : 0.22 + hashf(color * 7 + kind.length) * 0.45;
+  const dirt = finish === 'matte' ? Math.max(0.7, look.grime) : look.grime;
   const U = {
     uSeam: { value: new THREE.Vector4(s[0], s[1], s[2], s[3]) },
     uSeam2: { value: new THREE.Vector4(info.doorBottom, info.sideMin, info.sideMax, 0.0028) },
@@ -391,7 +617,10 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
     uArch: { value: new THREE.Vector4(...info.arch) },
     uBody: { value: new THREE.Vector4(...info.body) },
     uGround: groundU,
-    uFrame: { value: new THREE.Vector3(0.024, 0, kind === 'luxury' || kind === 'classic' || kind === 'limo' || kind === 'lowrider' ? 1 : 0) },
+    uFrame: { value: new THREE.Vector3(0.024, 0, look.chrome ? 1 : 0) },
+    uWear: { value: new THREE.Vector4(look.dust, look.bugs, look.scratch, look.fade) },
+    uWear2: { value: new THREE.Vector4(look.bird[0], look.bird[1], look.bird[2], finish === 'metal' ? 1 : 0) },
+    uShape: { value: new THREE.Vector4(...info.shape) },
     uDirtCol: { value: new THREE.Color(0x5b5247) },
     uDirt: { value: dirt },
     uLivY: { value: info.yMax },
@@ -402,16 +631,17 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader
       .replace('void main() {', PAINT_VERT + 'void main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;\nvUpV = normalize( normalMatrix * vec3( 0.0, 1.0, 0.0 ) );\nvFwdV = normalize( normalMatrix * vec3( 0.0, 0.0, 1.0 ) );\nvSideV = normalize( normalMatrix * vec3( 1.0, 0.0, 0.0 ) );');
     sh.fragmentShader = sh.fragmentShader
       .replace('void main() {', PAINT_FRAG_PARS + 'void main() {')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + PAINT_COLOR)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.9, max( pDirt, pGap ) );')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - max( pDirt, pGap );\nmetalnessFactor = mix( metalnessFactor, uFrame.z, pFrame );\nroughnessFactor = mix( roughnessFactor, uFrame.z > 0.5 ? 0.14 : 0.25, pFrame );')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.9, max( pDirt, pGap ) );\nroughnessFactor = mix( roughnessFactor, 0.78, pWear );')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - max( max( pDirt, pGap ), pWear );\nmetalnessFactor = mix( metalnessFactor, uFrame.z, pFrame );\nroughnessFactor = mix( roughnessFactor, uFrame.z > 0.5 ? 0.14 : 0.25, pFrame );')
       .replace(
         '#include <clearcoat_normal_fragment_begin>',
         `#include <clearcoat_normal_fragment_begin>
         #ifdef USE_CLEARCOAT
+        clearcoatNormal = normalize( clearcoatNormal + pShapeD );
         {
           // Orange peel: a faint ripple in the clear coat, only where it's big enough to see.
           float fp = length( fwidth( vBP ) );
@@ -422,12 +652,104 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
         }
         #endif`,
       )
-      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 1.0 - max( pDirt * 0.85, pGap );')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + PAINT_SHAPE)
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 1.0 - max( max( pDirt * 0.85, pGap ), max( pWear * 0.9, pFade * 0.7 ) );\nmaterial.clearcoatRoughness = mix( material.clearcoatRoughness, 0.45, pFade );')
       .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + GROUND_GLSL);
   };
   m.customProgramCacheKey = () => 'carpaint';
   paintCache.set(key, m);
   return m;
+}
+
+// ------------------------------------------------------------------ per-car look
+
+/**
+ * How one car has been treated: wear (a few shared paint variants per colour), trim and
+ * wheels. Picked from a build counter, so the street isn't a row of identical showroom cars.
+ */
+export interface Look {
+  /** Paint variant index (shared materials: one per kind, colour and wear). */
+  wear: number;
+  dust: number;
+  grime: number;
+  bugs: number;
+  scratch: number;
+  fade: number;
+  /** Bird mess on top: x, z, on. */
+  bird: [number, number, number];
+  chrome: boolean;
+  rim: RimDesign;
+  rimDust: number;
+  oldPlastic: boolean;
+  glassDirt: number;
+  tint: boolean;
+  rack: boolean;
+  spoiler: boolean;
+  /** Bits: 1 air freshener, 2 papers on the dash, 4 coffee cup, 8 bag on the back seat. */
+  clutter: number;
+  /** Ultra: a second hash for things that need not share a material. */
+  h: number;
+}
+
+const PREMIUM = new Set(['luxury', 'limo', 'supercar', 'gt', 'sports', 'electric', 'convertible', 'roadster', 'lowrider', 'classic', 'hotrod']);
+const FLEET = new Set(['taxi', 'cruiser', 'interceptor', 'ambulance', 'bus', 'truck', 'garbage', 'boxtruck', 'van', 'towtruck', 'icecream', 'armored', 'guard', 'swat']);
+const CHEAP = new Set(['compact', 'microcar', 'sedan', 'wagon', 'minivan', 'hatch', 'pickup']);
+
+let buildSerial = 0;
+
+function lookFor(spec: VehicleSpec, st: Style): Look {
+  const k = spec.kind;
+  const n = buildSerial++;
+  const r = (i: number) => hashf(n * 131 + i * 7919 + 17);
+  const premium = PREMIUM.has(k);
+  const fleet = FLEET.has(k);
+  const mud = k === 'offroad' || k === 'rally' || k === 'guard';
+  // Six wear variants per kind and colour: clean, light, used, dirty, old and faded, used with a bird.
+  let wear = Math.floor(r(1) * 6);
+  if (premium && wear >= 3) wear = wear === 5 ? 5 : wear - 2;
+  if (!CHEAP.has(k) && wear === 4) wear = 3;
+  const wr = (i: number) => hashf(wear * 977 + k.length * 31 + i * 7);
+  const lvl = [0.04, 0.2, 0.42, 0.7, 0.55, 0.35][wear] * (fleet ? 1.15 : premium ? 0.6 : 1);
+  const L = spec.length;
+  const d = st.d;
+  const birdTop = wr(5) < 0.5 && !d.open ? [(wr(6) - 0.5) * spec.width * 0.4, (d.zft + d.zrt) / 2 + (wr(7) - 0.5) * 0.5] : [(wr(6) - 0.5) * spec.width * 0.5, d.zfb + (L / 2 - d.zfb) * (0.3 + wr(7) * 0.4)];
+  const plain = k === 'cruiser' || k === 'taxi' || k === 'interceptor' || k === 'swat' || k === 'guard' || k === 'ambulance';
+  const pool: Record<string, RimDesign[]> = {
+    sedan: ['split5', 'cap', 'six', 'multi', 'cap'],
+    compact: ['cap', 'steel', 'split5', 'cap'],
+    microcar: ['cap', 'steel'],
+    taxi: ['cap', 'steel', 'steel'],
+    wagon: ['cap', 'split5', 'six'],
+    minivan: ['cap', 'split5', 'six'],
+    hatch: ['split5', 'multi', 'six', 'cap'],
+    suv: ['six', 'split5', 'multi'],
+    crossover: ['six', 'split5', 'aero'],
+    muscle: ['split5', 'six', 'multi'],
+    luxury: ['multi', 'split5', 'aero'],
+    electric: ['aero', 'multi'],
+    pickup: ['six', 'steel', 'split5'],
+  };
+  const choices = pool[k];
+  const rim = choices ? choices[Math.floor(r(2) * choices.length)] : st.rim;
+  return {
+    wear,
+    dust: Math.min(0.95, lvl * (0.8 + wr(1) * 0.5) * (mud ? 1.3 : 1)),
+    grime: Math.min(1, (mud ? 0.75 : 0.12) + lvl * (0.6 + wr(2) * 0.4)),
+    bugs: Math.min(1, lvl * 1.2 + wr(3) * 0.2),
+    scratch: premium ? lvl * 0.25 : Math.min(1, lvl * (fleet ? 1.2 : 0.9)),
+    fade: wear === 4 ? 0.55 + wr(4) * 0.35 : 0,
+    bird: [birdTop[0], birdTop[1], wear === 5 || (wear === 4 && wr(8) < 0.5) ? 1 : 0],
+    chrome: k === 'luxury' || k === 'classic' || k === 'limo' || k === 'lowrider' || (!plain && !premium && CARLIKE.has(spec.body) && r(3) < 0.25),
+    rim,
+    rimDust: premium ? r(4) * 0.4 : 0.25 + r(4) * 0.75,
+    oldPlastic: wear === 4 || (fleet && r(5) < 0.4),
+    glassDirt: Math.min(1, lvl * (0.7 + r(6) * 0.6)),
+    tint: k === 'swat' || k === 'limo' || k === 'interceptor' || k === 'guard' || (spec.body !== 'bus' && !plain && r(7) < (premium ? 0.5 : 0.2)),
+    rack: (k === 'sedan' || k === 'wagon' || k === 'hatch' || k === 'compact' || k === 'minivan') && r(8) < 0.15,
+    spoiler: (k === 'sedan' || k === 'hatch' || k === 'compact') && r(9) < 0.12,
+    clutter: premium ? (r(10) < 0.3 ? 1 : 0) : Math.floor(r(10) * 16) & Math.floor(r(11) * 16),
+    h: r(12),
+  };
 }
 
 /** Clear-coated paint for parts without body-space data (bikes, boats, tanks...). */
@@ -496,7 +818,7 @@ interface Style {
   doors: number[];
 }
 
-export type RimDesign = 'split5' | 'multi' | 'six' | 'steel' | 'wire' | 'aero' | 'truck';
+export type RimDesign = 'split5' | 'multi' | 'six' | 'steel' | 'wire' | 'aero' | 'truck' | 'cap';
 
 const CARLIKE = new Set(['car', 'limo', 'hatch', 'coupe', 'super', 'suv']);
 /** Bodies the HD builder handles (the rest keep the rounded-box models). */
@@ -607,7 +929,7 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
       d.rTopF = 0.1;
       d.rTopR = 0.07;
       d.nTop = 9;
-      d.hips = 0.05;
+      d.hips = 0.075;
       d.flare = 0.03;
       d.tumble = 0.24;
       d.glassInset = 0.07;
@@ -789,6 +1111,8 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
     fuel: [d.zrb + (CARLIKE.has(b) ? 0.32 : 0.6), d.belt - 0.13, 0.065, b === 'bus' || b === 'truck' ? 0 : 1],
     arch: [d.axles[0], d.axles[d.axles.length - 1], d.ar, wheelR],
     body: [W / 2, d.sill, d.belt, L / 2],
+    shape: b === 'bus' || b === 'truck' || k === 'classic' || k === 'hotrod' ? [0, 0, 0, 0]
+      : [d.sill + (d.belt - d.sill) * (b === 'van' ? 0.86 : 0.76), b === 'van' || b === 'pickup' || b === 'suv' ? 0.004 : 0.02, d.sill + (d.belt - d.sill) * 0.3, 1],
     yMax: d.roof + 0.05,
   };
   return { d, seat, info, finish, lamp, rim, doors };
@@ -993,6 +1317,7 @@ interface Template {
   plateF: THREE.Vector3 | null;
   plateR: THREE.Vector3 | null;
   extras: (body: THREE.Group, root: THREE.Group, color: number) => { sirenRed: THREE.Mesh[]; sirenBlue: THREE.Mesh[] };
+  anchors: Anchors;
 }
 
 const templates = new Map<string, Template>();
@@ -1051,7 +1376,19 @@ function template(spec: VehicleSpec, color: number, wheelR: number): Template {
   const kit = new Kit(spec.length / 2, spec.width / 2);
   const res = buildBody(kit, spec, st);
   const lv = liveryFor(spec, st);
-  t = { parts: bake(kit, spec.length), st, livery: lv ? liveryTexture(lv) : null, axles: st.d.axles, plateF: res.plateF, plateR: res.plateR, extras: res.extras };
+  const parts = bake(kit, spec.length);
+  for (const p of parts) if (p.mat === 'glass') {
+    const n = p.geo.attributes.position.count;
+    const w = new Float32Array(n * 4);
+    const sc = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      w.set(res.anchors.wipe, i * 4);
+      sc.set(res.anchors.screen, i * 2);
+    }
+    p.geo.setAttribute('gwipe', new THREE.BufferAttribute(w, 4));
+    p.geo.setAttribute('gscr', new THREE.BufferAttribute(sc, 2));
+  }
+  t = { parts, st, livery: lv ? liveryTexture(lv) : null, axles: st.d.axles, plateF: res.plateF, plateR: res.plateR, extras: res.extras, anchors: res.anchors };
   if (spec.body === 'truck' && spec.kind !== 'armored') t.axles = [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1];
   templates.set(key, t);
   return t;
@@ -1059,10 +1396,26 @@ function template(spec: VehicleSpec, color: number, wheelR: number): Template {
 
 // ------------------------------------------------------------------ the body
 
+/** Where per-car extras go (clutter, racks, spoilers). */
+interface Anchors {
+  mirror?: THREE.Vector3;
+  dash?: THREE.Vector3;
+  cup?: THREE.Vector3;
+  rear?: THREE.Vector3;
+  /** Roof bars: two stations [z, y, half-width]. */
+  roof?: [number, number, number][];
+  /** Aftermarket spoiler: [y, z, width, roof?]. */
+  spoiler?: [number, number, number, boolean];
+  /** Windscreen: wiper pivots and lengths, the screen base [belt, z]. */
+  wipe: [number, number, number, number];
+  screen: [number, number];
+}
+
 interface BodyResult {
   plateF: THREE.Vector3 | null;
   plateR: THREE.Vector3 | null;
   extras: Template['extras'];
+  anchors: Anchors;
 }
 
 const noExtras: Template['extras'] = () => ({ sirenRed: [], sirenBlue: [] });
@@ -1075,6 +1428,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const L = spec.length;
   const ol = new Outline(d);
   const add = (m: string, role: string, geo: THREE.BufferGeometry, mx: THREE.Matrix4, region?: string) => kit.add(m, role, geo, mx, region);
+  const anchors: Anchors = { wipe: [-W * 0.05 + 0.1, W * 0.42, W * 0.3 + 0.1, W * 0.36], screen: [d.belt, d.zfb] };
   const box = (m: string, role: string, x: number, y: number, z: number, w: number, h: number, l: number, rx = 0, ry = 0, rz = 0) => add(m, role, roundedUnit(w, h, l), xf(x, y, z, w, h, l, rx, ry, rz));
   const sph = (m: string, role: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0, ry = 0) => add(m, role, SPH, xf(x, y, z, sx, sy, sz, rx, ry));
   const cyl = (m: string, role: string, x: number, y: number, z: number, r: number, len: number, rx = 0, ry = 0, rz = 0) => add(m, role, CYL16, xf(x, y, z, r, len, r, rx, ry, rz));
@@ -1083,6 +1437,14 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const clad = k === 'offroad' || k === 'crossover' || k === 'guard' || k === 'swat' || b === 'pickup';
   buildLower(kit, d, 'paint|lower|M', 'under||MC', 'cabin|detail|MC', {
     pick: (c, n) => {
+      // Inside the wheel openings: the liner (the arch ceiling and the ends of the cut-out).
+      for (const ax of d.axles) {
+        if (Math.abs(c.z - ax) < d.ar + 0.02 && c.y < d.wheelR + d.ar + 0.12 && c.y > d.wheelR - 0.12 && (n.y < -0.3 || Math.abs(n.z) > 0.6)) {
+          // The turned-in lip of the opening stays body colour; everything further in is liner.
+          if (Math.abs(n.x) > 0.4 && Math.abs(c.x) > section(d, c.z).hw - 0.12) return 'paint|lower|M';
+          return 'archLiner||' + (ax > 0 ? 'F' : 'B') + 'C';
+        }
+      }
       if (d.bedFrom !== undefined && d.bedFloor !== undefined && c.z < d.bedFrom && n.y > 0.6 && c.y > d.bedFloor - 0.03) {
         return Math.abs(c.x) > sectionX(d, c.z, d.bedFloor - 0.02) - 0.07 ? null : 'fabric||BC';
       }
@@ -1096,6 +1458,30 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
       return null;
     },
   });
+
+  // ---- wheel wells: a back wall behind each tyre so the opening shows the liner, not daylight under the car.
+  {
+    const tw = b === 'bus' || b === 'truck' ? 0.32 : 0.3;
+    for (const ax of d.axles) {
+      const r = d.ar - 0.01;
+      const sh = new THREE.Shape();
+      const y0 = Math.max(d.sill + 0.03, d.wheelR - r + 0.04);
+      const a0 = Math.asin(Math.min(1, (d.wheelR - y0) / r));
+      sh.moveTo(r * Math.cos(-a0), y0);
+      for (let i = 0; i <= 24; i++) {
+        const a = -a0 + ((Math.PI + 2 * a0) * i) / 24;
+        sh.lineTo(r * Math.cos(a), d.wheelR + r * Math.sin(a));
+      }
+      sh.lineTo(r * Math.cos(Math.PI + a0), y0);
+      sh.closePath();
+      const geo = new THREE.ShapeGeometry(sh, 1);
+      for (const sx of [1, -1]) {
+        const x = sx * (W / 2 - tw - 0.07);
+        const m = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0), new THREE.Vector3(sx, 0, 0)).setPosition(x, 0, ax);
+        add('archLiner', '', geo, m, (ax > 0 ? 'F' : 'B') + (sx > 0 ? 'L' : 'R'));
+      }
+    }
+  }
 
   // ---- glasshouse.
   const tint = k === 'swat' || k === 'limo' || k === 'interceptor' || k === 'guard';
@@ -1126,10 +1512,13 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
       const za = z0 + 0.06 + ((z1 - z0 - 0.06) * i) / segs;
       const zb = z0 + 0.06 + ((z1 - z0 - 0.06) * (i + 1)) / segs;
       const zc = (za + zb) / 2;
-      const x = sectionX(d, zc, fl - 0.04);
+      // Over the rear arch the body's bottom is above the bed floor: measure the side above it.
+      const x = sectionX(d, zc, Math.max(fl - 0.04, section(d, zc).yMax));
+      const y0 = Math.max(fl - 0.02, ...[za, zc, zb].map((z) => section(d, z).yBot + 0.004));
+      const wh = fl - 0.02 + h - y0;
       const region = zc > 0 ? 'M' : 'B';
       for (const sx of [1, -1]) {
-        add('paint', '', roundedUnit(0.06, h, zb - za + 0.004), xf(sx * (x - 0.03), fl - 0.02 + h / 2, zc, 0.06, h, zb - za + 0.004), region + (sx > 0 ? 'L' : 'R'));
+        add('paint', '', roundedUnit(0.06, wh, zb - za + 0.004), xf(sx * (x - 0.03), y0 + wh / 2, zc, 0.06, wh, zb - za + 0.004), region + (sx > 0 ? 'L' : 'R'));
         box('plastic', '', sx * (x - 0.035), d.belt + 0.012, zc, 0.085, 0.02, zb - za + 0.004);
         box('fabric', 'detail', sx * (x - 0.065), fl + h / 2, zc, 0.01, h - 0.04, zb - za);
       }
@@ -1193,6 +1582,11 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     // Daytime running light: a thin LED guide along the lamp's lower (or upper) edge.
     const drlY = st.lamp === 'slim' ? lampY1 - 0.012 : lampY0 + 0.012;
     patch(kit, 'drl||F', ol, drlY - 0.007, drlY + 0.007, (v) => [shape(v)[0] + 0.03, shape(v)[1] - 0.02], 0.008, 0.004, true, 18, 1);
+    // Indicator: an amber section at the outer end, behind its own chrome divider.
+    if (b !== 'bus') {
+      patch(kit, 'amber||F', ol, lampY0 + 0.012, lampY1 - 0.012, (v) => [shape(v)[1] - Math.max(0.05, wrap * 0.55), shape(v)[1] - 0.012], 0.006, 0.003, true, 6, 2);
+      patch(kit, 'reflector||F', ol, lampY0 + 0.008, lampY1 - 0.008, (v) => [shape(v)[1] - Math.max(0.05, wrap * 0.55) - 0.012, shape(v)[1] - Math.max(0.05, wrap * 0.55) - 0.004], 0.008, 0.004, true, 1, 2);
+    }
     // Clear outer lens over the lot.
     patch(kit, 'lens||F', ol, lampY0 - 0.004, lampY1 + 0.004, shape, 0.016, 0.014, true, 16, 4);
   }
@@ -1231,6 +1625,20 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
       patch(kit, 'satin||F', ol, y0, y1, () => [fe - 0.2, fe - 0.17], 0.012, 0.006, true, 1, 2);
     }
     if (b === 'super' || k === 'sports' || k === 'gt' || k === 'rally' || k === 'muscle') patch(kit, 'gloss||F', ol, d.sill + 0.012, d.sill + 0.03, () => [0, ol.faceEnds(d.sill + 0.02)[0] + 0.05], 0.02, 0.02, true, 8, 1);
+    // Fog lamps in the bumper corners: a gloss bezel, a reflector bowl and a clear lens.
+    const fogs = (carlike && b !== 'super' && k !== 'classic' && k !== 'hotrod' && k !== 'microcar' && k !== 'lowrider' && k !== 'muscle') || b === 'pickup';
+    if (fogs) {
+      const fy = d.sill + (b === 'suv' || b === 'pickup' ? 0.2 : 0.15);
+      const fe = ol.faceEnds(fy)[0];
+      ol.at(Math.max(0.3, fe - 0.12), fy, 0, P, N);
+      for (const sx of [1, -1]) {
+        const ry = Math.atan2(N.x * sx, N.z);
+        const ox = sx * P.x;
+        sph('gloss', '', ox, P.y, P.z, 0.07, 0.05, 0.02, 0, ry);
+        sph('reflector', '', ox + Math.sin(ry) * 0.006, P.y, P.z + Math.cos(ry) * 0.006, 0.048, 0.034, 0.016, 0, ry);
+        sph('lens', '', ox + Math.sin(ry) * 0.01, P.y, P.z + Math.cos(ry) * 0.01, 0.05, 0.036, 0.016, 0, ry);
+      }
+    }
   }
   // Badge.
   if (b !== 'bus') {
@@ -1284,31 +1692,61 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     if (k === 'electric' || k === 'luxury' || k === 'gt' || k === 'supercar' || k === 'crossover' || k === 'muscle') {
       // The coupe's lamps sit in a gloss-black tail panel across the whole back.
       if (k === 'muscle') {
+        // A deep tail-light panel: gloss black set back inside a body-coloured frame, a full-width
+        // bar split into cells either side of a centre badge, reversing lamps below.
         const y = tMid;
         ol.at(tTot, y, 0, P, N);
-        const hw = sectionX(d, d.zMin + 0.012, y) - 0.02;
-        box('gloss', '', 0, y, P.z - 0.004, hw * 2, tH + 0.04, 0.012);
-        box('redLens', '', 0, y + 0.012, P.z - 0.011, hw * 2 - 0.04, 0.045, 0.008);
-        box('brake', 'brake', 0, y + 0.012, P.z - 0.016, hw * 2 - 0.1, 0.014, 0.004);
-        box('reverse', '', 0, y - 0.035, P.z - 0.011, 0.3, 0.022, 0.006);
+        const zt = P.z;
+        const hw = sectionX(d, d.zMin + 0.012, y) - 0.03;
+        const ph = tH + 0.05;
+        box('gloss', '', 0, y, zt - 0.004, hw * 2, ph, 0.012);
+        // Frame: top brow and lower sill stand proud of the panel, side returns close it.
+        box('paint', '', 0, y + ph / 2 + 0.012, zt - 0.02, hw * 2 + 0.04, 0.03, 0.07);
+        box('paint', '', 0, y - ph / 2 - 0.012, zt - 0.015, hw * 2 + 0.03, 0.026, 0.06);
+        for (const sx of [1, -1]) box('paint', '', sx * (hw + 0.008), y, zt - 0.015, 0.03, ph + 0.04, 0.06);
+        const cells = 4;
+        for (const sx of [1, -1]) for (let i = 0; i < cells; i++) {
+          const x0 = 0.13 + (i * (hw - 0.16)) / cells;
+          const cw = (hw - 0.16) / cells - 0.014;
+          const cx = sx * (x0 + cw / 2);
+          box('redLens', '', cx, y + 0.008, zt - 0.012, cw, 0.05, 0.008);
+          box('brake', 'brake', cx, y + 0.008, zt - 0.017, cw - 0.02, 0.018, 0.004);
+          box('reflector', '', cx, y - 0.026, zt - 0.012, cw, 0.008, 0.006);
+        }
+        box('chrome', '', 0, y + 0.006, zt - 0.014, 0.16, 0.035, 0.012);
+        for (const sx of [1, -1]) box('reverse', '', sx * 0.32, y - 0.042, zt - 0.012, 0.16, 0.018, 0.006);
+        // Ducktail lip on the boot lid.
+        const zd = d.zMin + 0.16;
+        const yd = section(d, zd).yTop;
+        box('paint', '', 0, yd + 0.012, zd, sectionX(d, zd, yd - 0.03) * 2 - 0.12, 0.03, 0.2, -0.2);
       }
       const y = tY0 + tH * 0.72;
-      patch(kit, 'redLens||B', ol, y - 0.012, y + 0.012, () => [tShape(0)[1] - 0.02, tTot], 0.005, 0.005, true, 12, 1);
-      patch(kit, 'brake|brake|B', ol, y - 0.005, y + 0.005, () => [tShape(0)[1] - 0.02, tTot], 0.009, 0.004, true, 12, 1);
+      if (k !== 'muscle') {
+        patch(kit, 'redLens||B', ol, y - 0.012, y + 0.012, () => [tShape(0)[1] - 0.02, tTot], 0.005, 0.005, true, 12, 1);
+        patch(kit, 'brake|brake|B', ol, y - 0.005, y + 0.005, () => [tShape(0)[1] - 0.02, tTot], 0.009, 0.004, true, 12, 1);
+      }
+    }
+    // Retro-reflectors low on the bumper corners.
+    if (b !== 'bus') {
+      const yr = d.sill + 0.2;
+      const [, ts] = ol.faceEnds(yr);
+      patch(kit, 'redLens||B', ol, yr - 0.018, yr + 0.018, () => [ts - 0.12, ts - 0.02], 0.004, 0.004, true, 4, 1);
     }
     // Rear diffuser / bumper insert.
     const ry1 = d.sill + 0.16;
     patch(kit, (b === 'super' || k === 'sports' ? 'gloss' : 'plastic') + '||B', ol, d.sill + 0.02, ry1, () => [ol.faceEnds(ry1)[1] - 0.02, ol.length(ry1)], 0.003, 0.003, true, 6, 2);
     // Performance cars: vertical diffuser fins under the tail (what the chase camera sees most).
-    if (b === 'super' || k === 'sports' || k === 'gt') {
+    if (b === 'super' || k === 'sports' || k === 'gt' || k === 'muscle') {
       const fy = d.sill + 0.06;
       ol.at(ol.length(fy), fy, 0, P, N);
       const span = sectionX(d, P.z + 0.15, fy) * 0.62;
+      // Strakes hang from the bumper's underside; a dark panel joins them.
+      const yb = Math.max(d.sill, section(d, P.z + 0.14).yBot);
       for (let i = 0; i < 5; i++) {
         const x = -span + (i * 2 * span) / 4;
-        box('gloss', 'detail', x, fy - 0.02, P.z - 0.06, 0.014, 0.1, 0.3);
+        box('gloss', 'detail', x, yb - 0.025, P.z + 0.14, 0.014, 0.07, 0.24);
       }
-      box('plastic', 'detail', 0, d.sill + 0.005, P.z - 0.12, span * 2 + 0.06, 0.02, 0.36);
+      box('plastic', 'detail', 0, yb - 0.004, P.z + 0.17, span * 2 + 0.06, 0.012, 0.3);
     }
   }
   // Side repeaters on the front wings, door handles, sill strips.
@@ -1369,9 +1807,10 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   // Exhaust tips.
   if (k !== 'electric' && !truckCab && b !== 'bus') {
     const twin = k === 'sports' || k === 'muscle' || k === 'supercar' || k === 'gt' || k === 'luxury' || k === 'interceptor';
-    const ey = d.sill + 0.04;
+    // Tucked up under the rear bumper, the tips just showing past its lower edge.
+    const ey = Math.max(d.sill + 0.04, section(d, zR + 0.16).yBot - 0.045);
     for (const ex of k === 'muscle' ? [-W * 0.33, -W * 0.27, W * 0.27, W * 0.33] : twin ? [-W * 0.3, W * 0.3] : [-W * 0.3]) {
-      const ez = section(d, zR + 0.05).yBot > ey ? zR + 0.12 : zR + 0.02;
+      const ez = zR + 0.14;
       cyl('chrome', '', ex, ey, ez, 0.038, 0.18, Math.PI / 2);
       cyl('under', '', ex, ey, ez - 0.002, 0.03, 0.182, Math.PI / 2);
     }
@@ -1386,6 +1825,15 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const ry = truckCab ? d.sill + 0.2 : b === 'bus' ? d.sill + 0.3 : Math.min(tY0 - 0.08, d.sill + (d.belt - d.sill) * 0.45);
     ol.at(ol.length(ry), ry, 0.008, P, N);
     plateR = truckCab ? null : P.clone();
+    // Recessed plate mounts: a dark surround behind each plate.
+    if (b !== 'bus') {
+      box('under', '', plateF.x, plateF.y, plateF.z - 0.012, 0.58, 0.18, 0.016);
+      if (plateR) {
+        box('under', '', plateR.x, plateR.y, plateR.z + 0.012, 0.58, 0.18, 0.016);
+        // Plate lamps.
+        for (const sx of [-0.12, 0.12]) box('whiteLit', 'detail', sx, plateR.y + 0.1, plateR.z + 0.004, 0.04, 0.008, 0.012);
+      }
+    }
   }
 
   // ---- interior, seen through the glass.
@@ -1399,6 +1847,22 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const wheel = new THREE.TorusGeometry(0.165, 0.02, 8, 28);
     add('rubber', 'detail', wheel, xf(s.x, d.belt + 0.08, dz - 0.3, 1, 1, 1, -0.4));
     box('cabin', 'detail', s.x, d.belt + 0.04, dz - 0.25, 0.05, 0.05, 0.25, -0.4);
+    // Wheel spokes and hub.
+    for (const a of [0, Math.PI, -Math.PI / 2]) box('rubber', 'detail', s.x + Math.cos(a) * 0.08, d.belt + 0.08 + Math.sin(a) * 0.08 * Math.cos(0.4), dz - 0.3 - Math.sin(a) * 0.08 * Math.sin(0.4), 0.16, 0.025, 0.02, -0.4, 0, a);
+    // Instruments: two dials in the binnacle, a centre screen.
+    for (const gx of [-0.075, 0.075]) cyl('gauge', 'detail', s.x + gx, d.belt + 0.1, dz - 0.19, 0.05, 0.006, Math.PI / 2 - 0.25);
+    box('screen', 'detail', 0, d.belt + 0.13, dz - 0.07, 0.2, 0.12, 0.012, -0.25);
+    // Rear-view mirror on the windscreen.
+    if (!d.open) {
+      const mz = d.zft - 0.12;
+      const my = glassTop(d, mz) - 0.09;
+      box('cabin', 'detail', 0, my, mz, 0.25, 0.065, 0.03);
+      box('mirror', 'detail', 0, my, mz - 0.016, 0.23, 0.05, 0.004);
+      box('cabin', 'detail', 0, my + 0.05, mz + 0.02, 0.025, 0.06, 0.025);
+      anchors.mirror = new THREE.Vector3(0, my - 0.04, mz - 0.01);
+    }
+    anchors.dash = new THREE.Vector3(0, d.belt + 0.115, dz + 0.1);
+    anchors.cup = new THREE.Vector3(0.06, d.belt - 0.0, s.z + 0.42);
     const seatMat = k === 'luxury' || k === 'limo' || k === 'classic' ? 'leather' : 'seat';
     // Headrests stay well under the headliner (they must never show above the roofline).
     const under = (z: number, x: number, top: number) => Math.min(top, glassTop(d, z) - 0.1 - Math.max(0, Math.abs(x) - sectionX(d, z, d.belt) * 0.55) * 0.5);
@@ -1411,6 +1875,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     }
     if (d.zrt < s.z - 0.75 && b !== 'van') {
       const rz = Math.max(d.zrb + 0.25, s.z - 0.95);
+      anchors.rear = new THREE.Vector3(-W * 0.22, s.y + 0.2, rz + 0.22);
       const backTop = under(rz - 0.05, W * 0.3, s.y + 0.65);
       box(seatMat, 'detail', 0, backTop - 0.29, rz - 0.05, W * 0.74, 0.58, 0.14, -0.2);
       for (const sx of [-0.35, 0, 0.35]) {
@@ -1534,11 +1999,32 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     box('taxiLit', '', 0, y + 0.13, z, 0.6, 0.18, 0.24);
   }
   if (k === 'muscle') {
-    // A low power bulge down the bonnet with two heat vents.
+    // A raised power bulge down the bonnet with a cowl lip and slatted heat extractors.
     const z = (d.zfb + zF) / 2 - 0.05;
     const y = section(d, z).yTop;
-    box('paint', '', 0, y - 0.005, z, W * 0.36, 0.045, (zF - d.zfb) * 0.75, -0.04);
-    for (const sx of [-1, 1]) box('gloss', '', sx * W * 0.1, y + 0.018, z + 0.12, W * 0.08, 0.006, 0.16, -0.04);
+    const bl = (zF - d.zfb) * 0.75;
+    box('paint', '', 0, y - 0.002, z, W * 0.38, 0.055, bl, -0.045);
+    box('paint', '', 0, y + 0.03, z - bl / 2 + 0.06, W * 0.36, 0.03, 0.1, 0.25);
+    for (const sx of [-1, 1]) {
+      box('gloss', '', sx * W * 0.1, y + 0.026, z + 0.1, W * 0.1, 0.008, 0.2, -0.045);
+      for (let i = 0; i < 4; i++) box('satin', 'detail', sx * W * 0.1, y + 0.031, z + 0.02 + i * 0.05, W * 0.095, 0.006, 0.012, -0.045);
+      // Vents behind the front wheels in the bonnet sides.
+      const vz = z - 0.15;
+      box('gloss', '', sx * W * 0.31, section(d, vz).yTop - 0.01, vz, 0.12, 0.012, 0.18, 0, 0, sx * 0.2);
+    }
+    // Side scoops ahead of the rear wheels: a gloss intake under a sharp body-coloured lip.
+    const ra = d.axles[d.axles.length - 1];
+    const sy = d.sill + (d.belt - d.sill) * 0.55;
+    for (const sx of [1, -1]) {
+      for (let i = 0; i < 6; i++) {
+        const zz = ra + d.ar + 0.06 + i * 0.05;
+        const xx = sectionX(d, zz, sy);
+        const h = 0.1 - i * 0.012;
+        box('gloss', '', sx * (xx - 0.004), sy - 0.005, zz, 0.02, h, 0.052);
+      }
+      const zz = ra + d.ar + 0.18;
+      box('paint', '', sx * (sectionX(d, zz, sy + 0.06) + 0.004), sy + 0.055, zz, 0.025, 0.02, 0.34, 0, sx * 0.04, sx * -0.4);
+    }
   }
   if (k === 'hotrod') {
     const z = (d.zfb + zF) / 2;
@@ -1726,7 +2212,26 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   for (const [list, keyS] of [[sirensR, 'sirenR'], [sirensB, 'sirenB']] as const) {
     for (const [x, y, z, w, h, l] of list) add(keyS, keyS, roundedUnit(w, h, l), xf(x, y, z, w, h, l), 'SI');
   }
-  return { plateF, plateR, extras: extraFn };
+  // Per-car extras: roof bars and an aftermarket spoiler where the shape allows.
+  if (carlike && !d.open) {
+    const z0 = d.zrt + 0.3;
+    const z1 = d.zft - 0.3;
+    anchors.roof = [z0, z1].map((z) => [z, roofY(z), sectionX(d, z, d.belt) * (1 - d.tumble) - 0.12] as [number, number, number]);
+    if (b === 'hatch' || k === 'wagon') anchors.spoiler = [roofY(d.zrt) + 0.01, d.zrt - 0.06, sectionX(d, d.zrt, d.belt) * 2 * (1 - d.tumble) - 0.15, true];
+    else {
+      const zs = d.zMin + 0.12;
+      const ys = section(d, zs).yTop;
+      anchors.spoiler = [ys + 0.03, zs, sectionX(d, zs, ys - 0.02) * 2 - 0.2, false];
+    }
+  }
+  // Third brake light at the top of the rear screen.
+  if (carlike && !d.open && b !== 'super') add('brake', 'brake', roundedUnit(0.32, 0.022, 0.03), xf(0, roofY(d.zrt) - 0.03, d.zrt + 0.005, 0.32, 0.022, 0.03));
+  // Mud flaps behind the rear wheels of work vehicles.
+  if (b === 'pickup' || (b === 'van' && k !== 'minivan')) {
+    const ra = d.axles[d.axles.length - 1];
+    for (const sx of [1, -1]) box('rubber', '', sx * (W / 2 - 0.16), d.wheelR * 0.72, ra - d.ar - 0.04, 0.26, d.wheelR * 0.72, 0.012);
+  }
+  return { plateF, plateR, extras: extraFn, anchors };
 }
 
 const decalCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -1783,6 +2288,8 @@ export interface BodyHD {
   seat: { x: number; y: number; z: number; scale: number };
   axles: number[];
   rim: RimDesign;
+  /** Brake dust on the wheels, 0..1. */
+  rimDust: number;
 }
 
 /** Build the detailed body for `spec` into `body` (and its contact shadow into `root`). */
@@ -1790,7 +2297,9 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
   initMaterials();
   const t = template(spec, color, wheelR);
   const st = t.st;
-  const pm = paintMaterial(spec.kind, color, st.info, t.livery, finishFor(spec, color));
+  const look = lookFor(spec, st);
+  const pm = paintMaterial(spec.kind, color, st.info, t.livery, finishFor(spec, color), look);
+  const an = t.anchors;
   const paint: THREE.Mesh[] = [];
   const brake: THREE.Mesh[] = [];
   const sirenRed: THREE.Mesh[] = [];
@@ -1798,7 +2307,7 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
   const detail: THREE.Mesh[] = [];
   let lowerMesh: THREE.Mesh | null = null;
   for (const p of t.parts) {
-    const m = new THREE.Mesh(p.geo, p.mat === 'paint' ? pm : material(p.mat));
+    const m = new THREE.Mesh(p.mat === 'glass' ? glassFor(p.geo, look) : p.geo, p.mat === 'paint' ? pm : material(look.oldPlastic && p.mat === 'plastic' ? 'plasticOld' : p.mat));
     m.position.copy(p.pos);
     if (p.lower) {
       m.scale.z = spec.length;
@@ -1824,6 +2333,48 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
     if (rear) m.rotation.y = Math.PI;
     body.add(m);
   }
+  // Per-car extras from shared geometry: roof bars, an aftermarket spoiler, cabin clutter.
+  const piece = (mat: string, x: number, y: number, z: number, w: number, h: number, l: number, rx = 0, ry = 0, rz = 0, geo?: THREE.BufferGeometry) => {
+    const m = new THREE.Mesh(geo ?? roundedUnit(w, h, l), material(mat));
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz, 'YXZ');
+    m.scale.set(w, h, l);
+    body.add(m);
+    return m;
+  };
+  if (look.rack && an.roof) {
+    for (const [z, y, hw] of an.roof) {
+      piece('rack', 0, y + 0.075, z, hw * 2 + 0.06, 0.03, 0.05).castShadow = true;
+      for (const sx of [1, -1]) piece('plastic', sx * hw, y + 0.035, z, 0.06, 0.07, 0.09);
+    }
+  }
+  if (look.spoiler && an.spoiler) {
+    const [y, z, w, roof] = an.spoiler;
+    if (roof) piece('gloss', 0, y, z, w, 0.025, 0.2, 0.18).castShadow = true;
+    else {
+      piece('gloss', 0, y + 0.06, z, w, 0.022, 0.16, 0.1).castShadow = true;
+      for (const sx of [1, -1]) piece('gloss', sx * w * 0.36, y + 0.025, z, 0.03, 0.07, 0.08);
+    }
+  }
+  const clutter: THREE.Mesh[] = [];
+  if (look.clutter & 1 && an.mirror) {
+    const a = an.mirror;
+    clutter.push(piece('freshener', a.x + 0.03, a.y - 0.06, a.z, 0.05, 0.07, 0.004, 0, 0.6, 0.05, freshenerGeo()));
+  }
+  if (look.clutter & 2 && an.dash) {
+    const a = an.dash;
+    clutter.push(piece('paper', a.x - 0.25, a.y, a.z, 0.2, 0.004, 0.14, 0, 0.3));
+    clutter.push(piece('paper', a.x - 0.2, a.y + 0.004, a.z - 0.03, 0.18, 0.004, 0.12, 0, -0.2));
+  }
+  if (look.clutter & 4 && an.cup) {
+    const a = an.cup;
+    clutter.push(piece('cup', a.x, a.y + 0.06, a.z, 0.04, 0.12, 0.04, 0, 0, 0, CUP_GEO));
+  }
+  if (look.clutter & 8 && an.rear) {
+    const a = an.rear;
+    clutter.push(piece('bag', a.x, a.y, a.z, 0.36, 0.22, 0.26, 0.1, 0.4));
+  }
+  detail.push(...clutter);
   const ex = t.extras(body, root, color);
   sirenRed.push(...ex.sirenRed);
   sirenBlue.push(...ex.sirenBlue);
@@ -1879,7 +2430,48 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
       hole.add(ring);
     }
   };
-  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: st.rim };
+  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust };
+}
+
+const glassGeos = new Map<string, THREE.BufferGeometry>();
+const gcarAttrs = new Map<string, THREE.BufferAttribute>();
+/** The kind's pane geometry with this car's (quantised) dirt and tint: attributes shared, not copied. */
+function glassFor(geo: THREE.BufferGeometry, look: Look): THREE.BufferGeometry {
+  const q = Math.round(look.glassDirt * 6);
+  const key = `${geo.uuid}|${q}|${look.tint ? 1 : 0}`;
+  let g = glassGeos.get(key);
+  if (g) return g;
+  g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(geo.attributes)) g.setAttribute(name, a);
+  const n = geo.attributes.position.count;
+  const ak = `${n}|${q}|${look.tint ? 1 : 0}`;
+  let a = gcarAttrs.get(ak);
+  if (!a) {
+    const arr = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      arr[i * 2] = q / 6;
+      arr[i * 2 + 1] = look.tint ? 1 : 0;
+    }
+    gcarAttrs.set(ak, (a = new THREE.BufferAttribute(arr, 2)));
+  }
+  g.setAttribute('gcar', a);
+  g.boundingSphere = geo.boundingSphere;
+  g.boundingBox = geo.boundingBox;
+  glassGeos.set(key, g);
+  return g;
+}
+
+const CUP_GEO = new THREE.CylinderGeometry(0.5, 0.4, 1, 12);
+let freshGeo: THREE.BufferGeometry | null = null;
+/** A little cardboard tree on a string. */
+function freshenerGeo(): THREE.BufferGeometry {
+  if (freshGeo) return freshGeo;
+  const s = new THREE.Shape();
+  s.moveTo(0, 0.5);
+  for (const [x, y] of [[0.22, 0.2], [0.12, 0.2], [0.35, -0.15], [0.18, -0.15], [0.45, -0.45], [0.06, -0.45], [0.06, -0.5], [-0.06, -0.5], [-0.06, -0.45], [-0.45, -0.45], [-0.18, -0.15], [-0.35, -0.15], [-0.12, 0.2], [-0.22, 0.2]]) s.lineTo(x, y);
+  s.closePath();
+  freshGeo = new THREE.ShapeGeometry(s);
+  return freshGeo;
 }
 let discZ: THREE.BufferGeometry | null = null;
 let discX: THREE.BufferGeometry | null = null;
@@ -1937,6 +2529,9 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
   const R = 0.64; // rim radius (tyre bead)
   // Lip.
   put(new THREE.TorusGeometry(R - 0.01, 0.035, 8, 48), xf(0.34, 0, 0, 1, 1, 1, 0, Math.PI / 2));
+  // Valve stem near the lip.
+  put(new THREE.CylinderGeometry(1, 1, 1, 8).rotateZ(Math.PI / 2), xf(0.34, R - 0.08, 0.05, 0.09, 0.016, 0.016));
+  put(new THREE.CylinderGeometry(1, 1, 1, 8).rotateZ(Math.PI / 2), xf(0.39, R - 0.08, 0.05, 0.03, 0.024, 0.024));
   const spoke = (a: number, w0: number, w1: number, thick: number, dish: number, r0 = 0.15, r1 = R - 0.02) => {
     // A tapered spoke from the hub out to the lip, set back (dished) towards the rim.
     const s = new THREE.Shape();
@@ -2012,6 +2607,29 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
       hub(design === 'truck' ? 0.3 : 0.22, design === 'truck' ? 10 : 5);
       break;
     }
+    case 'cap': {
+      // A plastic wheel trim over a steel wheel: a domed disc with ten slots and a centre badge.
+      const s = new THREE.Shape();
+      s.absarc(0, 0, R - 0.015, 0, Math.PI * 2, false);
+      for (let i = 0; i < 10; i++) {
+        const a = (i / 10) * Math.PI * 2;
+        const h = new THREE.Path();
+        h.absarc(0, 0, 0.53, a - 0.17, a + 0.17, false);
+        h.absarc(0, 0, 0.3, a + 0.12, a - 0.12, true);
+        s.holes.push(h);
+      }
+      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.03, bevelSegments: 2, curveSegments: 32 });
+      // Dome it: the centre sits further out than the rim.
+      const pos = eg.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const r = Math.hypot(pos.getX(i), pos.getY(i));
+        pos.setZ(i, pos.getZ(i) + 0.07 * (1 - (r / R) * (r / R)));
+      }
+      eg.computeVertexNormals();
+      put(eg, xf(0.3, 0, 0, 1, 1, 1, 0, Math.PI / 2));
+      put(DISC, xf(0.4, 0, 0, 0.02, 0.13, 0.13));
+      break;
+    }
     case 'wire':
       for (let i = 0; i < 36; i++) {
         const a = (i / 36) * Math.PI * 2;
@@ -2061,15 +2679,36 @@ function noSpin(this: THREE.Object3D): void {
  * A wheel in unit size (radius 1, width 1) facing +x; the caller scales it to
  * (width * side, radius, radius).
  */
-export function wheelHD(spec: VehicleSpec, chrome: boolean, design?: RimDesign): THREE.Group {
+const dustCache = new Map<string, THREE.MeshStandardMaterial>();
+/** A rim finish with brake dust baked in (two levels, shared). */
+function dusty(m: THREE.MeshStandardMaterial, dust: number): THREE.MeshStandardMaterial {
+  const lvl = dust > 0.75 ? 2 : dust > 0.4 ? 1 : 0;
+  if (!lvl) return m;
+  const key = m.uuid + lvl;
+  let d = dustCache.get(key);
+  if (!d) {
+    d = m.clone();
+    d.color.lerp(new THREE.Color(0x3d342c), lvl === 2 ? 0.45 : 0.22);
+    d.roughness = Math.min(0.9, m.roughness + (lvl === 2 ? 0.3 : 0.15));
+    d.metalness = m.metalness * (lvl === 2 ? 0.7 : 0.85);
+    track(d);
+    dustCache.set(key, d);
+  }
+  return d;
+}
+const RIM_CAP = new THREE.MeshStandardMaterial({ color: 0xaeb3b9, roughness: 0.38, metalness: 0.55 });
+
+export function wheelHD(spec: VehicleSpec, chrome: boolean, design?: RimDesign, dust = 0): THREE.Group {
   const g = new THREE.Group();
   const big = spec.body === 'truck' || spec.body === 'bus';
   const d: RimDesign = design ?? (big ? 'truck' : spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'interceptor' ? 'multi' : 'split5');
   const tire = new THREE.Mesh(TIRE_GEO, tyreMaterial());
   tire.castShadow = true;
   g.add(tire);
-  const face = chrome || d === 'wire' ? CHROME : d === 'steel' || d === 'truck' ? (spec.kind === 'taxi' || spec.kind === 'cruiser' || spec.kind === 'compact' || spec.kind === 'microcar' || spec.kind === 'van' ? RIM_STEEL : RIM) : spec.kind === 'interceptor' || spec.kind === 'swat' || spec.kind === 'guard' || spec.kind === 'offroad' ? RIM_GUN : RIM;
+  const face0 = chrome || d === 'wire' ? CHROME : d === 'cap' ? RIM_CAP : d === 'steel' || d === 'truck' ? (spec.kind === 'taxi' || spec.kind === 'cruiser' || spec.kind === 'compact' || spec.kind === 'microcar' || spec.kind === 'van' || spec.kind === 'pickup' ? RIM_STEEL : RIM) : spec.kind === 'interceptor' || spec.kind === 'swat' || spec.kind === 'guard' || spec.kind === 'offroad' || spec.kind === 'cruiser' ? RIM_GUN : RIM;
   reflective.add(RIM_GUN);
+  reflective.add(RIM_CAP);
+  const face = face0 === CHROME ? face0 : dusty(face0, dust);
   const barrel = new THREE.Mesh(BARREL, RIM_DARK);
   barrel.scale.set(0.78, 0.63, 0.63);
   barrel.position.x = -0.02;
