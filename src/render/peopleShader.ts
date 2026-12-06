@@ -108,6 +108,8 @@ const bool pplFar = true;
 const bool pplFar = false;
 #endif
 float pSkin = 0.0;
+float pWet = 0.0; // the wet cornea: smoother than skin is ever allowed to be (sharp catchlights)
+float pCurv = 0.0; // surface curvature (1/m), from screen-space derivatives: wider scattering on ears, nose, fingers
 float pSpec = 1.0;
 float pThin = 0.0;
 float pRough = 0.6;
@@ -238,7 +240,9 @@ void pplSurface(inout vec3 col) {
     sss = 1.0;
     float mott = pplFbm(p * 55.0 + seed * 17.0);
     float mott2 = pplNoise(p * 190.0 + seed * 5.0);
-    c *= 0.92 + 0.12 * mott + 0.07 * (mott2 - 0.5);
+    c *= 0.9 + 0.17 * mott + 0.08 * (mott2 - 0.5);
+    // broad patches a little redder or yellower (skin is never one flat colour, least of all in shade)
+    c *= mix(vec3(1.0), vec3(1.05, 0.96, 0.94), smoothstep(0.3, 0.75, pplFbm(p * 17.0 + seed * 5.0)) * 0.8);
     rough = 0.5 + (mott2 - 0.5) * 0.1;
     pSpec = 0.7;
     // pores: a mid-scale cell pattern that still reads at a few metres, finer ones up close;
@@ -247,6 +251,8 @@ void pplSurface(inout vec3 col) {
     float pore = pplNoise(p * 950.0);
     h += (pore - 0.5) * 0.00007 * near + (pplNoise(p * 2200.0) - 0.5) * 0.00006 * fine;
     pSpec *= 0.75 + 0.45 * smoothstep(0.2, 0.8, pore) * near + 0.25 * (1.0 - near);
+    // the micro-roughness varies pore by pore (and patch by patch), so the sheen is broken, never a sheet
+    rough += (pore - 0.5) * 0.12 * near + (mott - 0.5) * 0.08;
     // freckles on some fair skins
     // (few people, sparse, faint, and only where the sun reaches: across the nose and cheeks, the
     // shoulders and forearms; dense dark speckle all over reads as a rash)
@@ -288,7 +294,7 @@ void pplSurface(inout vec3 col) {
         h += crow * 0.00012 * ageF * fine;
         float bag = exp(-dot(vec2(ax - 0.033, (hp.y - 0.062) * 1.6), vec2(ax - 0.033, (hp.y - 0.062) * 1.6)) / 0.00012) * step(0.06, hp.z);
         h += bag * (0.0002 + 0.0005 * ageF);
-        c *= mix(vec3(1.0), vec3(0.86, 0.8, 0.84), bag * (0.25 + 0.5 * max(ageF, hB * 0.6)));
+        c *= mix(vec3(1.0), vec3(0.9, 0.85, 0.88), bag * (0.15 + 0.4 * max(ageF, hB * 0.5)));
         // age spots
         c *= 1.0 - smoothstep(0.7, 0.85, pplNoise(p * 160.0 + 9.0)) * ageF * 0.15;
       }
@@ -308,9 +314,9 @@ void pplSurface(inout vec3 col) {
       c *= mix(vec3(1.0), vec3(0.95, 0.92, 0.93), socket * 0.4);
       // oily T-zone
       float tz = (exp(-hp.x * hp.x / 0.0012) * smoothstep(0.1, 0.125, hp.y) + exp(-hp.x * hp.x / 0.0002) * step(0.06, hp.y) + nose) * step(0.05, hp.z);
-      rough -= min(tz, 1.0) * 0.14;
+      rough -= min(tz, 1.0) * 0.18;
       rough += cheek * 0.08;
-      pSpec *= 1.0 + min(tz, 1.0) * 0.4;
+      pSpec *= 1.0 + min(tz, 1.0) * 0.6;
       // forehead lines with age
       h += sin(hp.y * 900.0 + pplNoise(hp * 80.0) * 4.0) * 0.00005 * age * step(0.115, hp.y) * step(hp.y, 0.15) * step(0.04, hp.z) * fine;
       // lips
@@ -325,7 +331,8 @@ void pplSurface(inout vec3 col) {
       // fine vertical lines on the lips
       lipC *= 0.92 + 0.08 * sin(hp.x * 2600.0 + pplNoise(hp * 300.0) * 3.0) * fine;
       if (makeup > 0) lipC = mix(lipC, lipC * vec3(1.15, 0.78, 0.82), 0.5);
-      if (lipT > 0.66 || makeup == 3) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.75);
+      // lipstick on a few (most lips are natural)
+      if (lipT > 0.9 || makeup == 3) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.55);
       c = mix(c, lipC, lip);
       rough = mix(rough, 0.33, lip);
       pSpec = mix(pSpec, 1.1, lip);
@@ -342,12 +349,16 @@ void pplSurface(inout vec3 col) {
       vec3 browC = mix(hairC * 0.85, skin * 0.45, 0.3);
       c = mix(c, browC, brow * strands * mix(0.55, 0.45, fem));
       // beard / stubble
-      if (beard > 0.01 && fem < 0.5) {
+      if (fem < 0.5) {
         float by = ax > 0.06 ? 0.072 : mix(0.026, 0.072, smoothstep(0.034, 0.06, ax));
         float bm = (1.0 - smoothstep(-0.004, 0.004, hp.y - by)) * smoothstep(-0.065, -0.045, hp.y) * smoothstep(-0.012, 0.0, hp.z);
         bm *= 1.0 - lip;
         bm *= 1.0 - smoothstep(0.072, 0.08, ax) * step(-0.01, -hp.z);
-        if (beard < 0.45) {
+        // even clean-shaven: the faint blue-grey shadow of the hair under the skin (more with dark hair on fair skin)
+        float dark = 1.0 - smoothstep(0.05, 0.35, dot(hairC, vec3(0.33)));
+        c *= mix(vec3(1.0), vec3(0.9, 0.92, 0.96), bm * dark * fair * 0.55 * (1.0 - smoothstep(0.0, 0.2, beard) * 0.5));
+        if (beard <= 0.01) {
+        } else if (beard < 0.45) {
           // stubble: fine dark dots
           float dots = smoothstep(0.55, 0.8, pplNoise(hp * 2400.0));
           c = mix(c, c * mix(vec3(0.55, 0.55, 0.6), hairC * 2.0, 0.3), bm * (0.35 + dots * 0.4 * fine) * beard * 2.0);
@@ -408,21 +419,25 @@ void pplSurface(inout vec3 col) {
   if (cls == 5) {
     float u = vAux.x, v = vAux.y;
     // the eye's opening: measured fissure width and height (relative to the mean for the sex)
-    float k = clamp((u - 0.05) / (0.9 * (1.0 + FM_fissW)), -1.0, 1.0);
+    float k = clamp((u - 0.03) / (0.97 * (1.0 + FM_fissW)), -1.0, 1.0);
     float open = mix(1.0, 1.12, fem) * (1.0 + FM_fissH);
-    float vu = 0.37 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03;
-    float vl = -0.3 * open * pow(max(0.0, 1.0 - k * k), 0.8) - 0.02;
+    float vu = 0.44 * open * pow(max(0.0, 1.0 - k * k), 0.6) - 0.03;
+    float vl = -0.36 * open * pow(max(0.0, 1.0 - k * k), 0.75) - 0.03;
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
     float r = length(vec2(u - 0.02, v + 0.02));
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
     float ang = atan(v + 0.02, u - 0.02);
     float fib = pplNoise(vec3(ang * 14.0, r * 30.0, seed * 9.0));
     vec3 iris = irisC * (0.6 + 0.8 * fib) * mix(1.25, 0.5, smoothstep(0.32, 0.47, r));
-    vec3 sclera = vec3(0.74, 0.7, 0.66) * mix(1.0, 0.85, smoothstep(0.4, 0.85, abs(u))) + vec3(0.04, 0.0, 0.0) * smoothstep(0.5, 0.9, abs(u));
+    vec3 sclera = vec3(0.8, 0.77, 0.73) * mix(1.0, 0.85, smoothstep(0.4, 0.85, abs(u))) + vec3(0.04, 0.0, 0.0) * smoothstep(0.5, 0.9, abs(u));
+    // the limbal ring: a dark rim round the iris (stronger in young eyes)
+    iris = mix(iris, irisC * 0.22, smoothstep(0.37, 0.45, r) * (0.55 + 0.35 * (1.0 - age)));
     vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.47, r));
+    // the caruncle: the small pink mound in the inner corner
+    eye = mix(eye, skin * vec3(1.05, 0.68, 0.66) + vec3(0.04, 0.0, 0.0), (1.0 - smoothstep(-0.86, -0.66, k)) * 0.75);
     eye = mix(eye, vec3(0.008), 1.0 - smoothstep(0.15, 0.165, r));
     // the upper lid shadows the eyeball; lash lines
-    eye *= mix(1.0, 0.62, smoothstep(vu - 0.25, vu, v));
+    eye *= mix(1.0, 0.72, smoothstep(vu - 0.2, vu, v));
     float liner = makeup >= 2 ? 0.05 : 0.0;
     float lash = smoothstep(vu - 0.09 - fem * 0.03 - liner, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035 + liner * 0.5, v)) * 0.6;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
@@ -433,7 +448,8 @@ void pplSurface(inout vec3 col) {
     if (makeup >= 2) lid = mix(lid, vec3(0.015, 0.01, 0.01), pplBand(v, vu - 0.02, vu + 0.06 + 0.04 * max(0.0, k), 0.02));
     if (makeup == 3) lid = mix(lid, (hB > 0.5 ? vec3(0.16, 0.08, 0.07) : vec3(0.14, 0.07, 0.12)) * mix(1.0, 2.0, skin.r), pplBand(v, vu + 0.04, vu + 0.3, 0.06) * 0.6);
     c = mix(lid, eye, ins);
-    rough = mix(0.48, 0.15, ins);
+    rough = mix(0.48, 0.06, ins);
+    pWet = ins;
     pSpec = mix(0.7, 1.4, ins);
     sss = 1.0 - ins;
     sheen = skin * 0.1 * (1.0 - ins);
@@ -871,7 +887,7 @@ void pplSurface(inout vec3 col) {
     pThin = 0.0;
   }
   pSkin = sss;
-  pRough = max(rough, 0.15);
+  pRough = max(rough, mix(0.15, 0.06, pWet));
   pMetal = metal;
   pH = h;
   pSheen = sheen;
@@ -904,7 +920,7 @@ function skinLighting(chunk: string): string {
     `vec3 irrD = irradiance;
 	if ( pSkin > 0.0 ) {
 		float ndlW = dot( geometryNormal, directLight.direction );
-		vec3 w = vec3( 0.42, 0.2, 0.13 );
+		vec3 w = vec3( 0.42, 0.2, 0.13 ) * mix( 1.0, 1.7, smoothstep( 25.0, 110.0, pCurv ) );
 		vec3 wrapL = clamp( ( vec3( ndlW ) + w ) / ( 1.0 + w ), 0.0, 1.0 );
 		wrapL *= wrapL;
 		vec3 soft = directLight.color * wrapL * mix( vec3( 1.0 ), vec3( 1.06, 0.97, 0.95 ), 0.5 );
@@ -930,9 +946,13 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
       .replace('#include <color_fragment>', '#include <color_fragment>\npplSurface(diffuseColor.rgb);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = pRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = pMetal;')
-      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, pH, faceDirection);')
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, pH, faceDirection);\npCurv = clamp(length(fwidth(normal)) / max(length(fwidth(vViewPosition)), 1e-5), 0.0, 400.0);')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.sheenColor = pSheen;\nmaterial.specularColor *= mix(pSpec, 1.0, pMetal);\nmaterial.specularF90 = mix(mix(1.0, min(pSpec, 1.0), 0.6), 1.0, pMetal);')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vAO;\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' +
+        // occlusion on skin is warmer than grey: light that scattered through the tissue fills the creases with red
+        'reflectedLight.indirectDiffuse *= mix(vec3(vAO), pow(vec3(vAO), vec3(0.72, 1.04, 1.18)) * vec3(1.03, 0.99, 0.97), pSkin);\n' +
+        // and skin never takes the sky's blue-grey ambient as it is: some of it comes back out warm
+        'reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.55, 0.15))) * vec3(1.1, 0.97, 0.88), 0.4 * pSkin);\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
   };
   m.customProgramCacheKey = () => 'peopleBodyHD' + (double ? '2' : '1') + (far ? 'f' : '');
   return m;
@@ -942,6 +962,7 @@ const HAIR_FRAG = /* glsl */ `
 varying vec3 vHP;
 varying float vHairAO;
 varying vec3 vHairT;
+varying float vEdge;
 ${NOISE}
 float hH = 0.0;
 float hRough = 0.5;
@@ -953,6 +974,10 @@ void hairSurface(inout vec3 col) {
   vec3 q = vHP - d * dot(vHP, d);
   float px = max(length(fwidth(vHP)), 1e-5);
   float fine = 1.0 - smoothstep(0.0006, 0.002, px);
+  // a soft hair line: strands thin out towards the edge (only up close; far away the edge is sub-pixel)
+  float wisp = pplNoise(vec3(vHP.x * 900.0, vHP.y * 140.0, vHP.z * 900.0)) * 0.75 + pplNoise(q * 300.0) * 0.25;
+  if (wisp > smoothstep(0.0, 0.016, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
+  col *= mix(0.8, 1.0, smoothstep(0.0, 0.012, vEdge));
   float s1 = pplNoise(q * 420.0);
   float s2 = pplNoise(q * 1500.0);
   float clump = pplNoise(q * 90.0);
@@ -1005,12 +1030,13 @@ export function makeHairMaterial(): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0, sheen: 1, sheenRoughness: 0.35, sheenColor: 0x1a1714, specularIntensity: 0.45 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAO;\nvarying vec3 vHP;\nvarying float vHairAO;\nvarying vec3 vHairT;')
+      .replace('#include <common>', '#include <common>\nattribute float aAO;\nattribute float aEdge;\nvarying float vEdge;\nvarying vec3 vHP;\nvarying float vHairAO;\nvarying vec3 vHairT;')
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
 vHP = position;
 vHairAO = aAO;
+vEdge = aEdge;
 {
   // strands run from the crown outwards and, below the ears, straight down
   vec3 fl = normalize(position - vec3(0.0, 1.79, -0.02));

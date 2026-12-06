@@ -847,9 +847,10 @@ export class PeopleRendererHD {
       case B.pelvis: return this.scaleM.makeScale(lerp(1, w, 0.7), 1, lerp(1, tr.belly, 0.4));
       case B.spine: return this.scaleM.makeScale(lerp(1, w, 0.85) * lerp(1, tr.belly, 0.3), 1, tr.belly);
       case B.chest: return this.scaleM.makeScale(w, 1, lerp(1, w, 0.6) * lerp(1, tr.belly, 0.25));
-      // the measured head: breadth, face height and length over the base sculpt's
-      case B.head: return tr.face ? this.scaleM.makeScale(tr.face.head[0], tr.face.head[1], tr.face.head[2]) : this.scaleM.makeScale(tr.headS * tr.headW, tr.headS * tr.headH, tr.headS);
-      case B.neck: return tr.face ? this.scaleM.makeScale(tr.face.neck, 1, tr.face.neck) : this.scaleM.identity();
+      // the measured head: breadth, face height and length over the base sculpt's (absolute sizes: the
+      // whole person is scaled by their height at the root, and heads hardly grow with stature)
+      case B.head: return tr.face ? this.scaleM.makeScale(tr.face.head[0] / tr.height, tr.face.head[1] / tr.height, tr.face.head[2] / tr.height) : this.scaleM.makeScale(tr.headS * tr.headW, tr.headS * tr.headH, tr.headS);
+      case B.neck: return tr.face ? this.scaleM.makeScale(tr.face.neck / tr.height, 1, tr.face.neck / tr.height) : this.scaleM.identity();
       case B.shL: case B.shR: case B.elL: case B.elR: return this.scaleM.makeScale(lerp(1, w, 0.8), 1, lerp(1, w, 0.8));
       case B.hipL: case B.hipR: return this.scaleM.makeScale(lerp(1, w, 0.6) * (tr.thigh ?? 1), 1, lerp(1, w, 0.6) * (tr.thigh ?? 1));
       default: return this.scaleM.identity();

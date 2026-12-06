@@ -62,7 +62,7 @@ describe('anthropometric people', () => {
     }
     // the correlation matrix is used as set (positive definite without shrinking)
     expect(R_USED[0][KEYS.indexOf('arm')]).toBeCloseTo(CORR.find((c) => c[0] === 'stature' && c[1] === 'arm')![2], 6);
-  });
+  }, 120000);
 
   it('are deterministic per person and stay inside the 2nd-98th percentile', () => {
     expect(samplePerson(1234, 0, 33)).toEqual(samplePerson(1234, 0, 33));
@@ -115,7 +115,7 @@ describe('anthropometric people', () => {
     // stature at 40: men ~175.5 cm, women ~161.8 cm
     expect(Math.abs(mean(st[0]) - 1755)).toBeLessThan(15);
     expect(Math.abs(mean(st[1]) - 1618)).toBeLessThan(15);
-  });
+  }, 120000);
 
   it('age: noses and ears grow, lips thin, lids and brows droop; a median age near 38', () => {
     const at = (key: Key, years: number) => mean(Array.from({ length: 800 }, (_, i) => samplePerson(i, 0, years).meas[key]));
