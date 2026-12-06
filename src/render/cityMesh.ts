@@ -14,6 +14,7 @@ import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { forward, right } from '../core/math';
 import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
+import { buildStreetHD } from './streetHD';
 
 export interface CityView {
   group: THREE.Group;
@@ -571,10 +572,14 @@ export function buildCity(city: City, hd = false): CityView {
   }
 
   // ---- Traffic lights: a head on the near-right corner of every approach.
+  // Ultra: modelled street furniture, trees and signals (streetHD.ts) replace the boxes below.
+  const propInstances = new Map<number, PropInstance[]>();
+  const street = hd ? buildStreetHD(city, propInstances, uNight) : null;
+  if (street) group.add(street.group);
   const poles = new BoxBatch();
-  const lampSlots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[] = [];
+  const lampSlots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[] = street ? street.slots : [];
   const lamps = new BoxBatch();
-  for (const n of city.traffic.nodes) {
+  if (!street) for (const n of city.traffic.nodes) {
     for (const nb of city.traffic.neighbours(n.id)) {
       const m = city.traffic.nodes[nb];
       // Traffic coming from m towards n.
@@ -604,9 +609,9 @@ export function buildCity(city: City, hd = false): CityView {
       });
     }
   }
-  group.add(poles.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.4 }), { cast: true, receive: false }));
-  const lampMesh = lamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
-  group.add(lampMesh);
+  if (!street) group.add(poles.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.4 }), { cast: true, receive: false }));
+  const lampMesh = street ? street.trafficLens : lamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
+  if (!street) group.add(lampMesh);
 
   // ---- Props: street lamps, palms, hydrants, benches.
   const lampPole = new BoxBatch();
@@ -620,9 +625,8 @@ export function buildCity(city: City, hd = false): CityView {
     const id = city.districtAt(x, z).id;
     return id === 'strip' || id === 'coral';
   };
-  const propInstances = new Map<number, PropInstance[]>();
   for (const b of [lampPole, bulbs, trunks, fronds, small, crowns]) b.registry = propInstances;
-  city.props.forEach((p, pi) => {
+  if (!street) city.props.forEach((p, pi) => {
     for (const b of [lampPole, bulbs, trunks, fronds, small, crowns]) b.tag = pi;
     const gy = city.groundHeight(p.x, p.z);
     if (p.kind === 'lamp') {
@@ -689,26 +693,28 @@ export function buildCity(city: City, hd = false): CityView {
     }
   });
   const metal = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.5 });
+  if (!street) {
   group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }));
   group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
   group.add(trunks.buildChunked(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }));
   group.add(fronds.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }));
   group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
   group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
+  }
   group.add(buildLandmarks(city));
   // Warm pools of light under lamps (cheap fake: additive discs).
   const pool = new BoxBatch();
   pool.registry = propInstances;
   pool.hideTagged = true;
-  city.props.forEach((p, pi) => {
+  if (!street) city.props.forEach((p, pi) => {
     if (p.kind !== 'lamp') return;
     pool.tag = pi;
     const f = forward(p.rot);
     pool.add(p.x - f.x * 1.7, city.groundHeight(p.x - f.x * 1.7, p.z - f.z * 1.7) + 0.1, p.z - f.z * 1.7, 9, 1, 9, 0xffb860);
   });
   const poolGeo = new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2);
-  const poolMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-  group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));
+  const poolMat = street ? street.poolMat : new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  if (!street) group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));
 
 
   // ---- Beach, lifeguard towers, ocean.
