@@ -161,9 +161,21 @@ export class Foliage {
   /** item index → flattened. */
   readonly flat = new Map<number, FlatFoliage>();
   private grid = new Map<number, number[]>();
+  /** Per-item stamp of the last query that visited it (dedupes grid cells without a Set per call). */
+  private seen: Uint32Array;
+  private query = 0;
+
+  private newQuery(): number {
+    if (++this.query === 0xffffffff) {
+      this.seen.fill(0);
+      this.query = 1;
+    }
+    return this.query;
+  }
 
   constructor(city: City | { items: FoliageItem[] }) {
     this.items = 'items' in city ? city.items : [...villaHedges(city), ...parkBushes(city)];
+    this.seen = new Uint32Array(this.items.length);
     this.items.forEach((p, i) => {
       const r = Math.max(p.hl, p.hw);
       for (let gx = Math.floor((p.x - r) / CELL); gx <= Math.floor((p.x + r) / CELL); gx++) {
@@ -182,14 +194,14 @@ export class Foliage {
     const f = forward(v.heading);
     const r = right(v.heading);
     const reach = Math.max(v.spec.length, v.spec.width) / 2 + 2.5;
-    const seen = new Set<number>();
+    const q = this.newQuery();
     for (let gx = Math.floor((v.x - reach) / CELL); gx <= Math.floor((v.x + reach) / CELL); gx++) {
       for (let gz = Math.floor((v.z - reach) / CELL); gz <= Math.floor((v.z + reach) / CELL); gz++) {
         const list = this.grid.get(key(gx, gz));
         if (!list) continue;
         for (const i of list) {
-          if (seen.has(i)) continue;
-          seen.add(i);
+          if (this.seen[i] === q) continue;
+          this.seen[i] = q;
           const p = this.items[i];
           const dx = p.x - v.x;
           const dz = p.z - v.z;
@@ -245,14 +257,14 @@ export class Foliage {
 
   /** Standing items near a point (flattened ones can be stepped over). */
   private standing(x: number, z: number, r: number, fn: (i: number, p: FoliageItem) => void): void {
-    const seen = new Set<number>();
+    const q = this.newQuery();
     for (let gx = Math.floor((x - r) / CELL); gx <= Math.floor((x + r) / CELL); gx++) {
       for (let gz = Math.floor((z - r) / CELL); gz <= Math.floor((z + r) / CELL); gz++) {
         const list = this.grid.get(key(gx, gz));
         if (!list) continue;
         for (const i of list) {
-          if (seen.has(i) || this.flat.has(i)) continue;
-          seen.add(i);
+          if (this.seen[i] === q || this.flat.has(i)) continue;
+          this.seen[i] = q;
           fn(i, this.items[i]);
         }
       }
@@ -332,7 +344,7 @@ export class Foliage {
     let best = max;
     const ex = ox + dx * max;
     const ez = oz + dz * max;
-    const seen = new Set<number>();
+    const q = this.newQuery();
     const steps = Math.ceil((Math.hypot(ex - ox, ez - oz) || 1) / CELL) + 1;
     for (let s = 0; s <= steps; s++) {
       const x = ox + ((ex - ox) * s) / steps;
@@ -340,8 +352,8 @@ export class Foliage {
       const list = this.grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
       if (!list) continue;
       for (const i of list) {
-        if (seen.has(i) || this.flat.has(i)) continue;
-        seen.add(i);
+        if (this.seen[i] === q || this.flat.has(i)) continue;
+        this.seen[i] = q;
         const p = this.items[i];
         if (p.kind !== 'hedge') continue;
         // Slab test in the hedge's frame (it stands from its base to base + h).
