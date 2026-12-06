@@ -10,6 +10,10 @@
  * programs, memory, live counts, shadow updates, resolution, and a 5 s frame-time sparkline.
  * Below: the player's position, district, time, weather, wanted state and car damage.
  * While it's open, hurting someone shows a floating damage number (from the `pedHit` event).
+ * Hitch log: the last few frames over 50 ms stay on screen (so they can be screenshotted after a
+ * freeze) with their section split and the cause where it is known: shaders compiled that frame, a
+ * heap drop (a major GC, probably), or one-off work the renderer noted (`prof.note`: interior chunk
+ * builds, car LOD merges, new car models, reflection-map bakes...).
  *
  * `window.perf` holds the last numbers for scripts.
  */
@@ -59,6 +63,12 @@ export class DebugScreen {
   private sparkCd = 0;
   private floaters: Floater[] = [];
   private v = new THREE.Vector3();
+  private hitchEl: HTMLDivElement;
+  private hitches: string[] = [];
+  private programs = -1;
+  private compiles = 0;
+  private lastCompile = 0;
+  private heapLast = 0;
   private size = new THREE.Vector2();
   readonly stats: Record<string, number | string> = {};
   /** Given to the simulation while the screen is open (null otherwise: no cost). */
@@ -88,7 +98,9 @@ export class DebugScreen {
     this.text = document.createElement('div');
     this.world = document.createElement('div');
     this.world.style.cssText = 'margin-top:4px;color:#bcd';
-    this.el.append(this.text, this.canvas, this.world);
+    this.hitchEl = document.createElement('div');
+    this.hitchEl.style.cssText = 'margin-top:4px;color:#ffcf8a';
+    this.el.append(this.text, this.canvas, this.world, this.hitchEl);
     parent.appendChild(this.el);
     prof.attach(view.renderer);
     sim.bus.on('pedHit', (e) => {
@@ -177,6 +189,7 @@ export class DebugScreen {
         split: FRAME_SECTIONS.filter((k) => k !== 'other' && c[k] >= 0.5).map((k) => `${k} ${c[k].toFixed(0)}`).join(' ') + ` idle ${Math.max(0, ms - busy).toFixed(0)} x${this.steps}`,
       };
     }
+    this.watchHitch(ms, c, now);
     const i = this.ringN++ & 1023;
     this.ring[i] = ms;
     this.ringT[i] = now;
@@ -186,6 +199,36 @@ export class DebugScreen {
       this.drawSpark(now);
     }
     if (this.winT >= 1000) this.report();
+  }
+
+  /** Compiles and heap drops every frame; frames over 50 ms go into the hitch log with their causes. */
+  private watchHitch(ms: number, c: Record<FrameSection, number>, now: number): void {
+    const causes = prof.takeNotes();
+    const progs = this.view.renderer.info.programs?.length ?? 0;
+    if (this.programs >= 0 && progs > this.programs) {
+      this.compiles += progs - this.programs;
+      this.lastCompile = now;
+      // Which ones (three names a program after its material): also logged so they can be precompiled.
+      const list = this.view.renderer.info.programs ?? [];
+      const names = list.slice(this.programs).map((pr) => (pr as { name?: string }).name || '?');
+      console.info('[perf] shader compiled in play:', names.join(', '));
+      causes.unshift(`compiled ${progs - this.programs} shader${progs - this.programs > 1 ? 's' : ''} (${names.slice(0, 3).join(', ')})`);
+    }
+    this.programs = progs;
+    const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    if (mem) {
+      const h = mem.usedJSHeapSize;
+      if (this.heapLast - h > 24 * 1048576) causes.push(`heap -${((this.heapLast - h) / 1048576).toFixed(0)}M (GC?)`);
+      this.heapLast = h;
+    }
+    if (ms < 50) return;
+    const busy = FRAME_SECTIONS.reduce((a, k) => a + (k === 'other' ? 0 : c[k]), 0);
+    const split = FRAME_SECTIONS.filter((k) => k !== 'other' && c[k] >= 1).map((k) => `${k} ${c[k].toFixed(0)}`).join(' ');
+    const t = new Date();
+    const hhmmss = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    this.hitches.unshift(`${hhmmss} ${ms.toFixed(0).padStart(4)} ms  ${split} idle ${Math.max(0, ms - busy).toFixed(0)} x${this.steps}` + (causes.length ? `\n         ${causes.join(', ')}` : '  (cause unknown)'));
+    if (this.hitches.length > 5) this.hitches.length = 5;
+    this.hitchEl.textContent = 'hitches (>50 ms):\n' + this.hitches.join('\n');
   }
 
   private resetWindow(): void {
@@ -244,10 +287,11 @@ export class DebugScreen {
       `${(1000 / frameMs).toFixed(0)} fps ${frameMs.toFixed(1)} ms (worst ${this.worst.ms.toFixed(0)})  ${bound}`,
       col(`sim   ${f(a('sim'))} x${(this.stepsAcc / n).toFixed(2)} (max ${this.maxSteps})`, `scene ${f(a('scene'))}${gs('scene')}`),
       col(`view  ${f(a('view'))}`, `post  ${f(a('post'))}${gs('post')}`),
-      col(`shad  ${f(a('shadow'))}${gs('shadow')}${(shadows / secs).toFixed(0)}/s`, `hud   ${f(a('hud'))}`),
+      col(`shad  ${f(a('shadow'))}${gs('shadow')}`, `hud   ${f(a('hud'))}`),
       col(`other ${f(a('other'))}`, `idle  ${f(wait)}` + (g ? ` gpu ${gpuMs.toFixed(1)}` : prof.hasGpuTimer ? ' gpu ...' : ' gpu n/a')),
       ` sim: ${simLine || '-'}`,
       `worst: ${this.worst.split}`,
+      `compiles in play ${this.compiles}` + (this.compiles ? ` (last ${((performance.now() - this.lastCompile) / 1000).toFixed(0)} s ago)` : '') + `  shadow maps ${(shadows / secs).toFixed(0)}/s (near cascade each frame)`,
       `draws ${(this.calls / n).toFixed(0)} tris ${(this.tris / n / 1e6).toFixed(2)}M prog ${info.programs?.length ?? 0} geo ${info.memory.geometries} tex ${info.memory.textures}` + (mem ? ` heap ${(mem.usedJSHeapSize / 1048576).toFixed(0)}M` : ''),
       `peds ${peds} cars ${sim.vehicles.length} cops ${sim.police.size}+${cops}${sim.heli ? '+heli' : ''} fx ${sim.sparks.length + sim.tracers.length + sim.explosions.length}` +
         (this.view.cityShadow ? ` far ${(far / secs).toFixed(0)}/s` : '') + `  ${this.size.x}x${this.size.y}@${r.getPixelRatio().toFixed(2)}`,
