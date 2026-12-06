@@ -1062,7 +1062,7 @@ export class PeopleRendererHD {
     bd.strideK = (look?.walk.stride ?? 1) * (1 - old * 0.22);
     bd.sway = (look?.walk.sway ?? 1) * lerp(1, 1.45, fem);
     bd.stagger = (((tr.seed * 3.7) % 1) - 0.5) * 0.14 + st.crouch * 0.12;
-    const crouchT = pose === 'cower' ? 1 : guard ? 0.18 : act === 'enter' || act === 'jack' ? 0 : 0;
+    const crouchT = pose === 'cower' ? 1 : guard ? 0.18 : act === 'vault' ? 0.75 : 0;
     st.crouch += (crouchT - st.crouch) * (1 - Math.exp(-dt / (player ? 0.1 : 0.2)));
     const gin = this.gin;
     gin.x = p.x;
@@ -1269,7 +1269,16 @@ export class PeopleRendererHD {
     const fists = guard || (pose === 'punch' && !hm);
     if (fists && pose === 'punch' && st.t === 0) st.punchSide = -st.punchSide;
     const fid = idleNow && st.go.amt < 0.25 ? fk : Fidget.None;
-    if (hands && pose !== 'aim') {
+    if (act === 'vault') {
+      // vaulting (sim player.vault): hands planted on the top in front, leaning across it; the
+      // knees tuck through the crouch (crouchT above)
+      const plant = Math.sin(Math.PI * clamp(p.actT ?? 0, 0, 1));
+      for (const s of SIDES) armIK(s, chestLocal(s * 0.2, -0.3 - plant * 0.18, 0.22 + plant * 0.12), chestLocal(s, -1, -0.2), chestLocal(0, -0.2, 1), chestLocal(-s * 0.2, 1, 0));
+      fist(1, 0.1);
+      fist(-1, 0.1);
+      this.addR(B.spine, 0.3 * plant, 0, 0);
+      this.addR(B.chest, 0.12 * plant, 0, 0);
+    } else if (hands && pose !== 'aim') {
       // held up at gunpoint: hands up by the head, open, palms to the gunman, elbows only half bent;
       // shoulders hunched, chin down, the face turned a little away; fast shallow breathing, a tremble
       const tw = Math.sin(t * 29) * 0.008 + Math.sin(t * 17.3) * 0.006;

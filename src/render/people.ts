@@ -44,7 +44,7 @@ export interface PersonDraw {
   health?: number;
   limp?: number;
   mugged?: number;
-  act?: 'enter' | 'jack';
+  act?: 'enter' | 'jack' | 'vault';
   actT?: number;
   /** Gunshot wounds (every quality): where they are, and the latest hit (seconds ago in hitAge). */
   wounds?: WoundSet;
@@ -133,12 +133,14 @@ export class PeopleRenderer {
     this.q.setFromEuler(this.e);
     this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15 - sag, p.z), this.q, this.s.set(1, 1, 1));
 
-    const swing = p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0;
+    // Vaulting: legs swung up and through, body leaning over, hands planted on the top.
+    const vault = p.act === 'vault' ? Math.sin(Math.PI * Math.min(1, Math.max(0, p.actT ?? 0))) : 0;
+    const swing = (p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0) * (1 - vault);
     const crouch = p.pose === 'cower' ? -0.35 : 0;
     const hip = 0.92 + crouch;
-    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, p.pants);
-    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, p.pants);
-    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, p.pose === 'cower' ? 0.3 : 0, 0, 0, hip, p.shirt);
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + (p.pose === 'cower' ? -1.2 : 0) - vault * 1.3, 0, 0, hip, p.pants);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + (p.pose === 'cower' ? -1.2 : 0) - vault * 1.1, 0, 0, hip, p.pants);
+    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, p.pose === 'cower' ? 0.3 : vault * 0.35, 0, 0, hip, p.shirt);
     const sh = hip + 0.62;
     let aL = -swing * 0.8;
     let aR = swing * 0.8;
@@ -157,6 +159,10 @@ export class PeopleRenderer {
     if (p.pose === 'watch') {
       aL = -0.3;
       aR = -0.3;
+    }
+    if (vault > 0) {
+      aL = -0.55 * vault;
+      aR = -0.55 * vault;
     }
     this.put('armL', i, -0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
     this.put('armR', i, 0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);

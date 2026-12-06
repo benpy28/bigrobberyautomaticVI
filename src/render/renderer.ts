@@ -1402,8 +1402,8 @@ export class GameRenderer {
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
         health: p.health,
-        act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : undefined,
-        actT: sim.mode.mode === 'entering' ? 1 - sim.mode.timer / (sim.mode.jacking ? JACK_DURATION : ENTER_DURATION) : undefined,
+        act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : p.vault ? 'vault' : undefined,
+        actT: sim.mode.mode === 'entering' ? 1 - sim.mode.timer / (sim.mode.jacking ? JACK_DURATION : ENTER_DURATION) : p.vault ? p.vault.t / p.vault.dur : undefined,
       });
     }
     for (const q of sim.peds) {
