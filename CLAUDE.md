@@ -390,9 +390,14 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   1.2 m/s, crawl 1.8 m/s draining energy, head at the surface, no guns. Quay walls are hard edges; E /
   Space within 1.5 m of a quay or bank (`landingNear`, shared with boats) climbs out, the beach you swim
   onto. Nobody drowns. Officers on foot wait at the quay and can't cuff a swimmer; people knocked in swim
-  to the nearest bank. A boat lost far out leaves you swimming where it was.
+  to the nearest bank. A boat lost far out leaves you swimming where it was. Water is the exact outlines
+  and the curved coast (`coastX`), same answers as `city.waterLevelAt`, through a cached grid (32 m
+  region lists + a lazy 4 m cell cache: a cell no outline crosses is one answer, edge cells are tested
+  exactly). `landingNear` rings out from you to the nearest dry spot clear of walls (boats:
+  `LANDING_REACH`). A dropped gun that lands in the water sinks (`dropWeapon(x, z, id, y)`).
 - Bodies don't overlap (`src/ai/crowd.ts`): people are pushed out of every vehicle's collision circles each
-  step (boats only push swimmers), with no damage (fast cars still use the run-over path), and keep a soft
+  step (boats only push swimmers; a standing car's boxes are reused between steps, so the parked kerbs
+  cost nothing), with no damage (fast cars still use the run-over path), and keep a soft
   distance from each other on a spatial hash (step right when walking into someone).
 - Getting out above 5 m/s is a bail (`bailHurt`, `bailDownTime` in `rider.ts`): knocked down, tumbling, hurt
   by speed; the car rolls on driverless. Exit side (`exitSpot`): left, right, then the back; never into a

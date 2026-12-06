@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation, WEAPON_PICKUP_TTL } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { hurtPed } from '../src/ai/peds';
+import { WATER_DROP } from '../src/world/city';
 import { carriedCount, CARRY_LIMIT, weaponIndex, WEAPONS } from '../src/player/player';
 
 const DT = 1 / 60;
@@ -50,7 +51,7 @@ describe('dropped weapons', () => {
     const sim = quiet();
     const rifle = weaponIndex('rifle');
     expect(sim.player.owned[rifle]).toBe(false);
-    const pk = sim.dropWeapon(sim.player.x - 4, sim.player.z, 'rifle');
+    const pk = sim.dropWeapon(sim.player.x - 4, sim.player.z, 'rifle')!;
     run(sim, 2, { moveZ: 1, cameraYaw: -Math.PI / 2 });
     expect(sim.pickups.includes(pk)).toBe(false);
     expect(sim.player.owned[rifle]).toBe(true);
@@ -65,7 +66,7 @@ describe('dropped weapons', () => {
       p.carried[weaponIndex(id)] = true;
     }
     expect(carriedCount(p)).toBe(CARRY_LIMIT);
-    const pk = sim.dropWeapon(p.x - 1, p.z, 'rifle');
+    const pk = sim.dropWeapon(p.x - 1, p.z, 'rifle')!;
     run(sim, 0.5, { moveZ: 1, cameraYaw: -Math.PI / 2 });
     expect(sim.pickups.includes(pk)).toBe(true);
     expect(p.carried[weaponIndex('rifle')]).toBe(false);
@@ -74,7 +75,8 @@ describe('dropped weapons', () => {
 
   it('dropped guns are gone after ~2 minutes', () => {
     const sim = quiet();
-    const pk = sim.dropWeapon(sim.player.x + 60, sim.player.z + 60, 'pistol');
+    // (Inland: the player starts by the beach, and +60 m east is the sea, where a gun sinks.)
+    const pk = sim.dropWeapon(sim.player.x - 60, sim.player.z + 60, 'pistol')!;
     expect(pk.expires).toBeCloseTo(sim.time + WEAPON_PICKUP_TTL, 5);
     expect(WEAPON_PICKUP_TTL).toBeGreaterThanOrEqual(100);
     expect(WEAPON_PICKUP_TTL).toBeLessThanOrEqual(150);
@@ -83,5 +85,43 @@ describe('dropped weapons', () => {
     sim.time += WEAPON_PICKUP_TTL;
     run(sim, 0.1);
     expect(sim.pickups.includes(pk)).toBe(false);
+  });
+
+  it('a gun dropped into the water sinks: the exact outlines and the curved coast, not the old boxes', () => {
+    const sim = quiet();
+    const c = sim.city;
+    // Out in the bay past the curved shore (Gull Head pushes the coast well past the old straight line).
+    expect(sim.dropWeapon(c.coastX(770) + 8, 770, 'pistol')).toBeNull();
+    // On the headland's sand, east of the old beach edge: dry ground, the gun stays.
+    expect(sim.dropWeapon(c.coastX(770) - 10, 770, 'pistol')).not.toBeNull();
+    // A lake's bounding-box corner that is really shore: the gun stays; the open middle: it sinks.
+    let corner = 0;
+    let open = 0;
+    for (const w of c.water.filter((q) => q.kind === 'lake')) {
+      const b = w.box;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      if (c.waterAt(cx, cz) === w && !c.isBridge(cx, cz)) {
+        expect(sim.dropWeapon(cx, cz, 'rifle', w.level - 0.5)).toBeNull();
+        open++;
+      }
+      const kx = b.minX + 1.5;
+      const kz = b.minZ + 1.5;
+      if (!c.waterAt(kx, kz) && c.waterLevelAt(kx, kz) === null) {
+        expect(sim.dropWeapon(kx, kz, 'rifle', c.groundHeight(kx, kz))).not.toBeNull();
+        corner++;
+      }
+    }
+    expect(open).toBeGreaterThan(0);
+    expect(corner).toBeGreaterThan(0);
+    // Dropped on a bridge deck (up above the water): it lies on the deck.
+    const canal = c.water.find((w) => w.kind === 'canal' && w.channel)!;
+    let bridge: { x: number; z: number } | null = null;
+    for (let x = canal.box.minX; x < canal.box.maxX && !bridge; x += 1) {
+      for (let z = canal.box.minZ; z < canal.box.maxZ && !bridge; z += 1) if (c.isBridge(x, z)) bridge = { x, z };
+    }
+    expect(bridge).not.toBeNull();
+    expect(sim.dropWeapon(bridge!.x, bridge!.z, 'pistol', canal.level + WATER_DROP)).not.toBeNull();
+    expect(sim.dropWeapon(bridge!.x, bridge!.z, 'pistol', canal.level - 0.5)).toBeNull();
   });
 });

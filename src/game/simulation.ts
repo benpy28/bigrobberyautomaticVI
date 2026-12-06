@@ -419,8 +419,13 @@ export class Simulation {
     return p;
   }
 
-  /** A gun on the ground (knocked out of someone's hand, or dropped by the dead): walk over it to take it. */
-  dropWeapon(x: number, z: number, id: WeaponId): Pickup {
+  /**
+   * A gun on the ground (knocked out of someone's hand, or dropped by the dead): walk over it to
+   * take it. `y` is the height it falls from (the holder's feet): one that lands in the water
+   * (the exact outlines and the curved coast; a bridge deck is dry) sinks and is gone.
+   */
+  dropWeapon(x: number, z: number, id: WeaponId, y = this.city.groundHeight(x, z)): Pickup | null {
+    if (swimSurfaceAt(this.city, x, z, y) !== null) return null;
     const pk: Pickup = { id: this.nextPickupId++, kind: 'weapon', weapon: weaponIndex(id), x, z, amount: 0, respawn: -1, taken: 0, spawnIndex: -1, expires: this.time + WEAPON_PICKUP_TTL };
     this.pickups.push(pk);
     return pk;
@@ -1631,7 +1636,7 @@ export class Simulation {
       if (part === 'leg') p.limp = Math.min(0.6, (p.limp ?? 0) + 0.3);
       else if (p.role === 'civ' && p.armed && this.rng.chance(0.5)) {
         p.armed = false; // drops the gun
-        if (!p.gunDropped) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.6, p.z + Math.cos(p.id * 2.4) * 0.6, this.gunOf(p) ?? 'pistol');
+        if (!p.gunDropped) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.6, p.z + Math.cos(p.id * 2.4) * 0.6, this.gunOf(p) ?? 'pistol', p.y);
         p.gunDropped = true;
         if (p.mode === 'fight') p.fists = true;
       }
@@ -4956,7 +4961,7 @@ export class Simulation {
       p.gunDropped = true;
       const g = this.gunOf(p);
       // Beside the body (placed from the id: no draw on the shared random stream).
-      if (g) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.8, p.z + Math.cos(p.id * 2.4) * 0.8, g);
+      if (g) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.8, p.z + Math.cos(p.id * 2.4) * 0.8, g, p.y);
     }
     const onFoot = this.mode.mode === 'onFoot' && !this.riding && !this.player.swimming;
     for (const pk of this.pickups) {

@@ -100,4 +100,38 @@ describe('bodies in contact', () => {
     expect(checks / 600).toBeLessThan(400);
     expect(ms).toBeLessThan(2); // generous: a loaded test machine
   });
+
+  it('a standing car keeps its boxes between steps, and a car that moves takes them along', () => {
+    const sim = new Simulation(41);
+    const car = sim.vehicles.find((v) => v.spec.body === 'car')!;
+    const vg = new VehicleGrid();
+    const boxes = () => {
+      const out: { x: number; z: number }[] = [];
+      vg.forEachBox(car.x, car.z, 6, (b) => {
+        if (b.id === car.id && !out.some((o) => o.x === b.x && o.z === b.z)) out.push(b);
+      });
+      return out;
+    };
+    vg.build([car]);
+    const first = boxes();
+    expect(first.length).toBeGreaterThan(0);
+    // Standing still (a parked car): the very same box objects, nothing rebuilt.
+    vg.build([car]);
+    const again = boxes();
+    expect(again.length).toBe(first.length);
+    again.forEach((b, i) => expect(b).toBe(first[i]));
+    // It moves 5 m: a person standing where it now is gets pushed out, one where it was doesn't.
+    const ox = car.x;
+    const oz = car.z;
+    car.x += 5 * Math.sin(car.heading);
+    car.z += 5 * Math.cos(car.heading);
+    vg.build([car]);
+    const here: Body = { x: car.x + 0.2, z: car.z, y: car.y, vx: 0, vz: 0 };
+    expect(vg.pushOut(here, PED_RADIUS)).toBe(true);
+    const there: Body = { x: ox, z: oz, y: car.y, vx: 0, vz: 0 };
+    expect(vg.pushOut(there, PED_RADIUS)).toBe(false);
+    // Gone from the list: gone from the grid.
+    vg.build([]);
+    expect(boxes().length).toBe(0);
+  });
 });

@@ -39,11 +39,23 @@ interface Entry {
   rad: number;
 }
 
+/** A vehicle's boxes as of its last pose: reused while it stands still (the kerbs are lined with parked cars). */
+interface Cached {
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  stamp: number;
+  entries: Entry[];
+}
+
 /** Vehicles' foot-collision boxes bucketed by an 8 m grid (rebuilt each step). */
 export class VehicleGrid {
   private cells = new Map<number, Entry[]>();
   private pool: Entry[][] = [];
   private boxes: FootBox[] = [];
+  private cache = new Map<VehicleState, Cached>();
+  private stamp = 0;
 
   build(vehicles: readonly VehicleState[], skip?: (v: VehicleState) => boolean): void {
     for (const list of this.cells.values()) {
@@ -52,14 +64,33 @@ export class VehicleGrid {
     }
     this.cells.clear();
     const boxes = this.boxes;
+    const stamp = ++this.stamp;
     for (const v of vehicles) {
       if (skip?.(v)) continue;
-      boxes.length = 0;
-      vehicleFootBoxes(v, boxes);
-      const boat = v.spec.body === 'boat';
-      for (const b of boxes) {
-        const rad = Math.hypot(b.hw, b.hl);
-        const e: Entry = { box: b, boat, rad };
+      let c = this.cache.get(v);
+      if (!c || c.x !== v.x || c.y !== v.y || c.z !== v.z || c.heading !== v.heading) {
+        // Moved (or new): work its boxes out again, keeping the entry objects.
+        boxes.length = 0;
+        vehicleFootBoxes(v, boxes);
+        if (!c) this.cache.set(v, (c = { x: 0, y: 0, z: 0, heading: 0, stamp, entries: [] }));
+        c.x = v.x;
+        c.y = v.y;
+        c.z = v.z;
+        c.heading = v.heading;
+        const boat = v.spec.body === 'boat';
+        c.entries.length = Math.min(c.entries.length, boxes.length);
+        for (let i = 0; i < boxes.length; i++) {
+          const b = boxes[i];
+          const e = c.entries[i] ?? (c.entries[i] = { box: b, boat, rad: 0 });
+          e.box = b;
+          e.boat = boat;
+          e.rad = Math.hypot(b.hw, b.hl);
+        }
+      }
+      c.stamp = stamp;
+      for (const e of c.entries) {
+        const b = e.box;
+        const rad = e.rad;
         // A box goes in every cell its bounding circle touches.
         const cx0 = Math.floor((b.x - rad) / VCELL);
         const cx1 = Math.floor((b.x + rad) / VCELL);
@@ -78,6 +109,8 @@ export class VehicleGrid {
         }
       }
     }
+    // Forget vehicles that have gone (or were skipped this step).
+    for (const [v, c] of this.cache) if (c.stamp !== stamp) this.cache.delete(v);
   }
 
   /**
