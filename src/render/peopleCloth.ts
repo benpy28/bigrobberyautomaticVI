@@ -122,7 +122,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       d += n * pplG((p - vec3(sx * 0.058, 1.285, 0.075)) * vec3(1.0, 1.0, 0.8), 0.05) * bs * 0.016;
     }
   }
-  if (part == 3 || part == 7) {
+  if ((part == 3 || part == 7) && !(bot == 3 || bot == 7)) { // never push a seat out through a skirt
     float gl = pplH1(seed, 8.17) + fem * 0.25;
     for (int s = 0; s < 2; s++) {
       float sx = s == 0 ? 1.0 : -1.0;
@@ -146,9 +146,14 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
   bool vOpen = p.z > 0.0 && abs(p.x) < (p.y - vBot) * 0.75;
   bool neckOpen = openD < clamp((p.y - neckY) / (scoop ? 0.04 : 0.025), 0.0, 1.0) || vOpen || p.y > 1.48;
   float t = 0.0;
-  if (part == 1 || part == 2 || part == 3) {
-    if (p.y >= hemY && !neckOpen) {
-      t = pplTopT(top);
+  // the tops of the thighs (over the hips) dress like the torso round them, so the hem is one clean line
+  if (part == 1 || part == 2 || part == 3 || (part == 7 && p.y > hemY - 0.03)) {
+    // The top and the trousers are separate layers of different thickness. Blending the two across a
+    // band at the hem (rather than switching per vertex) keeps the hem a clean rolled edge: a hard switch
+    // follows the sculpt grid and leaves a sawtooth.
+    float tTop = 0.0, tBot = 0.0;
+    if (!neckOpen && part != 1) {
+      float t = pplTopT(top);
       bool loose = !(top == 6 || top == 10 || top == 8 || top == 9);
       // loose tops hang from the chest over the waist; a lip at the hem
       if (loose) t += smoothstep(1.24, 1.06, p.y) * smoothstep(-0.06, 0.04, p.z) * mix(0.007, 0.012, fem);
@@ -157,22 +162,27 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       if ((top == 8 || top == 9) && p.y > 1.0 && p.y < 1.43 && abs(n.x) < 0.75) t += 0.018; // plate carrier
       if (top == 15 && p.y > 0.95 && p.y < 1.45) t += 0.004; // vest over the tee
       if (top == 5 || top == 14 || top == 13) t += smoothstep(0.03, 0.0, abs(abs(p.x) - 0.062 - (1.42 - p.y) * 0.03)) * step(0.0, p.z) * 0.004; // the open edge
-    } else if (p.y < hemY && !skirtW && part != 1) {
-      t = pplBotT(bot) + (1.0 - smoothstep(0.0, 0.03, abs(p.y - 0.975))) * 0.002; // waistband
-      if (uni > 0 || top == 2 || top == 14 || top == 7) t += 0.0015 * step(0.96, p.y); // belt
-    } else if (part == 1 && !neckOpen) t = pplTopT(top) * 0.6;
+      tTop = t;
+    }
+    if (!skirtW && part != 1) {
+      tBot = pplBotT(bot) + (1.0 - smoothstep(0.0, 0.03, abs(p.y - 0.975))) * 0.002; // waistband
+      if (uni > 0 || top == 2 || top == 14 || top == 7) tBot += 0.0015 * smoothstep(0.95, 0.97, p.y); // belt
+    }
+    if (part == 1) t = neckOpen ? 0.0 : pplTopT(top) * 0.6;
+    else t = mix(tBot, tTop, smoothstep(hemY - 0.014, hemY + 0.022, p.y));
     // collars stand up a little
     if ((top == 2 || top == 3 || top == 7 || top == 14) && part == 1 && p.y < 1.47 && !vOpen) t += 0.004;
   } else if (part == 4 || part == 5) {
-    if (limb < sleeve) {
+    if (limb < sleeve + 0.08) {
       t = pplTopT(top) * (top == 13 ? 0.9 : 0.75);
       if (top == 13) t += (0.5 + 0.5 * cos(limb * 6.2832 / 0.12)) * 0.006;
       if (sleeve < 0.5) t += smoothstep(sleeve - 0.18, sleeve, limb) * 0.009; // short sleeves flare
       else t += smoothstep(sleeve - 0.12, sleeve - 0.03, limb) * 0.004 * (1.0 - smoothstep(sleeve - 0.03, sleeve, limb)); // bunched above the cuff
       t += (1.0 - smoothstep(0.0, 0.02, sleeve - limb)) * 0.0015;
+      t *= smoothstep(sleeve + 0.08, sleeve - 0.02, limb);
     }
   } else if (part == 7 || part == 8 || part == 9) {
-    if (limb < legLen && !skirtW) {
+    if (limb < legLen + 0.06 && !skirtW) {
       t = pplBotT(bot);
       if (bot == 2) t += smoothstep(legLen - 0.3, legLen, limb) * 0.012; // shorts flare
       bool straight = bot == 1 || bot == 5 || bot == 9 || bot == 10 || bot == 6;
@@ -183,6 +193,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       t += (1.0 - smoothstep(0.0, 0.025, legLen - limb)) * 0.0015;
       // knees push out the fabric as they bend
       t += bend * 0.004 * exp(-pow((limb - 0.5) / 0.08, 2.0)) * step(0.0, n.z);
+      t *= smoothstep(legLen + 0.06, legLen - 0.015, limb);
     }
   }
   d += n * t;

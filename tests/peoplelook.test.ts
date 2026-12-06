@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { refineLook, TOP } from '../src/render/peopleLook';
+import { BOT, nearSkin, refineLook, TOP } from '../src/render/peopleLook';
 import type { LookHost } from '../src/render/peopleLook';
 import { PeopleRendererHD } from '../src/render/peopleHD';
-import { B, bodySpec, buildHair, buildHat, makeBodyType } from '../src/render/peopleMesh';
+import { B, bodySpec, buildBody, buildHair, buildHat, makeBodyType, P, SKIRT_LEN, SKIRT_TOP, skirtBack, skirtShape } from '../src/render/peopleMesh';
 
 // Ultra people (render-only): individual looks, extra hair / head gear, and feet that stay planted.
 
@@ -76,6 +76,73 @@ describe('people looks', () => {
     }
     for (const k of ['hood', 'hardhat', 'phones'] as const) expect(buildHat(k).getAttribute('position').count).toBeGreaterThan(100);
   }, 120000);
+});
+
+describe('clothes always cover', () => {
+  it('the skirt shell contains the hips and thighs it covers (nothing pokes through)', () => {
+    for (const lod of [2, 1] as const) {
+      const bt = makeBodyType(1);
+      const g = buildBody(bodySpec(bt), lod);
+      const shape = skirtShape(bt);
+      const pos = g.getAttribute('position');
+      const part = g.getAttribute('aPart');
+      let n = 0, worst = 0, wp: number[] = [];
+      for (let i = 0; i < pos.count; i++) {
+        const pt = Math.round(part.getX(i));
+        if (pt !== P.torso && pt !== P.pelvis && pt !== P.thigh) continue;
+        const y = pos.getY(i);
+        if (y > SKIRT_TOP - 0.01 || y < SKIRT_TOP - SKIRT_LEN + 0.02) continue;
+        const t = (SKIRT_TOP - y) / SKIRT_LEN;
+        // the mesh: rings at rows, straight between them, fold troughs 3.5% in
+        const rows = 6, k = Math.min(rows - 1, Math.floor(t * rows)), u = t * rows - k;
+        const a0 = shape(k / rows), a1 = shape((k + 1) / rows), fold = 1 - 0.035 * t;
+        const rx = (a0[0] + (a1[0] - a0[0]) * u) * fold, rz = (a0[1] + (a1[1] - a0[1]) * u) * fold;
+        const zc = pos.getZ(i) + 0.01;
+        const rzz = zc < 0 ? rz + skirtBack(t) : rz;
+        const e = Math.hypot(pos.getX(i) / rx, zc / rzz);
+        if (e > worst) wp = [pt, pos.getX(i), y, pos.getZ(i), rx, rz].map((v) => +v.toFixed(3));
+        worst = Math.max(worst, e);
+        n++;
+      }
+      expect(n).toBeGreaterThan(30);
+      // inside the shell everywhere, even the 6-ring skirt the mid and far LODs wear
+      expect(worst, `worst point ${wp}`).toBeLessThan(1);
+    }
+  }, 300000);
+
+  it('no garment is skin-coloured on its wearer (a tan suit on tan skin reads as naked)', () => {
+    const tans = [0xc8a27a, 0xa47a55, 0x8a6a4a, 0x6b4a32, 0xd9b89a, 0x4a3020, 0xb08968];
+    let moved = 0;
+    for (let f = 1; f <= 1200; f++) {
+      const h = host(f * 17 + 3);
+      // the sim hands out plenty of browns, beiges and tans
+      const c = new THREE.Color(tans[f % tans.length]);
+      if (f % 2) { h.outfit[0] = c.r; h.outfit[1] = c.g; h.outfit[2] = c.b; } else { h.outfit[4] = c.r; h.outfit[5] = c.g; h.outfit[6] = c.b; }
+      const before = nearSkin(h.outfit, f % 2 ? 0 : 4);
+      refineLook(h, f * 17 + 3);
+      expect(nearSkin(h.outfit, 0)).toBe(false);
+      expect(nearSkin(h.outfit, 4)).toBe(false);
+      if (before) moved++;
+    }
+    expect(moved).toBeGreaterThan(20); // the check really had something to do
+  });
+
+  it('a skirt shell is drawn exactly for skirts and dresses on women', () => {
+    for (let f = 1; f <= 300; f++) {
+      const h = host(f * 13 + 5);
+      h.sex = 1;
+      h.outfit[11] = 1;
+      h.outfit[7] = f % 2 ? BOT.skirt : BOT.dressBot;
+      if (f % 2 === 0) h.outfit[3] = TOP.dress;
+      refineLook(h, f * 13 + 5);
+      const bot = h.outfit[7];
+      expect(h.skirt).toBe(bot === BOT.skirt || bot === BOT.dressBot);
+    }
+    const m = host(8);
+    m.outfit[7] = BOT.jeans;
+    refineLook(m, 8);
+    expect(m.skirt).toBe(false);
+  });
 });
 
 describe('people animation', () => {

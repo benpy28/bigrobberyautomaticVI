@@ -16,7 +16,7 @@
  * badges and patches, tactical vests, camouflage; shoes with soles and laces.
  */
 import * as THREE from 'three';
-import { NBONES, STRIDE } from './peopleMesh';
+import { NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE } from './peopleMesh';
 import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN } from './peopleCloth';
 
 let patched = false;
@@ -167,6 +167,7 @@ void pplSurface(inout vec3 col) {
   bool armP = part == 4 || part == 5 || part == 6;
   bool legP = part == 7 || part == 8 || part == 9;
   bool skirtWearer = bot == 3 || bot == 7;
+  const float SKIRT_COVER = ${(SKIRT_TOP - SKIRT_LEN + 0.06).toFixed(3)};
   float hemY = 0.935;              // untucked tee
   if (top == 2 || top == 7 || top == 3 || top == 11) hemY = 0.995; // tucked
   if (top == 4 || top == 12 || top == 16) hemY = 0.9;
@@ -195,21 +196,27 @@ void pplSurface(inout vec3 col) {
     if ((collar || top == 12 || top == 8) && p.y < (top == 12 ? 1.5 : 1.47) && !vOpen) cls = 1;
   } else if (part == 2 || part == 3) {
     cls = neckOpen && !((collar || top == 12 || top == 8) && !vOpen) ? 0 : 1;
-    if (p.y < hemY) cls = skirtWearer ? 0 : 2;
-    if (skirtWearer && top == 10 && p.y < hemY) cls = 2;
+    // below the top's hem it's always the bottom: trousers, or (under a skirt shell) the skirt's cloth,
+    // so nothing that pokes through a skirt, or shows when it swings away, is ever bare skin
+    if (p.y < hemY) cls = 2;
   } else if (armP) {
     cls = vLimb < sleeve ? 1 : 0;
     if (part == 6 && uni == 2) cls = 8;
   } else if (legP) {
     cls = (vLimb < legLen && !skirtWearer) ? 2 : 0;
+    // under a skirt the upper thighs are covered too (down to just inside the skirt's hem)
+    if (skirtWearer && part == 7 && p.y > SKIRT_COVER) cls = 2;
     if (bot == 8 && vLimb < 0.97) cls = 2; // leggings/tights
     if (cls == 0 && p.y < 0.17 && p.y >= shoeTop && (legLen < 0.8 || skirtWearer) && seed > 0.35 && shoe != 3) cls = 6;
     if (p.y < shoeTop || part == 9 && p.y < shoeTop + 0.01) cls = 3;
     if (part == 9 && p.y >= shoeTop + 0.01) cls = (vLimb < legLen && !skirtWearer) ? 2 : 0;
+    // the thigh's triangles reach up over the hips: above the hem they're the top, like the torso
+    // round them (a per-triangle part switch there is what made hems look torn)
+    if (part == 7 && p.y >= hemY) cls = 1;
   }
   // a belt on tucked shirts and on most trousers
   bool belt = (uni == 1 || uni == 2 || uni == 3 || ((bot == 0 || bot == 1 || bot == 5) && (hemY > 0.99 || seed < 0.4)));
-  if ((part == 2 || part == 3) && belt && cls != 0 && p.y > 0.963 && p.y < (uni > 0 ? 1.005 : 0.993) && hemY > 0.96) cls = 7;
+  if ((part == 2 || part == 3 || part == 7) && belt && cls != 0 && p.y > 0.963 && p.y < (uni > 0 ? 1.005 : 0.993) && hemY > 0.96) cls = 7;
   // open jackets show the shirt underneath
   if (top == 5 && cls == 1 && (part == 2 || part == 1) && p.z > 0.0 && abs(p.x) < 0.062 + (1.42 - p.y) * 0.03 && p.y > hemY) cls = 9;
   // a suit: the shirt in the V between the lapels and at the collar
@@ -538,12 +545,22 @@ void pplSurface(inout vec3 col) {
           c *= 1.0 - pplLine(openD - 1.23, 0.02, fwidth(openD)) * 0.2 * smoothstep(neckY - 0.004, neckY + 0.012, p.y);
         }
       }
-      // stripes / checks
-      if (pat == 1) c = mix(c, accC, step(0.5, fract(p.y * 28.0)) * 0.85);
-      if (pat == 2) {
-        float a = step(0.62, fract((p.x + p.z * 0.3) * 18.0 + 0.1)), b = step(0.62, fract(p.y * 18.0));
-        c = mix(c, accC, (a + b) * 0.35);
-        c = mix(c, c * 0.65, a * b);
+      // stripes / checks: woven into the cloth, so they drape (low-frequency sag, pulled along the
+      // folds at the joints) and stay soft-edged at a distance; muted against the base colour
+      if (pat == 1 || pat == 2) {
+        vec3 dp = p + vec3(0.0, (pplNoise(p * 9.0 + seed * 7.0) - 0.5) * 0.012 - abs(p.x) * abs(p.x) * 0.25, 0.0);
+        dp.y += vBend * 0.01 * sin(p.x * 90.0);
+        vec3 tone = mix(c, accC, 0.7);
+        if (pat == 1) {
+          float sy = dp.y * 26.0;
+          c = mix(c, tone, smoothstep(-0.5, 0.5, (abs(fract(sy) - 0.5) - 0.25) / max(fwidth(sy) * 1.5, 0.02)) * 0.8);
+        } else {
+          float sx = (dp.x + dp.z * 0.3) * 18.0 + 0.1, sy = dp.y * 18.0;
+          float a = smoothstep(-0.5, 0.5, (fract(sx) - 0.64) / max(fwidth(sx) * 1.5, 0.02));
+          float b = smoothstep(-0.5, 0.5, (fract(sy) - 0.64) / max(fwidth(sy) * 1.5, 0.02));
+          c = mix(c, tone, (a + b) * 0.3);
+          c = mix(c, c * 0.75, a * b);
+        }
       }
       // button plackets (shirts, polos, uniforms)
       if ((st == 2 || st == 3 || st == 7) && p.z > 0.0 && (part == 2 || part == 1)) {
@@ -707,7 +724,7 @@ void pplSurface(inout vec3 col) {
       }
       // a print on the chest: generic shapes, slightly cracked
       if (print > 0 && part == 2 && p.z > 0.0 && !pplFar) {
-        vec2 q = vec2(p.x, p.y - 1.27);
+        vec2 q = vec2(p.x, p.y - 1.27 + (pplNoise(p * 14.0 + seed) - 0.5) * 0.006 - p.x * p.x * 0.3);
         float m = 0.0;
         if (print == 1) m = 1.0 - smoothstep(0.044, 0.046, length(q));
         else if (print == 2) m = step(abs(q.x), 0.08) * step(abs(q.y), 0.03) * step(0.35, fract(q.x * 38.0)) * step(0.3, fract(q.y * 48.0 + 0.5));

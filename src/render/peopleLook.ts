@@ -67,6 +67,8 @@ export interface LookHost {
   seed: number;
   outfit: Float32Array;
   look?: Look;
+  /** Wears the skirt shell (skirt or dress); kept in step with the bottom chosen here. */
+  skirt?: boolean;
 }
 
 function mix32(x: number): number {
@@ -111,6 +113,30 @@ function skinAt(u: number, out: number[]): void {
 const hsl = { h: 0, s: 0, l: 0 };
 const c0 = new THREE.Color();
 /** A dyed-fabric version of a sim colour: same hue, real-world saturation and value, per person. */
+const hsl2 = { h: 0, s: 0, l: 0 };
+/**
+ * Would cloth of this colour read as bare skin on this person? (A hue near the skin's, similar
+ * saturation and lightness: a tan suit on tan skin looks naked at any distance.)
+ */
+export function nearSkin(o: ArrayLike<number>, at: number, skinAt = 8): boolean {
+  c0.setRGB(o[at], o[at + 1], o[at + 2]).getHSL(hsl);
+  c0.setRGB(o[skinAt], o[skinAt + 1], o[skinAt + 2]).getHSL(hsl2);
+  const dh = Math.min(Math.abs(hsl.h - hsl2.h), 1 - Math.abs(hsl.h - hsl2.h));
+  return (dh < 0.09 || hsl.s < 0.2) && Math.abs(hsl.s - hsl2.s) < 0.4 && Math.abs(hsl.l - hsl2.l) < 0.17;
+}
+/** Push a garment colour's lightness well away from the skin's (the hue stays: descriptions still match). */
+function awayFromSkin(o: Float32Array, at: number): void {
+  if (!nearSkin(o, at)) return;
+  c0.setRGB(o[8], o[9], o[10]).getHSL(hsl2);
+  c0.setRGB(o[at], o[at + 1], o[at + 2]).getHSL(hsl);
+  const sl = hsl2.l;
+  const l = (hsl.l >= sl && sl + 0.24 <= 0.86) || sl - 0.24 < 0.03 ? sl + 0.24 : sl - 0.24;
+  c0.setHSL(hsl.h, hsl.s, l);
+  o[at] = c0.r;
+  o[at + 1] = c0.g;
+  o[at + 2] = c0.b;
+}
+
 function dye(o: Float32Array, at: number, rnd: () => number, strength = 1): void {
   c0.setRGB(o[at], o[at + 1], o[at + 2]);
   c0.getHSL(hsl);
@@ -228,8 +254,18 @@ export function refineLook(tr: LookHost, face: number): Look {
     o[5] = o[1];
     o[6] = o[2];
   }
+  // clothes never read as bare skin (a matching suit, scrubs or dress stays one colour)
+  const matched = o[4] === o[0] && o[5] === o[1] && o[6] === o[2];
+  awayFromSkin(o, 0);
+  if (matched) {
+    o[4] = o[0];
+    o[5] = o[1];
+    o[6] = o[2];
+  } else awayFromSkin(o, 4);
   o[3] = top;
   o[7] = bot;
+  // the skirt shell is only drawn for skirts and dresses, and only women have one
+  tr.skirt = tr.sex === 1 && (bot === BOT.skirt || bot === BOT.dressBot);
 
   // ---- hair: more styles, greying with age
   if (civ && !tr.hat) {
@@ -279,12 +315,14 @@ export function refineLook(tr: LookHost, face: number): Look {
   const earring = fem ? (r() < 0.5 ? 1 + Math.floor(r() * 2) : 0) : r() < 0.07 ? 1 : 0;
   o[27] = (o[27] % 8) + 8 * watch + 16 * earring;
   let print = 0;
-  if (civ && (top === TOP.tee || top === TOP.hoodie || top === TOP.sweater || top === TOP.tank) && o[31] % 4 === 0 && r() < 0.45) print = 1 + Math.floor(r() * 5);
+  if (civ && (top === TOP.tee || top === TOP.hoodie || top === TOP.sweater || top === TOP.tank) && o[31] % 4 === 0 && r() < 0.25) print = 1 + Math.floor(r() * 5);
   const makeup = fem && civ ? (r() < 0.6 ? 1 + Math.floor(r() * 3) : 0) : 0;
   let dirt = Math.floor(r() * r() * 3);
   if (top === TOP.hivis) dirt = 2 + Math.floor(r() * 2);
   if (top === TOP.suit || uni > 0) dirt = 0;
-  o[31] = (o[31] % 4) + 4 * print + 32 * makeup + 128 * dirt;
+  // most clothes are plain: keep stripes / checks on only some of the people the sim gave them to
+  const pat = civ && o[31] % 4 > 0 && (mix32(face * 7 + 3) & 1023) < 512 ? 0 : o[31] % 4;
+  o[31] = pat + 4 * print + 32 * makeup + 128 * dirt;
 
   // ---- body, posture and walk
   const sh = fem ? lerp(0.93, 1.04, r()) : lerp(0.94, 1.09, r());

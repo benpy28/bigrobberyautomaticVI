@@ -832,22 +832,84 @@ export function buildBody(spec: BodySpec, lod: Lod): THREE.BufferGeometry {
  * A skirt (A-line, waist to knee) as an open, double-sided shell. Skinned to the pelvis at the top and
  * increasingly to the thigh on each side towards the hem, so it swings with the legs.
  */
-export function buildSkirt(bt: BodyType, lod: Lod, length = 0.46): THREE.BufferGeometry {
+/** Skirt shell: waist height and length in bind space (the body under it is always clothed). */
+export const SKIRT_TOP = 1.005;
+export const SKIRT_LEN = 0.46;
+/** The skirt's radii at a fraction t (0 waist .. 1 hem) of its length. */
+export function skirtRadii(t: number): [number, number] {
+  const rx = lerp(0.142, 0.19, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.03 : 0.03);
+  const rz = lerp(0.112, 0.15, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.008 : 0.008);
+  return [rx, rz];
+}
+
+/** Back panel drop of the skirt (it hangs over the seat). */
+export function skirtBack(t: number): number {
+  return 0.025 * Math.min(1, t * 3);
+}
+
+const skirtFits = new WeakMap<BodyType, Float32Array>();
+const FIT_N = 48;
+/**
+ * The skirt's radii fitted to a body: each ring is pushed out until it clears the hips and thighs
+ * under it (sampled from the coarse body, with a margin for the detailed sculpt and the fold
+ * troughs), and below its widest point it never narrows again (cloth hangs, it doesn't cling).
+ */
+export function skirtShape(bt: BodyType): (t: number) => [number, number] {
+  let fit = skirtFits.get(bt);
+  if (!fit) {
+    fit = new Float32Array(FIT_N + 1).fill(1);
+    const g = buildBody(bodySpec(bt), 2);
+    const pos = g.getAttribute('position');
+    const part = g.getAttribute('aPart');
+    for (let i = 0; i < pos.count; i++) {
+      const pt = Math.round(part.getX(i));
+      if (pt !== P.torso && pt !== P.pelvis && pt !== P.thigh) continue;
+      const y = pos.getY(i);
+      for (let k = 0; k <= FIT_N; k++) {
+        const t = k / FIT_N;
+        if (Math.abs(y - (SKIRT_TOP - t * SKIRT_LEN)) > 0.03) continue;
+        const [rx, rz] = skirtRadii(t);
+        const zc = pos.getZ(i) + 0.01;
+        const e = Math.hypot(pos.getX(i) / rx, zc / (zc < 0 ? rz + skirtBack(t) : rz));
+        fit[k] = Math.max(fit[k], e * 1.07 / (1 - 0.035 * t));
+      }
+    }
+    g.dispose();
+    // hang straight down from the widest ring
+    let wide = 0;
+    for (let k = 0; k <= FIT_N; k++) {
+      const [rx] = skirtRadii(k / FIT_N);
+      wide = Math.max(wide, rx * fit[k]);
+      fit[k] = Math.max(fit[k], wide / rx);
+    }
+    skirtFits.set(bt, fit);
+  }
+  const f = fit;
+  return (t: number) => {
+    const u = Math.min(FIT_N, Math.max(0, t * FIT_N));
+    const k = Math.min(FIT_N - 1, Math.floor(u));
+    const s = lerp(f[k], f[k + 1], u - k);
+    const [rx, rz] = skirtRadii(t);
+    return [rx * s, rz * s];
+  };
+}
+
+export function buildSkirt(bt: BodyType, lod: Lod, length = SKIRT_LEN): THREE.BufferGeometry {
   const out = newBaked();
   const seg = lod === 0 ? 48 : 20;
   const rows = lod === 0 ? 14 : 6;
-  const top = 1.005;
+  const top = SKIRT_TOP;
+  const shape = skirtShape(bt);
   for (let r = 0; r <= rows; r++) {
     const t = r / rows;
     const y = top - t * length;
-    const rx = lerp(0.142, 0.19, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.03 : 0.03);
-    const rz = lerp(0.112, 0.15, Math.pow(t, 0.8)) + (t < 0.35 ? Math.sin((t / 0.35) * Math.PI * 0.5) * 0.008 : 0.008);
+    const [rx, rz] = shape(t);
     for (let s = 0; s <= seg; s++) {
       const a = (s / seg) * Math.PI * 2;
       // soft folds towards the hem
       const fold = 1 + Math.sin(a * 9) * 0.035 * t;
       const x = Math.sin(a) * rx * fold;
-      const z = Math.cos(a) * rz * fold - 0.01 - (t < 0.4 ? 0 : 0) + (Math.cos(a) < 0 ? -0.025 * Math.min(1, t * 3) : 0);
+      const z = Math.cos(a) * rz * fold - 0.01 - (t < 0.4 ? 0 : 0) + (Math.cos(a) < 0 ? -skirtBack(t) : 0);
       out.pos.push(x, y, z);
       const nx = Math.sin(a) / rx, nz = Math.cos(a) / rz;
       const nl = Math.hypot(nx, nz, 0.25);
