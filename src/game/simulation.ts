@@ -42,7 +42,7 @@ import {
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
-import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
+import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
@@ -73,6 +73,11 @@ export const VIEW_HALF_ANGLE = 1.15;
 export const PED_DRAW = 250;
 /** People this far in front of a car that honks react to it (m). */
 export const HORN_REACH = 15;
+/** Kerbside parking: spots within PARK_FILL get their car; cars go again past PARK_DESPAWN. */
+export const PARK_FILL = 125;
+export const PARK_DESPAWN = 170;
+/** Hard cap on parked cars (keeps the vehicle count and draw calls in budget). */
+export const PARK_MAX = 64;
 const ALARM_CAMERA = -1;
 
 export interface Tracer {
@@ -392,7 +397,13 @@ export class Simulation {
     this.populate(true);
     // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
     // second of play (it was a 30-50 ms step).
-    this.curb = curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...this.pumps]);
+    this.curb = this.kerbSpots();
+  }
+
+  /** Kerbside parking spots, clear of shop doors, fuel pumps and the street in front of each police station. */
+  private kerbSpots(): CurbSpot[] {
+    const stations = this.stations.map((l) => ({ ...this.stationKerb(l), r: 50 }));
+    return curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...stations, ...this.pumps]);
   }
 
   private spawnClerk(b: import('../world/city').Building): PedState | null {
@@ -1975,6 +1986,9 @@ export class Simulation {
       }
       const wasAlive = v.alive;
       this.rockBurning(v, false);
+      // Parked cars at rest sleep (there are a lot of them): anything that moves one wakes it.
+      const parked = this.parked.has(v.id) && v.driver === 'none' && v.alive && v.burning === 0;
+      if (parked && v.vx === 0 && v.vz === 0 && v.yawRate === 0 && !v.airborne) continue;
       if (isBoat(v)) stepBoat(v, input, dt, this.city, this.time);
       else {
         stepVehicle(v, input, dt, this.city);
@@ -1982,6 +1996,7 @@ export class Simulation {
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);
         if (v.overturned) this.overturned(v, dt);
+        if (parked && !v.airborne && Math.abs(v.vy) < 0.05 && speed(v) < 0.05 && Math.abs(v.yawRate) < 0.02) v.vx = v.vz = v.yawRate = v.vy = 0;
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
@@ -2607,7 +2622,8 @@ export class Simulation {
         scare(p, p.threatX, p.threatZ, 1);
         if (p.mode === 'watch' || p.mode === 'call') {
           p.mode = 'flee';
-          p.timer = 6;
+          // (A mugging victim who's just phoned it in stays hidden as long as they meant to.)
+          p.timer = Math.max(6, (p.hideUntil ?? 0) - this.time);
         }
       }
     }
@@ -2859,6 +2875,7 @@ export class Simulation {
       // They run for it (into the nearest safe building) and stay hidden a good while.
       t.mode = 'flee';
       t.timer = 30;
+      t.hideUntil = this.time + 30;
       t.threatX = this.px;
       t.threatZ = this.pz;
       this.sendToCover(t, this.px, this.pz);
@@ -3381,7 +3398,8 @@ export class Simulation {
     if (stars < 4) this.fourStarSince = -1;
     else if (this.fourStarSince < 0) this.fourStarSince = this.time;
     if (stars >= 4 && this.barricadeT <= 0 && this.time - this.fourStarSince >= BARRICADE_DELAY) {
-      this.barricadeT = 30;
+      // Every 30 s; sooner again if no car could get out to set one up.
+      this.barricadeT = 2;
       const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
       if (blocking < 4) {
         const nodes = this.city.traffic.nodes;
@@ -3391,7 +3409,7 @@ export class Simulation {
           const d = dist(node.x, node.z, this.px, this.pz);
           if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
           if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
-          this.spawnPoliceUnit(undefined, { x: node.x, z: node.z });
+          if (this.spawnPoliceUnit(undefined, { x: node.x, z: node.z })) this.barricadeT = 30;
           break;
         }
       }
@@ -4377,26 +4395,99 @@ export class Simulation {
     }
   }
 
-  /** Keep a ring of parked cars along the side streets around the player. */
+  /** Kerb spot index -> the parked car standing in it. */
+  private readonly curbCar = new Map<number, number>();
+  /** Spots whose car was taken or wrecked: left empty until you've gone well away. */
+  private readonly curbGone = new Set<number>();
+  /** Reused candidate list for stepParking (spot index, distance): no allocation per tick. */
+  private readonly parkCands: { si: number; d: number }[] = [];
+
+  /**
+   * Fill the kerbs around the player. Each spot is either always taken or always
+   * empty (`CurbSpot.taken`), so the streets look settled, not random. Cars appear
+   * only where you can't see them (`inView`, as for traffic and people; never within 20 m) and
+   * go again once you're PARK_DESPAWN away and they're out of sight. A car taken from a spot leaves
+   * it empty until you've left the area.
+   */
   private stepParking(dt: number): void {
     this.parkTimer -= dt;
     if (this.parkTimer > 0) return;
-    this.parkTimer = 1;
-    if (!this.curb) this.curb = curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...this.pumps]);
-    for (const id of [...this.parked]) if (!this.vehicleById(id)) this.parked.delete(id);
+    // Little and often: a few cars per quarter second (the step budget allows a handful of new vehicles per step).
+    this.parkTimer = 0.25;
+    this.curb ??= this.kerbSpots();
+    const curb = this.curb;
     const first = this.time < 1.5;
-    const target = 18;
-    for (let n = 0; n < (first ? 400 : 12) && this.parked.size < target && this.curb.length; n++) {
-      const s = this.curb[this.parkRng.int(0, this.curb.length - 1)];
-      const d = dist(s.x, s.z, this.px, this.pz);
-      if (d < (first ? 10 : 70) || d > 200) continue;
-      if (this.vehicles.some((v) => dist2(v.x, v.z, s.x, s.z) < 49)) continue;
+    // (Deleting the entry being visited is safe while iterating a Map or Set.)
+    for (const [si, id] of this.curbCar) {
+      const v = this.vehicleById(id);
+      const s = curb[si];
+      if (!v || !this.parked.has(id) || !v.alive || dist2(v.x, v.z, s.x, s.z) > 4) {
+        this.curbCar.delete(si);
+        this.curbGone.add(si);
+      }
+    }
+    for (const id of this.parked) {
+      const v = this.vehicleById(id);
+      if (!v) this.parked.delete(id);
+      // (Never out of plain view: one you can see stays till it's past the draw distance.)
+      else if (v.id !== this.lastVehicleId && dist(v.x, v.z, this.px, this.pz) > PARK_DESPAWN && (dist(v.x, v.z, this.px, this.pz) > this.drawDistance || !this.stillInView(this.keptCars, v.id, v.x, v.z, v.y + 1))) {
+        this.keptCars.delete(v.id);
+        this.removeVehicle(v.id);
+        this.parked.delete(id);
+      }
+    }
+    for (const si of this.curbGone) {
+      const s = curb[si];
+      if (dist(s.x, s.z, this.px, this.pz) > PARK_DESPAWN + 20) this.curbGone.delete(si);
+    }
+    // Nearest first, so the cap never leaves the street you're on empty.
+    const cands = this.parkCands;
+    let n = 0;
+    for (let si = 0; si < curb.length; si++) {
+      const s = curb[si];
+      if (!s.taken || this.curbCar.has(si) || this.curbGone.has(si)) continue;
+      const dx = s.x - this.px;
+      const dz = s.z - this.pz;
+      if (Math.abs(dx) > PARK_FILL || Math.abs(dz) > PARK_FILL) continue;
+      const d = Math.hypot(dx, dz);
+      if (d > PARK_FILL) continue;
+      if (first ? d < 6 : d < 20) continue;
+      const c = cands[n] ?? (cands[n] = { si: 0, d: 0 });
+      c.si = si;
+      c.d = d;
+      n++;
+    }
+    // Nearest first (insertion sort on the reused list: it's short, and nearly sorted tick to tick).
+    for (let i = 1; i < n; i++) {
+      const c = cands[i];
+      let j = i - 1;
+      while (j >= 0 && cands[j].d > c.d) {
+        cands[j + 1] = cands[j];
+        j--;
+      }
+      cands[j + 1] = c;
+    }
+    let budget = first ? 1000 : 3;
+    for (let ci = 0; ci < n; ci++) {
+      const si = cands[ci].si;
+      if (budget <= 0 || this.parked.size >= PARK_MAX) break;
+      const s = curb[si];
+      if (this.vehicles.some((v) => dist2(v.x, v.z, s.x, s.z) < 30)) continue;
+      // Never pop into view: the same sight test as traffic and people (view cone, buildings in the way).
       if (!first && this.inView(s.x, s.z)) continue;
-      const kinds = CIVILIAN_KINDS.filter((k) => k !== 'bus' && k !== 'truck' && k !== 'armored');
-      const v = this.spawnVehicle(this.parkRng.pick(kinds), s.x, s.z, s.heading);
+      const kinds = PARKED_KINDS[s.district];
+      const kind = kinds[this.parkRng.int(0, kinds.length - 1)];
+      // Colour from the parking stream too: filling the kerbs never shifts the rest of the city.
+      const v = this.spawnVehicle(kind, s.x, s.z, s.heading, this.parkRng.pick(SPECS[kind].colors));
       v.driver = 'none';
       v.fuel = this.parkRng.range(0.2, 0.9);
+      // Beaters: dents and scrapes from years on the street.
+      if (this.parkRng.chance(BEATER_CHANCE[s.district] ?? 0.05)) {
+        for (const k of ['front', 'rear', 'left', 'right'] as const) v.damage[k] = this.parkRng.chance(0.5) ? this.parkRng.range(0.15, 0.45) : 0;
+      }
       this.parked.add(v.id);
+      this.curbCar.set(si, v.id);
+      budget--;
     }
   }
 
@@ -5251,7 +5342,8 @@ export class Simulation {
       const [from, to] = n % 2 === 0 ? [a, b] : [b, a];
       const t = n % 2 === 0 ? bestT : 1 - bestT;
       const pose = spawnPose(this.city, from, to, Math.max(0.1, Math.min(0.9, t + (n >= 2 ? 0.08 : 0))));
-      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 64)) continue;
+      // (A car parked at the kerb beside the lane doesn't block it.)
+      if (this.vehicles.some((v) => { const d2 = dist2(v.x, v.z, pose.x, pose.z); return d2 < 64 && !(this.parked.has(v.id) && d2 > 5.5); })) continue;
       // From five stars the National Guard always sends at least one truck.
       const guardOut = [...this.police.keys()].some((id) => this.vehicleById(id)?.spec.kind === 'guard');
       const r = stars >= 5 && !guardOut && this.police.size >= 2 ? 0 : this.rng.next();

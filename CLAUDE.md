@@ -348,6 +348,13 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 ## Getting around and hiding
 
+- Kerbside parking (`curbSpots` in `src/vehicle/fuel.ts`, `sim.stepParking`): both kerbs of every side street are
+  lined with parked cars that suit the district (villas: luxury cars; docks: pickups, vans, dented beaters), avenues
+  only mid-block and sparsely, never by junctions, crosswalks, bus stops, hydrants, doors, drives or the street in
+  front of a police station. Cars fill in up to 125 m from you, only where you can't see them (`sim.inView`), and go
+  past 170 m once out of sight; the same kerb fills the same way every visit (own `parkRng`, so parking never shifts the main stream). A parked car is rarely
+  more than ~25 m away on a side street, ~45 m on an avenue (`tests/fuel.test.ts`). No keys: hot-wire them.
+
 - `src/world/transit.ts`: bus stops (with shelters) mid-block on the avenues; buses pull in and wait.
   Board a stopped bus or the cable car with F (gun away, small fare), ride as a passenger
   (`sim.riding`; not "on foot" for traffic/arrests), F to get off when it stops. Gun out, F hijacks.

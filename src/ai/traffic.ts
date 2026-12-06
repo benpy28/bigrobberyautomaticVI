@@ -423,7 +423,8 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
     }
   }
 
-  // Pull over towards the curb and slow right down when a siren comes up behind.
+  // Pull over towards the curb and slow right down when a siren comes up behind
+  // (only a little: the kerbs are lined with parked cars).
   let px = tx;
   let pz = tz;
   if (dodging) {
@@ -446,8 +447,8 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
     }
     if (brain.yielding) {
       const lr = right(Math.atan2(g.dx, g.dz));
-      px += lr.x * 2.6;
-      pz += lr.z * 2.6;
+      px += lr.x * 0.5;
+      pz += lr.z * 0.5;
       target = Math.min(target, 3);
     }
   }

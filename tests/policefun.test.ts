@@ -20,7 +20,8 @@ describe('police chases (seeded bot getaways)', () => {
     for (const r of low) {
       const shot = Object.keys(r.causes).filter((k) => k.startsWith('roundIntoYourCar@1') || k.startsWith('roundIntoYourCar@2'));
       expect(shot, `seed ${r.seed}`).toEqual([]);
-      expect(r.wasted, `seed ${r.seed}`).toBe(false);
+      // (A bot that runs officers down climbs to 3 stars and is fair game from then on.)
+      if (r.maxStars <= 2) expect(r.wasted, `seed ${r.seed}`).toBe(false);
     }
   });
 

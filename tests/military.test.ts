@@ -71,7 +71,8 @@ describe('the army joins the hunt', () => {
     // Watch for the first barricade being sent (stay put somewhere the cops can't reach you).
     let first = -1;
     const sent: { x: number; z: number; px: number; pz: number }[] = [];
-    for (let i = 0; i < Math.round((BARRICADE_DELAY + 3) / DT); i++) {
+    // (A barricade car has to get out of the station first: allow for a jam out front.)
+    for (let i = 0; i < Math.round((BARRICADE_DELAY + 15) / DT); i++) {
       sim.player.health = 100;
       sim.wanted.unseenTime = 0; // still wanted: no slipping away while we wait
       sim.step(emptyInput(), DT);

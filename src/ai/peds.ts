@@ -69,6 +69,8 @@ export interface PedState {
   navZ?: number;
   navT?: number;
   /** Where this person is running to hide (inside a doorway / behind cover). */
+  /** Sim time until which they stay hidden (a mugging victim keeps out of sight ~30 s, even after phoning it in). */
+  hideUntil?: number;
   coverX?: number;
   coverZ?: number;
   /** Carries a handgun and will use it. */
