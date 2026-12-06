@@ -11,6 +11,7 @@ import type { City } from '../world/city';
 import { offroadAbility } from '../world/surface';
 import { forward, right } from '../core/math';
 import type { VehicleState } from './vehicle';
+import { rollKick } from './rollover';
 
 /** Height of the kerb step (m), as city.ts CURB_HEIGHT. */
 export const KERB_HEIGHT = 0.18;
@@ -105,6 +106,11 @@ export function kerbStep(v: VehicleState, city: Pick<City, 'raisedAt'>): void {
     v.joltZone = v.joltZone ?? 'front';
   }
   if (mounts === 0) return;
+  // Sliding sideways into the kerb trips the car: tall ones can go over (rollover.ts).
+  const r = right(v.heading);
+  const lat = v.vx * r.x + v.vz * r.z;
+  const lead = lat > 0 ? 0b1010 : 0b0101;
+  if (Math.abs(lat) > 5 && changed & mask & lead) rollKick(v, lat * 0.6);
   // Going up the step costs speed (low cars more, off-roaders hardly any).
   const keep = 1 - Math.min(0.06, 0.012 * mounts * (s.height < 1.3 ? 1.5 : 1) * soak * Math.min(1, sp / 10));
   v.vx *= keep;

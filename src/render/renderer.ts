@@ -27,6 +27,7 @@ import { RainFx } from './rain';
 import { Effects } from './effects';
 import { FoliageView } from './foliageView';
 import { partState } from '../vehicle/parts';
+import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, updateDents } from './vehicleHD';
 import { Sky } from './sky';
@@ -1194,6 +1195,14 @@ export class GameRenderer {
       m.root.rotation.y = vp[3];
       m.root.rotation.x = -Math.atan(v.slopeF);
       m.root.rotation.z = -Math.atan(v.slopeR);
+      if (v.tip !== 0) {
+        // Rolled over (rollover.ts): turn the whole car about the edge it's resting on.
+        const rp = rollPose(v.spec, v.tip);
+        m.root.rotation.z += v.tip;
+        m.root.position.x += Math.cos(vp[3]) * rp.dx;
+        m.root.position.z -= Math.sin(vp[3]) * rp.dx;
+        m.root.position.y += rp.dy;
+      }
       m.body.rotation.x = v.pitch;
       // Rough ground (cobbles, gravel, sand): a little ride jitter from the sim.
       m.body.position.y = v.bump;

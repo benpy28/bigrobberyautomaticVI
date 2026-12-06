@@ -29,6 +29,7 @@ import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
 import { PARTS, partsImpact } from './parts';
 import { kerbStep, springKerb } from './kerbs';
+import { rollKick, rollStep } from './rollover';
 import { surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
@@ -156,6 +157,12 @@ export interface VehicleState {
   kerbPitchV: number;
   kerbRoll: number;
   kerbRollV: number;
+  /** Roll over about the long axis (rad, + = left side up) and its rate (rollover.ts). */
+  tip: number;
+  tipRate: number;
+  /** On its side or roof: no drive, no steering (rollover.ts). Seconds since it came to rest there. */
+  overturned: boolean;
+  overturnedFor: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -168,6 +175,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
     glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
     kerbs: -1, kerbHit: 0, kerbSeq: 0, kerbPitch: 0, kerbPitchV: 0, kerbRoll: 0, kerbRollV: 0,
+    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0,
   };
 }
 
@@ -266,6 +274,11 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   v.impact = 0;
   v.jolt = 0;
   v.joltZone = null;
+  // Tipping, or lying on its side or roof (rollover.ts): no drive, it just slides.
+  if ((v.overturned || v.tip !== 0 || v.tipRate !== 0) && rollStep(v, dt)) {
+    offWheels(v, dt, city);
+    return;
+  }
   if (!v.alive) {
     // Wrecks just slide to a stop.
     const k = Math.exp(-2.5 * dt);
@@ -374,6 +387,36 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   // Fire: heavily damaged cars start burning and eventually go up.
   if (v.health <= s.maxHealth * 0.15) v.burning += dt;
   if (v.burning > 7) destroy(v);
+}
+
+/** A car off its wheels slides to a stop on its side or roof (and can be shoved about). */
+function offWheels(v: VehicleState, dt: number, city: City | null): void {
+  v.throttle = 0;
+  v.steer = 0;
+  v.boosting = false;
+  v.wheelspin = false;
+  v.skidding = false;
+  v.rpm = damp(v.rpm, v.alive && !v.overturned ? 6000 : 0, 3, dt);
+  const sp = Math.hypot(v.vx, v.vz);
+  // Metal on the road: about 0.6 g of friction (less while still tipping on two wheels).
+  const decel = (v.overturned ? 6 : 3) * dt;
+  const k = sp > decel ? (sp - decel) / sp : 0;
+  v.vx *= k;
+  v.vz *= k;
+  v.yawRate *= Math.exp(-2.5 * dt);
+  v.heading = wrapAngle(v.heading + v.yawRate * dt);
+  const sub = city ? Math.max(1, Math.ceil((sp * dt) / 0.35)) : 1;
+  for (let i = 0; i < sub; i++) {
+    v.x += (v.vx * dt) / sub;
+    v.z += (v.vz * dt) / sub;
+    if (city) resolveWorld(v, city);
+  }
+  if (city) vertical(v, dt, city);
+  v.pitch = damp(v.pitch, 0, 7, dt);
+  v.roll = damp(v.roll, 0, 7, dt);
+  v.kerbs = -1;
+  if (v.alive && v.health <= v.spec.maxHealth * 0.15) v.burning += dt;
+  if (v.alive && v.burning > 7) destroy(v);
 }
 
 /**
@@ -623,6 +666,10 @@ function vertical(v: VehicleState, dt: number, city: City): void {
       v.y = g;
       v.vy = 0;
       v.airborne = false;
+      // Land going sideways and the tyres dig in: it can go over.
+      const rr = right(v.heading);
+      const lat = v.vx * rr.x + v.vz * rr.z;
+      if (Math.abs(lat) > 5) rollKick(v, lat * 0.7);
       if (landing > 8) {
         crashDamage(v, (landing - 8) * 2.5);
         v.jolt = Math.max(v.jolt, landing * 0.6);
@@ -784,6 +831,11 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
       b.vx += (j / mb) * nx;
       b.vz += (j / mb) * nz;
       b.yawRate += (j * kb) / Ib;
+      // A big enough shove in the side can roll a tall vehicle over (rollover.ts).
+      const ra = right(a.heading);
+      const rb = right(b.heading);
+      rollKick(a, (-j / ma) * (nx * ra.x + nz * ra.z));
+      rollKick(b, (j / mb) * (nx * rb.x + nz * rb.z));
       const impact = -rel;
       if (impact > maxImpact) {
         maxImpact = impact;

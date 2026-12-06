@@ -1920,6 +1920,7 @@ export class Simulation {
         this.knockProps(v);
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);
+        if (v.overturned) this.overturned(v, dt);
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
@@ -2367,6 +2368,15 @@ export class Simulation {
    * A bike crawling through the sand dug in and went over (vehicle.ts roughGround): the rider
    * is put down beside it, a little bruised. Nobody's fault, no crime.
    */
+  /** A car on its side or roof (rollover.ts): the player crawls out with F, NPC drivers crawl out on their own. */
+  private overturned(v: VehicleState, dt: number): void {
+    if (v === this.playerVehicle) {
+      if (v.overturnedFor <= dt) this.notify(Math.abs(v.tip) > 2 ? 'On the roof. F to crawl out' : 'On its side. F to crawl out');
+      return;
+    }
+    if ((v.driver === 'npc' || v.driver === 'police') && v.overturnedFor > 1.5 && speed(v) < 1) this.bikeWentOver(v);
+  }
+
   private bikeWentOver(v: VehicleState): void {
     const r = right(v.heading);
     if (v === this.playerVehicle && !this.death) {
@@ -2386,7 +2396,8 @@ export class Simulation {
       v.driver = 'none';
       v.siren = false;
       this.keyed.add(v.id);
-      const ped = this.spawnPed(v.x + r.x * 1.0, v.z + r.z * 1.0, cop ? 'cop' : 'civ');
+      const off = v.spec.width / 2 + 0.5;
+      const ped = this.spawnPed(v.x + r.x * off, v.z + r.z * off, cop ? 'cop' : 'civ');
       ped.armed = false;
     }
   }

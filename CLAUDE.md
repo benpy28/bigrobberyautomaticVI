@@ -257,6 +257,33 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Police must never steer straight through buildings: route on roads, cut direct only through a clear
   car-wide corridor. `tests/police.test.ts` drives random pursuits and fails on any wall crash.
 
+## Surfaces, foliage, body parts, kerbs, rollovers (vehicle physics)
+
+- **Surfaces** (`src/world/surface.ts`, pure): `city.surfaceKind(x, z)` = asphalt / concrete / cobbles / metal (bridge
+  decks) / grass / dirt / mud / sand / water, wet versions via `city.wetness` (dirt turns to mud in rain). Each has grip,
+  sideways slide, rolling drag, sinking drag (soft), ride bumps and steering wander (from a seeded position hash, never
+  `Math.random`), scaled by `offroadAbility(spec)` (off-roaders, buggies and tanks shrug it off; supercars bog down). Bikes
+  crawling through sand / mud wobble and go over (`v.toppled`, `BIKE_SAND_SAFE`). On foot: sand and mud are slower and the
+  sprint fades (`SOFT_SPRINT`). Boats ignore it. Renderer: `groundFx.ts` (one pooled billboard batch: dust, sand
+  roost, grass / mud clumps, spray; instanced ruts) and skid colour per surface; `audio.ts` `groundAt` reads `surfaceKind` for tyre scrub and footsteps; kerbs thump (`updateKerbs`).
+- **Foliage** (`src/world/foliage.ts`): Palm Crest hedges (2.4 m segments) and park bushes can be driven through. The
+  car loses speed by the bush's mass against its own and its speed, the bush flattens (leaf burst, `foliageView.ts`) and
+  stands back up after a while once you're 260 m away. AI cars barely slow; a tank ignores them.
+- **Body parts** (`src/vehicle/parts.ts`): bumpers, bonnet, boot, 4 doors, mirrors, hubcaps and lamps each go intact ->
+  dented -> hanging loose (0.45) -> fall off; crashes hit the parts near the contact point, bullets only knock off
+  mirrors and lamps (panels capped at `BULLET_PANEL_CAP`). Fallen parts are debris on the road (`DebrisField`, max 30,
+  cars knock them about); a dragging bumper adds drag. Renderer `carDamage.ts`: hinge springs for loose parts, sparks
+  from a dragging bumper (a loose or missing driver's door replaces the `carDoor.ts` hinge), smashed lamps go dark one by one in `carLamps.ts`, debris in one instanced batch; Ultra dents the paint (`dentPaint`).
+- **Kerbs** (`src/vehicle/kerbs.ts`): pavements are flush in the geometry and walking height; `city.raisedAt` is the
+  kerb-step query. A wheel crossing it kicks the body through a damped spring (sports cars bounce, trucks thud,
+  off-roaders soak it up), and the player gets a jolt capped at `KERB_MAX_JOLT` (well below any injury), a little speed
+  loss and, above `KERB_BURST_SPEED`, a hashed chance of a burst tyre. AI cars only get the visual rock.
+- **Rollovers** (`src/vehicle/rollover.ts`): `v.tip` / `v.tipRate` pivot about the edge; gravity rights it unless the
+  centre of mass passes over (`tipOverRate`), then it lands on its side, and with spin onto the roof (`v.overturned`).
+  Only sideways kicks start it: side hits (`collideVehicles`), landing sideways, sliding into a kerb (player only).
+  Tall vehicles go over far more easily; cornering never tips anything (tested on every kind). Overturned: no drive,
+  slides to a stop, can be pushed; F crawls out; NPC drivers crawl out after 1.5 s. Renderer: `rollPose`.
+
 ## Shops
 
 Stores, gun stores and dealerships open their menu only after you talk to the clerk (T at the counter,
