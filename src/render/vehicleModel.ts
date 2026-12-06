@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
 import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
-import { carShellHD, paintHD, roundBox, seatedHD, wheelHD } from './vehicleHD';
+import { softGlow } from './vehicleTex';
+import { bodyHD, crackedHD, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
 
 /** Ultra detail for the model being built (set per buildVehicle call). */
 let HD = false;
@@ -27,6 +28,10 @@ export interface VehicleModel {
   /** Seated driver and front passenger (hidden when the seat is empty). */
   occupants: { group: THREE.Group; shirt: THREE.MeshStandardMaterial }[];
   underglow: THREE.Mesh | null;
+  /** Ultra: snaps a bullet-hole decal onto the curved shell. */
+  placeHole?: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: string; glass: boolean }) => void;
+  /** Shattered-glass material for this model's panes (HD bodies; the renderer falls back to its own). */
+  cracked?: THREE.Material;
   color: number;
   wheelRadius: number;
 }
@@ -35,8 +40,21 @@ const BRAKE_OFF = mat(0x5a0a10, { emissive: 0x400008, ei: 1 });
 const BRAKE_ON = glow(0xff2030);
 export { BRAKE_OFF, BRAKE_ON };
 
+/** A soft additive pool of light under the car (never a flat bright sheet). */
+function softUnderglow(root: THREE.Group, W: number, L: number, color: number): THREE.Mesh {
+  const g = new THREE.Mesh(
+    new THREE.PlaneGeometry(W * 1.6, L * 1.15).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color, alphaMap: softGlow(), transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, toneMapped: false, depthWrite: false }),
+  );
+  g.position.y = 0.04;
+  root.add(g);
+  return g;
+}
+
 export function buildVehicle(spec: VehicleSpec, color: number, detail = false): VehicleModel {
   HD = detail;
+  // Ultra: tail lamps glow a little (running lights) so they read at night through the grade.
+  if (HD) (BRAKE_OFF as THREE.MeshStandardMaterial).emissive?.setHex(0x7a0010);
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -69,7 +87,25 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     brake.push(box(body, BRAKE_OFF, w / 2 - 0.22, y, zRear, 0.38, 0.14, 0.06, false));
   };
 
-  switch (spec.body) {
+  let axlesHD: number[] | null = null;
+  let placeHole: VehicleModel['placeHole'];
+  let cracked: THREE.Material | undefined;
+  let rimHD: RimDesign | undefined;
+  if (HD && hasBodyHD(spec)) {
+    // Ultra: lofted body with real lamps, glass, trim and interior (vehicleHD.ts).
+    const out = bodyHD(body, root, spec, color, wheelR);
+    paint.push(...out.paint);
+    brake.push(...out.brake);
+    sirenRed.push(...out.sirenRed);
+    sirenBlue.push(...out.sirenBlue);
+    seat = out.seat;
+    axlesHD = out.axles;
+    rimHD = out.rim;
+    placeHole = out.placeHole;
+    cracked = crackedHD();
+    // Only the lowrider has neons: a faint soft pool, the rest just sit on their contact shadow.
+    if (spec.kind === 'lowrider') underglow = softUnderglow(root, W, L, color);
+  } else switch (spec.body) {
     case 'car':
     case 'limo':
     case 'hatch':
@@ -82,11 +118,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const cabOff = spec.body === 'hatch' ? -L * 0.14 : spec.body === 'super' ? -L * 0.02 : spec.body === 'suv' ? -L * 0.1 : -L * 0.06;
       const ch = H - bh;
       seat = { x: W * 0.2, y: base + bh - 0.12, z: cabOff + cabLen * 0.08, scale: Math.min(1, ch / 0.62) };
-      if (HD) {
-        const out = carShellHD(body, spec, paintMat, headlight, BRAKE_OFF, { base, bh, ch, cabLen, cabOff, wheelR }, seat);
-        paint.push(...out.paint);
-        brake.push(...out.brake);
-      } else {
+      {
         P(0, base + bh / 2, 0, W, bh, L);
         // Bumpers.
         box(body, DARK, 0, base + 0.18, L / 2 + 0.03, W * 0.96, 0.22, 0.12);
@@ -164,9 +196,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
         box(body, DARK, 0, H + base + 0.1, cabOff, W * 0.8, 0.08, cabLen * 0.8, false); // roof rack
       }
       if (spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'lowrider') {
-        underglow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.1, L * 0.95).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, toneMapped: false, depthWrite: false }));
-        underglow.position.y = 0.04;
-        root.add(underglow);
+        if (spec.kind === 'lowrider') underglow = softUnderglow(root, W, L, color);
       }
       break;
     }
@@ -413,16 +443,16 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   // Wheels.
   const wheels: THREE.Group[] = [];
   const frontWheels: THREE.Group[] = [];
-  const axles = spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
+  const axles = axlesHD ? [...axlesHD] : spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
   const sides = spec.body === 'bike' ? [0] : [-1, 1];
-  const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : 0.28;
+  const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : HD && (spec.body === 'bus' || spec.body === 'truck') ? 0.32 : HD && (spec.kind === 'supercar' || spec.kind === 'sports' || spec.kind === 'gt' || spec.kind === 'muscle') ? 0.3 : 0.28;
   if (spec.body === 'boat' || spec.body === 'tank') axles.length = 0;
   axles.forEach((z, ai) => {
     for (const sdx of sides) {
       const g = new THREE.Group();
-      g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : 0.12)), wheelR, z);
+      g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : axlesHD ? tireW / 2 + 0.03 : 0.12)), wheelR, z);
       if (HD) {
-        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic');
+        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic', rimHD);
         w.scale.set(tireW * (sdx || 1), wheelR, wheelR);
         g.add(w);
       } else {
@@ -440,5 +470,5 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     }
   });
 
-  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, color, wheelRadius: wheelR };
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, color, wheelRadius: wheelR };
 }

@@ -918,6 +918,7 @@ function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').Vehicle
       hole.position.set(h.x + (h.side === 'left' ? out : -out), h.y, h.z);
     }
     hole.rotation.set(0, 0, Math.random() * Math.PI);
+    m.placeHole?.(hole, h);
     hole.userData.base = { p: hole.position.clone(), s: hole.scale.clone(), m: hole.material, hole: true };
     m.body.add(hole);
     shown.push(hole);
@@ -959,7 +960,7 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     const rear = base.p.z < -halfL * 0.85;
     const isLight = base.m === glow(0xfff6d8) || m.brake.includes(mesh);
     if (isLight && ((front && d.front > 0.4) || (rear && d.rear > 0.4))) mesh.material = LIGHT_DEAD;
-    else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = CRACKED;
+    else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = m.cracked ?? CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }
 }
