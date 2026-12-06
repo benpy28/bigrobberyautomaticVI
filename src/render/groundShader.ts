@@ -431,6 +431,7 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     h += 0.0025 * snake;
   }
 
+  float crackM = 0.0;
   // Cracks: alligator cracking in the wheel paths of old surfaces, transverse cracks
   // (many sealed with a shiny tar band), and the joint down the centre line.
   if (fw < 0.06) {
@@ -461,6 +462,7 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     }
     float fcr = 1.0 - smoothstep(0.025, 0.06, fw);
     cr *= fcr;
+    crackM = cr;
     c *= 1.0 - 0.55 * cr;
     c = mix(c, vec3(0.02, 0.02, 0.022), sealant * 0.85);
     r = mix(r, 0.5, sealant);
@@ -567,15 +569,19 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     float zebra = gStripes(xs, 1.3, 0.5, fw) * step(0.0, xs) * step(aa, hw - 0.5) * gBand(dEnd - 1.8, 1.3, fw);
     float stopL = gBand(dEnd - 3.6, 0.2, fw) * step(0.0, across * side) * step(aa, hw - 0.5);
     pw = max(pw, max(zebra, stopL));
-    float wear = gNoise(p * vec2(1.3, 1.9)) * 0.6 + gNoiseAA(p * 8.0, fw * 8.0) * 0.4;
+    // Worn paint is mostly solid: it goes in the wheel paths and in broad soft patches, not as speckle.
+    float wear = gNoise(p * vec2(0.7, 1.1)) * 0.65 + gNoiseAA(p * 2.6, fw * 2.6) * 0.35;
     // Each stretch was painted at a different time: some lines are fresh, most are tired.
     float fresh = gHash(vec2(floor((along + rid * 3.7) / 57.0) * 2.0 + 0.5, rid + 191.0));
-    float keep = smoothstep(0.12, 0.45, wear + 0.2 - 0.38 * track + (fresh > 0.78 ? 0.3 : -0.14 * gDI.y - 0.06));
-    float chips = 1.0 - 0.7 * smoothstep(0.55, 0.8, g1) * fa;
+    float keep = smoothstep(0.05, 0.32, wear + 0.25 - 0.6 * track + (fresh > 0.78 ? 0.3 : -0.12 * gDI.y - 0.04));
+    float chips = 1.0 - 0.3 * smoothstep(0.6, 0.85, gNoiseAA(p * 5.0, fw * 5.0));
     float paint = keep * chips;
     vec3 pcol = mix(vec3(0.56, 0.56, 0.54), vec3(0.58, 0.38, 0.035), py / max(pw + py, 1e-3));
     float cov = max(pw, py) * paint;
-    c = mix(c, pcol * (0.85 + 0.15 * g2) * mix(1.0, 0.82, fresh < 0.78 ? gDI.y : 0.0), cov);
+    pcol *= (0.9 + 0.1 * gNoiseAA(p * 1.5, fw * 1.5)) * (1.0 - 0.22 * track) * mix(1.0, 0.82, fresh < 0.78 ? gDI.y : 0.0);
+    c = mix(c, pcol * (0.96 + 0.04 * g2), cov);
+    // Cracks in the asphalt run straight through the paint.
+    c *= 1.0 - 0.5 * crackM * cov;
     r = mix(r, 0.62, cov);
     h += 0.0012 * cov;
     // Ghost lines: the old marking, ground off and repainted half a metre over, still shows.

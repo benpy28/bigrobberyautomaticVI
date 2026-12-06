@@ -605,14 +605,29 @@ function signAtlas(names: string[]): THREE.CanvasTexture {
 }
 
 /** Sign material: one atlas, each instance picks its cell (aCell = offset.xy, scale.zw). */
-export function signMaterial(map: THREE.Texture): THREE.MeshStandardMaterial {
+/**
+ * Sign material: one atlas, each instance picks its cell (aCell = offset.xy, scale.zw). With `lit`, the
+ * face is backlit at night (illuminated street-name blades, light-box adverts): `lit.night` is its glow.
+ */
+export function signMaterial(map: THREE.Texture, lit?: { uNight: { value: number }; night: number }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map, roughness: 0.38, metalness: 0.15 });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aCell;')
       .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv * aCell.zw + aCell.xy;');
+    if (lit) {
+      sh.uniforms.uSignNight = lit.uNight;
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uSignNight;')
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          // Only the face (front-facing) is lit; the box behind it stays dark.
+          totalEmissiveRadiance += diffuseColor.rgb * ${lit.night.toFixed(2)} * smoothstep(0.15, 0.6, uSignNight) * (gl_FrontFacing ? 1.0 : 0.0);`,
+        );
+    }
   };
-  m.customProgramCacheKey = () => 'streetHD-sign';
+  m.customProgramCacheKey = () => (lit ? `streetHD-sign-lit-${lit.night}` : 'streetHD-sign');
   return m;
 }
 
@@ -1502,7 +1517,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     nameIdx.z[i] = names.length;
     names.push(streetName(city, 'z', i));
   });
-  const signMat = signMaterial(signAtlas(names));
+  const signMat = signMaterial(signAtlas(names), { uNight, night: 0.9 });
   const cellOf = (k: number): number[] => (k < 56 ? nameCell(k) : nameCell(0));
 
   const trsY = (x: number, y: number, z: number, rot: number, s = 1, sy = s) => M(x, y, z, 0, rot, 0, s, sy, s);

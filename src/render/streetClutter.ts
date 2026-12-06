@@ -380,6 +380,47 @@ const posterCell = (k: number): number[] => {
   return [(i % POSTER_COLS) / POSTER_COLS, 1 - (Math.floor(i / POSTER_COLS) + 1) / POSTER_ROWS, 1 / POSTER_COLS, 1 / POSTER_ROWS];
 };
 
+/** Billboard art: 2 x 4 landscape cells of original, generic adverts. */
+function billboardAtlas(): THREE.CanvasTexture {
+  const [c, g] = canvas(1024, 1024);
+  const r = rng(77);
+  const ads: [string, string, string, string][] = [
+    ['SUMMER SALE', 'everything must go', '#f4a261', '#1d3557'], ['NEW MENU', 'now serving all night', '#e63946', '#f1faee'],
+    ['LIVE TONIGHT', 'the harbour sessions', '#2b2d42', '#ffd166'], ['OPEN 24H', 'pharmacy & grocery', '#06d6a0', '#073b4c'],
+    ['FLY WEST', 'daily flights from the bay', '#118ab2', '#ffffff'], ['RADIO 98', 'more music, less talk', '#ef476f', '#ffffff'],
+    ['GRAND OPENING', 'fourth street market', '#ffbe0b', '#3a0ca3'], ['CALL NOW', 'injured? we fight for you', '#264653', '#e9c46a'],
+  ];
+  ads.forEach(([big, small, bg, fg], k) => {
+    const x = (k % 2) * 512;
+    const y = Math.floor(k / 2) * 256;
+    g.fillStyle = bg;
+    g.fillRect(x, y, 512, 256);
+    g.fillStyle = fg;
+    g.globalAlpha = 0.25;
+    g.beginPath();
+    g.arc(x + 380 + r() * 80, y + 128, 90 + r() * 60, 0, Math.PI * 2);
+    g.fill();
+    g.globalAlpha = 1;
+    g.font = 'bold 64px Impact, "Arial Black", Arial, sans-serif';
+    g.textBaseline = 'middle';
+    g.fillText(big, x + 28, y + 110, 456);
+    g.font = '28px Arial, sans-serif';
+    g.fillText(small, x + 32, y + 180, 440);
+    // Sun-faded with streaks of grime from the top edge.
+    g.fillStyle = 'rgba(240,230,210,0.12)';
+    g.fillRect(x, y, 512, 256);
+    for (let i = 0; i < 12; i++) {
+      g.fillStyle = `rgba(40,35,30,${0.04 + r() * 0.08})`;
+      g.fillRect(x + r() * 512, y, 4 + r() * 10, 40 + r() * 140);
+    }
+    g.strokeStyle = '#1a1a1a';
+    g.lineWidth = 6;
+    g.strokeRect(x + 3, y + 3, 506, 250);
+  });
+  return tex(c);
+}
+const billboardCell = (k: number): number[] => [(k % 2) / 2, 1 - (Math.floor(k / 2) + 1) / 4, 0.5, 0.25];
+
 /** Street-name plates for the old quarters: white enamel with black letters (Westgate), blue with white (Canal Ring). */
 function plateAtlas(names: string[]): THREE.CanvasTexture {
   const [c, g] = canvas(1024, 1024);
@@ -437,6 +478,8 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
     return gg;
   })(), 0], [null, 150]], hard, true);
   const posterMat = signMaterial(posterAtlas());
+  // Rooftop billboards: their faces glow at night.
+  const billboards = new Batch([[new THREE.PlaneGeometry(1, 1), 0], [null, 900]], signMaterial(billboardAtlas(), { uNight: o.uNight, night: 1.3 }), false, 'aCell', 4);
   const posterGeo = new THREE.PlaneGeometry(0.6, 0.84);
   const posters = new Batch([[posterGeo, 0], [null, 160]], posterMat, false, 'aCell', 4);
   const plateNames: string[] = [];
@@ -816,6 +859,52 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
   (plateMat.map as THREE.CanvasTexture).image = plateAtlas(plateNames).image;
   (plateMat.map as THREE.CanvasTexture).needsUpdate = true;
 
+  // Billboards on a few low roofs facing the street, floodlit from below at night.
+  const boardFrame = new Geo();
+  const flood = new Geo();
+  let nBoards = 0;
+  const BB_DISTRICTS = new Set(['strip', 'downtown', 'coral', 'harbor', 'lantern']);
+  city.buildings.forEach((b, bi) => {
+    if (!BB_DISTRICTS.has(b.district) || b.height < 7 || b.height > 22 || h2(bi, 1234) > 0.07 || nBoards > 60) return;
+    const w = frameOf(b);
+    if (w.s1 - w.s0 < 8) return;
+    nBoards++;
+    const top = b.base + b.height;
+    const sMid = (w.s0 + w.s1) / 2 + (h2(bi, 5) - 0.5) * (w.s1 - w.s0 - 8);
+    const W = 6.5;
+    const H = 3.2;
+    const [cx, cz] = w.at(sMid, -2.2);
+    const face = b.door.facing;
+    const y0 = top + 1.6;
+    billboards.add(M(cx + w.fx * 0.16, y0 + H / 2, cz + w.fz * 0.16, 0, face, 0, W, H, 1), 0xffffff, -1, billboardCell(Math.floor(h2(bi, 9) * 8)));
+    boardFrame.add(BOXG, M(cx, y0 + H / 2, cz, 0, face, 0, W + 0.3, H + 0.3, 0.3), 0x2a2c2e, 0.6, 0.5);
+    for (const s of [-W / 3, W / 3]) {
+      const [lx, lz] = w.at(sMid + s, -2.5);
+      boardFrame.add(BOXG, M(lx, top + 0.9, lz, 0, face, 0, 0.25, 1.8, 0.25), 0x3a3c3e, 0.6, 0.5);
+      boardFrame.add(BOXG, M(lx - w.fx * 0.5, top + 0.9, lz - w.fz * 0.5, -0.6, face, 0, 0.12, 2.0, 0.12), 0x3a3c3e, 0.6, 0.5);
+    }
+    // Catwalk and three flood lights on arms reaching out over it.
+    const [kx, kz] = w.at(sMid, -1.6);
+    boardFrame.add(BOXG, M(kx, y0 - 0.05, kz, 0, face, 0, W, 0.06, 0.8), 0x4a4c4e, 0.7, 0.4);
+    for (const s of [-W / 3, 0, W / 3]) {
+      const [lx, lz] = w.at(sMid + s, -1.0);
+      boardFrame.add(BOXG, M(lx, y0 - 0.1, lz, 0, face, 0, 0.05, 0.05, 1.2), 0x222222, 0.6, 0.5);
+      flood.add(BOXG, M(lx + w.fx * 0.55, y0 - 0.05, lz + w.fz * 0.55, 0.9, face, 0, 0.35, 0.05, 0.2), 0xffffff, 0.5, 0);
+    }
+  });
+  if (nBoards > 0) {
+    const m = new THREE.Mesh(boardFrame.build(), hard);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    group.add(m);
+    const lens = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    const fm = new THREE.Mesh(flood.build(), lens);
+    const day = new THREE.Color(0.3, 0.3, 0.3);
+    const night = new THREE.Color(5, 4.4, 3.6);
+    fm.onBeforeRender = () => lens.color.copy(day).lerp(night, THREE.MathUtils.smoothstep(o.uNight.value, 0.15, 0.6));
+    group.add(fm);
+  }
+
   // Paper lanterns across the streets of Lantern Row, on a sagging wire.
   const lanterns = new Batch([[lanternGeo(), 0], [null, 600]], lanternMaterial(o.uNight), true);
   const wire = new Geo();
@@ -844,7 +933,7 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
   }
   if (wire.pos.length) group.add(new THREE.Mesh(wire.build(), hard));
 
-  const all: Batch[] = [...bags, ...wheelie, ...cardboard, dumpster, ...pallets, ...crates, cabinet, ...pigeons, barrier, cones, bikes, posters, plates, soil, heaps, lanterns];
+  const all: Batch[] = [billboards, ...bags, ...wheelie, ...cardboard, dumpster, ...pallets, ...crates, cabinet, ...pigeons, barrier, cones, bikes, posters, plates, soil, heaps, lanterns];
   for (const b of all) if (b.items.length) group.add(b.build(o.registry, city));
   return group;
 }
