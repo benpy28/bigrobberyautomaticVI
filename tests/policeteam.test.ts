@@ -31,7 +31,10 @@ function ped(id: number, x: number, z: number): PedState {
 describe('pursuit roles', () => {
   it('pressure rises with stars, a live fix and the suspect speed', () => {
     expect(pursuitPressure(intel(1, 0, 0, 0, 0, false))).toBeLessThan(pursuitPressure(intel(1, 0, 0)));
-    expect(pursuitPressure(intel(1, 0, 0))).toBeLessThan(pursuitPressure(intel(1, 0, 0, 0, 30)));
+    expect(pursuitPressure(intel(1, 0, 0, 0, 0, false))).toBeLessThan(pursuitPressure(intel(1, 0, 0, 0, 30, false)));
+    // A live chase is high pressure even at one star: no idling behind traffic.
+    expect(pursuitPressure(intel(1, 0, 0))).toBeGreaterThanOrEqual(0.7);
+    expect(pursuitPressure({ ...intel(1, 0, 0, 0, 0, false), chasing: true })).toBeGreaterThanOrEqual(0.7);
     expect(pursuitPressure(intel(2, 0, 0, 0, 30))).toBeLessThan(pursuitPressure(intel(4, 0, 0, 0, 30)));
     expect(pursuitPressure(intel(6, 0, 0, 0, 40))).toBe(1);
   });

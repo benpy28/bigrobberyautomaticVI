@@ -43,7 +43,7 @@ export const RECHECK_AFTER = 75;
 
 export function searchCentre(s: SearchState): { x: number; z: number } {
   // Assume they kept going for a while, then stopped to hide.
-  const t = Math.min(s.lostFor, 6);
+  const t = Math.min(s.lostFor, 9);
   return { x: s.lastX + s.lastVx * t, z: s.lastZ + s.lastVz * t };
 }
 

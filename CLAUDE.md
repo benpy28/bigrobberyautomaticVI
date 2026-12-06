@@ -218,7 +218,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   of the station nearest the job and drives back to park when done. The helicopter takes off from and
   lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there.
 - The response builds up: one car first, one more every ~7 s up to the star level's number (spawns at
-  least 2.5 s apart). Two killings plus gunfire is two stars even with a record.
+  least 2.5 s apart). Two killings plus gunfire is two stars even with a record. A car chase at 1-2 stars builds up
+  faster (every ~4 s) and gets one extra car once it has run 30 s; a fast getaway car (sports class) mostly gets
+  interceptors. No car pulls out of a station in plain view of the suspect within 70 m (it waits till you've passed).
 - Rounds that hit your car (`src/vehicle/bullets.ts`) hit the side facing the shooter: bodywork (a hole,
   a little damage), a tyre (bursts), the engine from the front (less power), the tank from the back (it
   leaks fuel) or a window (it shatters). Only a round through a window can hurt you. Bullet holes and
@@ -246,6 +248,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   `driveSafely` sits on top of all police driving: brake/steer for anyone in (or stepping into) the path, keep a gap to
   the police car ahead, look behind before reversing; `pursuitPressure` (stars, live fix, your speed) sets how careful:
   with no real chase on they yield to traffic and ease through junctions. No pedestrians hit at 1-2 stars.
+  A live chase is a chase at any star level: pressure never drops below `PURSUIT_PRESSURE` and pursuers drive at full
+  speed; slow traffic is overtaken on the clear side (oncoming lane), the suspect's own car is never "traffic"; hot
+  pursuit carries on `HOT_PURSUIT` (6 s) towards where you were heading before falling back to a search; a unit that
+  ends up facing the wrong way swings round on full lock when the street is wide enough (`uTurnClear`); a car held
+  nose-to-tail behind a car that isn't moving squeezes past at walking pace after 2 s (no deadlocks). The people check
+  looks along the line being steered (round corners), allows for the car's slide and turn, and gives running /
+  fleeing people extra room; pedestrians never step off the kerb in front of a siren.
 - The helicopter (`src/ai/heli.ts`, `tests/heli.test.ts`) must SEE you: a 3D ray from it to you against every building
   box (`skyLineClear`), plus `coveredFromAbove` (indoors, on the water under a bridge, under tree canopy) and the
   metro. States: `track` (light follows a smoothed estimate that lags and wobbles with your speed and range) ->

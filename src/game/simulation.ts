@@ -59,6 +59,9 @@ import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
+/** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
+const HOT_PURSUIT = 6;
+
 /** A car going up: blast radius (m) and power, for the push it gives what is round it (blast.ts). */
 export const CAR_BLAST_RADIUS = 6;
 export const CAR_BLAST_POWER = 120;
@@ -238,6 +241,8 @@ export class Simulation {
   knownX = 0;
   knownZ = 0;
   liveFix = false;
+  /** When someone last had eyes on the suspect (hot pursuit carries on a few seconds after). */
+  lastFixAt = -999;
   /**
    * Wanted, but nobody has described you: the police are searching for a suspect
    * they can't pick out (someone heard shots, a body turned up). Officers only
@@ -601,6 +606,7 @@ export class Simulation {
       driving: !!v && this.mode.mode === 'driving',
       playerY: this.player.y,
       hidden: !!this.metro,
+      chasing: !this.liveFix && this.wanted.stars > 0 && this.time - this.lastFixAt < HOT_PURSUIT,
     };
   }
 
@@ -2586,6 +2592,7 @@ export class Simulation {
     if (this.liveFix) {
       this.knownX = this.px;
       this.knownZ = this.pz;
+      this.lastFixAt = this.time;
     }
     if (!this.death) {
       const c = this.searchCentre();
@@ -2602,6 +2609,7 @@ export class Simulation {
         continue;
       }
       if (this.liveFix) u.mode = 'pursue';
+      else if (u.mode === 'pursue' && this.time - this.lastFixAt < HOT_PURSUIT) continue; // keep after them where they were heading
       else if (u.mode === 'pursue' || u.mode === 'patrol' || u.mode === 'respond' || u.mode === 'stop') {
         u.mode = 'search';
         u.taskKey = null;
@@ -5150,11 +5158,19 @@ export class Simulation {
     // The response builds up: a first car or two, then more as the incident goes on.
     if (stars === 0) this.wantedSince = -1;
     else if (this.wantedSince < 0) this.wantedSince = this.time;
-    const full = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0);
-    const want = stars === 0 ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / 7));
+    // A car chase at 1-2 stars: back-up is sent sooner, and one extra car joins a chase that drags on.
+    const lowChase = stars > 0 && stars <= 2 && !!this.playerVehicle && this.time - this.lastFixAt < HOT_PURSUIT;
+    const full = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0) + (lowChase && this.time - this.wantedSince > 30 ? 1 : 0);
+    const want = stars === 0 ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / (lowChase ? 4 : 7)));
     if (this.policeSpawnTimer <= 0 && active.length < want) {
-      this.policeSpawnTimer = stars === 0 ? 4 : Math.max(2.5, 5 - stars * 0.5);
-      this.spawnPoliceUnit();
+      // Don't pull a car out of a station right in front of the suspect: wait till they've gone by.
+      const st = stars > 0 ? this.nearestStation(this.knownX, this.knownZ) : null;
+      const kerb = st ? this.stationKerb(st) : null;
+      if (kerb && dist(kerb.x, kerb.z, this.px, this.pz) < 70 && this.city.lineOfSight(kerb.x, kerb.z, this.px, this.pz)) this.policeSpawnTimer = 1;
+      else {
+        this.policeSpawnTimer = stars === 0 ? 4 : lowChase ? 2.5 : Math.max(2.5, 5 - stars * 0.5);
+        this.spawnPoliceUnit();
+      }
     }
     this.stepRoadblockSetup();
     if (stars < ROADBLOCKS_FROM_STARS) this.threeStarSince = -1;
@@ -5375,7 +5391,9 @@ export class Simulation {
         stars >= 6 ? (r < 0.45 ? 'guard' : r < 0.75 ? 'swat' : 'interceptor')
         : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
         : stars >= 4 ? (r < 0.35 ? 'swat' : r < 0.75 ? 'interceptor' : 'cruiser')
-        : stars >= 3 && r < 0.45 ? 'interceptor' : 'cruiser';
+        : stars >= 3 && r < 0.45 ? 'interceptor'
+        // A fast getaway car gets a pursuit-rated car sent after it.
+        : (this.playerVehicle?.spec.maxSpeed ?? 0) >= 50 && r < 0.85 ? 'interceptor' : 'cruiser';
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'police';
       const mode = respondTo || roadblockAt ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';

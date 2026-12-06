@@ -20,7 +20,7 @@
  * Cops on foot: dismount near a stopped/on-foot player, chase on foot, arrest
  * at 1-2 stars or shoot at 2+ stars.
  */
-import { clamp, dist, forward, right } from '../core/math';
+import { clamp, dist, forward, right, wrapAngle } from '../core/math';
 import { brakeDecel, forwardSpeed, speed, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 import { avoidWalls, corridorClear, crestSpeed, driveRoute, footWaypoint, planRoute, Route } from './navigation';
 import type { AiContext } from './context';
@@ -102,6 +102,12 @@ export interface PoliceUnit {
   role?: PursuitRole;
   /** Which side a flanker takes (+1 / -1). */
   flankSide?: number;
+  /** Seconds held nose-to-tail behind a car that isn't moving; then squeeze past at walking pace. */
+  walledT?: number;
+  /** Turning round on full lock (steer sign; 0 = not), and for how long. */
+  uTurn?: number;
+  uTurnT?: number;
+  backBlocked?: number;
 }
 
 /**
@@ -121,9 +127,16 @@ const ROLE_ORDER: PursuitRole[] = ['cutoff', 'flank', 'flank', 'trail', 'cutoff'
  * speed raise it. Low pressure = careful driving (slow junctions, yield to
  * people and traffic); high pressure = aggressive.
  */
+/** Pressure floor while chasing a suspect (any star level): never idles behind traffic. */
+export const PURSUIT_PRESSURE = 0.72;
+/** Share of a car's top speed used in a pursuit. */
+export const PURSUIT_TOP = 1;
+
 export function pursuitPressure(intel: PoliceIntel): number {
   if (intel.stars <= 0) return 0;
-  const p = (intel.stars - 1) * 0.22 + (intel.liveFix ? 0.12 : 0) + clamp((intel.playerSpeed - 8) / 30, 0, 0.4);
+  let p = (intel.stars - 1) * 0.22 + (intel.liveFix ? 0.12 : 0) + clamp((intel.playerSpeed - 8) / 30, 0, 0.4);
+  // A live chase is a live chase at any star level: lights and siren, push through traffic.
+  if (intel.liveFix || intel.chasing) p = Math.max(p, PURSUIT_PRESSURE);
   return clamp(p, 0, 1);
 }
 
@@ -180,7 +193,8 @@ export function assignPursuitRoles(units: readonly { u: PoliceUnit; v: VehicleSt
   let lead = leads[0];
   for (const q of leads) if (q !== lead) q.u.role = undefined;
   const seeing = live.filter((q) => q.u.seesPlayer && !q.u.crewOut).sort((a, b) => dTo(a) - dTo(b));
-  if (!lead || (lead.u.crewOut && seeing.length) || (!lead.u.seesPlayer && seeing.length && dTo(seeing[0]) < dTo(lead) - 15)) {
+  // Hand the lead over to a unit that has the suspect in sight and is clearly closer (the old lead backs up).
+  if (!lead || (lead.u.crewOut && seeing.length) || (seeing.length && dTo(seeing[0]) < dTo(lead) - (lead.u.seesPlayer ? 25 : 15))) {
     if (lead) lead.u.role = undefined;
     lead = seeing[0] ?? [...live].sort((a, b) => dTo(a) - dTo(b))[0];
     lead.u.role = 'lead';
@@ -220,18 +234,44 @@ export function assignPursuitRoles(units: readonly { u: PoliceUnit; v: VehicleSt
  * The careful-driving layer on top of any police driving: never run people
  * down, keep a gap to the police car in front (no rear-ending each other),
  * and at low pressure yield to traffic and take junctions slowly.
- * `ramId` is the suspect's car when it may be rammed / PIT'd (3+ stars).
+ * `ramId` is the suspect's car in a chase: not traffic to queue behind (the pursuit
+ * code keeps the follow gap below 3 stars and lines up the PIT from 3).
  */
-export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput, pressure: number, ramId: number | null): void {
+export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput, pressure: number, ramId: number | null, path: { x: number; z: number }[] = [], squeeze = false): boolean {
   const caution = 1 - pressure;
   const f = forward(v.heading);
   const r = right(v.heading);
   const vf = forwardSpeed(v);
-  if (vf < 0.5) return;
+  // Held behind a car that isn't going anywhere (so the caller can back out and go round).
+  let walled = false;
+  if (vf < -1.5) return false;
   const brake = brakeDecel(v.spec) * 0.8;
   const halfL = v.spec.length / 2;
   let cap = Infinity;
   let nudge = 0;
+  let passSteer = 0;
+  /** Is there room to pass `o` (left by default: the oncoming lane), and steer for the gap if so. */
+  const overtake = (v: VehicleState, o: VehicleState, ctx: AiContext, f: { x: number; z: number }, r: { x: number; z: number }, lat: number, ax: number, reach: number): boolean => {
+    const side = lat > 0.4 ? -1 : lat < -0.4 ? 1 : -1;
+    const off = (v.spec.width + o.spec.width) / 2 + 0.9;
+    const want = lat + side * off; // where the gap is, relative to our centre line
+    const px = v.x + f.x * (ax + o.spec.length / 2 + 6) + r.x * want;
+    const pz = v.z + f.z * (ax + o.spec.length / 2 + 6) + r.z * want;
+    if (!corridorClear(ctx.city, v.x, v.z, px, pz, v.spec.width / 2 + 0.3)) return false;
+    for (const q of ctx.vehicles) {
+      if (q === v || q === o || q.id === ramId || !q.alive) continue;
+      const qx = q.x - v.x;
+      const qz = q.z - v.z;
+      const qa = qx * f.x + qz * f.z;
+      if (qa < -2 || qa > reach + 25) continue;
+      // Anything in the passing lane (oncoming traffic closes fast).
+      if (Math.abs(qx * r.x + qz * r.z - want) < (v.spec.width + q.spec.width) / 2 + 0.6) return false;
+    }
+    if (Math.abs(want) > 0.2) passSteer = clamp(want * 0.12, -0.35, 0.35);
+    return true;
+  };
+  // Curvature of the path ahead (towards +right), from the yaw now and where the wheel is turned.
+  const pathCurve = (-v.yawRate - input.steer * 0.25) / Math.max(vf, 4);
   // People: anyone in (or stepping into) the path ahead.
   const reach = halfL + 5 + vf * (0.9 + caution * 0.5) + (vf * vf) / (2 * brake * 0.75);
   for (const p of ctx.peds) {
@@ -241,10 +281,13 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
     const ax0 = rx0 * f.x + rz0 * f.z;
     if (ax0 < -halfL - 3 || ax0 > reach) continue;
     // Someone about to run into the side of the car: slow to a crawl (too slow to hurt anyone).
-    if (dist(p.x, p.z, v.x, v.z) < halfL + 4 + vf * 0.8) {
+    // (Someone running towards the car, or anyone the body will sweep over in a tight turn.)
+    const pSpeed = Math.hypot(p.vx, p.vz);
+    const running = pSpeed > 2 && p.vx * (v.x - p.x) + p.vz * (v.z - p.z) > 0;
+    if ((running || Math.abs(v.yawRate) > 0.3) && dist(p.x, p.z, v.x, v.z) < halfL + 4 + vf * 0.8) {
       const rvx = p.vx - v.vx;
       const rvz = p.vz - v.vz;
-      const m = 0.8 + Math.min(0.8, vf * 0.04);
+      const m = running ? 0.8 + Math.min(0.8, vf * 0.04) : 0.5 + Math.min(0.4, vf * 0.02);
       for (const t of [0.15, 0.35, 0.6, 0.85, 1.1, 1.4]) {
         const qx = rx0 + rvx * t;
         const qz = rz0 + rvz * t;
@@ -253,27 +296,73 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
         const fx = Math.sin(ht);
         const fz = Math.cos(ht);
         if (Math.abs(qx * fx + qz * fz) < halfL + m && Math.abs(-qx * fz + qz * fx) < v.spec.width / 2 + m) {
-          cap = Math.min(cap, 1.2);
+          // About to touch: crawl. Further off: just be able to stop short of them.
+          cap = Math.min(cap, running && t < 0.7 ? 1.2 : Math.max(1.2, Math.sqrt(2 * brake * 0.75 * Math.max(0, vf * t - 1.5))));
           break;
         }
       }
     }
+    // Right alongside the body: creep past (a wing or the back end clips people otherwise).
+    if (Math.abs(ax0) < halfL + 1 && Math.abs(rx0 * r.x + rz0 * r.z) < v.spec.width / 2 + 0.9) cap = Math.min(cap, 2);
     if (ax0 < 0) continue;
     // Far ahead only people out in the road matter (the path ahead may bend away from the kerb).
-    if (ax0 > halfL + 10 && !ctx.city.isOnRoad(p.x, p.z)) continue;
-    // Where they'll be when we get there.
+    // People running scared can dart anywhere (and speed up): give them more room.
+    const scared = p.mode === 'flee' || pSpeed > 2.5;
+    if (ax0 > halfL + 10 && !ctx.city.isOnRoad(p.x, p.z) && !(scared && ax0 < halfL + 30)) continue;
+    // Where they'll be when we get there, and when the back of the car has gone by.
     const tArr = Math.min(1.5, ax0 / Math.max(vf, 1));
-    const rx = rx0 + p.vx * tArr;
-    const rz = rz0 + p.vz * tArr;
+    const tEnd = Math.min(1.8, (ax0 + halfL * 2 + 1) / Math.max(vf, 1));
+    const pvx = scared ? p.vx * 1.6 : p.vx;
+    const pvz = scared ? p.vz * 1.6 : p.vz;
+    const rx = rx0 + pvx * tArr;
+    const rz = rz0 + pvz * tArr;
     const ax = rx * f.x + rz * f.z;
-    const lat = rx * r.x + rz * r.z;
+    // Relative to where the car's path will be (it may be sliding or turning towards them).
+    const slide = v.vx * r.x + v.vz * r.z;
+    const bend = (d: number): number => (d * d * pathCurve) / 2;
     const lat0 = rx0 * r.x + rz0 * r.z;
-    const half = v.spec.width / 2 + 0.9 + caution * 0.5;
-    if (Math.abs(lat) > half && Math.abs(lat0) > half) continue;
+    const lat = rx * r.x + rz * r.z - slide * tArr - bend(ax0);
+    const lat1 = (rx0 + pvx * tEnd) * r.x + (rz0 + pvz * tEnd) * r.z - slide * tEnd - bend(ax0 + halfL);
+    const half = v.spec.width / 2 + 0.9 + caution * 0.5 + (scared ? 0.8 : 0);
+    if (Math.abs(lat) > half && Math.abs(lat0) > half && Math.abs(lat1) > half && Math.sign(lat0) === Math.sign(lat1) && Math.sign(lat) === Math.sign(lat0)) continue;
     // Plan to stop well short (people get a bigger margin than cars).
     const gap = Math.min(ax, ax0) - halfL - 2.4;
     cap = Math.min(cap, Math.sqrt(2 * brake * 0.75 * Math.max(0, gap)));
     if (Math.abs(lat0) > 0.5 && ax0 > halfL + 3) nudge -= Math.sign(lat0) * 0.3;
+  }
+  // Round the corner: people on the line the car is steering along (the straight-ahead check misses a
+  // crossing in the street it's about to turn into).
+  if (path.length) {
+    const halfP = v.spec.width / 2 + 1.2;
+    for (const p of ctx.peds) {
+      if (!p.alive || dist(p.x, p.z, v.x, v.z) > reach) continue;
+      // Only what's in front: a car turning round on the spot doesn't drive down that line.
+      if ((p.x - v.x) * f.x + (p.z - v.z) * f.z < 0) continue;
+      let ax = v.x;
+      let az = v.z;
+      let run = 0;
+      for (const q of path) {
+        const sx = q.x - ax;
+        const sz = q.z - az;
+        const len = Math.hypot(sx, sz);
+        if (len > 0.5) {
+          // Where they'll be by the time we get level with them.
+          const tA = Math.min(1.5, (run + Math.max(0, ((p.x - ax) * sx + (p.z - az) * sz) / len)) / Math.max(vf, 1));
+          const px = p.x + p.vx * tA - ax;
+          const pz = p.z + p.vz * tA - az;
+          const along = (px * sx + pz * sz) / len;
+          const off = Math.abs(px * sz - pz * sx) / len;
+          if (along > -1 && along < len + 1 && off < halfP) {
+            cap = Math.min(cap, Math.sqrt(2 * brake * 0.75 * Math.max(0, run + along - halfL - 2.4)));
+            break;
+          }
+        }
+        run += len;
+        if (run > reach) break;
+        ax = q.x;
+        az = q.z;
+      }
+    }
   }
   // Cars ahead in our path.
   const reachV = halfL + 8 + vf * 1.2;
@@ -287,10 +376,19 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
     if (Math.abs(lat) > (v.spec.width + o.spec.width) / 2 + 0.5) continue;
     const theirs = Math.max(0, o.vx * f.x + o.vz * f.z);
     const cop = o.driver === 'police';
+    // In a chase, swing out and pass slow traffic when the other side is clear.
+    if (!cop && pressure >= PURSUIT_PRESSURE && theirs < Math.max(vf - 1.5, 0.5) && overtake(v, o, ctx, f, r, lat, ax, reachV)) {
+      const room = ax - (v.spec.length + o.spec.length) / 2 - 1;
+      cap = Math.min(cap, theirs + 4 + Math.sqrt(2 * brake * Math.max(0, room)));
+      continue;
+    }
     const keep = cop ? 5 + vf * 0.35 : 2.5 + caution * 3;
     const gap = ax - (v.spec.length + o.spec.length) / 2 - keep;
     // Under pressure they'll still swing out to pass traffic, but never drive into it.
-    if (cop || caution > 0.6 || gap < 3) cap = Math.min(cap, theirs + Math.sqrt(2 * brake * Math.max(0, gap)));
+    if (cop || caution > 0.6 || gap < 3) {
+      cap = Math.min(cap, Math.max(squeeze ? 2.5 : 0, theirs + Math.sqrt(2 * brake * Math.max(0, gap))));
+      if (theirs < 0.5 && gap < 1.5 && Math.hypot(o.vx, o.vz) < 0.5) walled = true;
+    }
   }
   // No real chase on: ease through junctions.
   if (caution > 0.6) {
@@ -299,11 +397,13 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
     const ahead = (n.x - v.x) * f.x + (n.z - v.z) * f.z;
     if (nd < 28 && ahead > -4) cap = Math.min(cap, 9 + pressure * 22 + Math.max(0, nd - 8) * 0.6);
   }
+  if (passSteer !== 0) nudge += passSteer;
   if (nudge !== 0) input.steer = clamp(input.steer + clamp(nudge, -0.35, 0.35), -1, 1);
-  if (vf > cap + 0.4) {
+  if (vf > cap + 0.4 || (cap < 0.5 && input.throttle > 0)) {
     input.throttle = vf > cap + 1.5 ? -1 : Math.min(input.throttle, 0);
     input.handbrake = false;
   }
+  return walled && cap < 1;
 }
 
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
@@ -337,6 +437,8 @@ export interface PoliceIntel {
   playerY?: number;
   /** Out of sight of everyone (underground on the metro). */
   hidden?: boolean;
+  /** Hot pursuit: a live chase that lost sight of the suspect only seconds ago. */
+  chasing?: boolean;
 }
 
 export interface PoliceAction {
@@ -360,6 +462,26 @@ function navigateTo(u: PoliceUnit, v: VehicleState, ctx: AiContext, tx: number, 
   return driveRoute(v, u.route, { city: ctx.city, cruise, overtake, others: ctx.vehicles });
 }
 
+/** Room to turn round on full lock (half a circle) without touching a wall, kerb post or tree? */
+export function uTurnClear(city: City, v: VehicleState, left: boolean): boolean {
+  const R = v.spec.wheelBase / Math.tan(v.spec.steerMax) + 0.4;
+  const side = left ? 1 : -1;
+  // Centre of the turn: to the left (or right) of the car.
+  const cx = v.x + Math.cos(v.heading) * R * side;
+  const cz = v.z - Math.sin(v.heading) * R * side;
+  let px = v.x;
+  let pz = v.z;
+  for (let k = 1; k <= 6; k++) {
+    const h = v.heading + (side * Math.PI * k) / 6;
+    const qx = cx - Math.cos(h) * R * side;
+    const qz = cz + Math.sin(h) * R * side;
+    if (!corridorClear(city, px, pz, qx, qz, v.spec.width / 2 + 0.25)) return false;
+    px = qx;
+    pz = qz;
+  }
+  return true;
+}
+
 /** Anyone (or any car) right behind a car that wants to reverse? */
 function somethingBehind(v: VehicleState, ctx: AiContext): boolean {
   const f = forward(v.heading);
@@ -379,6 +501,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   const { city, player } = ctx;
   u.shootCd = Math.max(0, u.shootCd - dt);
   const act: PoliceAction = { input: { throttle: 0, steer: 0, handbrake: false, boost: false }, shoot: 0, dismount: false };
+  let aim: { x: number; z: number } | null = null;
   if (!v.alive) return act;
   v.siren = u.mode === 'pursue' || u.mode === 'search' || u.mode === 'roadblock' || u.mode === 'stop' || (u.mode === 'respond' && u.onScene === 0);
 
@@ -434,7 +557,8 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     return act;
   }
 
-  const top = v.spec.maxSpeed * clamp(0.62 + intel.stars * 0.06, 0.6, 0.95);
+  // In a chase every unit drives flat out (the careful-driving layer still keeps people safe).
+  const top = u.mode === 'pursue' ? v.spec.maxSpeed * PURSUIT_TOP : v.spec.maxSpeed * clamp(0.62 + intel.stars * 0.06, 0.6, 0.95);
   if (u.mode === 'search') {
     // Drive to the assigned search point, then hold and look around.
     const d = dist(v.x, v.z, u.searchX, u.searchZ);
@@ -464,7 +588,8 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     // Is the suspect heading for this unit (so it should wait, not charge)?
     const towardsUs = intel.liveFix && intel.playerSpeed > 6 && ((v.x - player.x) * intel.playerVx + (v.z - player.z) * intel.playerVz) / (d * intel.playerSpeed + 1e-6) > 0.5;
     // Back-up units close in only once they're right there; until then they work their own target.
-    const closeIn = isLead || (u.seesPlayer && d < (role === 'trail' ? 40 : 28) && !towardsUs);
+    // (From 3 stars a suspect who has stopped gets surrounded: flank and cutoff come in too.)
+    const closeIn = isLead || (intel.liveFix && intel.stars >= 3 && intel.playerSpeed < 4 && role !== 'trail') || (u.seesPlayer && d < (role === 'trail' ? 40 : 28) && !towardsUs);
     if (!closeIn) {
       const t = roleTarget(role, u.flankSide ?? u.side, city, intel, player.x, player.z, v.x, v.z);
       tx = t.x;
@@ -495,6 +620,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       avoidWalls(city, v, act.input);
       if (forwardSpeed(v) > spd + 3) act.input.throttle = -1;
       u.route = null;
+      aim = { x: tx, z: tz };
     } else {
       let cruise = top;
       // A cutoff that got to the junction first waits there, ready to turn in (no barricade: that's the roadblock rules).
@@ -503,10 +629,24 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       if (role === 'flank' && intel.liveFix) cruise = clamp(intel.playerSpeed * 1.15 + 6, 10, top);
       act.input = navigateTo(u, v, ctx, tx, tz, cruise, dt, true);
     }
+    // Suspect gone by the other way: swing round on full lock if the street is wide enough,
+    // rather than a slow three-point turn.
+    // Once started, the turn is finished (or given up after a few seconds).
+    const err = wrapAngle(Math.atan2(tx - v.x, tz - v.z) - v.heading);
+    if (u.uTurn) {
+      u.uTurnT = (u.uTurnT ?? 0) + dt;
+      if (Math.abs(err) < 0.6 || u.uTurnT > 5 || v.impact > 1 || !uTurnClear(city, v, u.uTurn < 0)) u.uTurn = 0;
+      else act.input = { throttle: 0.6, steer: u.uTurn, handbrake: false, boost: false };
+    } else if ((intel.liveFix || intel.chasing) && act.input.throttle < 0 && forwardSpeed(v) < 6 && forwardSpeed(v) > -1 && Math.abs(v.yawRate) < 0.6 && Math.abs(err) > 1.75 && uTurnClear(city, v, err > 0)) {
+      u.uTurn = err > 0 ? -1 : 1;
+      u.uTurnT = 0;
+      u.route = null;
+      act.input = { throttle: 0.6, steer: u.uTurn, handbrake: false, boost: false };
+    }
     act.input.boost = false; // real cars: no nitro, police included
     // Only get out once the suspect has really stopped (not a car pulling away), so
     // officers don't step out in front of a car that's about to floor it.
-    if (intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
+    if (intel.liveFix && intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
     // Below 3 stars only at a dangerous suspect (armed, shooting, a killing), whatever their record.
     const armedThreat = intel.stars >= 3 || (intel.dangerous ?? true);
@@ -517,11 +657,27 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   }
 
   // Never run anyone down, keep a gap to the car in front; ease off when there's no pressure.
-  const ramId = u.mode === 'pursue' && u.role === 'lead' && intel.stars >= 3 ? player.vehicleId : null;
-  driveSafely(v, ctx, act.input, u.mode === 'search' ? Math.min(0.6, pursuitPressure(intel)) : pursuitPressure(intel), ramId);
+  // In a chase the suspect's own car is not traffic to queue behind (followGap / PIT handle it).
+  const ramId = u.mode === 'pursue' ? player.vehicleId : null;
+  const path = aim ? [aim] : u.route ? u.route.pts.slice(u.route.idx, u.route.idx + 2) : [];
+  const go = act.input.throttle > 0.5;
+  const walled = driveSafely(v, ctx, act.input, u.mode === 'search' ? Math.min(0.6, pursuitPressure(intel)) : pursuitPressure(intel), ramId, path, (u.walledT ?? 0) > 2);
+  // Two cars waiting on each other: after a moment nose in gently and push past (too slow to be a crash).
+  u.walledT = go && walled ? (u.walledT ?? 0) + dt : (u.walledT ?? 0) > 2 && (u.walledT ?? 0) < 5 ? (u.walledT ?? 0) + dt : 0;
 
   // Stuck against something: reverse out the other way and re-plan.
   if (act.input.throttle > 0.5 && Math.abs(forwardSpeed(v)) < 2.5) u.stuck += dt;
+  // Backing up (a three-point turn) into something that doesn't give: drop the plan and think again.
+  u.backBlocked = act.input.throttle < -0.3 && Math.abs(forwardSpeed(v)) < 0.3 && u.reverse <= 0 ? (u.backBlocked ?? 0) + dt : 0;
+  if (u.backBlocked > 2) {
+    u.backBlocked = 0;
+    u.route = null;
+    // Pull forward on the other lock (the second leg of the turn).
+    if (u.mode === 'pursue' && uTurnClear(ctx.city, v, act.input.steer > 0)) {
+      u.uTurn = act.input.steer > 0 ? -1 : 1;
+      u.uTurnT = 2;
+    }
+  }
   else u.stuck = Math.max(0, u.stuck - dt * 2);
   if (u.stuck > 1.6 || (v.impact > 6 && forwardSpeed(v) < 3)) {
     u.stuck = 0;
@@ -618,3 +774,4 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   res.arresting = d < 1.8 && intel.playerSpeed < 3 && !player.swimming;
   return res;
 }
+

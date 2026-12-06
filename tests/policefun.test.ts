@@ -34,6 +34,17 @@ describe('police chases (seeded bot getaways)', () => {
     expect(low.slice(0, 4).some((r) => r.escapedAt >= 0)).toBe(true);
   });
 
+  it('...and only just: a low-star chase is hard to shake (a live chase never idles behind traffic)', () => {
+    const sports = low.slice(0, 4);
+    const sedans = low.slice(4);
+    const esc = (rs: ChaseResult[]) => rs.filter((r) => r.escapedAt >= 0).map((r) => r.seed);
+    expect(esc(sports).length, `escaped: ${esc(sports)}`).toBeLessThanOrEqual(2);
+    expect(esc(sedans), 'a 2-star sedan got away').toEqual([]);
+    // Eyes on you for most of the chase, even in a fast car at 1 star.
+    const fix1 = sports.reduce((s, r) => s + r.fixTime, 0) / sports.length;
+    expect(fix1).toBeGreaterThan(40);
+  });
+
   it('pursuers never sit stuck, never hit walls, never appear in front of you', () => {
     for (const r of all) {
       expect(r.maxStuck, `seed ${r.seed}`).toBeLessThan(8);

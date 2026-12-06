@@ -147,7 +147,7 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
         p.mode = 'idle';
         p.timer = ctx.rng.range(2, 6);
       }
-    } else if (!mayCross(city, p, ctx.time)) {
+    } else if (!mayCross(city, p, ctx.time, ctx.vehicles)) {
       // Wait at the kerb for the traffic on the road ahead to get a red light.
       const f = city.peds.nodes[p.from];
       if (Math.hypot(f.x - p.x, f.z - p.z) > 0.6) {
@@ -240,7 +240,7 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
  * Pedestrians only start crossing a road when the cars on it have a red
  * light. Once they've stepped off the kerb they keep going.
  */
-export function mayCross(city: City, p: PedState, time: number): boolean {
+export function mayCross(city: City, p: PedState, time: number, cars: readonly { x: number; z: number; vx: number; vz: number; siren: boolean }[] = []): boolean {
   const a = city.peds.nodes[p.from];
   const b = city.peds.nodes[p.to];
   const crossX = Math.floor(a.gx / 2) !== Math.floor(b.gx / 2);
@@ -249,7 +249,15 @@ export function mayCross(city: City, p: PedState, time: number): boolean {
   if (Math.hypot(a.x - p.x, a.z - p.z) > 1.0) return true; // already on the crossing
   // A closed street (park path, pedestrian street): no traffic to wait for.
   if (!city.isOnRoad((a.x + b.x) / 2, (a.z + b.z) / 2)) return true;
-  const mid = city.traffic.nearest((a.x + b.x) / 2, (a.z + b.z) / 2);
+  // Never step out in front of a car coming with its siren on (police run red lights).
+  const cx = (a.x + b.x) / 2;
+  const cz = (a.z + b.z) / 2;
+  for (const c of cars) {
+    if (!c.siren) continue;
+    const d = Math.hypot(cx - c.x, cz - c.z);
+    if (d < 12 || (d < 90 && ((cx - c.x) * c.vx + (cz - c.z) * c.vz) / d > 3)) return false;
+  }
+  const mid = city.traffic.nearest(cx, cz);
   // Walking along X crosses a north-south road, whose cars travel along Z.
   return city.lightState(mid, crossX ? 'z' : 'x', time) === 'red';
 }

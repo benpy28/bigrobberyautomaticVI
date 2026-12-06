@@ -222,7 +222,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     }
     if (opts.trace && i % 300 === 0) {
       const near = [...sim.police].map(([id, u]) => ({ u, v: sim.vehicleById(id)! })).filter((q) => q.v && q.v.alive).sort((a, b) => Math.hypot(a.v.x - sim.px, a.v.z - sim.pz) - Math.hypot(b.v.x - sim.px, b.v.z - sim.pz))[0];
-      opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer}` : ''));
+      opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer} role=${(near.u as { role?: string }).role ?? '-'} crew=${near.u.crewOut}/${near.u.recall ?? false} rev=${near.u.reverse.toFixed(1)} thr=${(sim as unknown as { inputs: Map<number, { throttle: number }> }).inputs.get(near.v.id)?.throttle.toFixed(2)} kind=${near.v.spec.kind}` : ''));
     }
     r.maxStars = Math.max(r.maxStars, sim.wanted.stars);
     pStuck = Math.hypot(car.vx, car.vz) < 1 && style !== 'park' ? pStuck + DT : 0;
@@ -246,6 +246,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
         const s = (stuck.get(id) ?? 0) + DT;
         stuck.set(id, s);
         r.maxStuck = Math.max(r.maxStuck, s);
+        if (s > 3 && Math.abs(s % 1) < DT) opts.trace?.(`STUCK ${t.toFixed(1)}s unit ${id} ${u.role ?? '-'} ${s.toFixed(1)}s at ${v.x.toFixed(0)},${v.z.toFixed(0)} h=${v.heading.toFixed(2)} d=${d.toFixed(0)} rev=${u.reverse.toFixed(1)} stuckT=${u.stuck.toFixed(1)} impact=${v.impact.toFixed(1)} route=${u.route ? u.route.idx + '/' + u.route.pts.length + ' k' + (u.route.kturn ?? 0) : 'none'} sees=${u.seesPlayer} player ${sim.px.toFixed(0)},${sim.pz.toFixed(0)} v=${Math.hypot(sim.playerVehicle!.vx, sim.playerVehicle!.vz).toFixed(0)}`);
       } else stuck.set(id, 0);
       const cd = (crashCd.get(id) ?? 0) - DT;
       crashCd.set(id, cd);
