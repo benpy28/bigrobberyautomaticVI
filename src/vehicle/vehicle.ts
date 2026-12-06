@@ -28,6 +28,7 @@ import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle
 import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
 import { PARTS, partsImpact } from './parts';
+import { kerbStep, springKerb } from './kerbs';
 import { surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
@@ -145,6 +146,16 @@ export interface VehicleState {
   parts: number[];
   /** Parts that fell off this step (indices into PARTS); the simulation drops them in the road. */
   shed: number[];
+  /** Wheels up on the pavement, bit mask as `flats` (-1 = not checked yet; kerbs.ts). */
+  kerbs: number;
+  /** How hard the last kerb was hit, and a count of kerb hits (the renderer / audio watch it change). */
+  kerbHit: number;
+  kerbSeq: number;
+  /** Body bounce from kerbs (rad) and its rate, added to pitch / roll. */
+  kerbPitch: number;
+  kerbPitchV: number;
+  kerbRoll: number;
+  kerbRollV: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -156,6 +167,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
     glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
+    kerbs: -1, kerbHit: 0, kerbSeq: 0, kerbPitch: 0, kerbPitchV: 0, kerbRoll: 0, kerbRollV: 0,
   };
 }
 
@@ -339,7 +351,12 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   if (city) {
     vertical(v, dt, city);
     resolveWorld(v, city);
+    kerbStep(v, city);
   }
+  // Take last step's kerb bounce back out of the body tilt before working out the new one.
+  v.pitch -= v.kerbPitch;
+  v.roll -= v.kerbRoll;
+  springKerb(v, dt);
 
   // Visual body tilt from weight transfer and cornering.
   const latAcc = v.yawRate * fs;
@@ -350,6 +367,9 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
     v.pitch += v.bump * 0.9 * surfaceNoise(v.x * 1.7 + 3.1, v.z * 1.7, 11);
     v.roll += v.bump * 1.2 * surfaceNoise(v.x * 1.7, v.z * 1.7 + 5.3, 12);
   }
+  // Kerb bounce (kerbs.ts) rides on top; the damping above pulls it back out next step.
+  v.pitch += v.kerbPitch;
+  v.roll += v.kerbRoll;
 
   // Fire: heavily damaged cars start burning and eventually go up.
   if (v.health <= s.maxHealth * 0.15) v.burning += dt;

@@ -1114,6 +1114,19 @@ export class City {
     return wetSurface(this.groundKind(x, z), this.wetness);
   }
 
+  /**
+   * Is this point up on the pavement level, behind a kerb (CURB_HEIGHT above the road)?
+   * Blocks are; roads, pedestrianised and park streets (flush paving), the beach and water
+   * aren't. For the vehicle kerb bump only: walking height is unchanged (groundHeight).
+   */
+  raisedAt(x: number, z: number): boolean {
+    const bd = this.bounds;
+    if (x >= this.beach.minX || x < bd.minX || z < bd.minZ || z > bd.maxZ) return false;
+    if (roadAt(this.roadsX, x) >= 0 || roadAt(this.roadsZ, z) >= 0) return false;
+    const w = this.waterAt(x, z);
+    return !w || this.isBridge(x, z);
+  }
+
   private closedBoxes: { box: AABB; kind: ClosedKind }[] | null = null;
 
   /**

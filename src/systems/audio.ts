@@ -662,6 +662,7 @@ export class AudioFx {
     this.updateHorns(t);
     this.updateSqueal(t);
     this.updateFootsteps();
+    this.updateKerbs();
 
     // Car alarms: a nagging two-tone beep from the nearest one.
     let alarm: VehicleState | null = null;
@@ -713,6 +714,21 @@ export class AudioFx {
     }
     this.siren.osc.frequency.setTargetAtTime(wail, t, 0.02);
     this.siren.gain.gain.setTargetAtTime(this.muted ? 0 : sirenG, t, 0.1);
+  }
+
+  private kerbSeq = -1;
+  private kerbCar = -1;
+
+  /** Your car going up or down a kerb (kerbs.ts): a thump through the suspension, duller in a truck. */
+  private updateKerbs(): void {
+    const v = this.sim.playerVehicle;
+    if (!v || (v.kerbSeq === this.kerbSeq && v.id === this.kerbCar)) return;
+    if (v.id === this.kerbCar && v.kerbSeq > this.kerbSeq) {
+      const heavy = v.spec.mass >= 4500;
+      this.blip(heavy ? 55 : 85, heavy ? 0.22 : 0.12, 'sine', Math.min(0.25, 0.08 * v.kerbHit));
+    }
+    this.kerbSeq = v.kerbSeq;
+    this.kerbCar = v.id;
   }
 
   /** Below a quarter health: a heartbeat, quicker the worse it gets. */
