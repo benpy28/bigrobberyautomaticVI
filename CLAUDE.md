@@ -305,6 +305,35 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   onto the nearest quay/bank (`landingFor`, within 4 m) or the beach. At 3+ stars on the water, the
   water police launch on the body of water you're on (the marina for the bay).
 
+## On foot: water, cars, crowds
+
+- Swimming (`src/player/swim.ts`, pure): over water (`swimSurfaceAt`; bridge decks are land on top,
+  water underneath; the beach shallows are wading) you fall to the surface and swim (`player.swimming`):
+  1.2 m/s, crawl 1.8 m/s draining energy, head at the surface, no guns. Quay walls are hard edges; E /
+  Space within 1.5 m of a quay or bank (`landingNear`, shared with boats) climbs out, the beach you swim
+  onto. Nobody drowns. Officers on foot wait at the quay and can't cuff a swimmer; people knocked in swim
+  to the nearest bank. A boat lost far out leaves you swimming where it was.
+- Bodies don't overlap (`src/ai/crowd.ts`): people are pushed out of every vehicle's collision circles each
+  step (boats only push swimmers), with no damage (fast cars still use the run-over path), and keep a soft
+  distance from each other on a spatial hash (step right when walking into someone).
+- Getting out above 5 m/s is a bail (`bailHurt`, `bailDownTime` in `rider.ts`): knocked down, tumbling, hurt
+  by speed; the car rolls on driverless. Exit side (`exitSpot`): left, right, then the back; never into a
+  wall, water or a lane with a car in it or coming.
+- Dropped guns are `weapon` pickups (2 min): dead officers drop pistols, SWAT / soldiers rifles, armed
+  crew their pistol; walk over to carry it if you have room.
+
+## Traffic manners and spawning
+
+- A car stopped 4 s behind a stationary obstacle (parked/abandoned car, wreck, the player's stopped car)
+  honks once, then goes round it through the next lane when it's clear for a safe distance and gets back
+  in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light.
+- Horns: `sim.honks` ({x, z, vehicleId, start}) each step for audio; people in the road ahead of a horn
+  step aside.
+- No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:
+  view cone from `cameraYaw` + a roof-height march for buildings in the way) and stay while in plain view
+  until out of sight or past `sim.drawDistance` (set by main.ts from the graphics setting; people 250 m).
+  Budgets unchanged. `tests/popin.test.ts` checks a long drive.
+
 ## The army
 
 `src/world/military.ts`: Fort Bayview takes the north-west corner block (its buildings are generated then
