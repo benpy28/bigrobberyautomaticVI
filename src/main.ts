@@ -55,6 +55,15 @@ const save = () => {
 setInterval(save, 20000);
 window.addEventListener('pagehide', save);
 // Graphics detail (needs a reload: antialiasing is fixed when the renderer is made).
+// Ultra only: C toggles cinematic mode (letterbox, HUD hidden, longer lens, shallow focus). View-only.
+if (quality === 'ultra') {
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyC' || e.repeat || (e.target as HTMLElement | null)?.tagName === 'INPUT') return;
+    view.cinematic = !view.cinematic;
+    const ui = document.getElementById('ui');
+    if (ui) ui.style.visibility = view.cinematic ? 'hidden' : '';
+  });
+}
 const gfxBtn = document.getElementById('gfx');
 if (gfxBtn) {
   gfxBtn.textContent = `Graphics: ${QUALITY_LABEL[quality]}`;

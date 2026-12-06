@@ -36,8 +36,13 @@ InputManager (DOM) --InputFrame--> Simulation.step(input, dt)   [pure, determini
 ## Ultra graphics (strong desktop GPUs)
 
 Renderer-only, so the sim is identical on every setting. `src/render/ultra.ts`: EffectComposer chain (4x MSAA half-float
--> GTAO -> bloom -> OutputPass -> a "lens" shader: speed blur, chromatic fringing, anamorphic streaks, sun shafts,
-teal/orange grade, film curve, vignette, grain). The sky shader has `LINEAR_OUT` on Ultra (an exact inverse of the
+-> GTAO -> "film" pass -> bloom -> OutputPass -> "lens" pass). Film (HDR, uses GTAO's depth buffer): per-pixel
+camera motion blur (re-projection with last frame's view-projection; off while aiming), depth of field (focus = player,
+car or crosshair distance; scatter-as-gather so sharp foreground never halos), sun haze; it clamps output (no NaN/Inf
+reaches bloom). Lens: chromatic fringing, sharpening, lens-flare ghosts + halo, anamorphic streaks, sun shafts,
+teal/orange grade, film curve, vignette, grain, letterbox. **C toggles cinematic mode** (Ultra only, view-only:
+2.39:1 bars, HUD hidden, longer lens from further back, softer camera, shallower focus). Keep window glass and
+clear-coat roughness >= ~0.12: smoother sun glints overflow the half-float buffer and white out the frame via bloom. The sky shader has `LINEAR_OUT` on Ultra (an exact inverse of the
 ACES fit + sRGB) because the composer tone-maps everything once more. Glow materials are boosted x3 (`boostGlows`) so
 bloom catches them. The sky is baked into a PMREM reflection map (`updateEnvironment`) for car paint (clear-coat,
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).

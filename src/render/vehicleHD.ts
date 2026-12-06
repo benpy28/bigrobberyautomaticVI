@@ -31,7 +31,7 @@ const paintCache = new Map<number, THREE.MeshPhysicalMaterial>();
 export function paintHD(color: number): THREE.MeshPhysicalMaterial {
   let m = paintCache.get(color);
   if (!m) {
-    m = new THREE.MeshPhysicalMaterial({ color, metalness: 0.35, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMap: envTex, envMapIntensity: 0.9 });
+    m = new THREE.MeshPhysicalMaterial({ color, metalness: 0.35, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.14, envMap: envTex, envMapIntensity: 0.9 });
     paintCache.set(color, m);
     reflective.add(m);
   }

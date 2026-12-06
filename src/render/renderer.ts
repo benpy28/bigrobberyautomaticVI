@@ -77,6 +77,12 @@ export class GameRenderer {
   private envClock = -1;
   private envWet = -1;
   private roll = 0;
+  /** Ultra "cinematic mode" (C): letterbox, no HUD, longer lens, shallower focus. */
+  cinematic = false;
+  private bars = 0;
+  private focusDist = 6;
+  private boomLen = 4.4;
+  private aimDist = 20;
   private lastHeading = 0;
   /** Cars and interiors past these distances aren't drawn. */
   private carDraw: number;
@@ -276,10 +282,16 @@ export class GameRenderer {
     }
     const cp = Math.cos(this.pitch);
     const dir = new THREE.Vector3(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    if (this.cinematic) {
+      // A longer lens from further back: flatter perspective, like a camera car.
+      dist *= 1.35;
+      fov *= 0.8;
+    }
     const len = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
+    this.boomLen = len;
     const desired = pivot.clone().addScaledVector(dir, len);
     desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
-    if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * 14));
+    if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * (this.cinematic ? 6 : 14)));
     else this.camPos.copy(desired);
     // Recoil & shake.
     const shake = this.effects.shake;
@@ -320,6 +332,7 @@ export class GameRenderer {
       }
     }
     t = Math.max(t, 3);
+    this.aimDist = t;
     const aim = o.clone().addScaledVector(look, t);
     const hx = aim.x - p.x;
     const hz = aim.z - p.z;
@@ -394,6 +407,10 @@ export class GameRenderer {
       (this.searchRing.material as THREE.MeshBasicMaterial).opacity = 0.25 + Math.sin(this.elapsed * 3) * 0.1;
     }
     if (this.cine) {
+      // Focus: the crosshair target when aiming, otherwise the player or their car.
+      const wantFocus = aiming && !sim.playerVehicle ? this.aimDist : this.boomLen + (sim.playerVehicle ? 0.5 : 0);
+      this.focusDist = damp(this.focusDist, wantFocus, 6, frameDt);
+      this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       const pv = sim.playerVehicle;
       this.cine.render(frameDt, {
@@ -402,6 +419,10 @@ export class GameRenderer {
         wet: w.kind === 'rain' ? w.intensity : 0,
         sunDir: this.sky.uniforms.uSunDir.value,
         sunColor: this.sky.sun.color,
+        focus: this.focusDist,
+        dof: this.cinematic ? 2.4 : 1,
+        motion: aiming && !pv ? 0 : pv ? 1 : 0.45,
+        bars: this.bars,
       });
     } else {
       this.renderer.render(this.scene, this.camera);

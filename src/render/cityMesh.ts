@@ -177,7 +177,7 @@ const HD_FACADE = (base: string) => `
             vec3 inside = mix(vec3(0.03, 0.04, 0.06), vec3(0.55, 0.5, 0.42), blind);
             diffuseColor.rgb = mix(diffuseColor.rgb, inside, glass);
             winMask = glass * (1.0 - blind);
-            roughnessFactor = mix(roughnessFactor, 0.04, winMask);
+            roughnessFactor = mix(roughnessFactor, 0.14, winMask); // smoother overflows half-float on sun glints
             metalnessFactor = mix(metalnessFactor, 0.85, winMask);
             vec3 lit = mix(vec3(1.0, 0.72, 0.42), vec3(0.55, 0.85, 1.0), step(0.62, fract(h * 7.3)));
             lit = mix(lit, vec3(1.0, 0.45, 0.85), step(0.93, fract(h * 13.1)));
@@ -215,13 +215,17 @@ function facadeMaterial(uNight: { value: number }, hd = false): THREE.MeshStanda
           varying float vBase;
           uniform float uNight;
           vec3 hdPerturb(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDir) {
-            vec3 sx = normalize(dFdx(surf_pos));
-            vec3 sy = normalize(dFdy(surf_pos));
+            vec3 dx = dFdx(surf_pos);
+            vec3 dy = dFdy(surf_pos);
+            if (dot(dx, dx) < 1e-12 || dot(dy, dy) < 1e-12) return surf_norm;
+            vec3 sx = normalize(dx);
+            vec3 sy = normalize(dy);
             vec3 r1 = cross(sy, surf_norm);
             vec3 r2 = cross(surf_norm, sx);
             float det = dot(sx, r1) * faceDir;
             vec3 grad = sign(det) * (dHdxy.x * r1 + dHdxy.y * r2);
-            return normalize(abs(det) * surf_norm - grad);
+            vec3 n = abs(det) * surf_norm - grad;
+            return dot(n, n) > 1e-12 ? normalize(n) : surf_norm;
           }`,
         )
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n        float winMask = 0.0;\n${HD_FACADE((CEILING + 0.6).toFixed(1))}`)
