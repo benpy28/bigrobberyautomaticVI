@@ -8,7 +8,7 @@ import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
-import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
+import { clamp, damp, forward, rayVsBox3, right, wrapAngle } from '../core/math';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { buildCity, CityView } from './cityMesh';
@@ -17,6 +17,8 @@ import { PeopleRendererHD } from './peopleHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { Effects } from './effects';
 import { Sky } from './sky';
+import { PhysicalSky } from './skyPhysical';
+import { CityShadow } from './cityShadow';
 import { UltraPipeline } from './ultra';
 import { setVehicleEnv } from './vehicleHD';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
@@ -26,6 +28,8 @@ const SIREN_BLUE = glow(0x2050ff);
 const SIREN_OFF_R = mat(0x440000);
 const SIREN_OFF_B = mat(0x000044);
 const BURNT = mat(0x1c1a1a, { rough: 1 });
+/** Ultra: how many street lamps near the camera are real lights. */
+const LAMP_LIGHTS = 14;
 
 /** Length of a full in-game day in real seconds. */
 export { DAY_LENGTH } from '../game/simulation';
@@ -35,7 +39,9 @@ export class GameRenderer {
   readonly scene = new THREE.Scene();
   /** Far plane just past the fog: in a city this size, drawing beyond it is wasted work. */
   readonly camera = new THREE.PerspectiveCamera(70, 1, 0.1, 1150);
-  private sky: Sky;
+  private sky: Sky | PhysicalSky;
+  /** Ultra only: the physically based sky (same object as `sky`). */
+  private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
   private vehicles = new Map<number, VehicleModel & { burnt: boolean }>();
@@ -76,6 +82,13 @@ export class GameRenderer {
   private pmrem: THREE.PMREMGenerator | null = null;
   private envClock = -1;
   private envWet = -1;
+  private envAt = 0;
+  /** Ultra: real lights in the street lamps nearest the camera (the rest glow only). */
+  private lampLights: THREE.PointLight[] = [];
+  private lamps: { x: number; y: number; z: number; prop: number; warm: boolean }[] = [];
+  private lampPick = -1;
+  private lampAt = new THREE.Vector3(1e9, 0, 0);
+  private lastCamPos = new THREE.Vector3();
   private roll = 0;
   /** Ultra "cinematic mode" (C): letterbox, no HUD, longer lens, shallower focus. */
   cinematic = false;
@@ -102,36 +115,52 @@ export class GameRenderer {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.fog = new THREE.Fog(0x7a4a7a, 140, 620);
-    this.sky = new Sky(this.scene);
+    if (this.ultra) {
+      // Physical sky and light; the post chain draws the haze (aerial perspective), so the plain
+      // distance fog is pushed out of reach.
+      this.psky = new PhysicalSky(this.scene);
+      this.sky = this.psky;
+    } else {
+      this.sky = new Sky(this.scene);
+    }
     if (this.low) {
       this.camera.far = 470;
       this.sky.sun.castShadow = false;
       this.sky.dome.scale.setScalar(0.42); // stays inside the shorter far plane
     }
-    if (this.ultra) {
-      // See further, with crisper, softer-edged sun shadows over a wider area.
+    if (this.ultra && this.psky) {
+      // See further, with two shadow cascades: crisp at your feet, still there on the skyline.
       this.camera.far = 1700;
       this.sky.dome.scale.setScalar(1.5);
-      const sh = this.sky.sun.shadow;
-      sh.mapSize.set(4096, 4096);
-      sh.camera.left = sh.camera.bottom = -150;
-      sh.camera.right = sh.camera.top = 150;
-      sh.camera.updateProjectionMatrix();
-      sh.radius = 2.5;
-      sh.bias = -0.0004;
-      sh.normalBias = 0.4;
-      // Sky reflections: cars, glass and wet paint pick up the real sky colour.
+      const sun = this.psky.sun;
+      const sh = new CityShadow();
+      sun.shadow.dispose();
+      sun.shadow = sh;
+      const soft = /swiftshader|llvmpipe|software/i.test(this.gpuName());
+      sh.mapSize.set(soft ? 1536 : 4096, soft ? 1536 : 4096);
+      sh.camera.near = 0.5;
+      sh.camera.far = 650;
+      sh.split = 58;
+      sh.radius = 2.2;
+      sh.bias = -0.00004;
+      sh.normalBias = 0.05;
+      // Shadows are drawn once per frame (not again for the AO pass's own render).
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+      // Sky reflections and sky light: cars, glass, wet paint and every rough surface take the real
+      // sky's colour and brightness from a reflection map baked from the dome (no sun disc in it).
       this.pmrem = new THREE.PMREMGenerator(this.renderer);
       this.envScene = new THREE.Scene();
       this.envScene.add(new THREE.Mesh(this.sky.dome.geometry, this.sky.dome.material));
-      this.scene.environmentIntensity = 0.05;
+      this.scene.environmentIntensity = 1;
       boostGlows(3);
-      const skyMat = this.sky.dome.material as THREE.ShaderMaterial;
-      skyMat.defines = { ...skyMat.defines, LINEAR_OUT: 1 };
-      skyMat.needsUpdate = true;
     }
     this.people = this.ultra ? new PeopleRendererHD() : new PeopleRenderer();
     this.cityView = buildCity(sim.city, this.ultra);
+    if (this.ultra) {
+      this.lightFacadesFromSky();
+      this.setupLampLights();
+    }
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
 
     // Police helicopter.
@@ -209,7 +238,7 @@ export class GameRenderer {
     this.yaw = sim.player.heading;
     if (this.ultra) {
       this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, () => [
-        this.spotCone, this.searchRing, this.jobBeam, this.effects.group, ...(this.rain ? [this.rain] : []), ...this.cams.map((c) => c.cone),
+        this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, ...(this.rain ? [this.rain] : []), ...this.cams.map((c) => c.cone),
       ]);
     }
     this.resize();
@@ -352,9 +381,7 @@ export class GameRenderer {
     this.updateCamera(frameDt, aiming);
     const focus = new THREE.Vector3(p.x, p.y, p.z);
     const wx = sim.weather;
-    this.sky.update(this.timeOfDay, focus, this.scene, wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6));
-    // Ultra lights the scene partly from the sky reflection map, so take the flat fill down.
-    if (this.ultra) this.sky.hemi.intensity *= 0.9;
+    const overcast = wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6);
     // Fog rolls in off the bay in the mornings and thins out by afternoon.
     const fog = this.scene.fog as THREE.Fog;
     const t = this.timeOfDay;
@@ -363,21 +390,27 @@ export class GameRenderer {
     // Weather: fog banks and rain thicken the air and grey the light.
     const w = sim.weather;
     const thick = Math.max(morning, evening, w.kind === 'fog' ? w.intensity * 0.95 : 0, w.kind === 'rain' ? w.intensity * 0.55 : 0);
+    if (this.psky) {
+      const haze = Math.max(morning * 0.35, evening * 0.5, w.kind === 'fog' ? w.intensity : 0, w.kind === 'rain' ? w.intensity * 0.35 : 0);
+      this.psky.update(t, focus, overcast, haze, w.kind === 'rain' ? w.intensity : 0, this.elapsed);
+    } else {
+      (this.sky as Sky).update(t, focus, this.scene, overcast);
+    }
     fog.near = 150 - thick * 125;
     fog.far = 760 - thick * 520;
     if (this.low) {
       fog.near = Math.min(fog.near, 110);
       fog.far = Math.min(fog.far, 430);
     }
-    if (this.ultra) {
-      fog.near *= 1.3;
-      fog.far *= 1.5;
-    }
     fog.color.lerp(new THREE.Color(w.kind === 'rain' ? 0x7d838c : 0xc9ced6), thick * 0.7);
+    if (this.ultra) {
+      // Ultra: the haze is drawn in the post chain from the sky itself.
+      fog.near = 1e6;
+      fog.far = 2e6;
+    }
     this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
-    this.sky.uniforms.uExposure.value = this.renderer.toneMappingExposure;
 
     this.cullInteriors();
     this.drawFallenProps();
@@ -411,22 +444,118 @@ export class GameRenderer {
       const wantFocus = aiming && !sim.playerVehicle ? this.aimDist : this.boomLen + (sim.playerVehicle ? 0.5 : 0);
       this.focusDist = damp(this.focusDist, wantFocus, 6, frameDt);
       this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
+      this.psky!.prepare(this.renderer);
+      this.updateLampLights(this.sky.night);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       const pv = sim.playerVehicle;
+      // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
+      if (this.camera.position.distanceToSquared(this.lastCamPos) > 60 * 60) this.cine.resetExposure();
+      this.lastCamPos.copy(this.camera.position);
+      this.renderer.shadowMap.needsUpdate = true;
       this.cine.render(frameDt, {
         speed: pv ? clamp((speed(pv) - 12) / 40, 0, 1) : 0,
         night: this.sky.night,
         wet: w.kind === 'rain' ? w.intensity : 0,
-        sunDir: this.sky.uniforms.uSunDir.value,
-        sunColor: this.sky.sun.color,
         focus: this.focusDist,
         dof: this.cinematic ? 2.4 : 1,
-        motion: aiming && !pv ? 0 : pv ? 1 : 0.45,
+        motion: aiming && !pv ? 0 : pv ? 0.6 : 0.25,
         bars: this.bars,
+        atmos: this.psky!.atmos,
       });
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  /**
+   * Ultra: street lamps light the street. The nearest LAMP_LIGHTS lamps get a real point light (a fixed
+   * count, so shaders never recompile at dusk); the flat additive "pools" painted under every lamp for
+   * High are hidden, since they read as orange discs once the light is physical.
+   */
+  private setupLampLights(): void {
+    const city = this.sim.city;
+    city.props.forEach((p, i) => {
+      if (p.kind !== 'lamp') return;
+      const f = forward(p.rot);
+      const x = p.x - f.x * 1.75;
+      const z = p.z - f.z * 1.75;
+      // Older streets keep sodium lamps; about a third are newer, whiter LEDs.
+      const warm = ((Math.imul(i + 1, 2654435761) >>> 0) % 100) < 64;
+      this.lamps.push({ x, y: city.groundHeight(p.x, p.z) + 6.8, z, prop: i, warm });
+    });
+    for (let i = 0; i < LAMP_LIGHTS; i++) {
+      const l = new THREE.PointLight(0xffffff, 0, 34, 2);
+      l.castShadow = false;
+      this.lampLights.push(l);
+      this.scene.add(l);
+    }
+    this.cityView.group.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+      if (m && g && m.blending === THREE.AdditiveBlending && g.type === 'CircleGeometry') o.visible = false;
+    });
+  }
+
+  private updateLampLights(night: number): void {
+    if (!this.lampLights.length) return;
+    // Lamps switch on at dusk; a little flicker of warm-up isn't worth the noise.
+    const on = THREE.MathUtils.smoothstep(night, 0.3, 0.6);
+    const cam = this.camera.position;
+    this.lampPick--;
+    if (on > 0 && (this.lampPick < 0 || cam.distanceToSquared(this.lampAt) > 16)) {
+      this.lampPick = 20;
+      this.lampAt.copy(cam);
+      // Nearest lamps, weighted towards what's in front of the camera.
+      const look = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+      const fallen = this.sim.streetProps.fallen;
+      const scored = this.lamps
+        .filter((l) => !fallen.has(l.prop))
+        .map((l) => {
+          const dx = l.x - cam.x;
+          const dz = l.z - cam.z;
+          const d = Math.hypot(dx, dz);
+          const ahead = (dx * look.x + dz * look.z) / Math.max(d, 1);
+          return { l, s: d * (ahead > 0 ? 1 : 1.8) };
+        })
+        .sort((a, b) => a.s - b.s);
+      for (let i = 0; i < this.lampLights.length; i++) {
+        const pick = scored[i]?.l;
+        const light = this.lampLights[i];
+        light.userData.lamp = pick ?? null;
+        if (!pick) continue;
+        light.position.set(pick.x, pick.y, pick.z);
+        light.color.setRGB(...((pick.warm ? [1.0, 0.56, 0.22] : [1.0, 0.86, 0.68]) as [number, number, number]));
+      }
+    }
+    for (const light of this.lampLights) {
+      const lamp = light.userData.lamp as { prop: number } | null;
+      const alive = lamp && !this.sim.streetProps.fallen.has(lamp.prop);
+      light.intensity = alive ? 60 * on : 0;
+    }
+  }
+
+  private gpuName(): string {
+    const gl = this.renderer.getContext();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  }
+
+  /**
+   * Ultra: the sky reflection map is the ambient light now (physical units), so facade walls must take
+   * it at full strength like every other surface. The facade shader was written for a near-black
+   * reflection map and scales its sky light right down; undo that here (no-op if it changes).
+   */
+  private lightFacadesFromSky(): void {
+    const m = this.cityView.facade;
+    const prev = m.onBeforeCompile;
+    m.onBeforeCompile = (shader, r) => {
+      prev.call(m, shader, r);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('iblIrradiance *= 0.04;', 'iblIrradiance *= 1.0;')
+        .replace('radiance *= mix(0.04, 0.9, winMask);', 'radiance *= mix(0.35, 1.0, winMask);');
+    };
+    m.customProgramCacheKey = () => 'facade-physical-sky';
+    m.needsUpdate = true;
   }
 
   /** Re-bake the sky reflection map when the light has changed enough to notice. */
@@ -434,11 +563,15 @@ export class GameRenderer {
     if (!this.pmrem || !this.envScene) return;
     const t = this.timeOfDay;
     const dt = Math.abs(t - this.envClock);
-    if (this.envClock >= 0 && Math.min(dt, 1 - dt) < 0.004 && Math.abs(wet - this.envWet) < 0.1) return;
+    if (this.envClock >= 0 && Math.min(dt, 1 - dt) < 0.002 && Math.abs(wet - this.envWet) < 0.1 && this.elapsed - this.envAt < 20) return;
     this.envClock = t;
     this.envWet = wet;
+    this.envAt = this.elapsed;
     const old = this.envRT;
-    this.envRT = this.pmrem.fromScene(this.envScene, 0.03, 0.1, 3000);
+    const bake = (this.sky.dome.material as THREE.ShaderMaterial).uniforms.uBake;
+    if (bake) bake.value = 1;
+    this.envRT = this.pmrem.fromScene(this.envScene, 0.02, 0.1, 3000);
+    if (bake) bake.value = 0;
     this.scene.environment = this.envRT.texture;
     setVehicleEnv(this.envRT.texture);
     // The facade shader needs its own envMap reference so window glass can mirror the sky.
@@ -446,8 +579,8 @@ export class GameRenderer {
       this.cityView.facade.envMap = this.envRT.texture;
       this.cityView.facade.needsUpdate = !old;
     }
-    // Wet streets and cars reflect more.
-    this.scene.environmentIntensity = 0.05 + wet * 0.12;
+    // The sky light is physical on Ultra: the reflection map is the ambient light, at full strength.
+    this.scene.environmentIntensity = 1;
     old?.dispose();
   }
 

@@ -39,8 +39,6 @@ export class Sky {
     uHorizon: { value: new THREE.Color() },
     uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uNight: { value: 0 },
-    /** Renderer exposure (Ultra undoes the tone curve so the sky looks the same as on High). */
-    uExposure: { value: 1.05 },
   };
   night = 0;
 
@@ -52,28 +50,7 @@ export class Sky {
       fog: false,
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
       fragmentShader: `
-        uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform float uNight; uniform float uExposure; varying vec3 vDir;
-        #ifdef LINEAR_OUT
-        // Exact inverse of three's ACES fit + sRGB encode: on Ultra the post chain tone-maps
-        // everything, so the sky is written as the linear light that maps back to its colour.
-        float invFit(float y) {
-          float a = 0.983729 * y - 1.0;
-          float b = 0.4329510 * y - 0.0245786;
-          float c = 0.238081 * y + 0.000090537;
-          return (-b - sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
-        }
-        vec3 toLinearScene(vec3 col) {
-          vec3 d = clamp(col, 0.0, 0.97);
-          vec3 lin = mix(pow((d + 0.055) / 1.055, vec3(2.4)), d / 12.92, step(d, vec3(0.04045)));
-          mat3 inM = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
-          mat3 outM = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
-          vec3 v = inverse(outM) * lin;
-          v = clamp(v, 0.0, 0.9); // the fit can only be inverted below ~1.0
-          v = vec3(invFit(v.r), invFit(v.g), invFit(v.b));
-          vec3 c = inverse(inM) * v;
-          return max(c, 0.0) / (uExposure / 0.6) + min(max(col - 0.97, 0.0) * 1.5, vec3(2.0));
-        }
-        #endif
+        uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uSunDir; uniform float uNight; varying vec3 vDir;
         float hash(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164))) * 43758.5453); }
         void main(){
           float h = clamp(vDir.y, -0.2, 1.0);
@@ -87,9 +64,6 @@ export class Sky {
           vec3 cell = floor(vDir * 260.0);
           float star = step(0.9975, hash(cell)) * uNight * smoothstep(0.05, 0.4, h);
           col += vec3(star);
-          #ifdef LINEAR_OUT
-          col = toLinearScene(col);
-          #endif
           gl_FragColor = vec4(col, 1.0);
         }`,
     });

@@ -1,34 +1,169 @@
 /**
- * Ultra graphics: a cinematic post-processing chain for strong GPUs.
+ * Ultra graphics: a photographic post-processing chain for strong GPUs.
  * Renderer-only (reads nothing it writes back to the simulation).
  *
- *   scene (4x MSAA, half-float HDR)
+ *   scene (4x MSAA, half-float HDR, physical light units)
  *   -> GTAO ambient occlusion (contact shadows in corners, under cars, round furniture)
- *   -> HDR bloom (neon, headlights, sirens, the sun)
- *   -> tone map + sRGB
- *   -> "lens": speed blur, chromatic fringing, anamorphic streaks off bright lights,
- *      sun shafts, teal/orange grade, film curve, vignette, grain.
+ *   -> metering: centre-weighted log-average luminance, eye adaptation in a 1x1 target (all on the GPU)
+ *   -> "film": AO, depth of field, camera motion blur, aerial perspective from the sky table, exposure
+ *   -> HDR bloom (a little glare round lamps, sirens and the sun)
+ *   -> "camera": white balance, AgX tone curve with a gentle look, night vision shift, vignette,
+ *      grain, faint lateral fringing, letterbox for cinematic mode
  */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { SKY_SAMPLE_GLSL } from './atmosphere';
+import type { AtmosState } from './skyPhysical';
+
+/** Mid-grey the exposure aims for at L_REF, a daylight scene luminance. */
+const KEY = 0.2;
+const L_REF = 0.3;
+/**
+ * How much of a darker light level the exposure makes up for: 0.3 over the day/night cycle (night is
+ * ~20x darker than noon but only shows ~2.5x darker: it stays night), 0.6 for what the meter sees on
+ * screen at a given time (a shady street, a dark interior), within a stop or so.
+ */
+const ADAPT_TIME = 0.3;
+const ADAPT_VIEW = 0.6;
+
+const VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+
+/** Centre-weighted log luminance of the HDR frame into a small target. */
+const MeterShader = {
+  uniforms: { tDiffuse: { value: null as THREE.Texture | null } },
+  vertexShader: VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    varying vec2 vUv;
+    void main() {
+      vec2 px = vec2(1.0 / 64.0, 1.0 / 36.0);
+      float acc = 0.0;
+      for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+        vec2 o = (vec2(float(i), float(j)) - 1.0) * px * 0.33;
+        vec3 c = texture2D(tDiffuse, vUv + o).rgb;
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        acc += log2(clamp(l, 1e-4, 64.0));
+      }
+      acc /= 9.0;
+      vec2 d = (vUv - vec2(0.5, 0.45)) * vec2(1.6, 1.0);
+      float w = exp(-dot(d, d) * 5.0) + 0.15;
+      gl_FragColor = vec4(acc * w, w, 0.0, 1.0);
+    }`,
+};
+
+/** Eye adaptation: average the meter, move the exposure towards its target at a human pace. */
+const AdaptShader = {
+  uniforms: {
+    tMeter: { value: null as THREE.Texture | null },
+    tPrev: { value: null as THREE.Texture | null },
+    uDt: { value: 0.016 },
+    uReset: { value: 1 },
+    uAnchor: { value: 1 },
+    uKeyLum: { value: 0.3 },
+  },
+  vertexShader: VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tMeter;
+    uniform sampler2D tPrev;
+    uniform float uDt, uReset, uAnchor, uKeyLum;
+    varying vec2 vUv;
+    void main() {
+      float s = 0.0;
+      float w = 0.0;
+      for (int y = 0; y < 36; y++) for (int x = 0; x < 64; x++) {
+        vec2 m = texture2D(tMeter, (vec2(float(x), float(y)) + 0.5) / vec2(64.0, 36.0)).rg;
+        s += m.r;
+        w += m.g;
+      }
+      float avgLog = s / max(w, 1e-4);
+      // The anchor is right for an average view at this light level; the meter opens up or stops down
+      // from it for what is actually on screen (partially, and at most about a stop).
+      float anchor = log2(uAnchor);
+      float target = anchor - ${ADAPT_VIEW.toFixed(2)} * (avgLog - log2(uKeyLum));
+      target = clamp(target, anchor - 1.0, anchor + 0.8);
+      float prev = texture2D(tPrev, vec2(0.5)).r;
+      // Eyes open up slowly and stop down quickly.
+      float rate = target > prev ? 1.1 : 2.6;
+      float ev = uReset > 0.5 ? target : mix(prev, target, 1.0 - exp(-uDt * rate));
+      gl_FragColor = vec4(ev, avgLog, 0.0, 1.0);
+    }`,
+};
+
+class MeterPass extends Pass {
+  readonly meterRT = new THREE.WebGLRenderTarget(64, 36, { type: THREE.HalfFloatType, depthBuffer: false });
+  private adapt = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }));
+  private cur = 0;
+  private meterQuad = new FullScreenQuad(new THREE.ShaderMaterial(MeterShader));
+  private adaptMat = new THREE.ShaderMaterial(AdaptShader);
+  private adaptQuad = new FullScreenQuad(this.adaptMat);
+  dt = 0.016;
+  anchor = 1;
+  keyLum = 0.3;
+  reset = true;
+
+  constructor() {
+    super();
+    this.needsSwap = false;
+  }
+  /** The current exposure, as log2 in the red channel of a 1x1 float target. */
+  get exposure(): THREE.Texture {
+    return this.adapt[this.cur].texture;
+  }
+  render(renderer: THREE.WebGLRenderer, _w: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget): void {
+    (this.meterQuad.material as THREE.ShaderMaterial).uniforms.tDiffuse.value = readBuffer.texture;
+    renderer.setRenderTarget(this.meterRT);
+    this.meterQuad.render(renderer);
+    const prev = this.adapt[this.cur];
+    this.cur = 1 - this.cur;
+    const u = this.adaptMat.uniforms;
+    u.tMeter.value = this.meterRT.texture;
+    u.tPrev.value = prev.texture;
+    u.uDt.value = Math.min(this.dt, 0.25);
+    u.uReset.value = this.reset ? 1 : 0;
+    u.uAnchor.value = this.anchor;
+    u.uKeyLum.value = this.keyLum;
+    renderer.setRenderTarget(this.adapt[this.cur]);
+    this.adaptQuad.render(renderer);
+    this.reset = false;
+  }
+  dispose(): void {
+    this.meterRT.dispose();
+    for (const a of this.adapt) a.dispose();
+  }
+}
 
 /**
  * HDR "film" pass, before bloom, using the AO pass's depth buffer:
- *  - camera motion blur: each pixel is re-projected with last frame's camera, blurred along the motion;
+ *  - ambient occlusion from GTAO, stronger in shade than in sunlight;
  *  - depth of field: focus on the player / car / crosshair, scatter-as-gather so sharp things don't halo;
- *  - sun haze: aerial perspective that glows towards a low sun.
+ *  - camera motion blur: each pixel re-projected with last frame's camera, blurred along the motion;
+ *  - aerial perspective: height haze whose colour is the sky behind it, read from the sky table;
+ *  - exposure from the eye adaptation.
  */
 const FilmShader = {
-  name: 'CinematicFilm',
+  name: 'PhotoFilm',
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
+    tAO: { value: null as THREE.Texture | null },
+    tExposure: { value: null as THREE.Texture | null },
+    uSkyLUT: { value: null as THREE.Texture | null },
+    uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
+    uMoonDirW: { value: new THREE.Vector3(0, -1, 0) },
+    uSunE: { value: 1 },
+    uMoonE: { value: 0 },
+    uCityGlow: { value: new THREE.Color() },
+    uOvercast: { value: 0 },
+    uDensity: { value: 1 / 2600 },
+    uHeight: { value: 150 },
+    uAO: { value: 0.8 },
     uRes: { value: new THREE.Vector2(1, 1) },
     uNear: { value: 0.1 },
     uFar: { value: 1000 },
@@ -40,22 +175,23 @@ const FilmShader = {
     uFocus: { value: 6 },
     uAperture: { value: 0 },
     uMaxCoc: { value: 6 },
-    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-    uSunColor: { value: new THREE.Color(1, 0.8, 0.6) },
-    uHaze: { value: 0 },
+    uNearBlur: { value: 0 },
     uTime: { value: 0 },
   },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  vertexShader: VERT,
   fragmentShader: /* glsl */ `
     #include <packing>
+    ${SKY_SAMPLE_GLSL}
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
+    uniform sampler2D tAO;
+    uniform sampler2D tExposure;
     uniform vec2 uRes;
-    uniform float uNear, uFar, uMotion, uFocus, uAperture, uMaxCoc, uHaze, uTime;
+    uniform float uNear, uFar, uMotion, uFocus, uAperture, uMaxCoc, uTime, uNearBlur;
+    uniform float uSunE, uMoonE, uOvercast, uDensity, uHeight, uAO;
+    uniform vec3 uCityGlow;
     uniform mat4 uProjInv, uCamWorld, uPrevViewProj;
-    uniform vec3 uCamPos, uSunDir, uSunColor;
+    uniform vec3 uCamPos;
     varying vec2 vUv;
 
     float rawDepth(vec2 uv) { return texture2D(tDepth, uv).x; }
@@ -69,19 +205,41 @@ const FilmShader = {
       v /= v.w;
       return (uCamWorld * v).xyz;
     }
-    // Blur radius in pixels for a depth.
+    // Blur radius in pixels. In front of the focus only in cinematic mode (uNearBlur): a game camera
+    // that turns nearby lamps and kerbs into big bokeh discs reads fake.
     float coc(float z) {
-      return min(uMaxCoc, uAperture * abs(1.0 - uFocus / max(z, 0.05)) * uRes.y / 1080.0 * 14.0);
+      float k = 1.0 - uFocus / max(z, 0.05);
+      if (k < 0.0) k *= uNearBlur;
+      return min(uMaxCoc, uAperture * abs(k) * uRes.y / 1080.0 * 14.0);
     }
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+    // The sky in a direction without sun, moon, stars or clouds: what the haze scatters towards you.
+    vec3 skyAir(vec3 dir) {
+      vec3 d = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
+      vec3 L = skyLUT(d, uSunDirW, 0.0) * uSunE + skyLUT(d, uMoonDirW, 1.0) * uMoonE;
+      L += uCityGlow * (exp(-d.y * 7.0) * 0.85 + 0.15);
+      vec3 hd = normalize(vec3(dir.x, 0.35, dir.z));
+      vec3 hor = skyLUT(hd, uSunDirW, 0.0) * uSunE + skyLUT(hd, uMoonDirW, 1.0) * uMoonE;
+      L = mix(L, vec3(luma(hor)) * vec3(0.93, 0.97, 1.03) * 0.55 + uCityGlow * 1.5, uOvercast * 0.9);
+      return L;
+    }
 
     void main() {
       vec2 uv = vUv;
       float d = rawDepth(uv);
       float z = linDepth(uv);
+      bool sky = d >= 0.99999;
       vec3 world = worldAt(uv, d);
       vec3 col = texture2D(tDiffuse, uv).rgb;
       float jitter = hash(uv * uRes + uTime);
+
+      // Ambient occlusion (contact shadows in corners, under ledges and cars), slightly deepened.
+      if (!sky) {
+        float ao = texture2D(tAO, uv).r;
+        col *= mix(1.0, ao * ao * (3.0 - 2.0 * ao), uAO);
+      }
 
       // Depth of field.
       float c0 = coc(z);
@@ -97,8 +255,6 @@ const FilmShader = {
           vec2 su = uv + o;
           float zt = linDepth(su);
           float ct = coc(zt);
-          // A tap counts if its own blur reaches this pixel, and never pull a sharper, nearer
-          // object's colour into a blurred background.
           float w = smoothstep(r - 1.0, r + 0.5, ct);
           w *= zt < z ? 1.0 : smoothstep(r - 1.0, r + 0.5, c0);
           acc += texture2D(tDiffuse, su).rgb * w;
@@ -114,7 +270,7 @@ const FilmShader = {
         vec2 vel = (uv - puv) * uMotion;
         float len = length(vel * uRes);
         if (len > 1.0) {
-          vel *= min(1.0, 40.0 / len); // cap at 40 px
+          vel *= min(1.0, 40.0 / len);
           vec3 acc = col;
           for (int i = 1; i < 12; i++) {
             float t = (float(i) + jitter) / 12.0 - 0.5;
@@ -124,146 +280,116 @@ const FilmShader = {
         }
       }
 
-      // Sun haze: light scattering in the air between you and distant things.
-      if (uHaze > 0.0) {
-        vec3 dir = normalize(world - uCamPos);
-        float dist = d >= 0.99999 ? 900.0 : length(world - uCamPos);
-        float air = 1.0 - exp(-dist / 520.0);
-        float mu = max(dot(dir, uSunDir), 0.0);
-        float phase = pow(mu, 8.0) * 0.55 + pow(mu, 60.0) * 0.4 + 0.04;
-        // The sky already has its own sun glow: only a little extra there.
-        col += uSunColor * air * phase * uHaze * (d >= 0.99999 ? 0.08 : 0.3);
+      // Aerial perspective: thicker air low down, coloured like the sky behind it.
+      if (!sky) {
+        vec3 ray = world - uCamPos;
+        float dist0 = length(ray);
+        vec3 dir = ray / max(dist0, 1e-3);
+        // The first stretch of air stays clear (no milky veil up close); distance recedes beyond it.
+        float dist = max(dist0 - 45.0, 0.0) * 1.15;
+        float h0 = max(uCamPos.y, 0.0);
+        float h1 = max(world.y, 0.0);
+        float dh = h1 - h0;
+        float k0 = exp(-h0 / uHeight);
+        float od = abs(dh) > 0.5 ? uDensity * dist * uHeight * (k0 - exp(-h1 / uHeight)) / dh : uDensity * dist * k0;
+        float T = exp(-max(od, 0.0));
+        col = col * T + skyAir(dir) * (1.0 - T);
       }
+
+      col *= exp2(texture2D(tExposure, vec2(0.5)).r);
       // Never pass a NaN or a runaway value on to the bloom.
-      col = clamp(col, 0.0, 24.0);
+      col = clamp(col, 0.0, 40.0);
       if (any(isnan(col))) col = vec3(0.0);
       gl_FragColor = vec4(col, 1.0);
     }`,
 };
 
-const LensShader = {
-  name: 'CinematicLens',
+/** The camera: white balance, AgX, look, vignette, grain, letterbox. Writes display-referred sRGB. */
+const CameraShader = {
+  name: 'PhotoCamera',
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     uRes: { value: new THREE.Vector2(1, 1) },
     uTime: { value: 0 },
-    uSpeed: { value: 0 },
     uNight: { value: 0 },
-    uSunPos: { value: new THREE.Vector2(0.5, 0.5) },
-    uSunVis: { value: 0 },
-    uSunColor: { value: new THREE.Color(1, 0.85, 0.6) },
-    uWet: { value: 0 },
+    uWB: { value: new THREE.Vector3(1, 1, 1) },
     uBars: { value: 0 },
-    uFlare: { value: 0 },
+    uSpeed: { value: 0 },
   },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  vertexShader: VERT,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 uRes;
-    uniform float uTime, uSpeed, uNight, uSunVis, uWet, uBars, uFlare;
-    uniform vec2 uSunPos;
-    uniform vec3 uSunColor;
+    uniform float uTime, uNight, uBars, uSpeed;
+    uniform vec3 uWB;
     varying vec2 vUv;
 
     float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
-    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
-    // One tap with chromatic fringing that grows towards the frame edge.
-    vec3 tapCA(vec2 uv, vec2 c, float ca) {
-      return vec3(texture2D(tDiffuse, uv - c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + c * ca).b);
+    // AgX (Sobotka), as in three.js / Filament, with a mild "look" in its log-encoded space.
+    vec3 agxCurve(vec3 x) {
+      vec3 x2 = x * x;
+      vec3 x4 = x2 * x2;
+      return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    }
+    vec3 agx(vec3 color) {
+      const mat3 toRec2020 = mat3(vec3(0.6274, 0.0691, 0.0164), vec3(0.3293, 0.9195, 0.0880), vec3(0.0433, 0.0113, 0.8956));
+      const mat3 fromRec2020 = mat3(vec3(1.6605, -0.1246, -0.0182), vec3(-0.5876, 1.1329, -0.1006), vec3(-0.0728, -0.0083, 1.1187));
+      const mat3 inset = mat3(vec3(0.856627153315983, 0.137318972929847, 0.11189821299995), vec3(0.0951212405381588, 0.761241990602591, 0.0767994186031903), vec3(0.0482516061458583, 0.101439036467562, 0.811302368396859));
+      const mat3 outset = mat3(vec3(1.1271005818144368, -0.1413297634984383, -0.14132976349843826), vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294), vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405));
+      const float minEv = -12.47393;
+      const float maxEv = 4.026069;
+      color = inset * (toRec2020 * color);
+      color = clamp((log2(max(color, 1e-10)) - minEv) / (maxEv - minEv), 0.0, 1.0);
+      color = agxCurve(color);
+      // Look: a touch more contrast and colour than base AgX (which is deliberately flat).
+      color = pow(max(color, 0.0), vec3(1.22));
+      float l = luma(color);
+      color = l + (color - l) * 1.24;
+      color = outset * color;
+      color = pow(max(color, 0.0), vec3(2.2));
+      return clamp(fromRec2020 * color, 0.0, 1.0);
+    }
+    vec3 srgb(vec3 c) {
+      return mix(pow(c, vec3(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
     }
 
     void main() {
       vec2 uv = vUv;
       vec2 c = uv - 0.5;
-      float r = length(c * vec2(uRes.x / uRes.y, 1.0)) / length(vec2(uRes.x / uRes.y, 1.0) * 0.5);
-      float ca = (0.0012 + uSpeed * 0.0045) * r * r;
+      float aspect = uRes.x / uRes.y;
+      float r = length(c * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5);
+      // Faint lateral colour fringing towards the corners, as real lenses have.
+      float ca = (0.0006 + uSpeed * 0.0012) * r * r;
+      vec3 col = vec3(texture2D(tDiffuse, uv - c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + c * ca).b);
 
-      vec3 col = tapCA(uv, c, ca);
-      // Light sharpening, so the image stays crisp after AA, DOF and blur.
-      vec2 px2 = 1.0 / uRes;
-      vec3 nb = texture2D(tDiffuse, uv + vec2(px2.x, 0.0)).rgb + texture2D(tDiffuse, uv - vec2(px2.x, 0.0)).rgb
-              + texture2D(tDiffuse, uv + vec2(0.0, px2.y)).rgb + texture2D(tDiffuse, uv - vec2(0.0, px2.y)).rgb;
-      col = max(col + (col * 4.0 - nb) * 0.12, 0.0);
+      col *= uWB;
+      // Night vision: in very dim light colour fades and shifts blue (the eye's rods take over).
+      float L = luma(col);
+      float scot = uNight * (1.0 - smoothstep(0.004, 0.09, L));
+      col = mix(col, vec3(L) * vec3(0.78, 0.92, 1.25), scot * 0.55);
 
-      // Lens flare: ghosts of bright spots mirrored through the centre, plus a thin halo ring.
-      if (uFlare > 0.0) {
-        vec2 tuv = 1.0 - uv;
-        vec2 gv = (0.5 - tuv) * 0.42;
-        vec3 fl = vec3(0.0);
-        for (int i = 0; i < 5; i++) {
-          vec2 suv = fract(tuv + gv * float(i));
-          float w = pow(1.0 - min(1.0, length(0.5 - suv) / 0.7071), 6.0);
-          vec3 tint = mix(vec3(1.0, 0.6, 0.35), vec3(0.4, 0.7, 1.0), float(i) / 4.0);
-          fl += max(texture2D(tDiffuse, suv).rgb - 0.85, 0.0) * w * tint;
-        }
-        vec2 hv = normalize(gv + 1e-5) * 0.46;
-        float hw = pow(1.0 - min(1.0, length(0.5 - fract(tuv + hv)) / 0.7071), 5.0);
-        fl += max(texture2D(tDiffuse, fract(tuv + hv)).rgb - 0.85, 0.0) * hw * vec3(0.7, 0.85, 1.0);
-        col += fl * uFlare;
-      }
+      col = agx(col);
 
-      // Anamorphic streaks: bright points smear sideways into thin blue lines.
-      vec3 streak = vec3(0.0);
-      float px = 1.0 / uRes.x;
-      for (int i = 1; i <= 14; i++) {
-        float o = float(i) * float(i) * 0.9 * px + float(i) * 2.0 * px;
-        float w = exp(-float(i) * 0.32);
-        vec3 a = texture2D(tDiffuse, uv + vec2(o, 0.0)).rgb;
-        vec3 b = texture2D(tDiffuse, uv - vec2(o, 0.0)).rgb;
-        streak += (max(a - 0.86, 0.0) + max(b - 0.86, 0.0)) * w;
-      }
-      col += streak * vec3(0.45, 0.65, 1.25) * (0.2 + uNight * 0.25 + uWet * 0.2);
+      // Natural lens fall-off.
+      col *= mix(1.0, 1.0 - 0.32 * r * r, 0.9);
+      // Fine grain (stronger in the dark, like a sensor at high ISO), plus dither against banding.
+      float g = hash(uv * uRes + fract(uTime * 7.31) * 157.0) - 0.5;
+      float lg = luma(col);
+      col += g * (0.006 + 0.022 * (1.0 - lg) * (1.0 - lg) * (0.35 + uNight * 0.65)) * (0.3 + sqrt(lg));
+      col = srgb(clamp(col, 0.0, 1.0));
+      col += (hash(uv * uRes + 0.37) - 0.5) / 255.0;
 
-      // Sun shafts: bright sky around the sun pours past the buildings in front of it.
-      if (uSunVis > 0.01) {
-        vec2 d = (uv - uSunPos) / 36.0 * 0.9;
-        vec2 p = uv;
-        float illum = 1.0;
-        float shaft = 0.0;
-        float jitter = hash(uv * uRes + uTime);
-        p -= d * jitter;
-        for (int i = 0; i < 36; i++) {
-          p -= d;
-          float l = luma(texture2D(tDiffuse, clamp(p, 0.001, 0.999)).rgb);
-          shaft += max(l - 0.78, 0.0) * illum;
-          illum *= 0.955;
-        }
-        float near = 1.0 - smoothstep(0.0, 0.9, length((uv - uSunPos) * vec2(uRes.x / uRes.y, 1.0)));
-        col += uSunColor * shaft * 0.11 * uSunVis * (0.35 + near);
-      }
-
-      // Grade: cool shadows, warm highlights (cooler, more contrasty at night).
-      float l = luma(col);
-      vec3 shadowTint = mix(vec3(0.0, 0.006, 0.012), vec3(-0.015, 0.005, 0.045), uNight);
-      vec3 highTint = mix(vec3(0.045, 0.018, -0.03), vec3(0.03, 0.0, 0.02), uNight);
-      col += shadowTint * (1.0 - l) * (1.0 - l) + highTint * l * l;
-      // Film S-curve and a touch more saturation.
-      col = clamp(col, 0.0, 1.0);
-      col = mix(col, col * col * (3.0 - 2.0 * col), 0.32 + uNight * 0.1);
-      col = mix(vec3(luma(col)), col, 1.16 - uWet * 0.15);
-      // Lifted blacks, like print film.
-      col = col * 0.985 + vec3(0.004, 0.005, 0.009);
-
-      // Vignette.
-      col *= mix(1.0, smoothstep(1.25, 0.35, r), 0.5 + uNight * 0.15);
-
-      // Grain, mostly in the darks.
-      float g = hash(uv * uRes + fract(uTime * 7.31) * 100.0) - 0.5;
-      col += g * (0.022 + 0.03 * (1.0 - l)) ;
-
-      // Letterbox for cinematic mode (2.39:1), sliding in.
       if (uBars > 0.0) {
-        float bar = max(0.0, (1.0 - (uRes.x / uRes.y) / 2.39) * 0.5) * uBars;
+        float bar = max(0.0, (1.0 - aspect / 2.39) * 0.5) * uBars;
         col *= step(bar, uv.y) * step(uv.y, 1.0 - bar);
       }
       gl_FragColor = vec4(col, 1.0);
     }`,
 };
 
-/** Hides see-through helpers (light cones, rain, smoke) while the AO pass draws depth and normals. */
+/** Hides see-through helpers (light cones, rain, smoke, the sky dome) while the AO pass draws depth. */
 class Toggle extends Pass {
   constructor(private readonly objects: () => THREE.Object3D[], private readonly show: boolean, private readonly saved: Map<THREE.Object3D, boolean>) {
     super();
@@ -283,13 +409,10 @@ class Toggle extends Pass {
 }
 
 export interface CineFrame {
-  /** 0..1 how fast the player is going (drives speed blur). */
+  /** 0..1 how fast the player is going (a little more fringing at speed). */
   speed: number;
   night: number;
   wet: number;
-  /** World-space direction to the sun (y < 0 when it's down). */
-  sunDir: THREE.Vector3;
-  sunColor: THREE.Color;
   /** Distance from the camera to what it's looking at (m). */
   focus: number;
   /** 0 off .. 1 normal .. higher for cinematic mode. */
@@ -298,18 +421,19 @@ export interface CineFrame {
   motion: number;
   /** 0..1 letterbox. */
   bars: number;
+  atmos: AtmosState;
 }
 
 export class UltraPipeline {
   readonly composer: EffectComposer;
   private gtao: GTAOPass;
+  private meter: MeterPass;
   private bloom: UnrealBloomPass;
-  private lens: ShaderPass;
+  private cam: ShaderPass;
   private film: ShaderPass;
   private prevVP = new THREE.Matrix4();
   private hasPrev = false;
   private time = 0;
-  private tmp = new THREE.Vector3();
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -324,80 +448,88 @@ export class UltraPipeline {
     const saved = new Map<THREE.Object3D, boolean>();
     this.composer.addPass(new Toggle(noAO, false, saved));
     this.gtao = new GTAOPass(scene, camera, size.x, size.y);
-    this.gtao.output = GTAOPass.OUTPUT.Default;
-    this.gtao.blendIntensity = 0.85;
-    this.gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.5, scale: 1.1, samples: 16, distanceFallOff: 0.6 });
+    // The film pass applies the AO itself, so this pass only renders it.
+    this.gtao.output = GTAOPass.OUTPUT.Off;
+    this.gtao.needsSwap = false;
+    this.gtao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2.5, scale: 1.35, samples: 16, distanceFallOff: 0.9 });
     this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
     this.composer.addPass(this.gtao);
     this.composer.addPass(new Toggle(noAO, true, saved));
+    this.meter = new MeterPass();
+    this.composer.addPass(this.meter);
     this.film = new ShaderPass(FilmShader);
     this.film.uniforms.tDepth.value = this.gtao.depthTexture;
     this.composer.addPass(this.film);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.5, 0.55, 0.85);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.2, 0.6, 0.9);
     this.composer.addPass(this.bloom);
-    this.composer.addPass(new OutputPass());
-    this.lens = new ShaderPass(LensShader);
-    this.composer.addPass(this.lens);
+    this.cam = new ShaderPass(CameraShader);
+    this.composer.addPass(this.cam);
   }
 
   setSize(w: number, h: number, pixelRatio: number): void {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(w, h);
-    (this.lens.uniforms.uRes.value as THREE.Vector2).set(w * pixelRatio, h * pixelRatio);
+    (this.cam.uniforms.uRes.value as THREE.Vector2).set(w * pixelRatio, h * pixelRatio);
     (this.film.uniforms.uRes.value as THREE.Vector2).set(w * pixelRatio, h * pixelRatio);
     this.film.uniforms.tDepth.value = this.gtao.depthTexture;
   }
 
+  /** Snap the exposure instead of adapting (teleports, the first frame). */
+  resetExposure(): void {
+    this.meter.reset = true;
+  }
+
   render(dt: number, f: CineFrame): void {
     this.time += dt;
-    const u = this.lens.uniforms;
-    u.uTime.value = this.time % 1000;
-    u.uSpeed.value = f.speed;
-    u.uNight.value = f.night;
-    u.uWet.value = f.wet;
-    // Bloom: gentle by day, lush at night and in the rain (wet streets, haloed lamps).
-    this.bloom.strength = 0.35 + f.night * 0.2 + f.wet * 0.1;
-    this.bloom.threshold = 1.2 - f.night * 0.15;
-    this.bloom.radius = 0.35 + f.night * 0.15;
-    // Sun shafts: only when the sun is up, in front of the camera and on (or just off) screen.
-    let vis = 0;
-    if (f.sunDir.y > -0.02) {
-      const cam = this.camera;
-      this.tmp.copy(cam.position).addScaledVector(f.sunDir, 1000).project(cam);
-      const inFront = this.tmp.z < 1;
-      const sx = this.tmp.x * 0.5 + 0.5;
-      const sy = this.tmp.y * 0.5 + 0.5;
-      const off = Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5));
-      vis = inFront ? Math.max(0, 1 - Math.max(0, off - 0.5) / 0.35) : 0;
-      // Strongest when the sun is low (golden hour), and gone in thick weather.
-      vis *= (0.45 + 0.55 * (1 - Math.min(1, f.sunDir.y / 0.6))) * (1 - f.night) * (1 - f.wet * 0.8);
-      (u.uSunPos.value as THREE.Vector2).set(sx, sy);
-    }
-    u.uSunVis.value = vis;
-    (u.uSunColor.value as THREE.Color).copy(f.sunColor);
-    u.uBars.value = f.bars;
-    u.uFlare.value = vis * 0.25 + f.night * 0.2;
+    const a = f.atmos;
 
-    // Film pass: camera matrices for depth reconstruction and last frame's for motion blur.
+    // Exposure: the GPU meter adapts, anchored to what the light alone predicts.
+    this.meter.dt = dt;
+    this.meter.anchor = (KEY / L_REF) * Math.pow(a.keyLum / L_REF, -ADAPT_TIME);
+    this.meter.keyLum = a.keyLum;
+
+    const u = this.cam.uniforms;
+    u.uTime.value = this.time % 1000;
+    u.uNight.value = f.night;
+    u.uBars.value = f.bars;
+    u.uSpeed.value = f.speed;
+    // White balance: daylight-neutral by day; at night partly balanced for the warm street lamps, so
+    // sodium still reads orange and moonlight reads cool.
+    (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.08, 1 - f.night * 0.02, 1 + f.night * 0.1);
+
+    // Bloom: a faint veil by day; lamps and neon glow at night and in the rain.
+    this.bloom.strength = 0.16 + f.night * 0.16 + f.wet * 0.08;
+    this.bloom.threshold = 1.0;
+    this.bloom.radius = 0.55 + f.night * 0.15;
+
     const cam = this.camera;
     cam.updateMatrixWorld();
     const fu = this.film.uniforms;
+    fu.tAO.value = this.gtao.pdRenderTarget.texture;
+    fu.tExposure.value = this.meter.exposure;
+    fu.uSkyLUT.value = a.lut;
+    (fu.uSunDirW.value as THREE.Vector3).copy(a.sunDir);
+    (fu.uMoonDirW.value as THREE.Vector3).copy(a.moonDir);
+    fu.uSunE.value = a.sunE;
+    fu.uMoonE.value = a.moonE;
+    (fu.uCityGlow.value as THREE.Color).copy(a.cityGlow);
+    fu.uOvercast.value = a.overcast;
+    fu.uDensity.value = a.density;
+    fu.uHeight.value = a.height;
+    fu.uAO.value = 1.0;
     fu.uNear.value = cam.near;
     fu.uFar.value = cam.far;
     (fu.uProjInv.value as THREE.Matrix4).copy(cam.projectionMatrixInverse);
     (fu.uCamWorld.value as THREE.Matrix4).copy(cam.matrixWorld);
     (fu.uCamPos.value as THREE.Vector3).copy(cam.position);
     (fu.uPrevViewProj.value as THREE.Matrix4).copy(this.hasPrev ? this.prevVP : this.prevVP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
-    // Blur per frame scales with frame time: a 180-degree shutter at 60 fps feel, whatever the refresh rate.
-    fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, (1 / 60) / Math.max(dt, 1e-3)) * 0.5 : 0;
+    fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, 1 / 60 / Math.max(dt, 1e-3)) * 0.5 : 0;
     fu.uFocus.value = f.focus;
-    fu.uAperture.value = f.dof * 0.35;
-    fu.uMaxCoc.value = 5 + f.dof * 5;
-    fu.uSunDir.value.copy(f.sunDir);
-    (fu.uSunColor.value as THREE.Color).copy(f.sunColor);
-    // Haze glow: strongest at golden hour, none at night or in heavy rain.
-    const low = 1 - Math.min(1, Math.max(0, f.sunDir.y) / 0.5);
-    fu.uHaze.value = f.sunDir.y > -0.05 ? (0.12 + low * 0.35) * (1 - f.night) * (1 - f.wet * 0.6) : 0;
+    // Normal play: a faint softening of the far background only. Cinematic mode: a real shallow focus.
+    const cine = f.dof > 1;
+    fu.uAperture.value = cine ? f.dof * 0.2 : f.dof * 0.08;
+    fu.uMaxCoc.value = cine ? 9 : 2.5;
+    fu.uNearBlur.value = cine ? 1 : 0;
     fu.uTime.value = this.time % 100;
     this.composer.render(dt);
     this.prevVP.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
