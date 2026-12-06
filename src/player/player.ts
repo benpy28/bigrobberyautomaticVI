@@ -294,6 +294,8 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
  */
 export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number): ShotRequest[] {
   const w = WEAPONS[p.weapon];
+  // Knocked flat (hit by a car, a blast): no shooting or punching from the ground.
+  if (p.down > 0) return [];
   // A click a moment before the gun is ready is kept and fires as soon as it is (never swallowed).
   if (!w.automatic && input.firePressed && p.fireCooldown > 0) p.fireQueued = 0.25;
   const trigger = w.automatic ? input.fire : input.firePressed || (p.fireQueued ?? 0) > 0;

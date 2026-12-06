@@ -57,6 +57,13 @@ describe('shooting feels fair', () => {
     expect(Math.abs(Math.atan2(aimed.dx, aimed.dz)) * 25).toBeLessThan(0.1);
     expect(Math.abs(Math.atan2(hip.dx, hip.dz)) * 25).toBeGreaterThan(0.2);
   });
+  it('no shooting while knocked flat (run over, blown off your feet): the gun is not even drawn', () => {
+    const p = setup();
+    p.down = 1.5;
+    expect(updateWeapon(p, { ...emptyInput(), firePressed: true, fire: true }, () => 0.5).length).toBe(0);
+    p.down = 0;
+    expect(updateWeapon(p, { ...emptyInput(), firePressed: true }, () => 0.5).length).toBe(1);
+  });
 });
 
 describe('being run over', () => {
