@@ -3129,14 +3129,20 @@ export class Simulation {
     this.customerT = 2;
     const inside = this.city.buildingAt(this.px, this.pz);
     const want: Partial<Record<string, number>> = { store: 2, boutique: 2, diner: 4, club: 5 };
+    // Customers already posted, per building: one pass over the people (not one per shop).
+    const posted = new Map<number, number>();
+    for (const p of this.peds) {
+      if (!p.alive || !p.post) continue;
+      const bi = this.city.buildingAt(p.post.x, p.post.z);
+      posted.set(bi, (posted.get(bi) ?? 0) + 1);
+    }
     this.city.buildings.forEach((b, i) => {
       const n = want[b.interior];
       if (!n || i === inside) return;
       if (Math.abs(b.door.x - this.px) > 80 || Math.abs(b.door.z - this.pz) > 80) return;
       if (dist(b.door.x, b.door.z, this.px, this.pz) > 80) return;
       if (b.interior === 'diner' && !this.isOpen('diner')) return; // closed for the night
-      const have = this.peds.filter((p) => p.alive && p.post && this.city.buildingAt(p.post.x, p.post.z) === i).length;
-      if (have >= n) return;
+      if ((posted.get(i) ?? 0) >= n) return;
       const spots = this.search.roomPoints(i);
       if (!spots.length) return;
       const s = spots[this.rng.int(0, spots.length - 1)];
