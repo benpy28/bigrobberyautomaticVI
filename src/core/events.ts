@@ -12,6 +12,10 @@ export interface GameEvents {
   driverEjected: { vehicleId: number; x: number; z: number };
   vehicleDestroyed: { vehicleId: number; x: number; z: number };
   pedKilled: { pedId: number; x: number; z: number };
+  /** The player hurt someone (for the F3 debug screen's damage numbers). `health` is after the hit. */
+  pedHit: { pedId: number; amount: number; part: 'head' | 'torso' | 'arm' | 'leg'; health: number; maxHealth: number; x: number; y: number; z: number };
+  /** The player's round hit a vehicle's bodywork or a tyre (debug damage numbers). */
+  vehicleHit: { vehicleId: number; amount: number; part: 'body' | 'tyre'; health: number; maxHealth: number; x: number; y: number; z: number };
   playerWasted: Record<string, never>;
   playerBusted: Record<string, never>;
   notify: { text: string };

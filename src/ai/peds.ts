@@ -35,6 +35,8 @@ export interface PedState {
   threatX: number;
   threatZ: number;
   health: number;
+  /** Health before the first time they were hurt (set on the first hit; debug readout). */
+  maxHealth?: number;
   alive: boolean;
   deadTime: number;
   shirt: number;

@@ -23,6 +23,7 @@ import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js'
 import { SKY_AIR_GLSL, setSkyAir, skyAirUniforms } from './atmosphere_glsl';
 import { GIPass } from './ssgi';
 import { TAAPass } from './taa';
+import { prof } from './frameProfiler';
 import type { AtmosState } from './skyPhysical';
 
 /** Mid-grey the exposure aims for at L_REF, a daylight scene luminance. */
@@ -162,7 +163,15 @@ class ScenePass extends Pass {
   );
   constructor(private readonly scene: THREE.Scene, private readonly camera: THREE.Camera, samples: number) {
     super();
-    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples });
+    // Its depth is resolved into a texture too: the AO, bounce light, reflections, haze, TAA and
+    // depth of field all read it (there is no second scene render for a depth/normal buffer).
+    const depthTexture = new THREE.DepthTexture(1, 1);
+    depthTexture.type = THREE.UnsignedIntType;
+    depthTexture.minFilter = depthTexture.magFilter = THREE.NearestFilter;
+    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples, depthTexture });
+  }
+  get depthTexture(): THREE.DepthTexture {
+    return this.target.depthTexture!;
   }
   setSize(w: number, h: number): void {
     this.target.setSize(w, h);
@@ -171,12 +180,82 @@ class ScenePass extends Pass {
     renderer.setRenderTarget(this.target);
     renderer.clear();
     renderer.render(this.scene, this.camera);
+    // F3 debug screen: everything after the scene render is the post chain.
+    prof.mark('post');
     (this.copy.material as THREE.ShaderMaterial).uniforms.tIn.value = this.target.texture;
     renderer.setRenderTarget(writeBuffer);
     this.copy.render(renderer);
   }
   dispose(): void {
     this.target.dispose();
+  }
+}
+
+
+/**
+ * View-space normals rebuilt from the scene depth (replaces GTAO's own normal pass, which drew the
+ * whole city a second time with an override material: every draw call twice per frame on the CPU,
+ * and it got skinned people and cut-out leaves wrong). Per pixel, the neighbour on each axis whose
+ * depth is closer is used, so edges don't smear. Encoded like MeshNormalMaterial (n * 0.5 + 0.5).
+ */
+const NormalShader = {
+  uniforms: {
+    tDepth: { value: null as THREE.Texture | null },
+    uProjInv: { value: new THREE.Matrix4() },
+    uTexel: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: VERT,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDepth;
+    uniform mat4 uProjInv;
+    uniform vec2 uTexel;
+    varying vec2 vUv;
+    vec3 vpos(vec2 uv, float d) {
+      vec4 v = uProjInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+      return v.xyz / v.w;
+    }
+    void main() {
+      float d = texture2D(tDepth, vUv).x;
+      if (d >= 0.99999) { gl_FragColor = vec4(0.5, 0.5, 1.0, 1.0); return; }
+      vec3 P = vpos(vUv, d);
+      vec2 ux = vec2(uTexel.x, 0.0);
+      vec2 uy = vec2(0.0, uTexel.y);
+      float dl = texture2D(tDepth, vUv - ux).x;
+      float dr = texture2D(tDepth, vUv + ux).x;
+      float dd = texture2D(tDepth, vUv - uy).x;
+      float du = texture2D(tDepth, vUv + uy).x;
+      // Pick the side that continues this surface (smaller depth step).
+      vec3 dx = abs(dr - d) < abs(d - dl) ? vpos(vUv + ux, dr) - P : P - vpos(vUv - ux, dl);
+      vec3 dy = abs(du - d) < abs(d - dd) ? vpos(vUv + uy, du) - P : P - vpos(vUv - uy, dd);
+      vec3 n = normalize(cross(dx, dy));
+      if (dot(n, -P) < 0.0) n = -n;
+      gl_FragColor = vec4(n * 0.5 + 0.5, 1.0);
+    }`,
+};
+
+class NormalPass extends Pass {
+  readonly target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  private mat = new THREE.ShaderMaterial(NormalShader);
+  private quad = new FullScreenQuad(this.mat);
+  constructor(private readonly depth: THREE.Texture) {
+    super();
+    this.needsSwap = false;
+  }
+  setProjInv(m: THREE.Matrix4): void {
+    (this.mat.uniforms.uProjInv.value as THREE.Matrix4).copy(m);
+  }
+  setSize(w: number, h: number): void {
+    this.target.setSize(w, h);
+    (this.mat.uniforms.uTexel.value as THREE.Vector2).set(1 / Math.max(1, w), 1 / Math.max(1, h));
+  }
+  render(renderer: THREE.WebGLRenderer): void {
+    this.mat.uniforms.tDepth.value = this.depth;
+    renderer.setRenderTarget(this.target);
+    this.quad.render(renderer);
+  }
+  dispose(): void {
+    this.target.dispose();
+    this.mat.dispose();
   }
 }
 
@@ -572,25 +651,6 @@ const CameraShader = {
     }`,
 };
 
-/** Hides see-through helpers (light cones, rain, smoke, the sky dome) while the AO pass draws depth. */
-class Toggle extends Pass {
-  constructor(private readonly objects: () => THREE.Object3D[], private readonly show: boolean, private readonly saved: Map<THREE.Object3D, boolean>) {
-    super();
-    this.needsSwap = false;
-  }
-  render(): void {
-    for (const o of this.objects()) {
-      if (this.show) {
-        if (this.saved.has(o)) o.visible = this.saved.get(o)!;
-      } else {
-        this.saved.set(o, o.visible);
-        o.visible = false;
-      }
-    }
-    if (this.show) this.saved.clear();
-  }
-}
-
 export interface CineFrame {
   /** 0..1 how fast the player is going (a little more fringing at speed). */
   speed: number;
@@ -605,11 +665,14 @@ export interface CineFrame {
   /** 0..1 letterbox. */
   bars: number;
   atmos: AtmosState;
+  /** 0..1 the camera is inside a building (no aerial haze, tighter bloom). */
+  indoor?: number;
 }
 
 export class UltraPipeline {
   readonly composer: EffectComposer;
   private scenePass: ScenePass;
+  private normals: NormalPass;
   private gtao: GTAOPass;
   private meter: MeterPass;
   private gi: GIPass;
@@ -633,7 +696,7 @@ export class UltraPipeline {
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
-    noAO: () => THREE.Object3D[],
+    _noAO?: () => THREE.Object3D[],
   ) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     this.px.copy(size);
@@ -642,16 +705,15 @@ export class UltraPipeline {
     this.composer = new EffectComposer(renderer, target);
     this.scenePass = new ScenePass(scene, camera, 4);
     this.composer.addPass(this.scenePass);
-    const saved = new Map<THREE.Object3D, boolean>();
-    this.composer.addPass(new Toggle(noAO, false, saved));
-    this.gtao = new GTAOPass(scene, camera, size.x, size.y);
+    this.normals = new NormalPass(this.scenePass.depthTexture);
+    this.composer.addPass(this.normals);
+    this.gtao = new GTAOPass(scene, camera, size.x, size.y, { depthTexture: this.scenePass.depthTexture, normalTexture: this.normals.target.texture });
     // The light pass applies the AO itself, so this pass only renders it.
     this.gtao.output = GTAOPass.OUTPUT.Off;
     this.gtao.needsSwap = false;
     this.gtao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2.5, scale: 1.35, samples: 16, distanceFallOff: 0.9 });
     this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
     this.composer.addPass(this.gtao);
-    this.composer.addPass(new Toggle(noAO, true, saved));
     this.meter = new MeterPass();
     this.composer.addPass(this.meter);
     this.gi = new GIPass();
@@ -722,9 +784,12 @@ export class UltraPipeline {
     (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.03, 1 - f.night * 0.01, 1 + f.night * 0.05);
 
     // Bloom: a faint veil by day; lamps and neon glow at night and in the rain.
-    this.bloom.strength = 0.16 + f.night * 0.16 + f.wet * 0.08;
-    this.bloom.threshold = 1.0;
-    this.bloom.radius = 0.55 + f.night * 0.15;
+    // Indoors (the eye has opened up for the dim room) bright ceiling panels would bloom into big
+    // glows: higher threshold, tighter and fainter.
+    const ind = f.indoor ?? 0;
+    this.bloom.strength = (0.16 + f.night * 0.16 + f.wet * 0.08) * (1 - 0.45 * ind);
+    this.bloom.threshold = 1.0 + 0.9 * ind;
+    this.bloom.radius = (0.55 + f.night * 0.15) * (1 - 0.45 * ind);
 
     // Camera matrices: the unjittered ones for re-projection, and this frame's sub-pixel jitter.
     const cam = this.camera;
@@ -741,8 +806,9 @@ export class UltraPipeline {
     }
     this.projJInv.copy(this.projJ).invert();
 
-    const depth = this.gtao.depthTexture;
-    const normal = this.gtao.normalTexture;
+    const depth = this.scenePass.depthTexture;
+    const normal = this.normals.target.texture;
+    this.normals.setProjInv(this.projJInv);
     const exposure = this.meter.exposure;
 
     const g = this.gi;
@@ -764,9 +830,10 @@ export class UltraPipeline {
     lu.tAO.value = this.gtao.pdRenderTarget.texture;
     lu.tGI.value = g.texture;
     (lu.uGround.value as THREE.Color).copy(a.ground);
-    lu.uDensity.value = a.density;
+    // No haze indoors at all; outdoors the first ~70 m stay clear (less in a fog bank).
+    lu.uDensity.value = a.density * (1 - ind);
     lu.uHeight.value = a.height;
-    lu.uClear.value = 45 * (1 - a.haze * 0.85);
+    lu.uClear.value = 70 * (1 - a.haze * 0.7);
     lu.uAO.value = this.ao ? 1 : 0;
     lu.uGI.value = g.enabled ? 1 : 0;
     lu.uWet.value = this.ssr ? f.wet : 0;
@@ -797,8 +864,9 @@ export class UltraPipeline {
     fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, 1 / 60 / Math.max(dt, 1e-3)) * 0.5 : 0;
     fu.uFocus.value = f.focus;
     // Normal play: a faint softening of the far background only. Cinematic mode: a real shallow focus.
+    // Depth of field only in cinematic mode: in normal play it read as a soft haze (worst indoors).
     const cine = f.dof > 1;
-    fu.uAperture.value = cine ? f.dof * 0.2 : f.dof * 0.08;
+    fu.uAperture.value = cine ? f.dof * 0.2 : 0;
     fu.uMaxCoc.value = cine ? 9 : 2.5;
     fu.uNearBlur.value = cine ? 1 : 0;
     fu.uTime.value = this.time % 100;

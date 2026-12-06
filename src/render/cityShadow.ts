@@ -33,11 +33,63 @@ export class CityShadow extends SunLightShadow {
   split = 60;
   /** Fraction of each cascade's depth range that blends into the next. */
   fade = 0.15;
+  /**
+   * The far cascade (60 m to the horizon) holds nearly every caster in the city, so drawing it is
+   * most of the shadow cost; up there a frame or two of lag can't be seen. It is redrawn every
+   * `farEvery` frames, or at once when the camera has turned or moved enough that its old fit
+   * might not cover the view any more. The near cascade is redrawn every frame.
+   */
+  farEvery = 3;
+  /** Set by the renderer just before the frame's shadow render (see getViewportCount). */
+  inShadowRender = false;
+  /** Far-cascade renders / frames, for the perf overlay. */
+  farRenders = 0;
+  private skipFar = false;
+  private farAge = 99;
+  private farPos = new Vector3(1e9, 0, 0);
+  private farDir = new Vector3();
+  private viewDir = new Vector3();
+
+  /** Called by the renderer once per frame before rendering: decide whether the far cascade is due. */
+  planFrame(viewCamera: PerspectiveCamera): void {
+    viewCamera.getWorldDirection(this.viewDir);
+    const moved = viewCamera.position.distanceToSquared(this.farPos) > 12 * 12;
+    const turned = this.viewDir.dot(this.farDir) < Math.cos((1.5 * Math.PI) / 180);
+    this.farAge++;
+    this.skipFar = !(moved || turned || this.farAge >= this.farEvery);
+    this.inShadowRender = true;
+  }
+
+  /**
+   * three asks for the cascade count twice a frame: when drawing the shadow map (here: 1 if the far
+   * cascade is skipped, so only the near one is drawn) and when setting up the lights for the
+   * shaders (always 2: changing it there would recompile every lit material). The shadow render
+   * comes first and calls updateMatrices right after asking, which closes the window.
+   */
+  override getViewportCount(): number {
+    if (this.inShadowRender) {
+      const map = this.map;
+      if (map) {
+        // A skipped far cascade keeps last frame's tile: clear only the near tile.
+        map.scissorTest = this.skipFar;
+        if (this.skipFar) map.scissor.set(0, 0, this.mapSize.x, this.mapSize.y);
+      }
+      if (this.skipFar) return 1;
+    }
+    return 2;
+  }
 
   override updateMatrices(light: Light, viewCamera?: PerspectiveCamera): void {
+    this.inShadowRender = false;
     if (viewCamera === undefined) return;
     const self = this as unknown as Internals;
-    const n = 2;
+    const n = this.skipFar ? 1 : 2;
+    if (!this.skipFar) {
+      this.farAge = 0;
+      this.farRenders++;
+      this.farPos.copy(viewCamera.position);
+      viewCamera.getWorldDirection(this.farDir);
+    }
     const insetX = Math.min(0.25, (Math.ceil(this.radius) + 1) / this.mapSize.x);
     const insetY = Math.min(0.25, (Math.ceil(this.radius) + 1) / this.mapSize.y);
     for (let i = 0; i < n; i++) self._viewports[i].set(i + insetX, insetY, 1 - 2 * insetX, 1 - 2 * insetY);
@@ -91,6 +143,8 @@ export class CityShadow extends SunLightShadow {
         minZ = Math.min(minZ, corners[j].z);
       }
       let radius = Math.sqrt(r2);
+      // The far cascade is kept for a few frames: a little slack so the view stays inside it.
+      if (i === 1) radius *= 1.05;
       if (res > 1) {
         radius /= 1 - 1 / res;
         const tx = (2 * radius) / resX;

@@ -162,8 +162,17 @@ export class Minimap {
     // Base image: offscreen uses (x - ox)*SCALE and flipped z.
     g.save();
     g.scale(1 / SCALE, 1 / SCALE);
-    g.translate(-(px - this.ox) * SCALE, -(this.base.height - (pz - this.oz) * SCALE));
-    g.drawImage(this.base, 0, 0);
+    const cx = (px - this.ox) * SCALE;
+    const cy = this.base.height - (pz - this.oz) * SCALE;
+    g.translate(-cx, -cy);
+    // Only the part of the city image under the (rotated) circle: drawing the whole multi-megapixel
+    // image every frame was a large per-frame main-thread / compositor cost.
+    const half = Math.ceil(this.range * SCALE * 1.45) + 4;
+    const sx = Math.max(0, Math.floor(cx - half));
+    const sy = Math.max(0, Math.floor(cy - half));
+    const sw = Math.min(this.base.width, Math.ceil(cx + half)) - sx;
+    const sh = Math.min(this.base.height, Math.ceil(cy + half)) - sy;
+    if (sw > 0 && sh > 0) g.drawImage(this.base, sx, sy, sw, sh, sx, sy, sw, sh);
     g.restore();
     // From here: world metres relative to player, with +Z up => y = -(z - pz).
     const P = (x: number, z: number): [number, number] => [x - px, -(z - pz)];

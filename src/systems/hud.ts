@@ -26,6 +26,20 @@ const el = (tag: string, cls: string, parent: HTMLElement, html = ''): HTMLEleme
   return e;
 };
 
+// The HUD is refreshed every frame: only touch the DOM when a value actually changed (assigning the
+// same innerHTML / textContent again still re-parses or replaces nodes and forces style + layout).
+const shownText = new WeakMap<HTMLElement, string>();
+function setHtml(el: HTMLElement, html: string): void {
+  if (shownText.get(el) === html) return;
+  shownText.set(el, html);
+  el.innerHTML = html;
+}
+function setText(el: HTMLElement, text: string): void {
+  if (shownText.get(el) === '\u0000' + text) return;
+  shownText.set(el, '\u0000' + text);
+  el.textContent = text;
+}
+
 export class Hud {
   private root: HTMLElement;
   private stars: HTMLElement[] = [];
@@ -133,7 +147,7 @@ export class Hud {
     // Cash counts up smoothly.
     this.displayedCash += (sim.cash - this.displayedCash) * Math.min(1, dt * 6);
     if (Math.abs(sim.cash - this.displayedCash) < 1) this.displayedCash = sim.cash;
-    this.cash.textContent = `$${Math.round(this.displayedCash).toLocaleString()}`;
+    setText(this.cash, `$${Math.round(this.displayedCash).toLocaleString()}`);
 
     // Stars.
     const w = sim.wanted;
@@ -144,12 +158,12 @@ export class Hud {
     });
     this.starRow.classList.toggle('hidden', w.stars === 0 && w.heat < 1);
     const searchingArea = sim.policeSearchingArea();
-    this.wantedText.textContent =
+    setText(this.wantedText,
       w.stars === 0 ? ''
       : w.stars >= 6 ? (sim.liveFix ? 'MANHUNT - no escape' : 'MANHUNT - they will not stop looking')
       : sim.liveFix ? 'PURSUIT'
       : searchingArea ? 'SEARCHING - stay out of sight'
-      : 'Police on their way';
+      : 'Police on their way');
     this.wantedText.className = `wanted-text ${sim.liveFix ? 'hot' : 'cool'}`;
     (this.escapeBar.parentElement as HTMLElement).style.display = w.stars > 0 && w.stars < 6 && !sim.liveFix ? 'block' : 'none';
     this.escapeBar.style.width = `${w.escapeProgress * 100}%`;
@@ -160,7 +174,7 @@ export class Hud {
     if (d.noticing) parts.push(`<span class="det-eye">👁 ${d.noticing} watching</span>`);
     if (d.calling) parts.push(`<span class="det-call">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
     if (d.cctv) parts.push(`<span class="det-cctv">● REC CCTV sending footage</span>`);
-    this.detect.innerHTML = parts.join('');
+    setHtml(this.detect, parts.join(''));
 
     // Health / armor.
     this.health.style.width = `${(p.health / PLAYER_MAX_HEALTH) * 100}%`;
@@ -176,7 +190,7 @@ export class Hud {
     // Needs only show up when they matter.
     if (p.hunger < 30) bl.push(p.hunger <= 0 ? '🍔 starving (slower)' : '🍔 hungry');
     if (p.energy < 25) bl.push(p.energy <= 12 ? '😴 exhausted' : '😴 tired');
-    this.buffs.textContent = bl.join('  ');
+    setText(this.buffs, bl.join('  '));
 
     // Weapon / vehicle.
     const v = sim.playerVehicle;
@@ -184,16 +198,16 @@ export class Hud {
     if (v) {
       const kmh = Math.round(Math.abs(forwardSpeed(v)) * 3.6);
       const hot = sim.hotVehicles.has(v.id) ? '<span class="hot">HOT</span>' : '';
-      this.speedo.innerHTML = `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
+      setHtml(this.speedo, `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
         <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
-        <div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div>`;
+        <div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div>`);
       this.speedo.style.display = 'block';
       this.weapon.style.display = 'none';
     } else {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
       const owned = WEAPONS.map((_x, i) => (p.carried[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
-      this.weapon.innerHTML = `<div class="wname">${wpn.label}</div><div class="wslots">${owned}</div>`;
+      setHtml(this.weapon, `<div class="wname">${wpn.label}</div><div class="wslots">${owned}</div>`);
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);
@@ -210,36 +224,37 @@ export class Hud {
     const gunIdx = p.carried.findIndex((c, i) => c && !WEAPONS[i].melee);
     const drawHint = !v && sim.time < 40 && wpn.melee && gunIdx >= 0 && !sim.death ? `Your ${WEAPONS[gunIdx].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunIdx + 1} or Q`} to draw it` : '';
     const line = jm ? jm.label : hunt || drawHint;
-    this.objective.textContent = line;
+    setText(this.objective, line);
     this.objective.style.display = line ? 'block' : 'none';
     // One subtitle line for conversations.
     const sp = sim.speech;
     this.subtitle.style.display = sp ? 'block' : 'none';
     if (sp) {
-      this.subtitle.innerHTML = `${sp.you ? `<div class="you">You: ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`;
+      setHtml(this.subtitle, `${sp.you ? `<div class="you">You: ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`);
       this.subtitle.style.opacity = String(Math.min(1, sp.t * 2));
     }
     // Context prompt.
-    this.prompt.innerHTML = this.promptText();
-    this.prompt.style.display = this.prompt.innerHTML ? 'block' : 'none';
+    const promptHtml = this.promptText();
+    setHtml(this.prompt, promptHtml);
+    this.prompt.style.display = promptHtml ? 'block' : 'none';
 
     // Gun locker.
     if (sim.lockerOpen) {
       const rows = WEAPONS.map((w, i) => ({ w, i })).filter(({ w, i }) => p.owned[i] && w.id !== 'fists');
-      this.shop.innerHTML = `<div class="shop-title">Your gun locker</div>${rows
+      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${rows
         .map(({ w, i }) => `<div class="item ${p.carried[i] ? 'owned' : ''}"><b>${i + 1 <= 9 ? i + 1 : 0}</b> ${w.label}<span>${p.carried[i] ? 'CARRYING' : 'IN LOCKER'}</span></div>`)
-        .join('') || '<div class="item">Empty. Guns you buy end up here.</div>'}<div class="pager">Number key: take out / put back · carry up to 4</div>`;
+        .join('') || '<div class="item">Empty. Guns you buy end up here.</div>'}<div class="pager">Number key: take out / put back · carry up to 4</div>`);
       this.shop.style.display = 'block';
     } else if (sim.inShopMenu()) {
       const { entries, page, pages } = sim.shopPageEntries();
       const l = sim.nearLocation!;
-      this.shop.innerHTML = `<div class="shop-title">${l.name}</div>${entries
+      setHtml(this.shop, `<div class="shop-title">${l.name}</div>${entries
         .map((e, i) => {
           const owned = e.id.startsWith('w:') && p.owned[Number(e.id.slice(2))];
           const afford = sim.cash >= e.price;
           return `<div class="item ${owned ? 'owned' : afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${owned ? 'OWNED' : `$${e.price.toLocaleString()}`}</span><em>${e.detail}</em></div>`;
         })
-        .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`;
+        .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`);
       this.shop.style.display = 'block';
     } else this.shop.style.display = 'none';
 
@@ -247,7 +262,7 @@ export class Hud {
     const dist = sim.city.districtAt(sim.px, sim.pz).name;
     if (dist !== this.lastDistrict) {
       this.lastDistrict = dist;
-      this.district.textContent = dist;
+      setText(this.district, dist);
       this.district.classList.remove('show');
       void this.district.offsetWidth;
       this.district.classList.add('show');

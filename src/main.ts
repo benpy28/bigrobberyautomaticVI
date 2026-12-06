@@ -14,6 +14,8 @@ import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
 import { applyPhonePreset, applyUltraTouch, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
+import { DebugScreen } from './render/perfOverlay';
+import { prof } from './render/frameProfiler';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -154,8 +156,19 @@ const reportError = (err: unknown) => {
   errorShown = true;
   sim.notify(`Something glitched (${err instanceof Error ? err.message : String(err)}). The game kept running - please report it.`);
 };
+// F3 debug screen (any setting; remembered; ?perf opens it): where the frame time goes, sim breakdown,
+// renderer stats, a frame-time graph, player/world state and damage numbers. Costs nothing while closed.
+const debug = new DebugScreen(ui, view, sim);
+window.addEventListener('keydown', (e) => {
+  if (e.code !== 'F3' || e.repeat) return;
+  e.preventDefault();
+  debug.toggle();
+});
 const stepper = new FixedStepper((dt) => {
   const frame = input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch);
+  // Render interpolation: the view keeps where things were before this step.
+  view.capturePrev();
+  debug.steps++;
   try {
     sim.step(frame, dt);
   } catch (err) {
@@ -209,7 +222,10 @@ let fpsAcc = 0;
 let fpsFrames = 0;
 let fpsWorst = 0;
 let loaderHidden = false;
-startLoop(stepper, (_alpha, frameDt) => {
+let alpha = 1;
+// Ultra compiles every shader first (behind the loading screen), so nothing freezes in play.
+const begin = () => startLoop(stepper, (_alpha, frameDt) => {
+  debug.begin();
   if (!loaderHidden) {
     loaderHidden = true;
     // Ran for a few seconds: this setting works here.
@@ -253,16 +269,22 @@ startLoop(stepper, (_alpha, frameDt) => {
     if (input.consumePressed('KeyP')) phone.toggle();
     if (input.consumePressed('KeyR') && sim.playerVehicle) sim.bus.emit('notify', { text: `📻 ${audio.cycleStation()}` });
     input.phoneOpen = phone.open;
-    stepper.advance(frameDt);
+    prof.mark('sim');
+    alpha = stepper.advance(frameDt);
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
-  view.render(paused || hud.fullMap.open ? 0 : frameDt, aiming);
+  prof.mark('view');
+  view.render(paused || hud.fullMap.open ? 0 : frameDt, aiming, paused || hud.fullMap.open ? 1 : alpha);
+  prof.mark('hud');
   hud.update(view.yaw, frameDt);
   touch.update();
   dynRes?.frame(frameDt);
   phone.update(frameDt, view.timeOfDay);
   audio.update();
+  debug.end(frameDt);
 }, reportError);
+view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);
+(window as unknown as { perf?: Record<string, number | string> }).perf = debug.stats;
 
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.
 canvas.addEventListener('webglcontextlost', (e) => {

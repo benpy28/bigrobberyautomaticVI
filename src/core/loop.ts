@@ -4,7 +4,11 @@
  * an interpolation alpha.
  */
 export const STEP = 1 / 60;
-export const MAX_STEPS_PER_FRAME = 5;
+/**
+ * Catch-up cap: a slow frame runs at most this many steps (below ~15 fps the game slows down rather
+ * than spiralling: more steps per frame -> a slower frame -> even more steps).
+ */
+export const MAX_STEPS_PER_FRAME = 4;
 
 export class FixedStepper {
   private acc = 0;

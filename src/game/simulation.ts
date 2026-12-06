@@ -64,6 +64,14 @@ export interface Tracer {
 export interface Explosion { x: number; y: number; z: number; t: number }
 export interface Spark { x: number; y: number; z: number; t: number; big: boolean }
 
+/** Parts of `Simulation.step` the F3 debug screen times. */
+export type SimSection = 'player' | 'traffic' | 'police' | 'peds' | 'vehicles' | 'detection' | 'spawning' | 'other';
+/** Debug timing hook: `now()` in ms (the caller's clock), `add` gets each section's ms. */
+export interface SimProfiler {
+  now(): number;
+  add(section: SimSection, ms: number): void;
+}
+
 export interface DeathState {
   kind: 'flatlined' | 'cuffed';
   timer: number;
@@ -654,7 +662,24 @@ export class Simulation {
 
   // ----------------------------------------------------------------- step
 
+  /**
+   * Debug timing hook (the F3 screen): when set, each part of `step` reports how long it took.
+   * The caller supplies the clock, so the simulation stays free of DOM/browser APIs; null (the
+   * default) costs one property read per section.
+   */
+  profiler: SimProfiler | null = null;
+  private lapT = 0;
+  /** Charge the time since the last lap to `section`. */
+  private lap(section: SimSection): void {
+    const pr = this.profiler;
+    if (!pr) return;
+    const n = pr.now();
+    pr.add(section, n - this.lapT);
+    this.lapT = n;
+  }
+
   step(input: InputFrame, dt: number): void {
+    if (this.profiler) this.lapT = this.profiler.now();
     this.time += dt;
     this.lastInput = input;
     const ctx = this.aiContext();
@@ -665,24 +690,30 @@ export class Simulation {
     } else {
       this.stepPlayer(input, dt);
     }
+    this.lap('player');
 
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
     this.stepAi(ctx, dt);
     this.stepRoadRage(dt);
     this.stepJack(dt);
+    this.lap('other');
     this.stepVehicles(dt);
     this.stepImpacts(dt);
     this.stepCrashInjuries();
+    this.lap('vehicles');
     this.stepPerception(dt);
     // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
     this.stepBodies(dt);
     this.stepInvestigation(dt);
     this.stepBrandishing(input, dt);
+    this.lap('detection');
     this.stepFighters(dt);
     this.stepDodging(dt);
     this.stepAmbientEvents(dt);
+    this.lap('other');
     this.stepRecognition(dt);
+    this.lap('detection');
     this.stepLocker(input);
     this.stepTalk(input, dt);
     this.stepArmy(dt);
@@ -707,9 +738,12 @@ export class Simulation {
     this.stepParking(dt);
     this.stepJobs(input, dt);
     this.stepLocations(input, dt);
+    this.lap('other');
     this.stepPopulation(dt);
+    this.lap('spawning');
     this.stepEffects(dt);
     this.checkDeath(dt);
+    this.lap('other');
   }
 
   private stepPlayer(input: InputFrame, dt: number): void {
@@ -1356,6 +1390,7 @@ export class Simulation {
     v.flats |= 1 << bit;
     this.lastPlayerHit.set(v.id, this.time);
     this.sparks.push({ x: v.x, y: v.y + 0.35, z: v.z, t: 0.2, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 0, part: 'tyre', health: v.health, maxHealth: v.spec.maxHealth, x: v.x, y: v.y + 0.35, z: v.z });
     if (v.driver === 'npc') {
       const b = this.traffic.get(v.id);
       if (b) b.panic = 8;
@@ -1374,7 +1409,10 @@ export class Simulation {
         if (p.mode === 'fight') p.fists = true;
       }
     }
+    p.maxHealth ??= p.health;
     const killed = hurtPed(p, amount, kx, kz);
+    const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
+    this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z });
     if (killed) {
       this.stats.kills++;
       this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
@@ -1449,6 +1487,7 @@ export class Simulation {
     damage(v, amount);
     this.lastPlayerHit.set(v.id, this.time);
     this.sparks.push({ x: v.x, y: v.y + 1, z: v.z, t: 0.12, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount, part: 'body', health: Math.max(0, v.health), maxHealth: v.spec.maxHealth, x: v.x, y: v.y + v.spec.height * 0.6, z: v.z });
     if (v.driver === 'npc') {
       const b = this.traffic.get(v.id);
       if (b) b.panic = 10;
@@ -1520,8 +1559,10 @@ export class Simulation {
   private stepAi(ctx: AiContext, dt: number): void {
     // How long the suspect's car has been sitting still (on foot counts as stopped).
     this.playerStoppedFor = this.playerOnFoot || this.playerSpeed() < 1.5 ? this.playerStoppedFor + dt : 0;
+    this.lap('other');
     const intel = this.intel();
     this.inputs.clear();
+    this.lap('police');
     for (const [id, b] of this.traffic) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'npc') continue;
@@ -1533,6 +1574,7 @@ export class Simulation {
       if (this.crashedDrivers.has(id)) inp = { throttle: forwardSpeed(v) > 0.5 ? -1 : 0, steer: 0, handbrake: speed(v) < 2, boost: false };
       this.inputs.set(id, inp);
     }
+    this.lap('traffic');
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'police') continue;
@@ -1553,6 +1595,7 @@ export class Simulation {
       if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot);
       if (act.dismount && !u.crewOut && this.wanted.stars > 0) this.dismountCrew(u, v);
     }
+    this.lap('police');
     for (const p of this.peds) {
       if (p.role === 'cop') {
         const car = this.copCar.get(p.id);
@@ -1572,11 +1615,13 @@ export class Simulation {
         if (act.arresting && this.playerOnFoot && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
+    this.lap('peds');
     this.stepHarbourPatrol(dt);
     if (this.heli) {
       const shoot = stepHelicopter(this.heli, ctx, intel, dt);
       if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot);
     }
+    this.lap('police');
   }
 
   private inputs = new Map<number, VehicleInput>();

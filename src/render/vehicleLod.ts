@@ -1,0 +1,256 @@
+/**
+ * Ultra: level of detail for the detailed car models (renderer-only).
+ *
+ * A detailed car is ~90 meshes (body panels, glass, lamps, mirrors, handles, plates, interior,
+ * spoked wheels...): ~90 draw calls per car per pass, and dozens of cars are in view downtown, so
+ * the cars alone were thousands of draw calls a frame — the main-thread cost on fast GPUs.
+ *
+ * Past `MID` metres a car is drawn from a merged copy of its own model instead: every static part
+ * with the same material is one mesh (built once per vehicle kind and shared; ~25-35 draws). The
+ * look is the same model (same geometry, same materials, this car's paint), just frozen: the wheels
+ * stop turning and steering (invisible at that distance), dents and bullet holes aren't shown.
+ * Brake lights, sirens, underglow and whatever the renderer animates per car stay the real meshes.
+ * Past `FAR` the merged copy stops casting shadows (a few texels in the far cascade) and parts
+ * smaller than ~20 cm are left out.
+ */
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { VehicleModel } from './vehicleModel';
+
+export const LOD_MID = 70;
+export const LOD_FAR = 125;
+/** Hysteresis (m) so a car on the boundary doesn't flip every frame. */
+const HYST = 8;
+
+interface Slot {
+  geo: THREE.BufferGeometry;
+  /** Index (in traversal order of the model's meshes) of a mesh that supplies this slot's material. */
+  src: number;
+  cast: boolean;
+  /** Left out at the far level (small parts). */
+  small: boolean;
+}
+interface Template {
+  meshCount: number;
+  /** Per traversal index: which slot the mesh went into (-1: kept as the live mesh). */
+  slotOf: Int16Array;
+  slots: Slot[];
+}
+
+export interface LodState {
+  level: number;
+  proxy: THREE.Group | null;
+  proxyMeshes: THREE.Mesh[];
+  /** Live meshes hidden while the proxy shows. */
+  hidden: THREE.Object3D[];
+  meshes: THREE.Mesh[];
+  burnt: boolean;
+  /** This model can't use a proxy: always full detail. */
+  failed: boolean;
+}
+
+const templates = new Map<string, Template | null>();
+
+function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    // Bullet holes come and go: not part of the model's structure.
+    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && o.name !== 'lod-part') out.push(o as THREE.Mesh);
+  });
+  return out;
+}
+
+/** Meshes the renderer changes per car per frame (or that must stay live): never merged. */
+function liveSet(m: VehicleModel): Set<THREE.Object3D> {
+  const live = new Set<THREE.Object3D>([...m.brake, ...m.sirenRed, ...m.sirenBlue]);
+  if (m.underglow) live.add(m.underglow);
+  const addTree = (o: THREE.Object3D | null | undefined) => o?.traverse((c) => live.add(c));
+  for (const oc of m.occupants) addTree(oc.group);
+  addTree(m.rider);
+  addTree(m.turret);
+  return live;
+}
+
+function key(spec: { kind: string }, n: number): string {
+  return `${spec.kind}:${n}`;
+}
+
+/** Build (once per kind) the merged geometry for a freshly built model. */
+export function prepareTemplate(spec: { kind: string }, m: VehicleModel): Template | null {
+  const meshes = meshesOf(m.root);
+  const k = key(spec, meshes.length);
+  if (templates.has(k)) return templates.get(k)!;
+  let t: Template | null = null;
+  try {
+    t = buildTemplate(m, meshes);
+  } catch (err) {
+    console.warn('vehicle LOD', spec.kind, err);
+  }
+  templates.set(k, t);
+  return t;
+}
+
+function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
+  const live = liveSet(m);
+  m.root.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(m.root.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+  // Group by material (+ attribute layout, + small or not).
+  const groups = new Map<string, { geos: THREE.BufferGeometry[]; src: number; cast: boolean; small: boolean }>();
+  const slotOf = new Int16Array(meshes.length).fill(-1);
+  const groupIdx = new Map<string, number>();
+  const order: string[] = [];
+  meshes.forEach((mesh, i) => {
+    if (live.has(mesh) || !mesh.visible || Array.isArray(mesh.material)) return;
+    let p: THREE.Object3D | null = mesh;
+    while (p && p !== m.root) {
+      if (!p.visible) return;
+      p = p.parent;
+    }
+    const g = mesh.geometry;
+    if (!g.attributes.position || g.morphAttributes.position) return;
+    const mt = mesh.material as THREE.Material;
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    const s = mesh.getWorldScale(new THREE.Vector3());
+    const small = (g.boundingSphere?.radius ?? 1) * Math.max(s.x, s.y, s.z) < 0.2;
+    const layout = Object.keys(g.attributes).sort().map((n) => `${n}${g.attributes[n].itemSize}`).join(',') + (g.index ? 'i' : 'n');
+    const gk = `${mt.uuid}|${layout}|${small ? 's' : 'b'}`;
+    let grp = groups.get(gk);
+    if (!grp) {
+      grp = { geos: [], src: i, cast: false, small };
+      groups.set(gk, grp);
+      groupIdx.set(gk, order.length);
+      order.push(gk);
+    }
+    rel.multiplyMatrices(rootInv, mesh.matrixWorld);
+    const c = g.clone();
+    c.applyMatrix4(rel);
+    // A mirrored transform flips the winding: keep faces facing out.
+    if (rel.determinant() < 0) flipWinding(c);
+    grp.geos.push(c);
+    grp.cast ||= mesh.castShadow;
+    slotOf[i] = groupIdx.get(gk)!;
+  });
+  if (!order.length) return null;
+  const slots: Slot[] = [];
+  for (const gk of order) {
+    const grp = groups.get(gk)!;
+    const merged = grp.geos.length === 1 ? grp.geos[0] : mergeGeometries(grp.geos, false);
+    if (!merged) return null;
+    if (merged !== grp.geos[0]) for (const g of grp.geos) g.dispose();
+    merged.computeBoundingSphere();
+    // Nothing reads the merged arrays again once they're on the GPU: free the JS copy.
+    for (const a of [...Object.values(merged.attributes), merged.index]) {
+      if (!a || (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
+      const Ctor = (a as THREE.BufferAttribute).array.constructor as new (n: number) => THREE.TypedArray;
+      (a as THREE.BufferAttribute).onUpload(function (this: THREE.BufferAttribute) {
+        (this as { array: THREE.TypedArray }).array = new Ctor(0);
+      });
+    }
+    slots.push({ geo: merged, src: grp.src, cast: grp.cast, small: grp.small });
+  }
+  return { meshCount: meshes.length, slotOf, slots };
+}
+
+/** Reverse every triangle (indexed: swap two indices; otherwise swap two vertices' data). */
+function flipWinding(g: THREE.BufferGeometry): void {
+  if (g.index) {
+    const ix = g.index.array;
+    for (let j = 0; j + 2 < ix.length; j += 3) {
+      const tmp = ix[j + 1];
+      ix[j + 1] = ix[j + 2];
+      ix[j + 2] = tmp;
+    }
+    return;
+  }
+  for (const name of Object.keys(g.attributes)) {
+    const a = g.attributes[name] as THREE.BufferAttribute;
+    const n = a.itemSize;
+    const arr = a.array;
+    for (let v = 0; v + 2 < a.count; v += 3) {
+      for (let c = 0; c < n; c++) {
+        const i1 = (v + 1) * n + c;
+        const i2 = (v + 2) * n + c;
+        const tmp = arr[i1];
+        arr[i1] = arr[i2];
+        arr[i2] = tmp;
+      }
+    }
+  }
+}
+
+export function newLodState(): LodState {
+  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, failed: false };
+}
+
+/** Which level a car at `dist` metres should be drawn at. */
+export function lodLevel(cur: number, dist: number): number {
+  const mid = cur >= 1 ? LOD_MID - HYST : LOD_MID;
+  const far = cur >= 2 ? LOD_FAR - HYST : LOD_FAR;
+  return dist > far ? 2 : dist > mid ? 1 : 0;
+}
+
+/**
+ * Switch a car's level. Returns false (and stays at full detail) if this model can't use a proxy
+ * (its structure differs from its kind's template).
+ */
+export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, level: number, burnt: boolean): boolean {
+  if (level === st.level && burnt === st.burnt) return true;
+  if (!st.meshes.length) st.meshes = meshesOf(m.root);
+  const t = templates.get(key(spec, st.meshes.length)) ?? prepareTemplate(spec, m);
+  if (!t || t.meshCount !== st.meshes.length) {
+    st.level = 0;
+    st.failed = true;
+    return false;
+  }
+  // Back to full detail.
+  for (const o of st.hidden) o.visible = true;
+  st.hidden.length = 0;
+  if (st.proxy) st.proxy.visible = false;
+  st.level = level;
+  st.burnt = burnt;
+  if (level === 0) return true;
+  if (!st.proxy) {
+    st.proxy = new THREE.Group();
+    st.proxy.name = 'lod';
+    for (const s of t.slots) {
+      const pm = new THREE.Mesh(s.geo, st.meshes[s.src].material);
+      pm.name = 'lod-part';
+      pm.receiveShadow = true;
+      pm.matrixAutoUpdate = false;
+      st.proxy.add(pm);
+      st.proxyMeshes.push(pm);
+    }
+    m.root.add(st.proxy);
+  }
+  // This car's own materials (its paint, burnt or not, cracked glass...).
+  t.slots.forEach((s, i) => {
+    const pm = st.proxyMeshes[i];
+    pm.material = st.meshes[s.src].material;
+    pm.castShadow = s.cast && level === 1;
+    pm.visible = !(s.small && level === 2);
+  });
+  st.proxy.visible = true;
+  // Hide the merged parts of the live model (a mesh with a slot is in the proxy).
+  st.meshes.forEach((mesh, i) => {
+    if (t.slotOf[i] >= 0 && mesh.visible) {
+      mesh.visible = false;
+      st.hidden.push(mesh);
+    }
+  });
+  // Far: the people in the seats can't be seen through the glass any more.
+  if (level === 2) {
+    for (const oc of m.occupants) {
+      for (const c of oc.group.children) if (c.visible) (c.visible = false), st.hidden.push(c);
+    }
+  }
+  // Bullet holes (added later, not in the template) go with the detail.
+  const holes = (m.body.userData.holes as THREE.Mesh[] | undefined) ?? [];
+  for (const h of holes) if (h.visible) (h.visible = false), st.hidden.push(h);
+  return true;
+}
+
+/** Number of kinds with a merged template (for the perf overlay). */
+export function lodTemplates(): number {
+  return templates.size;
+}

@@ -11,6 +11,7 @@ import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
+import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
 import { PeopleRenderer, Pose } from './people';
@@ -25,6 +26,8 @@ import { UltraPipeline } from './ultra';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
+import { prof } from './frameProfiler';
+import { applyLod, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -32,6 +35,8 @@ const SIREN_BLUE = glow(0x2050ff);
 const SIREN_OFF_R = mat(0x440000);
 const SIREN_OFF_B = mat(0x000044);
 const BURNT = mat(0x1c1a1a, { rough: 1 });
+const FOG_RAIN = new THREE.Color(0x7d838c);
+const FOG_GREY = new THREE.Color(0xc9ced6);
 /** Ultra: how many street lamps near the camera are real lights. */
 const LAMP_LIGHTS = 14;
 
@@ -48,7 +53,7 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState }>();
   private effects = new Effects();
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
@@ -81,6 +86,8 @@ export class GameRenderer {
   /** Ultra: cinematic post-processing chain, 4K shadows, longer view (strong GPUs). */
   readonly ultra: boolean;
   private cine: UltraPipeline | null = null;
+  /** Ultra: the sun's cascaded shadow (the far cascade is redrawn every few frames). */
+  readonly cityShadow: CityShadow | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private envScene: THREE.Scene | null = null;
   private pmrem: THREE.PMREMGenerator | null = null;
@@ -90,14 +97,20 @@ export class GameRenderer {
   /** Ultra: real lights in the street lamps nearest the camera (the rest glow only). */
   private lampLights: THREE.PointLight[] = [];
   private lamps: { x: number; y: number; z: number; prop: number; warm: boolean }[] = [];
-  private lampPick = -1;
-  private lampAt = new THREE.Vector3(1e9, 0, 0);
+  private lampPick = 0;
   private lastCamPos = new THREE.Vector3();
   private roll = 0;
   /** Ultra "cinematic mode" (C): letterbox, no HUD, longer lens, shallower focus. */
   cinematic = false;
   private bars = 0;
   private focusDist = 6;
+  private boomSm = 4.4;
+  private pivotV = new THREE.Vector3();
+  private dirV = new THREE.Vector3();
+  private desiredV = new THREE.Vector3();
+  private lookV = new THREE.Vector3();
+  private aimV = new THREE.Vector3();
+  private indoor = 0;
   private boomLen = 4.4;
   private aimDist = 20;
   private lastHeading = 0;
@@ -120,6 +133,9 @@ export class GameRenderer {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.scene.fog = new THREE.Fog(0x7a4a7a, 140, 620);
+    // The scene itself never moves: without this, its own matrix update flags every object in the
+    // world for a full world-matrix recompute on every render call.
+    this.scene.matrixAutoUpdate = false;
     if (this.ultra) {
       // Physical sky and light; the post chain draws the haze (aerial perspective), so the plain
       // distance fog is pushed out of reach.
@@ -139,6 +155,7 @@ export class GameRenderer {
       this.sky.dome.scale.setScalar(1.5);
       const sun = this.psky.sun;
       const sh = new CityShadow();
+      this.cityShadow = sh;
       sun.shadow.dispose();
       sun.shadow = sh;
       const soft = /swiftshader|llvmpipe|software/i.test(this.gpuName());
@@ -167,6 +184,8 @@ export class GameRenderer {
       this.setupLampLights();
     }
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
+    this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
+    freezeStatic(this.cityView.group);
 
     // Police helicopter.
     this.heli = new THREE.Group();
@@ -260,6 +279,163 @@ export class GameRenderer {
     window.addEventListener('resize', () => this.resize());
   }
 
+  // ---- Render interpolation. The sim steps at a fixed 60 Hz; frames land between steps (at 40 fps
+  // they alternate 1 and 2 steps), so drawing the raw state moves things unevenly. Before every step
+  // main.ts calls capturePrev(); the frame is drawn at lerp(previous step, current step, alpha).
+  // Render-side copies only: sim state is never written.
+  private alpha = 1;
+  private prevV = new Map<number, Float64Array>();
+  private prevP = new Map<number, Float64Array>();
+  private prevPlayer = new Float64Array(4);
+  private hasPrevPlayer = false;
+  private stepNo = 0;
+  /** Scratch for interpolated poses: x, y, z, heading. */
+  private ip = new Float64Array(4);
+  private static grab(map: Map<number, Float64Array>, id: number, x: number, y: number, z: number, h: number, stamp: number): void {
+    let a = map.get(id);
+    if (!a) map.set(id, (a = new Float64Array(5)));
+    a[0] = x;
+    a[1] = y;
+    a[2] = z;
+    a[3] = h;
+    a[4] = stamp;
+  }
+  /** Remember where everything is before the next simulation step (called by main.ts). */
+  capturePrev(): void {
+    const sim = this.sim;
+    const n = ++this.stepNo;
+    const p = sim.player;
+    this.prevPlayer[0] = p.x;
+    this.prevPlayer[1] = p.y;
+    this.prevPlayer[2] = p.z;
+    this.prevPlayer[3] = p.heading;
+    this.hasPrevPlayer = true;
+    for (const v of sim.vehicles) GameRenderer.grab(this.prevV, v.id, v.x, v.y, v.z, v.heading, n);
+    for (const q of sim.peds) GameRenderer.grab(this.prevP, q.id, q.x, q.y, q.z, q.heading, n);
+    // Forget the despawned now and then.
+    if ((n & 255) === 0) {
+      for (const [id, a] of this.prevV) if (a[4] !== n) this.prevV.delete(id);
+      for (const [id, a] of this.prevP) if (a[4] !== n) this.prevP.delete(id);
+    }
+  }
+  /** Interpolated pose into this.ip (falls back to the current pose: new, teleported, or no step yet). */
+  private lerpPose(prev: Float64Array | undefined, fresh: boolean, x: number, y: number, z: number, h: number): Float64Array {
+    const o = this.ip;
+    const a = this.alpha;
+    if (!prev || !fresh || a >= 1 || Math.abs(x - prev[0]) + Math.abs(z - prev[2]) > 8) {
+      o[0] = x;
+      o[1] = y;
+      o[2] = z;
+      o[3] = h;
+      return o;
+    }
+    o[0] = prev[0] + (x - prev[0]) * a;
+    o[1] = prev[1] + (y - prev[1]) * a;
+    o[2] = prev[2] + (z - prev[2]) * a;
+    o[3] = prev[3] + wrapAngle(h - prev[3]) * a;
+    return o;
+  }
+  private vPose(v: { id: number; x: number; y: number; z: number; heading: number }): Float64Array {
+    const pr = this.prevV.get(v.id);
+    return this.lerpPose(pr, !!pr && pr[4] === this.stepNo, v.x, v.y, v.z, v.heading);
+  }
+  private pedPose(q: { id: number; x: number; y: number; z: number; heading: number }): Float64Array {
+    const pr = this.prevP.get(q.id);
+    return this.lerpPose(pr, !!pr && pr[4] === this.stepNo, q.x, q.y, q.z, q.heading);
+  }
+  private playerPose(): Float64Array {
+    const p = this.sim.player;
+    return this.lerpPose(this.hasPrevPlayer ? this.prevPlayer : undefined, true, p.x, p.y, p.z, p.heading);
+  }
+
+  /**
+   * Ultra: compile every shader the game can need before play starts (behind the loading screen).
+   * ANGLE on Windows turns each new GLSL program into HLSL on first use: without this, the first
+   * police car, the first tank, the first burnt-out wreck... each froze a frame. One hidden model of
+   * every vehicle kind (with each look a car can take on: burnt, bullet holes, cracked glass, dead
+   * lamps, sirens), the helicopter and every hidden mesh are made visible, compiled with
+   * compileAsync (parallel where the browser offers KHR_parallel_shader_compile), then one frame is
+   * drawn so the shadow-map and normal-pass variants exist too. Then it's all put back.
+   */
+  async precompile(onProgress?: (text: string) => void): Promise<void> {
+    if (!this.ultra || !this.cine) return;
+    const t0 = performance.now();
+    onProgress?.('Preparing shaders\u2026');
+    // The reflection map first: materials compile with it in place (no recompile when it appears).
+    this.updateEnvironment(0);
+    const extra = new THREE.Group();
+    const kinds = Object.keys(SPECS) as VehicleKind[];
+    const models: VehicleModel[] = [];
+    let i = 0;
+    for (const k of kinds) {
+      const spec = SPECS[k];
+      const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, true);
+      // The far-detail merged copy of each kind is built now, not on the road.
+      prepareTemplate(spec, m);
+      m.root.position.set((i % 8) * 7 - 24, 0, Math.floor(i / 8) * 9);
+      extra.add(m.root);
+      models.push(m);
+      i++;
+      // Keep the page responsive while the models are built.
+      if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+    }
+    // Looks a car can take on later (materials swapped in at runtime).
+    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF];
+    looks.forEach((mt, j) => {
+      const b = new THREE.Mesh(BOX, mt);
+      b.position.set(j * 1.2, 1, -4);
+      extra.add(b);
+    });
+    for (const m of models) {
+      if (!m.cracked) continue;
+      const b = new THREE.Mesh(BOX, m.cracked);
+      b.position.set(0, 1, -6);
+      extra.add(b);
+    }
+    extra.add(makePickup('cash'));
+    // Effects that only exist while something burns or blows up: sprites (smoke, fire) compile to
+    // the same programs as these stand-ins.
+    const dot = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    dot.needsUpdate = true;
+    for (const tm of [true, false]) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm }));
+      sp.position.set(tm ? 2 : -2, 2, -2);
+      extra.add(sp);
+    }
+    // Rain streaks (made on first use).
+    this.updateRain(0, this.camera.position);
+    // In front of the camera so the warm-up frame really draws it.
+    this.camera.updateMatrixWorld();
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    extra.position.copy(this.camera.position).addScaledVector(fwd, 45);
+    this.scene.add(extra);
+    // Show everything that is hidden now (helicopter, cones, crowds with nobody in them...).
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible) {
+        hidden.push(o);
+        o.visible = true;
+      }
+    });
+    onProgress?.('Compiling shaders\u2026');
+    try {
+      await this.renderer.compileAsync(this.scene, this.camera);
+    } catch (err) {
+      console.warn('precompile', err);
+    }
+    // One real frame through the whole chain: shadow-map, normal-pass and post shaders.
+    try {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
+    } catch (err) {
+      console.warn('precompile frame', err);
+    }
+    for (const o of hidden) o.visible = false;
+    this.scene.remove(extra);
+    this.cine.resetExposure();
+    console.info(`precompile: ${this.renderer.info.programs?.length ?? 0} programs in ${(performance.now() - t0).toFixed(0)} ms`);
+  }
+
   resize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -288,6 +464,9 @@ export class GameRenderer {
     const ez = pz + dz * len;
     this.sim.city.grid.forEachIn(Math.min(px, ex) - 0.5, Math.min(pz, ez) - 0.5, Math.max(px, ex) + 0.5, Math.max(pz, ez) + 0.5, (s) => {
       if (!s.collide || s.kind === 'doorway' || s.kind === 'furniture') return;
+      // Thin posts (lamp posts, signs, trees) would yank the camera in for a frame or two as you
+      // drive past: the arm ignores them.
+      if (s.box.maxX - s.box.minX < 0.9 && s.box.maxZ - s.box.minZ < 0.9) return;
       const t = rayVsBox3(px, py, pz, dx, dy, dz, s.box.minX - 0.25, s.minY - 0.25, s.box.minZ - 0.25, s.box.maxX + 0.25, s.maxY + 0.25, s.box.maxZ + 0.25, best);
       if (t >= 0 && t < best) best = t;
     });
@@ -309,31 +488,43 @@ export class GameRenderer {
         const fs = forwardSpeed(v);
         // Mostly behind the car, leaning a little into a slide. Blend as an offset from the heading:
         // mixing raw angles goes badly wrong across +-180 degrees (and heading isn't wrapped).
-        const slip = sp > 5 ? wrapAngle(Math.atan2(v.vx, v.vz) - v.heading) : 0;
-        const target = fs < -2 ? v.heading + Math.PI : v.heading + Math.max(-0.6, Math.min(0.6, slip)) * 0.35;
-        this.yaw = wrapAngle(this.yaw + wrapAngle(target - this.yaw) * Math.min(1, dt * 3.2));
+        // The slide lean fades in with speed (it used to switch on at 5 m/s: a small snap).
+        const slip = sp > 3 ? wrapAngle(Math.atan2(v.vx, v.vz) - v.heading) * THREE.MathUtils.smoothstep(sp, 3, 9) : 0;
+        const hd = this.vPose(v)[3];
+        const target = fs < -2 ? hd + Math.PI : hd + Math.max(-0.6, Math.min(0.6, slip)) * 0.35;
+        this.yaw = wrapAngle(this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-dt * 3.2)));
         this.pitch = damp(this.pitch, 0.2, 2, dt);
       }
-      pivot = new THREE.Vector3(v.x, v.y + v.spec.height * 0.75 + 0.6, v.z);
+      const vp = this.vPose(v);
+      pivot = this.pivotV.set(vp[0], vp[1] + v.spec.height * 0.75 + 0.6, vp[2]);
       dist = v.spec.length * 0.9 + 4 + Math.min(4, sp * 0.06);
       fov = 68 + Math.min(18, sp * 0.3) + (v.boosting ? 8 : 0);
     } else {
       const r = right(this.yaw);
       const shoulder = 0.45 + this.aimBlend * 0.25;
-      pivot = new THREE.Vector3(p.x + r.x * shoulder, p.y + 1.6, p.z + r.z * shoulder);
+      const pp = this.playerPose();
+      pivot = this.pivotV.set(pp[0] + r.x * shoulder, pp[1] + 1.6, pp[2] + r.z * shoulder);
       dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
       fov = 70 / (1 + this.aimBlend * (this.zoom() - 1));
     }
     const cp = Math.cos(this.pitch);
-    const dir = new THREE.Vector3(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    const dir = this.dirV.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
     if (this.cinematic) {
       // A longer lens from further back: flatter perspective, like a camera car.
       dist *= 1.35;
       fov *= 0.8;
     }
-    const len = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
+    const hit = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
+    // Spring arm: pull in fast when something comes between (never more than a little past the
+    // wall padding), ease back out slowly; frame-rate independent.
+    if (dt > 0) {
+      if (hit < this.boomSm) this.boomSm = Math.min(hit + 0.3, this.boomSm + (hit - this.boomSm) * (1 - Math.exp(-dt * 25)));
+      else this.boomSm += (hit - this.boomSm) * (1 - Math.exp(-dt * 2.5));
+    }
+    this.boomSm = Math.min(this.boomSm, dist);
+    const len = Math.max(0.35, this.boomSm);
     this.boomLen = len;
-    const desired = pivot.clone().addScaledVector(dir, len);
+    const desired = this.desiredV.copy(pivot).addScaledVector(dir, len);
     desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
     if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * (this.cinematic ? 6 : 14)));
     else this.camPos.copy(desired);
@@ -346,13 +537,15 @@ export class GameRenderer {
     this.camera.rotation.y = this.yaw + Math.PI;
     this.camera.rotation.x = -this.pitch + this.recoil;
     // Ultra: the chase cam leans into corners like a camera car.
-    if (this.ultra && v) {
-      const turn = wrapAngle(v.heading - this.lastHeading) / Math.max(dt, 1e-3);
+    if (this.ultra && v && dt > 0) {
+      // Turn rate from the interpolated heading (the raw one moves in uneven 1- or 2-step jumps).
+      const hd = this.vPose(v)[3];
+      const turn = wrapAngle(hd - this.lastHeading) / Math.max(dt, 1e-3);
       this.roll = damp(this.roll, clamp(turn * Math.min(1, speed(v) / 25) * 0.035, -0.06, 0.06), 4, dt);
-      this.lastHeading = v.heading;
+      this.lastHeading = hd;
     } else {
       this.roll = damp(this.roll, 0, 6, dt);
-      if (v) this.lastHeading = v.heading;
+      if (v) this.lastHeading = this.vPose(v)[3];
     }
     this.camera.rotation.z = this.roll;
     this.recoil = damp(this.recoil, 0, 10, dt);
@@ -360,7 +553,7 @@ export class GameRenderer {
     this.camera.updateProjectionMatrix();
 
     // Aim solution: what is under the crosshair? Fire from the player's hand towards it.
-    const look = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const look = this.lookV.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const o = this.camera.position;
     let t = 120;
     this.sim.city.grid.forEachIn(Math.min(o.x, o.x + look.x * t), Math.min(o.z, o.z + look.z * t), Math.max(o.x, o.x + look.x * t), Math.max(o.z, o.z + look.z * t), (s) => {
@@ -377,15 +570,16 @@ export class GameRenderer {
     }
     t = Math.max(t, 3);
     this.aimDist = t;
-    const aim = o.clone().addScaledVector(look, t);
+    const aim = this.aimV.copy(o).addScaledVector(look, t);
     const hx = aim.x - p.x;
     const hz = aim.z - p.z;
     this.aimYaw = Math.atan2(hx, hz);
     this.aimPitch = Math.atan2(aim.y - (p.y + 1.45), Math.hypot(hx, hz));
   }
 
-  render(frameDt: number, aiming: boolean): void {
+  render(frameDt: number, aiming: boolean, alpha = 1): void {
     const sim = this.sim;
+    this.alpha = Math.min(1, Math.max(0, alpha));
     this.elapsed += frameDt;
     const p = sim.player;
     // Recoil kick when a new shot fires.
@@ -394,7 +588,7 @@ export class GameRenderer {
 
     this.effects.shake = Math.max(this.effects.shake, sim.effectsShake);
     this.updateCamera(frameDt, aiming);
-    const focus = new THREE.Vector3(p.x, p.y, p.z);
+    const focus = this.focusV.set(p.x, p.y, p.z);
     const wx = sim.weather;
     const overcast = wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6);
     // Fog rolls in off the bay in the mornings and thins out by afternoon.
@@ -417,7 +611,7 @@ export class GameRenderer {
       fog.near = Math.min(fog.near, 110);
       fog.far = Math.min(fog.far, 430);
     }
-    fog.color.lerp(new THREE.Color(w.kind === 'rain' ? 0x7d838c : 0xc9ced6), thick * 0.7);
+    fog.color.lerp(w.kind === 'rain' ? FOG_RAIN : FOG_GREY, thick * 0.7);
     if (this.ultra) {
       // Ultra: the haze is drawn in the post chain from the sky itself.
       fog.near = 1e6;
@@ -460,14 +654,21 @@ export class GameRenderer {
       const wantFocus = aiming && !sim.playerVehicle ? this.aimDist : this.boomLen + (sim.playerVehicle ? 0.5 : 0);
       this.focusDist = damp(this.focusDist, wantFocus, 6, frameDt);
       this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
+      // Is the camera inside a building (below its roof)? No haze in there, and tighter bloom.
+      const cp = this.camera.position;
+      const bi = sim.city.buildingAt(cp.x, cp.z);
+      const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
+      this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
       this.psky!.prepare(this.renderer);
-      this.updateLampLights(this.sky.night);
+      this.updateLampLights(this.sky.night, frameDt);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       const pv = sim.playerVehicle;
       // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
       if (this.camera.position.distanceToSquared(this.lastCamPos) > 60 * 60) this.cine.resetExposure();
       this.lastCamPos.copy(this.camera.position);
       this.renderer.shadowMap.needsUpdate = true;
+      this.cityShadow?.planFrame(this.camera);
+      prof.mark('scene');
       this.cine.render(frameDt, {
         speed: pv ? clamp((speed(pv) - 12) / 40, 0, 1) : 0,
         night: this.sky.night,
@@ -477,10 +678,14 @@ export class GameRenderer {
         motion: aiming && !pv ? 0 : pv ? 0.6 : 0.25,
         bars: this.bars,
         atmos: this.psky!.atmos,
+        indoor: this.indoor,
       });
+      if (this.cityShadow) this.cityShadow.inShadowRender = false;
     } else {
+      prof.mark('scene');
       this.renderer.render(this.scene, this.camera);
     }
+    prof.mark('view');
   }
 
   /**
@@ -501,6 +706,7 @@ export class GameRenderer {
       this.lampLights.push(l);
       this.scene.add(l);
     }
+    this.buildLampGrid();
     this.cityView.group.traverse((o) => {
       const m = (o as THREE.Mesh).material as THREE.Material | undefined;
       const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
@@ -508,42 +714,143 @@ export class GameRenderer {
     });
   }
 
-  private updateLampLights(night: number): void {
-    if (!this.lampLights.length) return;
-    // Lamps switch on at dusk; a little flicker of warm-up isn't worth the noise.
+  /**
+   * Which lamps get the real lights: the nearest to where the camera will be in ~1 s (so lamps ahead
+   * are already lit when you drive at them), weighted to what's in front. Lamps are bucketed in a
+   * grid, so a re-pick only scores the few cells around that point (no allocation), and it runs often.
+   * Each light slot keeps its lamp until that lamp drops out of the wanted set, then fades out
+   * (~0.3 s) before moving; a new lamp fades in. The number of lights never changes, so no shader
+   * ever recompiles for it.
+   */
+  private updateLampLights(night: number, dt: number): void {
+    const n = this.lampLights.length;
+    if (!n) return;
     const on = THREE.MathUtils.smoothstep(night, 0.3, 0.6);
     const cam = this.camera.position;
-    this.lampPick--;
-    if (on > 0 && (this.lampPick < 0 || cam.distanceToSquared(this.lampAt) > 16)) {
-      this.lampPick = 20;
-      this.lampAt.copy(cam);
-      // Nearest lamps, weighted towards what's in front of the camera.
-      const look = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-      const fallen = this.sim.streetProps.fallen;
-      const scored = this.lamps
-        .filter((l) => !fallen.has(l.prop))
-        .map((l) => {
-          const dx = l.x - cam.x;
-          const dz = l.z - cam.z;
-          const d = Math.hypot(dx, dz);
-          const ahead = (dx * look.x + dz * look.z) / Math.max(d, 1);
-          return { l, s: d * (ahead > 0 ? 1 : 1.8) };
-        })
-        .sort((a, b) => a.s - b.s);
-      for (let i = 0; i < this.lampLights.length; i++) {
-        const pick = scored[i]?.l;
-        const light = this.lampLights[i];
-        light.userData.lamp = pick ?? null;
-        if (!pick) continue;
-        light.position.set(pick.x, pick.y, pick.z);
-        light.color.setRGB(...((pick.warm ? [1.0, 0.56, 0.22] : [1.0, 0.86, 0.68]) as [number, number, number]));
+    // Camera velocity (smoothed), for the look-ahead.
+    if (dt > 0) {
+      const k = 1 - Math.exp(-dt * 4);
+      const vx = (cam.x - this.lampPrev.x) / dt;
+      const vz = (cam.z - this.lampPrev.z) / dt;
+      if (Math.abs(vx) < 120 && Math.abs(vz) < 120) {
+        this.lampVel.x += (vx - this.lampVel.x) * k;
+        this.lampVel.y += (vz - this.lampVel.y) * k;
       }
     }
-    for (const light of this.lampLights) {
-      const lamp = light.userData.lamp as { prop: number } | null;
-      const alive = lamp && !this.sim.streetProps.fallen.has(lamp.prop);
-      light.intensity = alive ? 60 * on : 0;
+    this.lampPrev.copy(cam);
+    const fallen = this.sim.streetProps.fallen;
+    this.lampPick -= 1;
+    if (on > 0 && this.lampPick <= 0) {
+      this.lampPick = 4;
+      const ahead = Math.min(1, 40 / Math.max(1, Math.hypot(this.lampVel.x, this.lampVel.y)));
+      const px = cam.x + this.lampVel.x * ahead;
+      const pz = cam.z + this.lampVel.y * ahead;
+      this.camera.getWorldDirection(this.lampLook);
+      const lx = this.lampLook.x;
+      const lz = this.lampLook.z;
+      // Top-n by score into fixed arrays (insertion: n is 14).
+      const best = this.lampBest;
+      const bestS = this.lampBestS;
+      let cnt = 0;
+      const R = 110;
+      const g = this.lampGrid;
+      const c0 = Math.max(0, Math.floor((px - R - g.x0) / g.cell));
+      const c1 = Math.min(g.nx - 1, Math.floor((px + R - g.x0) / g.cell));
+      const r0 = Math.max(0, Math.floor((pz - R - g.z0) / g.cell));
+      const r1 = Math.min(g.nz - 1, Math.floor((pz + R - g.z0) / g.cell));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) {
+          const cellIdx = r * g.nx + c;
+          for (let q = g.start[cellIdx], qe = g.start[cellIdx + 1]; q < qe; q++) {
+            const li = g.items[q];
+            const l = this.lamps[li];
+            if (fallen.has(l.prop)) continue;
+            const dx = l.x - px;
+            const dz = l.z - pz;
+            const d = Math.hypot(dx, dz);
+            if (d > R) continue;
+            // Also count the distance from the camera now: lamps you are passing stay lit.
+            const ex = l.x - cam.x;
+            const ez = l.z - cam.z;
+            const dNow = Math.hypot(ex, ez);
+            const front = (ex * lx + ez * lz) / Math.max(dNow, 1);
+            const s = Math.min(d, dNow * 1.3) * (front > 0 ? 1 : 1.8);
+            if (cnt === n && s >= bestS[n - 1]) continue;
+            let j = cnt < n ? cnt++ : n - 1;
+            while (j > 0 && bestS[j - 1] > s) {
+              bestS[j] = bestS[j - 1];
+              best[j] = best[j - 1];
+              j--;
+            }
+            bestS[j] = s;
+            best[j] = li;
+          }
+        }
+      }
+      this.lampWantN = cnt;
     }
+    // Slots: keep the lamp if it's still wanted; otherwise fade out, then take a wanted lamp nobody has.
+    const want = this.lampBest;
+    const wn = on > 0 ? this.lampWantN : 0;
+    const fade = Math.min(1, dt / 0.3);
+    for (let i = 0; i < n; i++) {
+      const light = this.lampLights[i];
+      const cur = this.lampSlot[i];
+      let wanted = false;
+      if (cur >= 0) for (let j = 0; j < wn; j++) if (want[j] === cur) { wanted = true; break; }
+      if (cur >= 0 && fallen.has(this.lamps[cur].prop)) wanted = false;
+      if (wanted) this.lampFade[i] = Math.min(1, this.lampFade[i] + fade);
+      else this.lampFade[i] = Math.max(0, this.lampFade[i] - fade);
+      if (!wanted && this.lampFade[i] <= 0) {
+        // Free: take the best wanted lamp no slot is showing.
+        let pick = -1;
+        for (let j = 0; j < wn && pick < 0; j++) {
+          let taken = false;
+          for (let k = 0; k < n; k++) if (this.lampSlot[k] === want[j]) { taken = true; break; }
+          if (!taken) pick = want[j];
+        }
+        this.lampSlot[i] = pick;
+        if (pick >= 0) {
+          const l = this.lamps[pick];
+          light.position.set(l.x, l.y, l.z);
+          if (l.warm) light.color.setRGB(1.0, 0.56, 0.22);
+          else light.color.setRGB(1.0, 0.86, 0.68);
+        }
+      }
+      const f = this.lampFade[i];
+      light.intensity = this.lampSlot[i] >= 0 ? 60 * on * f * f * (3 - 2 * f) : 0;
+    }
+  }
+  private lampPrev = new THREE.Vector3();
+  private lampVel = new THREE.Vector2();
+  private lampLook = new THREE.Vector3();
+  private lampBest = new Int32Array(LAMP_LIGHTS);
+  private lampBestS = new Float64Array(LAMP_LIGHTS);
+  private lampWantN = 0;
+  private lampSlot = new Int32Array(LAMP_LIGHTS).fill(-1);
+  private lampFade = new Float32Array(LAMP_LIGHTS);
+  private lampGrid = { x0: 0, z0: 0, cell: 40, nx: 1, nz: 1, start: new Int32Array(2), items: new Int32Array(0) };
+
+  /** Bucket the lamps in a uniform grid (counting sort: one flat array). */
+  private buildLampGrid(): void {
+    const g = this.lampGrid;
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const l of this.lamps) {
+      x0 = Math.min(x0, l.x); z0 = Math.min(z0, l.z);
+      x1 = Math.max(x1, l.x); z1 = Math.max(z1, l.z);
+    }
+    if (!this.lamps.length) return;
+    g.x0 = x0; g.z0 = z0;
+    g.nx = Math.max(1, Math.floor((x1 - x0) / g.cell) + 1);
+    g.nz = Math.max(1, Math.floor((z1 - z0) / g.cell) + 1);
+    const cellOf = (l: { x: number; z: number }) => Math.floor((l.z - z0) / g.cell) * g.nx + Math.floor((l.x - x0) / g.cell);
+    const count = new Int32Array(g.nx * g.nz + 1);
+    for (const l of this.lamps) count[cellOf(l) + 1]++;
+    for (let i = 1; i < count.length; i++) count[i] += count[i - 1];
+    g.start = count.slice();
+    g.items = new Int32Array(this.lamps.length);
+    const fill = count.slice();
+    this.lamps.forEach((l, i) => (g.items[fill[cellOf(l)]++] = i));
   }
 
   private gpuName(): string {
@@ -557,26 +864,47 @@ export class GameRenderer {
     if (!this.pmrem || !this.envScene) return;
     const t = this.timeOfDay;
     const dt = Math.abs(t - this.envClock);
-    if (this.envClock >= 0 && Math.min(dt, 1 - dt) < 0.002 && Math.abs(wet - this.envWet) < 0.1 && this.elapsed - this.envAt < 20) return;
+    // The sky changes slowly: re-bake every ~0.005 of a day (~5 s of play at dusk), on a weather
+    // change, or every 45 s for clouds drifting. Was every 0.002 day (~2 s) with a fresh render
+    // target each time (allocate + free a cube map with all its mips: a hitch every bake).
+    if (this.envClock >= 0 && Math.min(dt, 1 - dt) < 0.005 && Math.abs(wet - this.envWet) < 0.1 && this.elapsed - this.envAt < 45) return;
     this.envClock = t;
     this.envWet = wet;
     this.envAt = this.elapsed;
-    const old = this.envRT;
+    const first = !this.envRT;
     const bake = (this.sky.dome.material as THREE.ShaderMaterial).uniforms.uBake;
     if (bake) bake.value = 1;
-    this.envRT = this.pmrem.fromScene(this.envScene, 0.02, 0.1, 3000);
-    if (bake) bake.value = 0;
-    this.scene.environment = this.envRT.texture;
-    setVehicleEnv(this.envRT.texture);
-    // The facade shader needs its own envMap reference so window glass can mirror the sky.
-    if (this.cityView.facade.envMap !== this.envRT.texture) {
-      this.cityView.facade.envMap = this.envRT.texture;
-      this.cityView.facade.needsUpdate = !old;
+    // Bake into the same target every time (same size, same texture object): no allocation, and no
+    // material ever sees its envMap change, so nothing recompiles or re-binds.
+    const gen = this.pmrem as unknown as { _allocateTarget: () => THREE.WebGLRenderTarget };
+    const keep = this.envRT;
+    if (keep) {
+      const alloc = gen._allocateTarget;
+      gen._allocateTarget = () => keep;
+      try {
+        this.pmrem.fromScene(this.envScene, 0.02, 0.1, 3000);
+      } finally {
+        gen._allocateTarget = alloc;
+      }
+    } else {
+      this.envRT = this.pmrem.fromScene(this.envScene, 0.02, 0.1, 3000);
     }
+    this.envBakes++;
+    if (bake) bake.value = 0;
+    if (!first) return;
+    const tex = this.envRT!.texture;
+    this.scene.environment = tex;
+    setVehicleEnv(tex);
+    // The facade shader needs its own envMap reference so window glass can mirror the sky.
+    this.cityView.facade.envMap = tex;
+    this.cityView.facade.needsUpdate = true;
     // The sky light is physical on Ultra: the reflection map is the ambient light, at full strength.
     this.scene.environmentIntensity = 1;
-    old?.dispose();
   }
+  /** Bytes of static city geometry handed to the GPU and dropped from JS memory once uploaded. */
+  readonly cpuArraysFreed: number;
+  /** Reflection-map bakes so far (perf overlay). */
+  envBakes = 0;
 
   private rain: THREE.LineSegments | null = null;
 
@@ -622,6 +950,14 @@ export class GameRenderer {
   /** Props currently drawn knocked over (index → the fall it's showing). */
   private shownFallen = new Map<number, FallenProp>();
   private tmpM = new THREE.Matrix4();
+  // Per-frame scratch (no garbage in the render loop).
+  private touchedSet = new Set<THREE.InstancedMesh>();
+  private seenV = new Set<number>();
+  private seenP = new Set<number>();
+  private focusV = new THREE.Vector3();
+  private heliFrom = new THREE.Vector3();
+  private heliTo = new THREE.Vector3();
+  private projV = new THREE.Vector3();
   private tmpR = new THREE.Matrix4();
   private tmpT = new THREE.Matrix4();
   private axis = new THREE.Vector3();
@@ -633,7 +969,8 @@ export class GameRenderer {
   private drawFallenProps(): void {
     const sim = this.sim;
     const fallen = sim.streetProps.fallen;
-    const touched = new Set<THREE.InstancedMesh>();
+    const touched = this.touchedSet;
+    touched.clear();
     // Put back anything that's been tidied away.
     for (const [i] of this.shownFallen) {
       if (fallen.has(i)) continue;
@@ -694,7 +1031,8 @@ export class GameRenderer {
 
   private drawVehicles(): void {
     const sim = this.sim;
-    const seen = new Set<number>();
+    const seen = this.seenV;
+    seen.clear();
     const flash = Math.floor(this.elapsed * 6) % 2 === 0;
     for (const v of sim.vehicles) {
       seen.add(v.id);
@@ -710,12 +1048,22 @@ export class GameRenderer {
         this.vehicles.set(v.id, m);
         this.scene.add(m.root);
       }
-      m.root.position.set(v.x, v.y, v.z);
-      m.root.visible = Math.hypot(v.x - this.camera.position.x, v.z - this.camera.position.z) < this.carDraw;
+      const vp = this.vPose(v);
+      m.root.position.set(vp[0], vp[1], vp[2]);
+      const camD = Math.hypot(vp[0] - this.camera.position.x, vp[2] - this.camera.position.z);
+      m.root.visible = camD < this.carDraw;
       if (!m.root.visible) continue;
+      // Ultra: past ~70 m a car is drawn from a merged copy of its model (vehicleLod.ts).
+      if (this.ultra) {
+        const st = (m.lod ??= newLodState());
+        if (!st.failed) {
+          const lv = lodLevel(st.level, camD);
+          if (lv !== st.level || m.burnt !== st.burnt) applyLod(v.spec, m, st, lv, m.burnt);
+        }
+      }
       // Sit on the hill: pitch with the slope ahead, roll with the slope across.
       m.root.rotation.order = 'YXZ';
-      m.root.rotation.y = v.heading;
+      m.root.rotation.y = vp[3];
       m.root.rotation.x = -Math.atan(v.slopeF);
       m.root.rotation.z = -Math.atan(v.slopeR);
       m.body.rotation.x = v.pitch;
@@ -749,7 +1097,7 @@ export class GameRenderer {
         const uniform = v.spec.kind === 'swat' ? 0x1f2937 : v.spec.kind === 'guard' ? 0x4b5320 : 0x1e3a8a;
         const dead = !!v.deadDriver;
         const d0 = m.occupants[0].group;
-        d0.visible = (npc || dead) && !sim.cableCarIds().includes(v.id);
+        d0.visible = (npc || dead) && !sim.cableCars.has(v.id);
         // Slumped over the wheel.
         d0.rotation.set(dead ? 0.55 : 0, 0, dead ? 0.35 : 0);
         m.occupants[0].shirt.color.setHex(v.driver === 'police' || v.deadDriver === 'cop' ? uniform : SHIRTS[v.id % SHIRTS.length]);
@@ -784,8 +1132,9 @@ export class GameRenderer {
       else if (sim.death?.kind === 'cuffed') pose = 'cower';
       else if (p.punchAnim > 0) pose = 'punch';
       else if (p.aimTimer > 0 && !w.melee) pose = 'aim';
+      const pp = this.playerPose();
       pr.add({
-        x: p.x, y: p.y, z: p.z, heading: p.heading, phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
+        x: pp[0], y: pp[1], z: pp[2], heading: pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
@@ -801,8 +1150,9 @@ export class GameRenderer {
       else if (q.mode === 'fight') pose = q.armed ? 'aim' : q.attackCd > 0.6 ? 'punch' : 'watch';
       else if (q.role === 'cop' && q.muzzle > 0) pose = 'aim';
       else if (q.role === 'cop' && sim.wanted.stars >= 2) pose = 'aim';
+      const qp = this.pedPose(q);
       pr.add({
-        x: q.x, y: q.y, z: q.z, heading: q.heading, phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
+        x: qp[0], y: qp[1], z: qp[2], heading: qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
       });
@@ -828,8 +1178,8 @@ export class GameRenderer {
     this.spot.target.position.set(h.lightX, 0, h.lightZ);
     this.spotCone.visible = on;
     if (on) {
-      const from = new THREE.Vector3(h.x, h.y - 1.5, h.z);
-      const to = new THREE.Vector3(h.lightX, 0, h.lightZ);
+      const from = this.heliFrom.set(h.x, h.y - 1.5, h.z);
+      const to = this.heliTo.set(h.lightX, 0, h.lightZ);
       const len = from.distanceTo(to);
       this.spotCone.position.copy(from);
       this.spotCone.scale.set(15, len, 15);
@@ -840,7 +1190,8 @@ export class GameRenderer {
   }
 
   private drawPickups(): void {
-    const seen = new Set<number>();
+    const seen = this.seenP;
+    seen.clear();
     for (const pk of this.sim.pickups) {
       seen.add(pk.id);
       let o = this.pickups.get(pk.id);
@@ -861,18 +1212,20 @@ export class GameRenderer {
 
   private drawCameras(): void {
     const scanner = this.sim.player.scanner;
-    this.sim.cameras.forEach((c, i) => {
+    const cams = this.sim.cameras;
+    for (let i = 0; i < cams.length; i++) {
+      const c = cams[i];
       const v = this.cams[i];
       v.led.visible = c.alive && Math.floor(this.elapsed * 2) % 2 === 0;
       v.group.rotation.x = c.alive ? 0.35 : 1.2;
       v.group.rotation.z = c.alive ? 0 : 0.6;
       v.cone.visible = scanner && c.alive;
-    });
+    }
   }
 
   /** Project a world point to screen pixels (null if behind the camera). */
   project(x: number, y: number, z: number): { x: number; y: number } | null {
-    const v = new THREE.Vector3(x, y, z).project(this.camera);
+    const v = this.projV.set(x, y, z).project(this.camera);
     if (v.z > 1) return null;
     return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight };
   }
@@ -880,6 +1233,65 @@ export class GameRenderer {
   get night(): number {
     return this.sky.night;
   }
+}
+
+/**
+ * The city's big static meshes keep a copy of every vertex in JS memory after it's on the GPU
+ * (hundreds of MB on Ultra). Nothing reads those arrays again (bounds are computed here first; the
+ * game's collision is its own), so once a buffer is uploaded its array is swapped for an empty one.
+ * Instance matrices and colours (knocked-over props move), dynamic buffers, interleaved data and
+ * anything with `geometry.userData.keepArrays` are left alone. Returns the bytes that will be freed.
+ */
+function releaseStaticArrays(root: THREE.Object3D): number {
+  const MIN = 128 * 1024;
+  let bytes = 0;
+  const done = new Set<THREE.BufferGeometry>();
+  const release = (attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined) => {
+    if (!attr || (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) return;
+    const a = attr as THREE.BufferAttribute;
+    if (a.usage !== THREE.StaticDrawUsage || a.array.byteLength < MIN) return;
+    bytes += a.array.byteLength;
+    const Ctor = a.array.constructor as new (n: number) => THREE.TypedArray;
+    // `count` is kept (it's a field, not derived from the array), so draws still know their size.
+    a.onUpload(function (this: THREE.BufferAttribute) {
+      (this as { array: THREE.TypedArray }).array = new Ctor(0);
+    });
+  };
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || (mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) return;
+    const g = mesh.geometry;
+    if (!g || done.has(g) || g.userData.keepArrays || g.morphAttributes.position) return;
+    done.add(g);
+    if (!g.boundingSphere) g.computeBoundingSphere();
+    if (!g.boundingBox) g.computeBoundingBox();
+    if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
+      const im = mesh as THREE.InstancedMesh;
+      if (!im.boundingSphere) im.computeBoundingSphere();
+    }
+    for (const name of Object.keys(g.attributes)) release(g.attributes[name]);
+    release(g.index);
+  });
+  return bytes;
+}
+
+/**
+ * The city never moves (knocked-over props move through instance matrices, not objects), but three
+ * walks every object in it and recomposes its matrix on every render call. Compute the matrices
+ * once, then skip the whole subtree in scene.updateMatrixWorld. Code that moves something inside it
+ * later must set `group.matrixWorldNeedsUpdate = true` (the next frame refreshes the subtree).
+ */
+function freezeStatic(group: THREE.Object3D): void {
+  group.updateMatrixWorld(true);
+  group.traverse((o) => {
+    if (o !== group) o.matrixAutoUpdate = false;
+  });
+  const update = group.updateMatrixWorld.bind(group);
+  group.updateMatrixWorld = (force?: boolean) => {
+    if (!force && !group.matrixWorldNeedsUpdate) return;
+    group.traverse((o) => o.updateMatrix());
+    update(true);
+  };
 }
 
 function makePickup(kind: string): THREE.Object3D {
