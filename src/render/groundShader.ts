@@ -119,6 +119,7 @@ function roadTextAtlas(): THREE.CanvasTexture {
 
 const GLSL_COMMON = /* glsl */ `
 varying vec3 vGPos;
+varying vec3 vGNrm;
 uniform sampler2D uGMask;
 uniform sampler2D uGRoadIdx;
 uniform sampler2D uGRoads;
@@ -955,12 +956,18 @@ GSurf gGround(vec3 baseMap, float fw) {
   bool inCity = wp.x > uGCity.x && wp.x < uGBeach.x && wp.y > uGCity.z && wp.y < uGCity.w;
   if (!inCity) open = 0.0;
 
-  // Parallax kerb: where would the view ray meet a pavement raised by H?
+  // Parallax kerb: where would the view ray meet a pavement raised by H above this surface?
+  // Measured along the (smooth) surface normal, not straight up: on the hills (20% grades) the camera
+  // height above a point uphill shrinks to nothing, and a vertical H / camH blew the offset up to
+  // metres, then snapped it off - kerbs, pavements and crossings bent and swam as the car moved.
   float H = 0.15 * open;
-  float camH = cameraPosition.y - vGPos.y;
+  vec3 gN = normalize(vGNrm);
+  if (gN.y < 0.5) gN = vec3(0.0, 1.0, 0.0);
+  float camH = dot(cameraPosition - vGPos, gN);
   float hk = camH > H + 0.25 ? H / camH : 0.0;
   if (hk == 0.0) H = 0.0;
-  vec2 wpR = wp + (cameraPosition.xz - wp) * hk;
+  // The raised point under the view ray, dropped back onto the surface along the normal.
+  vec2 wpR = wp + (cameraPosition.xz - wp) * hk - gN.xz * H;
   float sd0 = gSd(wp, RX, RZ);
   float sdR = gSd(wpR, RX, RZ);
   float fwR = fw * (1.0 - hk);
@@ -1236,8 +1243,8 @@ export function groundMaterialHD(
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, all);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGPos;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGPos;\nvarying vec3 vGNrm;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvGNrm = mat3(modelMatrix) * objectNormal;');
     shader.fragmentShader = withoutPointLights(shader.fragmentShader)
       .replace('#include <common>', `#include <common>\n${GLSL_HEAD}${GLSL_COMMON}`)
       .replace(

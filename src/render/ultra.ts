@@ -858,7 +858,8 @@ export class UltraPipeline {
     fu.tExposure.value = exposure;
     fu.uNear.value = cam.near;
     fu.uFar.value = cam.far;
-    (fu.uProjInv.value as THREE.Matrix4).copy(this.proj0Inv);
+    // The depth buffer was drawn with the jittered projection: un-project it with that one.
+    (fu.uProjInv.value as THREE.Matrix4).copy(this.projJInv);
     (fu.uCamWorld.value as THREE.Matrix4).copy(cam.matrixWorld);
     (fu.uPrevViewProj.value as THREE.Matrix4).copy(this.prevVP);
     fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, 1 / 60 / Math.max(dt, 1e-3)) * 0.5 : 0;
