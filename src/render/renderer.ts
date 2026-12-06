@@ -21,6 +21,7 @@ import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow } from './cityShadow';
 import { UltraPipeline } from './ultra';
+import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
@@ -481,7 +482,7 @@ export class GameRenderer {
       this.lamps.push({ x, y, z, prop: i, warm });
     }
     for (let i = 0; i < LAMP_LIGHTS; i++) {
-      const l = new THREE.PointLight(0xffffff, 0, 34, 2);
+      const l = new THREE.PointLight(0xffffff, 0, LAMP_LIGHT_RANGE, 2);
       l.castShadow = false;
       this.lampLights.push(l);
       this.scene.add(l);

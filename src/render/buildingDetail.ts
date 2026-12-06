@@ -349,8 +349,9 @@ function awningGeo(): THREE.BufferGeometry {
 }
 
 // ---------------------------------------------------------------------------
-// Materials (all Ultra-only; Ultra bakes a sky PMREM into scene.environment at
-// a low intensity, so shiny parts boost the reflected radiance themselves).
+// Materials (all Ultra-only). Ultra bakes the physical sky into scene.environment
+// at full strength, so reflections need no boost (envK 1 everywhere: anything more
+// turns metal trim and glass into white glare).
 
 type Uniforms = { uNight: { value: number }; uTime: { value: number } };
 
@@ -386,8 +387,8 @@ const WORLD_POS_V = `#include <worldpos_vertex>
 }`;
 
 /** Shop window: dark glass that mirrors the street, with a shop behind it (interior mapping). */
-function shopGlassMaterial(u: Uniforms): THREE.MeshStandardMaterial {
-  return standard('shopglass', { roughness: 0.16, metalness: 0.0 }, u, 12, (s) => {
+function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMaterial {
+  return standard(lobby ? 'lobbyglass' : 'shopglass', { roughness: 0.14, metalness: 0.0 }, u, 1, (s) => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nvarying vec3 vSc;\nvarying vec3 vON;\nvarying float vSeed;')
       .replace(
@@ -414,6 +415,14 @@ function shopGlassMaterial(u: Uniforms): THREE.MeshStandardMaterial {
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         if (vON.z > 0.5) {
+          ${lobby ? LOBBY_GLSL : SHOP_GLSL}
+        }`,
+      );
+  });
+}
+
+/** Behind a shop window: a 4.2 m deep shop (shelves, a bar or clothes rails, a counter). */
+const SHOP_GLSL = /* glsl */ `
           vec3 ro = vLP;
           vec3 rd = normalize(vLP - vLC);
           rd.z = min(rd.z, -0.02);
@@ -481,15 +490,82 @@ function shopGlassMaterial(u: Uniforms): THREE.MeshStandardMaterial {
           }
           // Light from the ceiling: brighter up high and near the window.
           col *= exp(-t * 0.1) * (0.6 + 0.4 * smoothstep(yb, yt, h.y));
-          totalEmissiveRadiance += col * mix(vec3(1.0), bdTint, 0.6) * (0.14 + uNight * 0.6);
-        }`,
-      );
-  });
-}
+          totalEmissiveRadiance += col * mix(vec3(1.0), bdTint, 0.6) * (0.08 + uNight * 0.6);`;
+
+/**
+ * Behind a tower's lobby glass: a deep, double-height lobby. Polished stone floor, dark stone walls
+ * with a lit feature panel, a reception desk, a column, linear lights in a dark ceiling. By day it
+ * reads darker than the street (the glass mostly mirrors it); at night it glows warm.
+ */
+const LOBBY_GLSL = /* glsl */ `
+          vec3 ro = vLP;
+          vec3 rd = normalize(vLP - vLC);
+          rd.z = min(rd.z, -0.02);
+          float hx = vSc.x * 0.5 + 2.5;
+          float yb = -vSc.y * 0.5 - 0.2;
+          float yt = vSc.y * 0.5 + 0.35;
+          float D = 9.0;
+          float tx = ((rd.x > 0.0 ? hx : -hx) - ro.x) / (abs(rd.x) < 1e-4 ? 1e-4 : rd.x);
+          float ty = ((rd.y > 0.0 ? yt : yb) - ro.y) / (abs(rd.y) < 1e-4 ? 1e-4 : rd.y);
+          float tz = (-D - ro.z) / rd.z;
+          float t = min(min(tx, ty), tz);
+          vec3 h = ro + rd * t;
+          float seed2 = fract(vSeed * 7.31);
+          vec3 stoneW = mix(vec3(0.16, 0.14, 0.12), vec3(0.42, 0.39, 0.35), seed2);
+          vec3 col;
+          float lit = 0.0;
+          // Reception desk across part of the room, 5.5 m in; a round column 3 m in.
+          float tdk = (-5.5 - ro.z) / rd.z;
+          vec3 hd = ro + rd * tdk;
+          float desk = step(tdk, t) * step(hd.y - yb, 1.1) * step(abs(hd.x - (vSeed - 0.5) * vSc.x * 0.4), 1.8);
+          vec2 cc = vec2(ro.x - (seed2 - 0.5) * vSc.x * 0.5, ro.z + 3.0);
+          vec2 cd = rd.xz;
+          float qa = dot(cd, cd);
+          float qb = dot(cc, cd);
+          float qc = dot(cc, cc) - 0.16;
+          float disc = qb * qb - qa * qc;
+          float tcol = disc > 0.0 ? (-qb - sqrt(disc)) / qa : 1e9;
+          if (tcol > 0.0 && tcol < t && (desk < 0.5 || tcol < tdk)) {
+            vec3 hc = ro + rd * tcol;
+            col = stoneW * 1.3 * (0.75 + 0.25 * normalize(cc + cd * tcol).x);
+            t = tcol;
+            h = hc;
+          } else if (desk > 0.5) {
+            float top = smoothstep(1.0, 1.06, hd.y - yb);
+            col = mix(vec3(0.1, 0.075, 0.06), vec3(0.75, 0.72, 0.68), top);
+            lit = (1.0 - smoothstep(0.0, 0.05, abs(hd.y - yb - 0.98))) * 0.6;
+            t = tdk;
+            h = hd;
+          } else if (t == ty && rd.y > 0.0) {
+            // Dark ceiling with long linear lights.
+            float strip = (1.0 - smoothstep(0.04, 0.09, abs(fract(h.z / 2.4) - 0.5))) * step(abs(h.x), hx - 1.2);
+            col = vec3(0.08);
+            lit = strip * 1.2;
+          } else if (t == ty) {
+            // Polished stone floor: large tiles, a soft sheen of the lights.
+            vec2 tc = floor(h.xz / 1.2);
+            col = mix(vec3(0.5, 0.48, 0.45), vec3(0.42, 0.4, 0.38), mod(tc.x + tc.y, 2.0)) * mix(vec3(1.0), stoneW * 2.0, 0.3);
+            col *= 0.85 + 0.15 * step(0.03, fract(h.x / 1.2)) * step(0.03, fract(h.z / 1.2));
+            lit = 0.1 * (1.0 - smoothstep(0.1, 0.4, abs(fract(h.z / 2.4) - 0.5)));
+          } else {
+            // Stone walls, panel joints, a back-lit feature panel on the back wall.
+            float u2 = t == tz ? h.x : h.z;
+            float joint = step(0.97, fract(u2 / 1.5)) + step(0.98, fract((h.y - yb) / 1.25));
+            col = stoneW * (0.9 + 0.2 * fract(sin(floor(u2 / 1.5) * 12.9) * 437.5)) * (1.0 - 0.4 * min(joint, 1.0));
+            if (t == tz) {
+              float panel = step(abs(h.x - (vSeed - 0.5) * vSc.x * 0.4), 2.4) * step(0.6, h.y - yb) * step(h.y - yb, yt - yb - 0.6);
+              lit = panel * (0.35 + 0.15 * seed2);
+              col = mix(col, vec3(0.9, 0.74, 0.52), panel);
+            }
+          }
+          // Light from the ceiling: falls off with depth; the near part catches the daylight.
+          float k = exp(-t * 0.06) * (0.55 + 0.45 * smoothstep(yb, yt, h.y));
+          vec3 warm = vec3(1.0, 0.9, 0.76);
+          totalEmissiveRadiance += (col * k * (0.05 + uNight * 0.5) + lit * warm * (0.12 + uNight * 0.9)) * mix(vec3(1.0), bdTint, 0.25);`;
 
 /** Curtain wall for tower crowns: mullion grid, spandrels, lit offices at night. */
 function curtainMaterial(u: Uniforms): THREE.MeshStandardMaterial {
-  return standard('curtain', { roughness: 0.2, metalness: 0.6 }, u, 14, (s) => {
+  return standard('curtain', { roughness: 0.2, metalness: 0.6 }, u, 1, (s) => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V).replace('#include <worldpos_vertex>', WORLD_POS_V);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V)
@@ -749,11 +825,11 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
 
   // Materials.
   const stoneMat = standard('stone', { roughness: 0.86, vertexColors: true }, u, 1);
-  const paintMat = standard('paint', { roughness: 0.42, vertexColors: true }, u, 5);
-  const metalMat = standard('metal', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 7);
-  const ironMat = standard('iron', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 3);
+  const paintMat = standard('paint', { roughness: 0.42, vertexColors: true }, u, 1);
+  const metalMat = standard('metal', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 1);
+  const ironMat = standard('iron', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 1);
   const glassMat = shopGlassMaterial(u);
-  const darkGlass = standard('darkglass', { roughness: 0.15, metalness: 0.85, color: 0x2a3644 }, u, 14);
+  const darkGlass = standard('darkglass', { roughness: 0.15, metalness: 0.85, color: 0x2a3644 }, u, 1);
   const curtainMat = curtainMaterial(u);
   const lampMat = nightGlowMaterial(u);
   const blinkMat = nightGlowMaterial(u, true);
@@ -795,6 +871,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const metalFar = B(BOXG, metalMat, true, FAR);
   const metalNear = B(BOXG, metalMat, false, NEAR);
   const glass = B(BOXG, glassMat, false, MID);
+  const lobbyGlass = B(BOXG, shopGlassMaterial(u, true), false, MID);
   const rail = B(balconyRailGeo(), ironMat, false, NEAR);
   const iron = B(ironRunGeo(), ironMat, false, NEAR);
   const roofRail = B(roofRailGeo(), metalMat, false, NEAR);
@@ -926,11 +1003,12 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     }
 
     // ---- Plinth on every visible face: a stone base course (split round the door), rustication on some.
-    const rusticated = (style === 'terrace' && H(6) < 0.45) || (style === 'tower' && !isShop) || (style === 'mural' && H(6) < 0.25);
+    // (Towers: the facade shader draws a granite podium and the street front is a glass lobby.)
+    const rusticated = (style === 'terrace' && H(6) < 0.45) || (style === 'mural' && H(6) < 0.25);
     const plinthCol = brickish ? shade(stoneCol, 0.85) : shade(b.color, 0.62);
     for (const f of fs) {
       if (!visible(f)) continue;
-      if (f.street && isShop) continue; // the shopfront has its own stall risers
+      if (f.street && (isShop || style === 'tower')) continue; // the shopfront / lobby has its own base
       const segsU: [number, number][] = f.street ? [[-f.w / 2, -1.12], [1.12, f.w / 2]] : [[-f.w / 2, f.w / 2]];
       for (const [u0, u1] of segsU) {
         if (u1 - u0 < 0.2) continue;
@@ -1076,22 +1154,28 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     } else if (style === 'tower') {
       // Glass lobby across the whole street front, bronze frame, canopy over the entrance.
-      const tint = SHOP_TINT[b.interior] ?? 0xe6efff;
+      const tint = b.interior === 'club' ? 0xd8c8ff : 0xfff4e6;
+      const frameCol = H(52) < 0.5 ? 0x26282b : 0x3a332b;
+      const gTop = CEILING - 0.3;
       for (const s of [-1, 1]) {
         const u0 = 1.25;
         const u1 = facadeW / 2 - 0.4;
         const um = (s * (u0 + u1)) / 2;
         const wseg = u1 - u0;
         const [gx, gz] = P(f, um, 0.05);
-        glass.add(gx, b.base + 2.05, gz, wseg, 3.7, 0.04, tint, f.ry);
+        lobbyGlass.add(gx, b.base + gTop / 2, gz, wseg, gTop - 0.06, 0.04, tint, f.ry);
         const n = Math.max(1, Math.round(wseg / 1.55));
         for (let k = 0; k <= n; k++) {
-          const [mx, mz] = P(f, s * (u0 + (k * wseg) / n), 0.12);
-          metal.add(mx, b.base + 2.05, mz, Math.abs(f.tx) * 0.1 + Math.abs(f.nx) * 0.16, 3.9, Math.abs(f.tz) * 0.1 + Math.abs(f.nz) * 0.16, 0x6b5a45);
+          const [mx, mz] = P(f, s * (u0 + (k * wseg) / n), 0.1);
+          metal.add(mx, b.base + gTop / 2, mz, Math.abs(f.tx) * 0.07 + Math.abs(f.nx) * 0.14, gTop, Math.abs(f.tz) * 0.07 + Math.abs(f.nz) * 0.14, frameCol);
         }
+        // Base rail and a dark stone kick plate under the glass.
+        const [kx, kz] = P(f, um, 0.09);
+        metal.add(kx, b.base + 0.06, kz, Math.abs(f.tx) * wseg + Math.abs(f.nx) * 0.12, 0.14, Math.abs(f.tz) * wseg + Math.abs(f.nz) * 0.12, frameCol);
       }
-      const [bx2, bz2] = P(f, 0, 0.1);
-      metal.add(bx2, b.base + 4.05, bz2, Math.abs(f.tx) * facadeW + Math.abs(f.nx) * 0.2, 0.4, Math.abs(f.tz) * facadeW + Math.abs(f.nz) * 0.2, 0x6b5a45);
+      // Dark granite soffit band over the lobby, flush with the podium.
+      const [bx2, bz2] = P(f, 0, 0.12);
+      stone.add(bx2, b.base + gTop + 0.25, bz2, Math.abs(f.tx) * facadeW + Math.abs(f.nx) * 0.24, 0.5, Math.abs(f.tz) * facadeW + Math.abs(f.nz) * 0.24, 0x2b2a29);
       const [cx3, cz3] = P(f, 0, 1.9);
       metalFar.add(cx3, b.base + 3.55, cz3, Math.abs(f.tx) * 6.5 + Math.abs(f.nx) * 3.6, 0.22, Math.abs(f.tz) * 6.5 + Math.abs(f.nz) * 3.6, 0xb8bcc2);
       for (const s of [-1, 1]) {

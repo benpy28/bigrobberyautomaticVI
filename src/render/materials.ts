@@ -24,6 +24,74 @@ export function mat(color: number, opts: { rough?: number; metal?: number; emiss
   return m;
 }
 
+/**
+ * Ultra: a self-lit material that is mostly off by day and on at night (neon, lit signs, lanterns'
+ * glow): its colour is scaled by mix(day, night, uNight). Works with instance colours.
+ */
+export function nightGlow(uNight: { value: number }, day: number, night: number): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uNGNight = uNight;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNGNight;')
+      .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.rgb *= mix(${day.toFixed(3)}, ${night.toFixed(3)}, uNGNight);`);
+  };
+  m.customProgramCacheKey = () => `nightGlow-${day}-${night}`;
+  return m;
+}
+
+/** Ultra: a lit-from-inside diffuse material (paper lanterns, lamp glass): lit by the sun by day, glowing at night. */
+export function litFromInside(uNight: { value: number }, day: number, night: number, rough = 0.75): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: rough });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uNGNight = uNight;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNGNight;')
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * mix(${day.toFixed(3)}, ${night.toFixed(3)}, uNGNight);`);
+  };
+  m.customProgramCacheKey = () => `litInside-${day}-${night}-${rough}`;
+  return m;
+}
+
+/**
+ * Ultra: a back-lit advertising poster (bus shelters): an original abstract print (a colour field,
+ * a big shape, a band of type-like blocks), lit a little by day and more at night.
+ */
+export function posterMaterial(uNight: { value: number }, variant: number): THREE.MeshBasicMaterial {
+  const palettes = [
+    [0x1f3b5a, 0xe9c46a, 0xf4f1e8], [0x6b2737, 0xf2d0a4, 0xfaf6ef], [0x2a5d4a, 0xe76f51, 0xf1efe6], [0x2b2b33, 0x7fb7be, 0xf5f2ea],
+  ][variant % 4].map((c) => new THREE.Color(c));
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uNGNight = uNight;
+    sh.uniforms.uPA = { value: palettes[0] };
+    sh.uniforms.uPB = { value: palettes[1] };
+    sh.uniforms.uPC = { value: palettes[2] };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPP;\nvarying vec3 vPN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPP = position;\nvPN = normal;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNGNight;\nuniform vec3 uPA, uPB, uPC;\nvarying vec3 vPP;\nvarying vec3 vPN;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec2 p = vec2(vPP.x * sign(vPN.z + 0.001), vPP.y) + 0.5;
+          vec3 c = uPA;
+          float shape = 1.0 - smoothstep(0.2, 0.21, length((p - vec2(0.55, 0.62)) * vec2(1.0, 0.75)));
+          c = mix(c, uPB, shape);
+          float band = step(0.12, p.y) * step(p.y, 0.3);
+          float type = step(0.5, fract(p.x * 7.0 + floor(p.y * 30.0) * 0.37)) * step(0.15, fract(p.y * 30.0));
+          c = mix(c, uPC, band * mix(0.25, 1.0, type) * step(0.1, p.x) * step(p.x, 0.9));
+          c = mix(c, vec3(0.04), step(0.5, abs(vPN.x) + abs(vPN.y)));
+          diffuseColor.rgb = c * mix(0.32, 0.55, uNGNight);
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'poster';
+  return m;
+}
+
 const basic = new Map<number, THREE.MeshBasicMaterial>();
 let glowBoost = 1;
 

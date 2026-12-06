@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { City, CORE, CORE_Z, DISTRICTS, DistrictId, SIDEWALK } from '../world/city';
 import { GroundLamps, groundMaterialHD, GroundUniforms } from './groundShader';
+import type { WaterLampUniforms } from './water';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 
@@ -21,6 +22,8 @@ export interface TerrainView {
   uniforms?: GroundUniforms;
   /** Ultra only: street-lamp light baked into the ground shader. */
   lamps?: GroundLamps;
+  /** Ultra only: the lamp grid, shared with the water so lamps glitter on it. */
+  lampUniforms?: WaterLampUniforms;
   /**
    * Feed the ground shader each frame (no-op below Ultra): road wetness 0..1, a clock in
    * seconds, the sky's night factor 0..1, and the knocked-over props (their lamps go dark).
@@ -61,11 +64,11 @@ export function buildTerrain(city: City, hd = false): TerrainView {
 
   const tex = paintGround(city, minX, maxX, minZ, maxZ, hd);
   if (hd) {
-    const { material, uniforms, lamps } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ), { minX, maxX, minZ, maxZ }, PAVING);
+    const { material, uniforms, lamps, lampUniforms } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ), { minX, maxX, minZ, maxZ }, PAVING);
     const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;
     return {
-      mesh, minX, maxX, minZ, maxZ, uniforms, lamps,
+      mesh, minX, maxX, minZ, maxZ, uniforms, lamps, lampUniforms,
       update(wet: number, time: number, night = 0, fallen?: ReadonlyMap<number, unknown>) {
         uniforms.uWet.value = wet;
         uniforms.uGTime.value = time;

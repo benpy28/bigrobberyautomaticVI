@@ -733,7 +733,7 @@ vec3 dayEmis = vec3(0.0);
     }
   }
   diffuseColor.rgb = col;
-  totalEmissiveRadiance += emis * 0.6;
+  totalEmissiveRadiance += emis * mix(0.6, 0.85, uNight);
   roughnessFactor = mix(rough, 0.13, winMask);
   metalnessFactor = 0.0;
   if (nOverK > 0.0) normal = normalize(mix(normal, normalize((viewMatrix * vec4(nOver, 0.0)).xyz), nOverK));
@@ -768,7 +768,8 @@ totalEmissiveRadiance += dayEmis * (irradiance + iblIrradiance) * 0.1;
   float oppH = vBase + clamp(vInfo.z, 10.0, 70.0) * (0.7 + 1.0 * fN(vec2(along / 16.0, vInfo.y * 31.0)));
   float inC = 1.0 - smoothstep(oppH - yw, oppH + yw, yAt);
   float ow = fPulse(oc.x, 0.25, 0.8, ocw.x) * fPulse(oc.y, 0.3, 0.85, ocw.y) * smoothstep(3.6, 4.4, yAt - vBase);
-  float cellK = 1.0 - smoothstep(0.25, 0.7, max(ocw.x, ocw.y));
+  // Single reflected windows only up close: further out the bowed panes scatter them into speckle.
+  float cellK = (1.0 - smoothstep(0.12, 0.35, max(ocw.x, ocw.y))) * (1.0 - smoothstep(35.0, 80.0, length(vWPos - cameraPosition)));
   vec3 skyAvg = skyIrr / PI;
   float ob = fH(vec2(floor(along / 14.0), 1.0));
   vec3 oppC = ob < 0.3 ? vec3(0.45, 0.22, 0.16) : ob < 0.6 ? vec3(0.62, 0.58, 0.5) : ob < 0.8 ? vec3(0.4, 0.42, 0.45) : vec3(0.7, 0.66, 0.6);

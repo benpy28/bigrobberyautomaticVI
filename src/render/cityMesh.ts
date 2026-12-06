@@ -15,8 +15,9 @@ import { buildingDetail } from './buildingDetail';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { facadeInfo, facadeMaterial } from './facade';
 import { forward, right } from '../core/math';
-import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
+import { BOX, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
+import { quayMaterial, waterMaterial } from './water';
 
 export interface CityView {
   group: THREE.Group;
@@ -208,12 +209,23 @@ export function buildCity(city: City, hd = false): CityView {
 
   // ---- Water in the city: canals, the river and lakes, with stone quays and bridge decks.
   const waterMat = new THREE.MeshStandardMaterial({ color: 0x2f6f85, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.9 });
+  // Ultra: rippled, reflective water (water.ts): murky green canals and river, bluer lakes.
+  const uTime = { value: 0 };
+  const lampU = terrain.lampUniforms ?? null;
+  const waterHD = hd
+    ? {
+      canal: waterMaterial({ color: 0x0b1712, bank: 0.3, chop: 0.8 }, uTime, uNight, lampU),
+      river: waterMaterial({ color: 0x0c1814, bank: 0.42, chop: 1.0 }, uTime, uNight, lampU),
+      lake: waterMaterial({ color: 0x0a1a1e, bank: 0.62, chop: 1.1 }, uTime, uNight, lampU),
+    }
+    : null;
   const quay = new BoxBatch();
+  const quayLevel = hd ? quay.attr('aWater', 1) : [];
   const deck = new BoxBatch();
   for (const w of city.water) {
     const sx = w.box.maxX - w.box.minX;
     const sz = w.box.maxZ - w.box.minZ;
-    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), waterMat);
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), waterHD ? waterHD[w.kind] : waterMat);
     sheet.position.set((w.box.minX + w.box.maxX) / 2, w.level, (w.box.minZ + w.box.maxZ) / 2);
     sheet.receiveShadow = true;
     group.add(sheet);
@@ -222,11 +234,12 @@ export function buildCity(city: City, hd = false): CityView {
     const o = w.open ?? {};
     const cx = (w.box.minX + w.box.maxX) / 2;
     const cz = (w.box.minZ + w.box.maxZ) / 2;
-    if (!o.minZ) quay.add(cx, g - 1.55, w.box.minZ, sx, 3, 0.5, 0x9c8a72);
-    if (!o.maxZ) quay.add(cx, g - 1.55, w.box.maxZ, sx, 3, 0.5, 0x9c8a72);
+    const qc = hd ? 0x8a7d6c : 0x9c8a72;
+    if (!o.minZ) { quay.add(cx, g - 1.55, w.box.minZ, sx, 3, 0.5, qc); if (hd) quayLevel.push(w.level); }
+    if (!o.maxZ) { quay.add(cx, g - 1.55, w.box.maxZ, sx, 3, 0.5, qc); if (hd) quayLevel.push(w.level); }
     if (w.kind === 'lake') {
-      if (!o.minX) quay.add(w.box.minX, g - 1.55, cz, 0.5, 3, sz, 0x9c8a72);
-      if (!o.maxX) quay.add(w.box.maxX, g - 1.55, cz, 0.5, 3, sz, 0x9c8a72);
+      if (!o.minX) { quay.add(w.box.minX, g - 1.55, cz, 0.5, 3, sz, qc); if (hd) quayLevel.push(w.level); }
+      if (!o.maxX) { quay.add(w.box.maxX, g - 1.55, cz, 0.5, 3, sz, qc); if (hd) quayLevel.push(w.level); }
     }
   }
   // Bridges: a deck wherever a road (with its pavements) crosses a canal or the river.
@@ -247,8 +260,9 @@ export function buildCity(city: City, hd = false): CityView {
     if (s.building >= 0 || s.kind !== 'wall' || s.color !== 0x8d7b68) continue;
     const top = s.maxY;
     quay.add((s.box.minX + s.box.maxX) / 2, top - 0.3, (s.box.minZ + s.box.maxZ) / 2, s.box.maxX - s.box.minX, 0.6, s.box.maxZ - s.box.minZ, 0xd2c4ad);
+    if (hd) quayLevel.push(-1e4);
   }
-  group.add(quay.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
+  group.add(quay.buildChunked(BOX, hd ? quayMaterial(uTime) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
   group.add(deck.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: true }));
 
   // Interior floors, ceilings, roofs, door frames, awnings, neon, rooftop clutter.
@@ -283,36 +297,44 @@ export function buildCity(city: City, hd = false): CityView {
     const fx = d.x + f.x * 0.05;
     const fz = d.z + f.z * 0.05;
     const doorGlow = b.neon ?? 0xfff1c9;
-    neon.add(fx, by + 2.78, fz, 2.1, 0.08, 0.1, doorGlow, ry);
-    neon.add(fx + r.x * 1.0, by + 1.4, fz + r.z * 1.0, 0.08, 2.8, 0.1, doorGlow, ry);
-    neon.add(fx - r.x * 1.0, by + 1.4, fz - r.z * 1.0, 0.08, 2.8, 0.1, doorGlow, ry);
+    // (Ultra: door cases, shopfronts and lobbies are modelled; no neon outlines or flat awnings.)
+    if (!hd) {
+      neon.add(fx, by + 2.78, fz, 2.1, 0.08, 0.1, doorGlow, ry);
+      neon.add(fx + r.x * 1.0, by + 1.4, fz + r.z * 1.0, 0.08, 2.8, 0.1, doorGlow, ry);
+      neon.add(fx - r.x * 1.0, by + 1.4, fz - r.z * 1.0, 0.08, 2.8, 0.1, doorGlow, ry);
+    }
     // Steps down to the street where the hill falls away from the door.
     const stepDrop = by - city.terrain(d.x + f.x * 2, d.z + f.z * 2);
     if (stepDrop > 0.15) trim.add(d.x + f.x * 1.2, by - stepDrop / 2, d.z + f.z * 1.2, 2.4, stepDrop, 2.2, 0x9a958c, ry);
-    if (b.interior !== 'apartment' && b.interior !== 'warehouse' && b.interior !== 'office') {
+    if (!hd && b.interior !== 'apartment' && b.interior !== 'warehouse' && b.interior !== 'office') {
       trim.add(d.x + f.x * 1.0, by + 3.3, d.z + f.z * 1.0, 3.6, 0.12, 2.0, b.neon ?? 0xff5fb8, ry, -0.18);
     }
     if (b.neon !== null) {
       const facadeW = d.side === 'x-' || d.side === 'x+' ? bd : bw;
       for (const y of [CEILING + 0.3, b.height - 0.8]) {
-        if (y < CEILING || y > b.height) continue;
+        if (y < CEILING || y > b.height || hd) continue;
         neon.add(d.x + f.x * 0.08, by + y, d.z + f.z * 0.08, facadeW * 0.96, 0.18, 0.08, b.neon, ry);
       }
       if (b.height > 14) {
         // Vertical blade sign at one end of the facade.
         const ox = r.x * (facadeW / 2 - 1.2);
         const oz = r.z * (facadeW / 2 - 1.2);
-        neon.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.25, Math.min(b.height - 6, 9), 1.2, b.neon, ry);
+        const bh = Math.min(b.height - 6, 9);
+        if (hd) {
+          // A sign cabinet: dark metal box, lit faces on both sides.
+          trim.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.32, bh + 0.3, 1.32, 0x1c1d20, ry);
+          neon.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.34, bh, 1.12, b.neon, ry);
+        } else neon.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.25, bh, 1.2, b.neon, ry);
       }
     }
   }
-  group.add(dressBuildings(city));
+  group.add(dressBuildings(city, hd ? { uNight, uTime } : undefined));
   if (hd) group.add(buildingDetail(city, uNight));
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
-  const neonMesh = neon.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
+  const neonMesh = neon.build(BOX, hd ? nightGlow(uNight, 0.22, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
 
   const rings: THREE.Mesh[] = [];
@@ -442,8 +464,47 @@ export function buildCity(city: City, hd = false): CityView {
   }
 
   // ---- Bus stop shelters.
+  // Ultra: a modern shelter: slim dark frame, clear glass, a lit advertising panel at one end.
+  const shelterHD = hd
+    ? {
+      frame: new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.45, metalness: 0.6 }),
+      glass: new THREE.MeshStandardMaterial({ color: 0xd6e0e4, roughness: 0.12, metalness: 0, transparent: true, opacity: 0.2, depthWrite: false }),
+      ads: [0, 1, 2, 3].map((k) => posterMaterial(uNight, k)),
+      flag: new THREE.MeshStandardMaterial({ color: 0x1d3f6e, roughness: 0.5 }),
+    }
+    : null;
+  let shelterN = 0;
   for (const st of busStops(city)) {
     const gy = city.groundHeight(st.sx, st.sz);
+    if (shelterHD) {
+      const sh = new THREE.Group();
+      const part = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
+        const o = new THREE.Mesh(BOX, m);
+        o.scale.set(w, h, d);
+        o.position.set(x, y, z);
+        o.castShadow = m !== shelterHD.glass;
+        sh.add(o);
+        return o;
+      };
+      part(shelterHD.frame, 3.4, 0.08, 1.5, 0, 2.48, -0.05);
+      part(shelterHD.glass, 3.3, 0.03, 1.4, 0, 2.43, -0.05);
+      for (const x of [-1.65, 0, 1.65]) part(shelterHD.frame, 0.07, 2.45, 0.07, x, 1.22, -0.68);
+      for (const x of [-1.65, 1.65]) part(shelterHD.frame, 0.07, 2.45, 0.07, x, 1.22, 0.55);
+      part(shelterHD.glass, 1.6, 2.1, 0.02, -0.82, 1.2, -0.68);
+      // Ad panel: a lit box at one end, glass on the other side.
+      part(shelterHD.frame, 1.62, 2.2, 0.16, 0.82, 1.22, -0.68);
+      part(shelterHD.ads[shelterN++ % 4], 1.42, 1.95, 0.17, 0.82, 1.22, -0.68);
+      part(shelterHD.glass, 0.02, 2.1, 1.2, -1.65, 1.2, -0.06);
+      part(shelterHD.frame, 1.8, 0.06, 0.38, -0.6, 0.48, -0.45);
+      for (const x of [-1.3, 0.1]) part(shelterHD.frame, 0.05, 0.45, 0.05, x, 0.24, -0.45);
+      // Stop flag on a pole at the kerb end.
+      part(shelterHD.frame, 0.06, 2.8, 0.06, 2.1, 1.4, 0.5);
+      part(shelterHD.flag, 0.04, 0.5, 0.42, 2.1, 2.55, 0.5);
+      sh.position.set(st.sx, gy, st.sz);
+      sh.rotation.y = Math.atan2(st.x - st.sx, st.z - st.sz);
+      group.add(sh);
+      continue;
+    }
     const shelter = new THREE.Group();
     const frame = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 });
     const roof = new THREE.Mesh(BOX, frame);
@@ -598,7 +659,7 @@ export function buildCity(city: City, hd = false): CityView {
   group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
   group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
   }
-  group.add(buildLandmarks(city));
+  group.add(buildLandmarks(city, hd ? { uNight, uTime } : undefined));
   // Warm pools of light under lamps (cheap fake: additive discs).
   const pool = new BoxBatch();
   pool.registry = propInstances;
@@ -642,9 +703,12 @@ export function buildCity(city: City, hd = false): CityView {
     group.add(tower);
   }
   const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 90).rotateX(-Math.PI / 2);
-  const oceanMat = new THREE.MeshStandardMaterial({ color: 0x1aa6b7, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.92 });
-  const uTime = { value: 0 };
-  oceanMat.onBeforeCompile = (shader) => {
+  const oceanMat = hd
+    ? waterMaterial({ color: 0x0b2630, bank: 1, chop: 1.3, slopeX: beach.maxX - 6 }, uTime, uNight, lampU)
+    : new THREE.MeshStandardMaterial({ color: 0x1aa6b7, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.92 });
+  const oceanBase = oceanMat.onBeforeCompile;
+  oceanMat.onBeforeCompile = (shader, r) => {
+    if (hd) oceanBase.call(oceanMat, shader, r);
     shader.uniforms.uTime = uTime;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vWave;')
@@ -657,8 +721,9 @@ export function buildCity(city: City, hd = false): CityView {
       );
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying float vWave;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(0.6, 0.95, 1.0) * smoothstep(0.35, 0.6, vWave) * 0.35;');
+      .replace('#include <emissivemap_fragment>', hd ? '#include <emissivemap_fragment>' : '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(0.6, 0.95, 1.0) * smoothstep(0.35, 0.6, vWave) * 0.35;');
   };
+  if (hd) oceanMat.customProgramCacheKey = () => 'water-bay-ocean';
   const ocean = new THREE.Mesh(oceanGeo, oceanMat);
   ocean.position.set(beach.maxX + 450 - 10, -0.25, cz);
   group.add(ocean);

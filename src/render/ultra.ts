@@ -375,10 +375,12 @@ const CameraShader = {
       // Natural lens fall-off.
       col *= mix(1.0, 1.0 - 0.32 * r * r, 0.9);
       // Fine grain (stronger in the dark, like a sensor at high ISO), plus dither against banding.
+      // (Added in display space: linear-space grain of a fixed size turns dark windows and night
+      // skies into salt-and-pepper speckle once encoded.)
       float g = hash(uv * uRes + fract(uTime * 7.31) * 157.0) - 0.5;
       float lg = luma(col);
-      col += g * (0.006 + 0.022 * (1.0 - lg) * (1.0 - lg) * (0.35 + uNight * 0.65)) * (0.3 + sqrt(lg));
       col = srgb(clamp(col, 0.0, 1.0));
+      col += g * (0.012 + 0.014 * (1.0 - lg) * (0.4 + uNight * 0.6)) * smoothstep(0.0, 0.08, sqrt(lg) + 0.02);
       col += (hash(uv * uRes + 0.37) - 0.5) / 255.0;
 
       if (uBars > 0.0) {
@@ -495,7 +497,7 @@ export class UltraPipeline {
     u.uSpeed.value = f.speed;
     // White balance: daylight-neutral by day; at night partly balanced for the warm street lamps, so
     // sodium still reads orange and moonlight reads cool.
-    (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.08, 1 - f.night * 0.02, 1 + f.night * 0.1);
+    (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.03, 1 - f.night * 0.01, 1 + f.night * 0.05);
 
     // Bloom: a faint veil by day; lamps and neon glow at night and in the rain.
     this.bloom.strength = 0.16 + f.night * 0.16 + f.wet * 0.08;

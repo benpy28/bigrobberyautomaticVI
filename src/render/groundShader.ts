@@ -27,6 +27,7 @@ import * as THREE from 'three';
 import { lampHeads } from './streetHD';
 import { BLOCKS, City, CORE, CORE_Z, DISTRICTS, DistrictId } from '../world/city';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
+import { withoutPointLights, WaterLampUniforms } from './water';
 
 export interface GroundUniforms {
   uWet: { value: number };
@@ -45,7 +46,7 @@ export interface GroundLamps {
 const LAMP_CELL = 12;
 const LAMP_K = 8;
 const LAMP_R = 20;
-const LAMP_I = 400;
+const LAMP_I = 420;
 
 const IDX_N = 2048;
 
@@ -772,7 +773,7 @@ export function groundMaterialHD(
   mask: THREE.Texture,
   ext: { minX: number; maxX: number; minZ: number; maxZ: number },
   paving: Record<DistrictId, number>,
-): { material: THREE.MeshStandardMaterial; uniforms: GroundUniforms; lamps: GroundLamps } {
+): { material: THREE.MeshStandardMaterial; uniforms: GroundUniforms; lamps: GroundLamps; lampUniforms: WaterLampUniforms } {
   const W = ext.maxX - ext.minX;
   const D = ext.maxZ - ext.minZ;
   // Road lookups: nearest road index per ~1 m along each axis; road params (centre, width, lane, avenue).
@@ -871,7 +872,7 @@ export function groundMaterialHD(
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vGPos;')
       .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvGPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    shader.fragmentShader = shader.fragmentShader
+    shader.fragmentShader = withoutPointLights(shader.fragmentShader)
       .replace('#include <common>', `#include <common>\n${GLSL_HEAD}${GLSL_COMMON}`)
       .replace(
         '#include <map_fragment>',
@@ -907,7 +908,9 @@ export function groundMaterialHD(
             float d2 = dot(lw, lw);
             if (d2 > ${(LAMP_R * LAMP_R).toFixed(1)}) continue;
             vec3 ln = lw * inversesqrt(d2);
-            float cone = smoothstep(0.12, 0.55, ln.y);
+            // Street optics throw most light down and along the road: pools under each lamp, darker
+            // stretches between (the falloff alone, with lamps both sides, lights the street evenly).
+            float cone = smoothstep(0.12, 0.55, ln.y) * pow(ln.y, 2.2);
             float win = 1.0 - d2 / ${(LAMP_R * LAMP_R).toFixed(1)};
             win *= win;
             vec3 lv = normalize((viewMatrix * vec4(ln, 0.0)).xyz);
@@ -927,5 +930,5 @@ export function groundMaterialHD(
       );
   };
   material.customProgramCacheKey = () => 'groundHD';
-  return { material, uniforms, lamps };
+  return { material, uniforms, lamps, lampUniforms: { uGLamps: all.uGLamps as WaterLampUniforms['uGLamps'], uGLampGrid: all.uGLampGrid as WaterLampUniforms['uGLampGrid'], uGLampN: all.uGLampN as WaterLampUniforms['uGLampN'] } };
 }

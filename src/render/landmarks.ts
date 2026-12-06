@@ -8,7 +8,14 @@
 import * as THREE from 'three';
 import type { City } from '../world/city';
 import { forward, right } from '../core/math';
-import { BOX, CYL, glow, mat, SPHERE, textTexture } from './materials';
+import { BOX, CYL, glow, litFromInside, mat, nightGlow, SPHERE, textTexture } from './materials';
+import { waterMaterial } from './water';
+
+/** Ultra-only inputs: the night factor and a clock (lit things switch on at dusk, pools ripple). */
+export interface LandmarkFx {
+  uNight: { value: number };
+  uTime: { value: number };
+}
 
 /** Triangular prism, base 1x1 on the XZ plane, apex ridge along Z at y = 1. */
 function prismGeometry(): THREE.BufferGeometry {
@@ -58,11 +65,13 @@ class Batch {
 const shade = (c: number, k: number) => new THREE.Color(c).multiplyScalar(k).getHex();
 
 /** Per-district building dressing. */
-export function dressBuildings(city: City): THREE.Group {
+export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const group = new THREE.Group();
   const roofs = new Batch();
   const boxes = new Batch();
   const glows = new Batch();
+  const pools = new Batch();
+  const faces = new Batch();
   const cones = new Batch();
   for (const b of city.buildings) {
     const d = b.door;
@@ -122,7 +131,7 @@ export function dressBuildings(city: City): THREE.Group {
         boxes.add(d.x + f.x * 1.1, b.base + 4.5, d.z + f.z * 1.1, 4.0, 0.3, 1.0, 0xfffdf7, d.facing);
         const hx = bx - f.x * (fd / 2 + 2.5);
         const hz = bz - f.z * (fd / 2 + 2.5);
-        glows.add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
+        (fx ? pools : glows).add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
         for (const sgn of [-1, 1]) boxes.add(bx + r.x * sgn * (fw / 2 + 3), b.base + 0.7, bz + r.z * sgn * (fw / 2 + 3), 0.8, 1.4, fd + 6, 0x2d6a4f, d.facing);
         break;
       }
@@ -132,7 +141,7 @@ export function dressBuildings(city: City): THREE.Group {
         boxes.add(bx, top + 9, bz, s, 18, s, 0xd8ccb0);
         for (let k = 0; k < 4; k++) {
           const a = (k * Math.PI) / 2;
-          glows.add(bx + Math.sin(a) * (s / 2 + 0.05), top + 13, bz + Math.cos(a) * (s / 2 + 0.05), s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
+          (fx ? faces : glows).add(bx + Math.sin(a) * (s / 2 + 0.05), top + 13, bz + Math.cos(a) * (s / 2 + 0.05), s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
         }
         cones.add(bx, top + 25, bz, s * 0.9, 14, s * 0.9, 0x3b4a5a, Math.PI / 4);
         break;
@@ -193,12 +202,15 @@ export function dressBuildings(city: City): THREE.Group {
   group.add(roofs.build(prismGeometry(), std));
   group.add(boxes.build(BOX, std));
   group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
-  group.add(glows.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  // Ultra: villa pools are real (rippled, reflective) water.
+  if (fx) group.add(faces.build(BOX, litFromInside(fx.uNight, 0.0, 1.5, 0.5), false));
+  if (fx) group.add(pools.build(BOX, waterMaterial({ color: 0x0d4a55, bank: 0.8, chop: 0.35 }, fx.uTime, fx.uNight, null), false));
   return group;
 }
 
 /** Landmarks around the city. */
-export function buildLandmarks(city: City): THREE.Group {
+export function buildLandmarks(city: City, fx?: LandmarkFx): THREE.Group {
   const group = new THREE.Group();
   const b = city.bounds;
   const cz = (b.minZ + b.maxZ) / 2;
@@ -314,6 +326,8 @@ export function buildLandmarks(city: City): THREE.Group {
 
   // ---- Lantern strings across the streets of Lantern Row, and its gate.
   const lanterns = new Batch();
+  const strings = new Batch();
+  const caps = new Batch();
   for (const blk of city.blocks.filter((k) => k.district === 'lantern')) {
     for (let z = blk.box.minZ + 8; z < blk.box.maxZ - 4; z += 11) {
       // Strings across the N-S street on the block's east side.
@@ -325,11 +339,27 @@ export function buildLandmarks(city: City): THREE.Group {
         const t = i / 8;
         const x = xa + (xb - xa) * t;
         const y = city.terrain(x, z) + 7 - 1.6 * 4 * t * (1 - t);
-        lanterns.add(x, y, z, 0.45, 0.55, 0.45, i % 3 === 1 ? 0xffd166 : 0xff2a1a);
+        if (fx) {
+          // A paper lantern: a squat ribbed ball with dark caps, hanging a little under the wire.
+          lanterns.add(x, y - 0.15, z, 0.3, 0.34, 0.3, i % 3 === 1 ? 0xc98f3a : 0xa3241b);
+          caps.add(x, y + 0.2, z, 0.13, 0.08, 0.13, 0x161412);
+          caps.add(x, y - 0.5, z, 0.13, 0.06, 0.13, 0x161412);
+          caps.add(x, y + 0.13, z, 0.01, 0.2, 0.01, 0x161412);
+        } else lanterns.add(x, y, z, 0.45, 0.55, 0.45, i % 3 === 1 ? 0xffd166 : 0xff2a1a);
+        if (fx && i < 8) {
+          // The string between this lantern and the next.
+          const x2 = xa + (xb - xa) * ((i + 1) / 8);
+          const y2 = city.terrain(x2, z) + 7 - 1.6 * 4 * ((i + 1) / 8) * (1 - (i + 1) / 8);
+          const len = Math.hypot(x2 - x, y2 - y);
+          strings.add((x + x2) / 2, (y + y2) / 2 + 0.3, z, 0.02, 0.02, len, 0x1a1a1a, Math.PI / 2, -Math.atan2(y2 - y, x2 - x));
+        }
       }
     }
   }
-  group.add(lanterns.build(SPHERE, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  // Ultra: paper lanterns (lit by the sun by day, glowing at night) on a wire, not flat glowing balls.
+  group.add(lanterns.build(SPHERE, fx ? litFromInside(fx.uNight, 0.03, 1.6, 0.8) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), !!fx));
+  if (fx) group.add(strings.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }), false));
+  if (fx) group.add(caps.build(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), false));
   const lantBlocks = city.blocks.filter((k) => k.district === 'lantern');
   if (lantBlocks.length) {
     const k = lantBlocks[Math.floor(lantBlocks.length / 2)];
