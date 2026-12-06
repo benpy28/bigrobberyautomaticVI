@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bodyPart, PART_DAMAGE, runOverDamage } from '../src/game/simulation';
-import { createPlayer, updateWeapon, WEAPONS, weaponIndex } from '../src/player/player';
+import { createPlayer, selectWeapon, updateWeapon, WEAPONS, weaponIndex } from '../src/player/player';
 import { emptyInput } from '../src/core/input';
 
 const pistol = WEAPONS.find((w) => w.id === 'pistol')!;
@@ -45,6 +45,16 @@ describe('shooting feels fair', () => {
     expect(updateWeapon(p, inp, () => 0.5).length).toBe(0);
     p.fireCooldown = 0;
     expect(updateWeapon(p, { ...emptyInput() }, () => 0.5).length).toBe(1);
+  });
+  it('a click queued for one gun is dropped when you switch weapons', () => {
+    const p = setup();
+    p.carried[weaponIndex('fists')] = true;
+    const inp = { ...emptyInput(), firePressed: true };
+    expect(updateWeapon(p, inp, () => 0.5).length).toBe(1);
+    expect(updateWeapon(p, inp, () => 0.5).length).toBe(0); // queued
+    expect(selectWeapon(p, weaponIndex('fists'))).toBe(true);
+    p.fireCooldown = 0;
+    expect(updateWeapon(p, { ...emptyInput() }, () => 0.5).length).toBe(0);
   });
   it('an aimed, unhurried pistol shot goes where the crosshair is', () => {
     const p = setup();

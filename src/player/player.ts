@@ -276,6 +276,7 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
       if (p.carried[i]) {
         const changed = i !== p.weapon;
         p.weapon = i;
+        if (changed) p.fireQueued = 0; // a click queued for the old gun never fires the new one
         return changed;
       }
     }
@@ -283,6 +284,7 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
   }
   if (index >= 0 && index < WEAPONS.length && p.carried[index] && index !== p.weapon) {
     p.weapon = index;
+    p.fireQueued = 0;
     return true;
   }
   return false;
