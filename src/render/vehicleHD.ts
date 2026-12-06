@@ -2778,3 +2778,8 @@ export function seatedHD(shirt: THREE.MeshStandardMaterial, skin: THREE.Material
   }
   return g;
 }
+
+/** The shared material of an HD lamp part, once a car has used it (the renderer finds reversing lamps by it). */
+export function hdLampMaterial(key: 'reverse' | 'amber'): THREE.Material | undefined {
+  return M.get(key);
+}

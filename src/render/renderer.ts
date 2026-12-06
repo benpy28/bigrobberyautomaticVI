@@ -20,6 +20,7 @@ import { PeopleRenderer, Pose } from './people';
 import { PeopleRendererHD } from './peopleHD';
 import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
+import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
 import { Effects } from './effects';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
@@ -192,6 +193,8 @@ export class GameRenderer {
     if (this.ultra) {
       this.setupLampLights();
     }
+    // Real headlight beams for the nearest cars (a fixed set of lights; none on Low).
+    this.headPool = this.low ? null : new HeadlightPool(this.scene, this.ultra ? 6 : 4);
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     freezeStatic(this.cityView.group);
@@ -390,7 +393,7 @@ export class GameRenderer {
       if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
     }
     // Looks a car can take on later (materials swapped in at runtime).
-    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF];
+    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS];
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
@@ -659,7 +662,7 @@ export class GameRenderer {
 
     this.cullInteriors();
     this.drawFallenProps();
-    this.drawVehicles();
+    this.drawVehicles(frameDt);
     this.drawPeople();
     this.drawHeli();
     this.drawPickups();
@@ -941,6 +944,7 @@ export class GameRenderer {
   /** Reflection-map bakes so far (perf overlay). */
   envBakes = 0;
 
+  private headPool: HeadlightPool | null = null;
   private rain: THREE.LineSegments | null = null;
 
   /** Rain streaks in a box around the player (purely visual; Math.random is fine here). */
@@ -1082,11 +1086,16 @@ export class GameRenderer {
     }
   }
 
-  private drawVehicles(): void {
+  private drawVehicles(dt: number): void {
     const sim = this.sim;
     const seen = this.seenV;
     seen.clear();
     const flash = Math.floor(this.elapsed * 6) % 2 === 0;
+    const wx = sim.weather;
+    const lampEnv = { dark: this.sky.night > 0.35 || (wx.kind === 'fog' && wx.intensity > 0.45) || (wx.kind === 'rain' && wx.intensity > 0.6), elapsed: this.elapsed };
+    const cam = this.camera.position;
+    const cf = this.dirV;
+    this.headPool?.begin();
     for (const v of sim.vehicles) {
       seen.add(v.id);
       let m = this.vehicles.get(v.id);
@@ -1132,9 +1141,6 @@ export class GameRenderer {
         }
       }
       for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
-      const braking = (v.throttle < -0.1 && forwardSpeed(v) > 0.5) || v.handbrake;
-      const alarmFlash = v.alarm > 0 && Math.floor(this.elapsed * 3) % 2 === 0;
-      for (const b of m.brake) b.material = v.damage.rear > 0.4 ? LIGHT_DEAD : braking || alarmFlash ? BRAKE_ON : BRAKE_OFF;
       const sirenOn = v.siren && v.alive;
       for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
       for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
@@ -1160,12 +1166,22 @@ export class GameRenderer {
         }
       }
       applyDamage(m, v);
+      // Lamps follow use (carLamps.ts); the nearest lit cars get a real beam.
+      if (updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0) && this.headPool && camD < 90) {
+        const o = beamOrigin(m);
+        const fz = o ? o.z : v.spec.length / 2;
+        const fx = Math.sin(vp[3]);
+        const fzz = Math.cos(vp[3]);
+        const behind = (vp[0] - cam.x) * cf.x + (vp[2] - cam.z) * cf.z > 8 ? 60 : 0; // (dirV points back from the pivot)
+        this.headPool.offer(v.id, vp[0] + fx * fz, vp[1] + (o ? o.y : 0.7), vp[2] + fzz * fz, vp[3], camD + behind - (v.driver === 'player' ? 1000 : 0));
+      }
       if (!v.alive && !m.burnt) {
         m.burnt = true;
         for (const pm of m.paint) pm.material = BURNT;
         if (m.underglow) m.underglow.visible = false;
       }
     }
+    this.headPool?.commit(dt);
     for (const [id, m] of this.vehicles) {
       if (seen.has(id)) continue;
       this.scene.remove(m.root);

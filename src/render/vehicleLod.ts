@@ -16,6 +16,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { VehicleModel } from './vehicleModel';
+import { isLampMesh } from './carLamps';
 
 export const LOD_MID = 70;
 export const LOD_FAR = 125;
@@ -55,7 +56,8 @@ function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
   const out: THREE.Mesh[] = [];
   root.traverse((o) => {
     // Bullet holes come and go: not part of the model's structure.
-    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && o.name !== 'lod-part') out.push(o as THREE.Mesh);
+    // (Indicator / reversing overlays from carLamps.ts are added later too.)
+    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && !o.userData.lampOverlay && o.name !== 'lod-part') out.push(o as THREE.Mesh);
   });
   return out;
 }
@@ -68,6 +70,10 @@ function liveSet(m: VehicleModel): Set<THREE.Object3D> {
   for (const oc of m.occupants) addTree(oc.group);
   addTree(m.rider);
   addTree(m.turret);
+  // Head and reversing lamps switch on and off (carLamps.ts).
+  m.body.traverse((c) => {
+    if (isLampMesh(c)) live.add(c);
+  });
   return live;
 }
 

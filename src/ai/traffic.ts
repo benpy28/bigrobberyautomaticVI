@@ -24,10 +24,12 @@ export interface TrafficBrain {
   yielding: boolean;
   /** The turn already chosen for the next intersection (-1 = not yet). */
   next: number;
+  /** Indicator (read-only, for the renderer): -1 left, 1 right, 0 off. On before a turn and through it. */
+  turnSignal: -1 | 0 | 1;
 }
 
 export function createTrafficBrain(vehicleId: number, from: number, to: number): TrafficBrain {
-  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1 };
+  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0 };
 }
 
 export interface LaneGeometry {
@@ -116,6 +118,9 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
       const vc = cornerSpeed(turn, lateralLimit(v.spec) * (panicking ? 0.85 : 0.55));
       target = Math.min(target, Math.sqrt(vc * vc + 2 * 4 * Math.max(0, toEnd - g.crossHalf)));
     }
+    // Indicate ~35 m before a turn (positive heading change = left); keep it on through the junction.
+    if (turn > 0.3 && toEnd < 35) brain.turnSignal = wrapAngle(Math.atan2(nb.x - nt.x, nb.z - nt.z) - Math.atan2(g.dx, g.dz)) > 0 ? -1 : 1;
+    else if (along > g.crossHalf + 4) brain.turnSignal = 0;
   }
 
   // Traffic lights.
