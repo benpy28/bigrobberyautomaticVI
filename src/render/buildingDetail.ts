@@ -411,12 +411,19 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
       );
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
+      // Shop windows seen along the street mirror the buildings across it, not the bright sky.
+      .replace('radiance *= uEnvK;', 'radiance *= uEnvK;\n{ vec3 bdR = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix); radiance *= mix(0.3, 1.0, smoothstep(0.05, 0.5, bdR.y)); }')
       .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\ndiffuseColor.rgb = vec3(0.012, 0.014, 0.016);')
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         if (vON.z > 0.5) {
+          vec3 bdE0 = totalEmissiveRadiance;
           ${lobby ? LOBBY_GLSL : SHOP_GLSL}
+          // Fresnel: seen along the street the glass mostly reflects, so the lit room fades out.
+          float bdCos = abs(normalize(vLP - vLC).z);
+          float bdT = 1.0 - (0.04 + 0.96 * pow(1.0 - bdCos, 5.0));
+          totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * bdT * mix(0.55, 1.0, smoothstep(0.08, 0.4, bdCos));
         }`,
       );
   });
@@ -441,7 +448,8 @@ const SHOP_GLSL = /* glsl */ `
           float kind = floor(vSeed * 3.0);
           float counter = step(tc, t) * step(hc.y - yb, 1.0) * step(abs(hc.x + (vSeed - 0.5) * vSc.x * 0.6), vSc.x * 0.3 + 0.4);
           vec3 h = ro + rd * t;
-          vec3 wall = mix(vec3(0.82, 0.8, 0.76), bdTint, 0.35);
+          // Walls in a shop are rarely white: painted, panelled or stacked with stock (varies by shop).
+          vec3 wall = mix(mix(vec3(0.42, 0.4, 0.37), vec3(0.62, 0.58, 0.52), fract(vSeed * 17.0)), bdTint * 0.5, 0.35);
           vec3 col;
           if (counter > 0.5) {
             float top = smoothstep(0.9, 0.95, hc.y - yb);
@@ -487,11 +495,20 @@ const SHOP_GLSL = /* glsl */ `
               col = mix(vec3(0.62, 0.6, 0.57), vec3(0.42, 0.4, 0.38), mod(c.x + c.y, 2.0)) * mix(vec3(1.0), bdTint, 0.3);
             }
           } else {
-            col = wall * (0.85 + 0.15 * step(0.5, fract(h.z * 0.8)));
+            // Side walls: shelving or panelling seen at an angle, darker than the lit back wall.
+            float yy2 = h.y - yb;
+            float sr = floor(yy2 / 0.42);
+            float it = fract(sin(floor(h.z / 0.23) * 12.9898 + sr * 78.233 + vSeed * 31.0) * 43758.5453);
+            vec3 stock = mix(vec3(0.5), vec3(it, fract(it * 7.13), fract(it * 3.71)), 0.5) * (0.5 + 0.5 * fract(it * 11.0));
+            float shelfOn = step(0.25, yy2) * step(yy2, 2.2) * step(kind, 0.5);
+            col = wall * 0.55 * (0.85 + 0.15 * step(0.5, fract(h.z * 0.8)));
+            col = mix(col, stock * 0.7, shelfOn * step(0.12, fract(yy2 / 0.42)) * step(it, 0.8));
           }
           // Light from the ceiling: brighter up high and near the window.
-          col *= exp(-t * 0.1) * (0.6 + 0.4 * smoothstep(yb, yt, h.y));
-          totalEmissiveRadiance += col * mix(vec3(1.0), bdTint, 0.6) * (0.08 + uNight * 0.6);`;
+          col *= exp(-t * 0.16) * (0.55 + 0.45 * smoothstep(yb, yt, h.y));
+          // Pools of light from the downlights on the back wall and floor.
+          col *= 0.75 + 0.45 * smoothstep(0.35, 0.0, abs(fract(h.x / 1.1 + vSeed) - 0.5));
+          totalEmissiveRadiance += col * mix(vec3(1.0), bdTint, 0.6) * (0.07 + uNight * 0.42);`;
 
 /**
  * Behind a tower's lobby glass: a deep, double-height lobby. Polished stone floor, dark stone walls
@@ -562,7 +579,7 @@ const LOBBY_GLSL = /* glsl */ `
           // Light from the ceiling: falls off with depth; the near part catches the daylight.
           float k = exp(-t * 0.06) * (0.55 + 0.45 * smoothstep(yb, yt, h.y));
           vec3 warm = vec3(1.0, 0.9, 0.76);
-          totalEmissiveRadiance += (col * k * (0.05 + uNight * 0.5) + lit * warm * (0.12 + uNight * 0.9)) * mix(vec3(1.0), bdTint, 0.25);`;
+          totalEmissiveRadiance += (col * k * (0.04 + uNight * 0.33) + lit * warm * (0.1 + uNight * 0.65)) * mix(vec3(1.0), bdTint, 0.25);`;
 
 /** Curtain wall for tower crowns: mullion grid, spandrels, lit offices at night. */
 function curtainMaterial(u: Uniforms): THREE.MeshStandardMaterial {
