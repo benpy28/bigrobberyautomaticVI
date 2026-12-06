@@ -5,6 +5,7 @@
  * canopies, a red suspension bridge, a pier, harbour cranes, lantern strings
  * and a district gate.
  */
+import { wallColor } from './wallColor';
 import * as THREE from 'three';
 import type { City } from '../world/city';
 import { forward, right } from '../core/math';
@@ -114,7 +115,7 @@ function bayWindowMaterial(uNight: { value: number }): THREE.MeshStandardMateria
           // Curtains pulled half across, a warm lamp behind, a dim room by day.
           float curt = 1.0 - smoothstep(0.25, 0.27, abs(p.x / vBS.x - 0.5) * 2.0 - 0.45 * fract(h * 7.0));
           vec3 roomC = mix(vec3(1.0, 0.72, 0.42) * (0.25 + 0.3 * smoothstep(1.0, 2.6, fy)), vec3(0.7, 0.42, 0.3) * 0.35, curt);
-          bRoom = roomC * lit * mix(0.25, 1.4, uBNight) + vec3(0.02, 0.018, 0.016) * (1.0 - uBNight);
+          bRoom = roomC * lit * mix(0.25, 1.4, uBNight) + mix(vec3(0.05, 0.045, 0.04) * (0.6 + 0.6 * smoothstep(0.9, 2.8, fy)), vec3(0.16, 0.13, 0.11), curt) * (1.0 - uBNight);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.015), bGlass);
         }`,
       )
@@ -181,7 +182,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const bays = new Batch();
   const hedges = new Batch();
   const cones = new Batch();
-  for (const b of city.buildings) {
+  for (const [bi, b] of city.buildings.entries()) {
+    const bcol = fx ? wallColor(b, bi) : b.color;
     const d = b.door;
     const f = forward(d.facing);
     const r = right(d.facing);
@@ -196,12 +198,12 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
     switch (b.style) {
       case 'victorian': {
         // Steep gable roof running back from the street, painted trim, a two-storey bay window.
-        roofs.add(bx, top, bz, fw + 0.4, Math.min(5, fw * 0.5), fd + 0.4, shade(b.color, 0.55), d.facing + Math.PI / 2 * 0 + (d.side === 'x-' || d.side === 'x+' ? 0 : 0));
+        roofs.add(bx, top, bz, fw + 0.4, Math.min(5, fw * 0.5), fd + 0.4, fx ? [0x3a3836, 0x4a4038, 0x33373a, 0x5a4a3e][bi % 4] : shade(bcol, 0.55), d.facing + Math.PI / 2 * 0 + (d.side === 'x-' || d.side === 'x+' ? 0 : 0));
         for (const y of [b.base + 4.3, top - 0.25]) boxes.add(d.x + f.x * 0.12, y, d.z + f.z * 0.12, fw, 0.25, 0.2, 0xffffff, d.facing);
         const bwx = d.x + f.x * 0.55 - r.x * fw * 0.22;
         const bwz = d.z + f.z * 0.55 - r.z * fw * 0.22;
-        boxes.add(bwx, b.base + 4.4 + (b.height - 4.4) / 2, bwz, Math.min(2.6, fw * 0.4), b.height - 5, 1.0, shade(b.color, 1.08), d.facing);
-        if (fx) bays.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, shade(b.color, 1.08), d.facing);
+        boxes.add(bwx, b.base + 4.4 + (b.height - 4.4) / 2, bwz, Math.min(2.6, fw * 0.4), b.height - 5, 1.0, shade(bcol, 1.08), d.facing);
+        if (fx) bays.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, shade(bcol, 1.08), d.facing);
         else glows.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, 0xffe2a8, d.facing);
         break;
       }
@@ -211,12 +213,12 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         const gz = d.z - f.z * 0.02;
         for (let k = 0; k < 3; k++) {
           const w = fw * (0.92 - k * 0.28);
-          boxes.add(gx - f.x * fd * 0.0, top + 0.9 + k * 1.6, gz, w, 1.6, 0.5, b.color, d.facing);
+          boxes.add(gx - f.x * fd * 0.0, top + 0.9 + k * 1.6, gz, w, 1.6, 0.5, bcol, d.facing);
         }
         boxes.add(gx, top + 0.05, gz, fw + 0.1, 0.25, 0.6, 0xf3efe6, d.facing);
         for (let y = b.base + 4.6; y < top - 1; y += 3.4) boxes.add(d.x + f.x * 0.05, y, d.z + f.z * 0.05, fw * 0.8, 0.12, 0.12, 0xf3efe6, d.facing);
         boxes.add(d.x + f.x * 0.6, top + 4.4, d.z + f.z * 0.6, 0.18, 0.18, 1.2, 0x3b2a1a, d.facing);
-        roofs.add(bx, top, bz, fw * 0.9, 2.2, fd, shade(b.color, 0.5), d.facing + Math.PI / 2);
+        roofs.add(bx, top, bz, fw * 0.9, 2.2, fd, fx ? [0x3b3a3c, 0x4b3a32, 0x2f3134][bi % 3] : shade(bcol, 0.5), d.facing + Math.PI / 2);
         break;
       }
       case 'terrace': {
@@ -225,7 +227,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         for (const sgn of [-1, 1]) {
           const cx = bx + r.x * sgn * fw * 0.3;
           const cz2 = bz + r.z * sgn * fw * 0.3;
-          boxes.add(cx, top + 1.0, cz2, 0.9, 2.0, 0.6, shade(b.color, 0.8));
+          boxes.add(cx, top + 1.0, cz2, 0.9, 2.0, 0.6, shade(bcol, 0.8));
           for (let k = -1; k <= 1; k++) cones.add(cx + r.x * k * 0.25, top + 2.2, cz2 + r.z * k * 0.25, 0.18, 0.4, 0.18, 0xa0522d);
         }
         boxes.add(d.x + f.x * 0.8, b.base + 0.2, d.z + f.z * 0.8, 1.6, 0.4, 1.4, 0xd6cfc0, d.facing);

@@ -308,6 +308,11 @@ float winMask = 0.0;
 vec3 glassF0 = vec3(0.045);
 // Sun visibility from the facade's own relief (window reveals shading the glass): scales direct light only.
 float fSunVis = 1.0;
+// Faked global illumination: sky visible from this point of wall (street canyon, contact AO at the pavement),
+// warm light bounced off the street onto the lower storeys, and a per-pane value so reflections differ.
+float fSky = 1.0;
+float fBounce = 0.0;
+float fPane = 0.5;
 // Daylit room colour seen through the glass; scaled by the sky light reaching the facade (lights pass).
 vec3 dayEmis = vec3(0.0);
 {
@@ -499,6 +504,66 @@ vec3 dayEmis = vec3(0.0);
       float topStreak = fN(vec2(u * 2.2, relY * 0.07 + sd * 5.0)) * fN(vec2(u * 0.5, 7.0 + sd)) * smoothstep(topY - 9.0, topY - 0.6, relY);
       col *= 1.0 - 0.35 * topStreak;
       col *= mix(0.85, 1.0, smoothstep(0.0, 1.5, min(u, fw - u)) * 0.5 + 0.5);
+      // Sun bleaching: upper storeys fade toward a chalky grey.
+      float lumC = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float bleach = smoothstep(2.0, max(topY, 6.0), relY) * 0.2 + 0.08 * fN(vec2(u, relY) * 0.05 + sd * 17.0);
+      col = mix(col, vec3(lumC) * vec3(1.03, 1.0, 0.95), bleach) * (1.0 + 0.1 * bleach);
+      if (!brickish && !tower) {
+        // Patch repairs and repaints in a slightly different paint: crisp-edged rectangles.
+        float pcw = 2.6 + 3.0 * fH(vec2(sd, 71.0));
+        vec2 pc = vec2(u / pcw, relY / 2.3);
+        vec2 pci = floor(pc);
+        float pm = step(0.7, fH(pci + sd * 23.0))
+          * fBand(fract(pc.x), 0.08 + 0.25 * fH(pci + 3.0), 0.92 - 0.25 * fH(pci + 5.0), wu / pcw)
+          * fBand(fract(pc.y), 0.05 + 0.3 * fH(pci + 9.0), 0.8 + 0.2 * fH(pci + 7.0), wy / 2.3);
+        col *= 1.0 + (fH(pci + 11.0) - 0.4) * 0.14 * pm;
+      }
+      // Dirt runs down from the parapet in long irregular streaks.
+      float runN = fN(vec2(u * 1.3 + sd * 40.0, 3.0));
+      float runLen = 3.0 + 14.0 * fN(vec2(u * 0.4 + sd * 7.0, 9.0));
+      float run = smoothstep(0.55, 0.8, runN) * smoothstep(topY - runLen, topY - 0.4, relY) * (tower ? 0.4 : 1.0);
+      col *= 1.0 - 0.22 * run * (0.7 + 0.3 * fN(vec2(u * 9.0, relY * 0.3)));
+      // Worn corners: the arris is rounded and scuffed lighter, so it catches the light.
+      float edgeD = min(u, fw - u);
+      float wear = (1.0 - smoothstep(0.0, 0.07, edgeD)) * det;
+      col = mix(col, col * 1.18 + 0.015, wear * (0.4 + 0.4 * fN(vec2(relY * 3.0, sd))) * (tower ? 0.3 : 1.0));
+      hgt += smoothstep(0.0, 0.07, edgeD) * 0.012 * det;
+      // Lower wall: scuffs, splash-back dirt, tags and pasted posters (not on towers or the front of homes).
+      if (!tower && relY < 3.2) {
+        float splash = (1.0 - smoothstep(0.0, 0.6 + 0.4 * fN(vec2(u * 2.0, sd)), relY)) * (0.6 + 0.4 * fN(vec2(u * 6.0, relY * 6.0)));
+        col *= 1.0 - 0.18 * splash;
+        float tagP = cls > 5.5 ? 0.5 : (isFront && !isSide ? 0.12 : 0.3);
+        float tc = floor(u / 5.5);
+        float th = fH(vec2(tc, sd * 13.0 + face));
+        if (th < tagP) {
+          vec2 t = vec2((u - tc * 5.5 - 0.6 - 2.0 * fH(vec2(tc, 81.0) + sd)) / (1.2 + 1.2 * th), (relY - 0.5 - 0.6 * fH(vec2(tc, 82.0))) / 0.7);
+          float inT = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+          float ph = th * 40.0;
+          float y1 = 0.5 + 0.22 * sin(t.x * 21.0 + ph) * sin(t.x * 4.7 + ph * 0.3) + 0.12 * sin(t.x * 47.0 + ph);
+          float lw = 0.07 + 0.04 * fH(vec2(tc, 83.0));
+          float stroke = 1.0 - smoothstep(lw * 0.6, lw, abs(t.y - y1));
+          float loops = (1.0 - smoothstep(0.05, 0.1, abs(length(vec2(fract(t.x * 4.0 + ph) - 0.5, (t.y - 0.5) * 1.3)) - 0.32))) * step(0.5, fH(vec2(floor(t.x * 4.0 + ph), 84.0)));
+          float tag = clamp(stroke + loops, 0.0, 1.0) * inT * smoothstep(0.0, 0.03, t.x) * smoothstep(1.0, 0.9, t.x);
+          float tcs = fH(vec2(tc, 85.0) + sd);
+          vec3 tagC = tcs < 0.45 ? vec3(0.025) : tcs < 0.7 ? vec3(0.45, 0.46, 0.48) : tcs < 0.85 ? vec3(0.32, 0.05, 0.04) : vec3(0.05, 0.1, 0.28);
+          col = mix(col, tagC, tag * 0.85 * (1.0 - smoothstep(0.02, 0.06, wu)));
+        } else if (th > 1.0 - tagP * 0.5) {
+          // A cluster of paste-up posters, layered and peeling.
+          float pu = u - tc * 5.5 - 1.0 - 2.5 * fH(vec2(tc, 86.0) + sd);
+          float pi = floor(pu / 0.62);
+          vec2 pl = vec2(pu - pi * 0.62, relY - 0.95 - 0.08 * fH(vec2(pi, 87.0)));
+          float on = step(0.0, pu) * step(pi, 1.0 + 2.0 * th) * fBand(pl.x, 0.02, 0.6, wu) * fBand(pl.y, 0.0, 0.85, wy);
+          float ps = fH(vec2(pi + tc * 7.0, 88.0) + sd);
+          vec3 pcol = mix(vec3(0.62, 0.6, 0.55), fPal(ps * 7.0) * 0.6 + 0.05, step(0.3, ps));
+          float blockP = fBand(pl.y, 0.45 + 0.1 * ps, 0.75, wy) * fBand(pl.x, 0.08, 0.54, wu);
+          pcol = mix(pcol, vec3(0.06), blockP * step(0.5, fract(ps * 13.0)));
+          float torn = step(0.72, fN(pl * 9.0 + ps * 20.0)) * step(pl.y, 0.3 + 0.4 * ps);
+          col = mix(col, pcol * (0.85 + 0.15 * fN(pl * 30.0)), on * (1.0 - torn) * 0.92);
+        }
+      }
+      // Faked GI: the sky a point of wall can see shrinks toward the street; bounce from the street warms it.
+      fSky = mix(0.5, 1.0, smoothstep(0.0, 22.0, relY)) * mix(0.55, 1.0, smoothstep(0.0, 0.5, relY));
+      fBounce = 1.0 - smoothstep(0.0, 12.0, relY);
 
       // ---- Base course, string course over the ground floor, quoins, parapet coping.
       if (!tower) {
@@ -681,8 +746,17 @@ vec3 dayEmis = vec3(0.0);
           room = mix(room, vec3(0.6, 0.6, 0.58) * lit * 0.45 * slat, bm);
           roomDay = mix(roomDay, vec3(0.6) * slat, bm);
         }
+        // Pot plants on some sills, seen through the glass.
+        if (L.kind < 0.5 && fH(vec2(rs, 33.0)) < 0.18) {
+          float pot = fBand(wn.x, 0.12 + 0.5 * fH(vec2(rs, 34.0)), 0.3 + 0.5 * fH(vec2(rs, 34.0)), wu / ow);
+          float leaf = step(wn.y, 0.1 + 0.22 * fN(vec2(wn.x * 14.0, rs * 9.0)) * pot + 0.05 * pot);
+          room = mix(room, vec3(0.01, 0.02, 0.008) * (0.3 + lit), leaf * pot);
+          roomDay = mix(roomDay, vec3(0.04, 0.07, 0.03), leaf * pot);
+        }
         room = mix(room, vec3(0.0), spandrel);
         roomDay = mix(roomDay, vec3(0.03), spandrel);
+        // Some lower sashes are pushed up: an open gap with no glass in it.
+        float openW = (L.kind < 0.5 && !gf && L.panes.y > 1.5) ? step(fH(vec2(rs, 35.0)), 0.07) * step(g.y, oh * (0.2 + 0.25 * fH(vec2(rs, 36.0)))) * inG : 0.0;
 
         // Glass: tinted reflective coating on towers, plain float glass elsewhere.
         vec3 tint = vec3(0.9, 0.96, 0.94);
@@ -703,13 +777,14 @@ vec3 dayEmis = vec3(0.0);
         room = mix(room, avgRoom, far);
         roomDay = mix(roomDay, vec3(0.45), far);
         float glassAmt = mix(gl, 0.82, far);
-        float through = cov * glassAmt * trans * (1.0 - Fv);
+        float through = cov * glassAmt * mix(trans * (1.0 - Fv), 1.0, openW);
         emis += through * room * tint;
         dayEmis += through * roomDay * tint;
         vec3 opqN = (revC * (1.0 - inG) + L.frame * fm) / max(1.0 - gl, 1e-3);
         vec3 opq = mix(opqN, L.frame * 0.6 + base * 0.4, far);
         col = mix(col, opq, cov);
-        winMask = cov * glassAmt;
+        winMask = cov * glassAmt * (1.0 - openW);
+        col = mix(col, vec3(0.0), cov * openW);
         rough = mix(rough, 0.45, cov * fm);
         // Normals: the reveal faces its own way; each pane bows a little (warped reflections).
         float revK = cov * (1.0 - inG) * (1.0 - far);
@@ -720,6 +795,7 @@ vec3 dayEmis = vec3(0.0);
         float wob = cls > 3.5 && cls < 5.5 ? 0.012 : 0.022;
         vec2 tilt = (vec2(fH(pid), fH(pid + 17.0)) - 0.5) * wob + pf * vec2(1.0, -1.0) * wob * 0.6;
         vec3 gn = normalize(Nw + Tw * tilt.x + vec3(0.0, tilt.y, 0.0));
+        fPane = fH(pid + 3.0);
         if (gl * cov > 0.5 && revK < 0.5) { nOver = gn; nOverK = 1.0 - far; }
       } else {
         // Distant facades: the grid as an average (no shimmer).
@@ -751,6 +827,16 @@ material.specularColorBlended = mix(material.specularColorBlended, glassF0, winM
 const FRAG_ENV = /* glsl */ `#include <lights_fragment_maps>
 #if defined( RE_IndirectDiffuse )
 totalEmissiveRadiance += dayEmis * (irradiance + iblIrradiance) * 0.1;
+{
+  // Sky light is cut by the street canyon; the sunlit street throws warm light back up the lower storeys.
+  irradiance *= fSky;
+  iblIrradiance *= fSky;
+  #if NUM_DIR_LIGHTS > 0
+    vec3 upV = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    float sunUp = max(dot(directionalLights[0].direction, upV), 0.0);
+    irradiance += directionalLights[0].color * sunUp * 0.1 * mix(0.3, 1.0, fBounce) * vec3(1.0, 0.85, 0.68) * (1.0 - winMask);
+  #endif
+}
 #endif
 #ifdef USE_ENVMAP
 {
@@ -760,7 +846,7 @@ totalEmissiveRadiance += dayEmis * (irradiance + iblIrradiance) * 0.1;
   vec3 wV = normalize(vWPos - cameraPosition);
   vec3 wR = reflect(wV, wN);
   float hz = max(length(wR.xz), 0.05);
-  float dst = 22.0 + 16.0 * fH(vec2(vInfo.y * 97.0, 3.0));
+  float dst = 22.0 + 16.0 * fH(vec2(vInfo.y * 97.0, 3.0)) + 6.0 * (fPane - 0.5);
   float yAt = vWPos.y + clamp(wR.y / hz, -6.0, 6.0) * dst;
   vec2 hitP = vWPos.xz + wR.xz / hz * dst;
   float along = dot(hitP, vec2(-wR.z, wR.x) / hz);
@@ -784,8 +870,10 @@ totalEmissiveRadiance += dayEmis * (irradiance + iblIrradiance) * 0.1;
   // Real glass is never a clean mirror: dust, double glazing and a green edge tint grey the sky down.
   vec3 glassRad = mix(radiance, vec3(dot(radiance, vec3(0.3, 0.55, 0.15))), 0.4) * vec3(0.8, 0.88, 0.86);
   glassRad = mix(glassRad, opp, inC);
+  // Panes are never quite coplanar or equally clean.
+  glassRad *= 0.88 + 0.24 * fPane;
   radiance = mix(radiance, glassRad, step(0.001, winMask));
-  radiance *= mix(0.35, 1.0, winMask);
+  radiance *= mix(0.35 * mix(0.6, 1.0, fSky), 1.0, winMask);
 }
 #endif`;
 

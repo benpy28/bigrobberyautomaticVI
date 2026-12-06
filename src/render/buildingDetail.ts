@@ -13,6 +13,7 @@
  * or a doorway. Thousands of pieces are instanced into map chunks, and the
  * small pieces are hidden by camera distance.
  */
+import { wallColor } from './wallColor';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Building, City } from '../world/city';
@@ -809,7 +810,7 @@ const SHOP_TINT: Record<string, number> = {
   store: 0xfff0d8, diner: 0xffc489, boutique: 0xffe2c4, club: 0xb46cff, gunstore: 0xffcf98, bank: 0xfff0cc,
   dealership: 0xe4efff, office: 0xe6efff, hospital: 0xe8fbff, police: 0xdfe8ff, apartment: 0xffd6a0, warehouse: 0xffe0b0,
 };
-const SHOP_PAINT = [0x1d3a2c, 0x1b2740, 0x121315, 0x5b1c22, 0x2e4a4c, 0xe6dfcc, 0x5c4126, 0x3a3f46, 0x6e1f2a];
+const SHOP_PAINT = [0x1d3a2c, 0x1b2740, 0x121315, 0x4a2426, 0x2e4a4c, 0xd9d3c3, 0x5c4126, 0x3a3f46, 0x552a2e];
 const AWNING = [0x7c1d1d, 0x1d5038, 0x1f3a6e, 0xc4581a, 0x2b2b2e, 0x8c6c1c, 0x5c2a5e, 0x9e2b2b];
 const STONE = [0xd9d1bf, 0xcfc6b2, 0xe4ddcd, 0xbdb5a3];
 const LAMP_WARM = 0xffc070;
@@ -918,7 +919,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     const flatRoof = style !== 'victorian' && style !== 'pagoda' && style !== 'pyramid' && style !== 'canalhouse' && style !== 'mansion' && style !== 'warehouse' && style !== 'clocktower';
     const isShop = SHOP_KINDS.has(b.interior) && style !== 'mansion';
     const brickish = lum(b.color) < 0.45;
-    const stoneCol = brickish ? pick(STONE, H(1)) : shade(b.color, 0.82 + H(1) * 0.1);
+    const wc = wallColor(b, i);
+    const stoneCol = brickish ? pick(STONE, H(1)) : shade(wc, 0.82 + H(1) * 0.1);
     const trimCol = style === 'canalhouse' ? 0xf1ede3 : style === 'victorian' ? pick([0xffffff, 0xf3e9d8, 0x3f4a5a, 0x7a2f3a], H(2)) : stoneCol;
     const esc = escapes.get(i) ?? [];
 
@@ -966,7 +968,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         const e1 = endOpen(f, 1) ? 0.58 * cs : 0;
         const len = f.w + e0 + e1;
         const [x, z] = P(f, (e1 - e0) / 2, 0);
-        cornice.add(x, corniceY, z, len, cs, cs, style === 'warehouse' ? shade(b.color, 0.85) : trimCol, f.ry);
+        cornice.add(x, corniceY, z, len, cs, cs, style === 'warehouse' ? shade(wc, 0.85) : trimCol, f.ry);
         // Dentils / brackets under the corona on the street side and big open faces.
         if (style === 'canalhouse' || style === 'warehouse') continue;
         if (!f.street && f.open > b.base + 0.5) continue;
@@ -1005,7 +1007,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     // ---- Plinth on every visible face: a stone base course (split round the door), rustication on some.
     // (Towers: the facade shader draws a granite podium and the street front is a glass lobby.)
     const rusticated = (style === 'terrace' && H(6) < 0.45) || (style === 'mural' && H(6) < 0.25);
-    const plinthCol = brickish ? shade(stoneCol, 0.85) : shade(b.color, 0.62);
+    const plinthCol = brickish ? shade(stoneCol, 0.85) : shade(wc, 0.62);
     for (const f of fs) {
       if (!visible(f)) continue;
       if (f.street && (isShop || style === 'tower')) continue; // the shopfront / lobby has its own base
@@ -1016,7 +1018,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         const y0 = b.groundMin - 0.4;
         const y1 = b.base + 0.75;
         plinth.add(x, y1, z, u1 - u0, y1 - y0, 1, plinthCol, f.ry);
-        if (rusticated && b.height > 7) rustic.add(x, b.base + 0.1, z, u1 - u0, (CEILING - 0.3) / 4, 1, brickish ? 0xe8e1d0 : shade(b.color, 1.05), f.ry);
+        if (rusticated && b.height > 7) rustic.add(x, b.base + 0.1, z, u1 - u0, (CEILING - 0.3) / 4, 1, brickish ? 0xe8e1d0 : shade(wc, 1.05), f.ry);
       }
     }
 
@@ -1081,7 +1083,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
           const uu = -f.w / 2 + 0.3 + (k * (f.w - 0.6)) / n;
           if (f.street && Math.abs(uu) < 1.5) continue;
           const [x, z] = P(f, uu, 0.12);
-          stoneFar.add(x, (b.groundMin + top - 0.3) / 2, z, Math.abs(f.tx) * 0.6 + Math.abs(f.nx) * 0.24, top - 0.3 - b.groundMin, Math.abs(f.tz) * 0.6 + Math.abs(f.nz) * 0.24, shade(b.color, 0.86));
+          stoneFar.add(x, (b.groundMin + top - 0.3) / 2, z, Math.abs(f.tx) * 0.6 + Math.abs(f.nx) * 0.24, top - 0.3 - b.groundMin, Math.abs(f.tz) * 0.6 + Math.abs(f.nz) * 0.24, shade(wc, 0.7));
         }
       }
       // Loading canopy over the street door.
@@ -1123,6 +1125,15 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       paint.add(spx, b.base + 3.4, spz, Math.abs(f.tx) * (facadeW * 0.62) + Math.abs(f.nx) * 0.03, 0.44, Math.abs(f.tz) * (facadeW * 0.62) + Math.abs(f.nz) * 0.03, shade(paintCol, lum(paintCol) > 0.5 ? 0.75 : 1.6));
       const [ccx, ccz] = P(f, 0, deep - 0.02);
       paintCornice.add(ccx, b.base + 3.76, ccz, facadeW + 0.25, 0.5, 0.55, paintCol, f.ry);
+      if (H(65) < 0.45) {
+        // Security shutter: a housing under the fascia and guide channels down the pilasters.
+        const [shx, shz] = P(f, 0, deep + 0.12);
+        metal.add(shx, b.base + 2.88, shz, Math.abs(f.tx) * (facadeW - 1.3) + Math.abs(f.nx) * 0.24, 0.3, Math.abs(f.tz) * (facadeW - 1.3) + Math.abs(f.nz) * 0.24, H(66) < 0.5 ? 0x8d9194 : 0x4a4d50);
+        for (const uu of [-(facadeW / 2 - 0.62), facadeW / 2 - 0.62, -1.33, 1.33]) {
+          const [gx3, gz3] = P(f, uu, deep + 0.03);
+          metalNear.add(gx3, b.base + 1.4, gz3, 0.06, 2.8, 0.06, 0x6f7376);
+        }
+      }
       const [lsx, lsz] = P(f, 0, deep + 0.18);
       lampGlow.add(lsx, b.base + 3.78, lsz, Math.abs(f.tx) * (facadeW * 0.6) + Math.abs(f.nx) * 0.06, 0.04, Math.abs(f.tz) * (facadeW * 0.6) + Math.abs(f.nz) * 0.06, 0xfff0d0);
       // Glass either side of the door: stall riser, sill, panes split by mullions, a transom.
@@ -1184,7 +1195,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     } else if (style !== 'mansion' && style !== 'warehouse' && style !== 'pagoda' && style !== 'clocktower') {
       // Door case: pilasters, consoles and a hood over the door.
-      const col = style === 'canalhouse' ? 0xf1ede3 : style === 'victorian' ? trimCol : brickish ? 0xece6d8 : shade(b.color, 1.12);
+      const col = style === 'canalhouse' ? 0xf1ede3 : style === 'victorian' ? trimCol : brickish ? 0xece6d8 : shade(wc, 1.12);
       for (const s of [-1, 1]) {
         const [x, z] = P(f, s * 1.3, 0.08);
         stone.add(x, b.base + 1.5, z, Math.abs(f.tx) * 0.3 + Math.abs(f.nx) * 0.16, 3.0, Math.abs(f.tz) * 0.3 + Math.abs(f.nz) * 0.16, col);
@@ -1196,6 +1207,16 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       // Fanlight / transom glow over the door.
       const [lx, lz] = P(f, 0, 0.04);
       lampGlow.add(lx, b.base + 2.92, lz, Math.abs(f.tx) * 1.5 + Math.abs(f.nx) * 0.03, 0.22, Math.abs(f.tz) * 1.5 + Math.abs(f.nz) * 0.03, 0xffd9a0);
+      // Street life by the door: an entry-phone panel, a house-number plate, sometimes a mailbox or meter box.
+      const side = H(60) < 0.5 ? -1 : 1;
+      const [ix, iz] = P(f, side * 1.62, 0.03);
+      metalNear.add(ix, b.base + 1.35, iz, Math.abs(f.tx) * 0.14 + Math.abs(f.nx) * 0.04, 0.26, Math.abs(f.tz) * 0.14 + Math.abs(f.nz) * 0.04, H(61) < 0.5 ? 0x9a9c9e : 0x2c2d2f);
+      const [nx2, nz2] = P(f, side * 1.62, 0.02);
+      paint.add(nx2, b.base + 1.9, nz2, Math.abs(f.tx) * 0.22 + Math.abs(f.nx) * 0.02, 0.16, Math.abs(f.tz) * 0.22 + Math.abs(f.nz) * 0.02, H(62) < 0.5 ? 0x1d2a44 : 0xe8e2d2);
+      if (H(63) < 0.4) {
+        const [mx2, mz2] = P(f, -side * 1.7, 0.08);
+        metalNear.add(mx2, b.base + 0.55, mz2, Math.abs(f.tx) * 0.45 + Math.abs(f.nx) * 0.16, 0.7, Math.abs(f.tz) * 0.45 + Math.abs(f.nz) * 0.16, H(64) < 0.5 ? 0x6b6e70 : 0x3d4a3f);
+      }
     }
     // Wall lanterns either side of the door (not where a door case or a lobby canopy is).
     if (style !== 'tower' && style !== 'pagoda') {
@@ -1272,7 +1293,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     }
     if (b.height > 7 && style !== 'tower' && style !== 'pagoda' && style !== 'clocktower') {
       // Down the street front at one end (both for wide fronts), and on the open side walls.
-      const pipeCol = H(30) < 0.5 ? 0x26282b : brickish ? 0x2a2c2e : shade(b.color, 0.9);
+      const pipeCol = H(30) < 0.5 ? 0x26282b : brickish ? 0x2a2c2e : shade(wc, 0.9);
       const ends: [Face, number][] = [];
       const s0 = H(31) < 0.5 ? -1 : 1;
       ends.push([f, s0 * (f.w / 2 - 0.22)]);
@@ -1314,14 +1335,14 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const copeCol = style === 'tower' ? 0x8e949b : shade(trimCol, 0.95);
       for (const ff of fs) {
         const [x, z] = P(ff, 0, 0);
-        (style === 'tower' ? parapetM : parapet).add(x, roofY - 0.05, z, ff.w + 0.1, ph / 0.55, 1, style === 'tower' ? copeCol : shade(b.color, 0.95), ff.ry);
+        (style === 'tower' ? parapetM : parapet).add(x, roofY - 0.05, z, ff.w + 0.1, ph / 0.55, 1, style === 'tower' ? copeCol : shade(wc, 0.95), ff.ry);
       }
       // Raised centrepiece on the street front: a blocking course with a panel, or a pediment.
       if (style !== 'tower' && f.w > 9 && H(161) < 0.45) {
         const pw = f.w * (0.3 + H(162) * 0.25);
         const rh = 1.1 + H(163) * 1.3;
         const [x, z] = P(f, 0, 0);
-        parapet.add(x, roofY - 0.05, z, pw, (ph + rh) / 0.55, 1.3, shade(b.color, 0.97), f.ry);
+        parapet.add(x, roofY - 0.05, z, pw, (ph + rh) / 0.55, 1.3, shade(wc, 0.97), f.ry);
         const [px2, pz2] = P(f, 0, 0.08);
         stone.add(px2, roofY + ph + rh * 0.45, pz2, Math.abs(f.tx) * pw * 0.7 + Math.abs(f.nx) * 0.1, rh * 0.5, Math.abs(f.tz) * pw * 0.7 + Math.abs(f.nz) * 0.1, trimCol);
         if (H(164) < 0.5) {
@@ -1472,7 +1493,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         const w = 2.6 + H(61);
         const d = 2.2 + H(62) * 0.6;
         const h = 2.4 + (tall ? 1.2 : 0);
-        const col = shade(b.color, 0.92);
+        const col = shade(wc, 0.92);
         const ry = H(63) < 0.5 ? 0 : Math.PI / 2;
         stoneFar.add(s[0], roofY + h / 2, s[1], w, h, d, col, ry);
         stone.add(s[0], roofY + h + 0.07, s[1], w + 0.3, 0.14, d + 0.3, 0x8a8a88, ry);

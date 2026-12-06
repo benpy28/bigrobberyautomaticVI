@@ -14,6 +14,7 @@ import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { facadeInfo, facadeMaterial } from './facade';
+import { wallColor } from './wallColor';
 import { forward, right } from '../core/math';
 import { BOX, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
@@ -181,8 +182,10 @@ export function buildCity(city: City, hd = false): CityView {
     if (s.kind === 'doorway' || s.building < 0) continue;
     if (s.kind === 'furniture') (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color);
     else {
-      facade.add(x, y, z, w, h, d, s.kind === 'core' ? new THREE.Color(s.color).multiplyScalar(0.97).getHex() : s.color);
       const b = city.buildings[s.building];
+      // Ultra: weathered, believable wall colours instead of the bold design palette.
+      const sc = hd && s.color === b.color ? wallColor(b, s.building) : s.color;
+      facade.add(x, y, z, w, h, d, s.kind === 'core' ? new THREE.Color(sc).multiplyScalar(0.97).getHex() : sc);
       aBase.push(b.base);
       aInfo.push(...infos[s.building]);
       aBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
