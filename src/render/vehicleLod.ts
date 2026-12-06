@@ -48,6 +48,8 @@ export interface LodState {
   burnt: boolean;
   /** This model can't use a proxy: always full detail. */
   failed: boolean;
+  /** Small per-car extras (cabin clutter): left out at the far level, like the template's small parts. */
+  extras: THREE.Mesh[] | null;
 }
 
 const templates = new Map<string, Template | null>();
@@ -57,7 +59,9 @@ function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
   root.traverse((o) => {
     // Bullet holes come and go: not part of the model's structure.
     // (Indicator / reversing overlays from carLamps.ts are added later too.)
-    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && !o.userData.lampOverlay && o.name !== 'lod-part') out.push(o as THREE.Mesh);
+    // Per-car extras (roof bars, spoilers, cabin clutter) stay live meshes: the template must not depend
+    // on them, or each combination built (and merged) a template of its own the first time it drove past.
+    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && !o.userData.lampOverlay && !o.userData.perCar && o.name !== 'lod-part') out.push(o as THREE.Mesh);
   });
   return out;
 }
@@ -186,7 +190,7 @@ function flipWinding(g: THREE.BufferGeometry): void {
 }
 
 export function newLodState(): LodState {
-  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, failed: false };
+  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, failed: false, extras: null };
 }
 
 /** Which level a car at `dist` metres should be drawn at. */
@@ -249,6 +253,17 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     for (const oc of m.occupants) {
       for (const c of oc.group.children) if (c.visible) (c.visible = false), st.hidden.push(c);
     }
+    if (!st.extras) {
+      st.extras = [];
+      m.body.traverse((o) => {
+        const g = (o as THREE.Mesh).geometry;
+        if (!(o as THREE.Mesh).isMesh || !o.userData.perCar) return;
+        if (!g.boundingSphere) g.computeBoundingSphere();
+        const s = o.getWorldScale(new THREE.Vector3());
+        if ((g.boundingSphere?.radius ?? 1) * Math.max(s.x, s.y, s.z) < 0.2) st.extras!.push(o as THREE.Mesh);
+      });
+    }
+    for (const c of st.extras) if (c.visible) (c.visible = false), st.hidden.push(c);
   }
   // Bullet holes (added later, not in the template) go with the detail.
   const holes = (m.body.userData.holes as THREE.Mesh[] | undefined) ?? [];

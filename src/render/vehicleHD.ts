@@ -2467,6 +2467,9 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, rz, 'YXZ');
     m.scale.set(w, h, l);
+    // Per-car: not part of the kind's merged far-detail copy (vehicleLod.ts), so every car of a kind
+    // shares one copy whatever extras it has.
+    m.userData.perCar = true;
     body.add(m);
     return m;
   };
