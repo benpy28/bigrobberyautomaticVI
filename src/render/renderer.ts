@@ -1494,6 +1494,17 @@ function makePickup(kind: string): THREE.Object3D {
       bill.rotation.y = i * 0.4;
       g.add(bill);
     }
+  } else if (kind === 'weapon') {
+    // A dropped gun: a dark receiver and grip lying on the ground.
+    const gun = mat(0x2b2f36);
+    const body = new THREE.Mesh(BOX, gun);
+    body.scale.set(0.12, 0.12, 0.55);
+    const grip = new THREE.Mesh(BOX, gun);
+    grip.scale.set(0.1, 0.22, 0.1);
+    grip.position.set(0, -0.12, -0.12);
+    grip.rotation.x = 0.3;
+    g.add(body, grip);
+    g.scale.setScalar(1.4);
   }
   return g;
 }

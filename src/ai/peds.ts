@@ -84,6 +84,10 @@ export interface PedState {
   post?: { x: number; z: number };
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
+  /** Long gun carried (SWAT, soldiers): what they drop when killed instead of a pistol. */
+  gun?: 'rifle';
+  /** Their gun has already hit the ground (dropped or killed). */
+  gunDropped?: boolean;
   /** In the water (knocked off a quay): swimming for the nearest bank. */
   swimming?: boolean;
 }

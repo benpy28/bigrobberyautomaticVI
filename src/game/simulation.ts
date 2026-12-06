@@ -13,7 +13,7 @@ import type { Interactable } from '../world/interiors';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId,
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
@@ -93,9 +93,16 @@ export interface Stats {
   safes: number;
 }
 
+/** Seconds a dropped gun lies on the ground before it's gone. */
+export const WEAPON_PICKUP_TTL = 120;
+
 export interface Pickup {
   id: number;
-  kind: 'cash';
+  kind: 'cash' | 'weapon';
+  /** For a weapon: index into WEAPONS. */
+  weapon?: number;
+  /** Sim time it disappears (dropped guns). */
+  expires?: number;
   x: number;
   z: number;
   amount: number;
@@ -379,6 +386,20 @@ export class Simulation {
     p.heading = b.clerk.facing;
     p.wallet = 40;
     return p;
+  }
+
+  /** A gun on the ground (knocked out of someone's hand, or dropped by the dead): walk over it to take it. */
+  dropWeapon(x: number, z: number, id: WeaponId): Pickup {
+    const pk: Pickup = { id: this.nextPickupId++, kind: 'weapon', weapon: weaponIndex(id), x, z, amount: 0, respawn: -1, taken: 0, spawnIndex: -1, expires: this.time + WEAPON_PICKUP_TTL };
+    this.pickups.push(pk);
+    return pk;
+  }
+
+  /** What a person had in their hand, if anything (a dead officer's sidearm, a SWAT rifle, a crew member's piece). */
+  private gunOf(p: PedState): WeaponId | null {
+    if (p.gun) return p.gun;
+    if (p.role === 'cop' || p.armed) return 'pistol';
+    return null;
   }
 
   dropCash(x: number, z: number, amount: number): void {
@@ -1503,6 +1524,8 @@ export class Simulation {
       if (part === 'leg') p.limp = Math.min(0.6, (p.limp ?? 0) + 0.3);
       else if (p.role === 'civ' && p.armed && this.rng.chance(0.5)) {
         p.armed = false; // drops the gun
+        if (!p.gunDropped) this.dropWeapon(p.x + this.rng.range(-0.6, 0.6), p.z + this.rng.range(-0.6, 0.6), this.gunOf(p) ?? 'pistol');
+        p.gunDropped = true;
         if (p.mode === 'fight') p.fists = true;
       }
     }
@@ -2132,10 +2155,12 @@ export class Simulation {
         cop.shirt = 0x1f2937;
         cop.pants = 0x111827;
         cop.health = 130;
+        cop.gun = 'rifle';
       } else if (v.spec.kind === 'guard') {
         cop.shirt = 0x4b5320;
         cop.pants = 0x3b4220;
         cop.health = 140;
+        cop.gun = 'rifle';
       }
     }
   }
@@ -3066,6 +3091,7 @@ export class Simulation {
         s.shirt = 0x4b5320;
         s.pants = 0x3b4220;
         s.health = 140;
+        s.gun = 'rifle';
       }
     }
     // Trespassing: a warning, then they open fire.
@@ -4572,12 +4598,28 @@ export class Simulation {
   private stepPickups(): void {
     if (this.death) return;
     const r = this.playerVehicle ? 3 : 1.4;
+    // The dead drop what they were holding.
+    for (const p of this.peds) {
+      if (p.alive || p.gunDropped) continue;
+      p.gunDropped = true;
+      const g = this.gunOf(p);
+      if (g) this.dropWeapon(p.x + this.rng.range(-0.8, 0.8), p.z + this.rng.range(-0.8, 0.8), g);
+    }
+    const onFoot = this.mode.mode === 'onFoot' && !this.riding && !this.player.swimming;
     for (const pk of this.pickups) {
+      if (pk.expires !== undefined && this.time >= pk.expires) {
+        pk.taken = Infinity;
+        continue;
+      }
       if (pk.taken > 0) {
         pk.taken -= 1 / 60;
         continue;
       }
       if (dist(pk.x, pk.z, this.px, this.pz) > r) continue;
+      if (pk.kind === 'weapon') {
+        if (onFoot) this.takeWeapon(pk);
+        continue;
+      }
       this.addCash(pk.amount, 'Picked up cash');
       pk.taken = pk.respawn < 0 ? Infinity : pk.respawn;
     }
@@ -4592,6 +4634,28 @@ export class Simulation {
         }
       }
     }
+  }
+
+  private fullHandsNotified = new Set<number>();
+
+  /** Walk over a gun to take it: carried if you've room (CARRY_LIMIT), else it stays where it is. */
+  private takeWeapon(pk: Pickup): void {
+    const p = this.player;
+    const wi = pk.weapon ?? weaponIndex('pistol');
+    const w = WEAPONS[wi];
+    if (p.carried[wi]) return; // already carrying one: leave it
+    if (carriedCount(p) >= CARRY_LIMIT) {
+      if (!this.fullHandsNotified.has(pk.id)) {
+        this.fullHandsNotified.add(pk.id);
+        this.notify(`Can't carry the ${w.label}: you've got ${CARRY_LIMIT} guns already`);
+      }
+      return;
+    }
+    p.owned[wi] = true;
+    p.carried[wi] = true;
+    pk.taken = Infinity;
+    this.fullHandsNotified.delete(pk.id);
+    this.notify(`Picked up a ${w.label}. Press ${wi + 1 <= 9 ? wi + 1 : 0} to draw it`);
   }
 
   private buy(item: ShopEntry, l: GameLocation): void {
