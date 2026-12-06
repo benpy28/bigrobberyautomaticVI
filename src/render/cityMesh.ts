@@ -9,7 +9,7 @@ import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
-import { buildTerrain } from './terrainMesh';
+import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { forward, right } from '../core/math';
@@ -27,6 +27,8 @@ export interface CityView {
   windowUniforms: { uNight: { value: number } };
   /** Building walls (Ultra gives it the sky reflection map for the window glass). */
   facade: THREE.MeshStandardMaterial;
+  /** The ground (Ultra: its shader takes wetness, time, night and knocked-down lamps each frame). */
+  terrain: TerrainView;
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -284,7 +286,7 @@ export function buildCity(city: City, hd = false): CityView {
   const cz = (bounds.minZ + bounds.maxZ) / 2;
 
   // ---- Ground: sculpted hills with the street plan painted on.
-  const terrain = buildTerrain(city);
+  const terrain = buildTerrain(city, hd);
   group.add(terrain.mesh);
 
   // ---- Buildings: walls, lintels and upper floors with the window shader.
@@ -715,6 +717,8 @@ export function buildCity(city: City, hd = false): CityView {
   const poolGeo = new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2);
   const poolMat = street ? street.poolMat : new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   if (!street) group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));
+  // Ultra: the ground shader lights the street under every lamp, so the painted pools go.
+  if (street) street.poolMat.visible = false;
 
 
   // ---- Beach, lifeguard towers, ocean.
@@ -789,5 +793,5 @@ export function buildCity(city: City, hd = false): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
-  return { group, update, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
 }

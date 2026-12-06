@@ -1739,3 +1739,16 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   return { group, trafficLens, slots, poolMat };
 }
 
+
+/** Ultra: where each street lamp's light actually is (modern arms reach out over the road; heritage lanterns sit on the post). */
+export function lampHeads(city: City): { x: number; y: number; z: number; prop: number }[] {
+  const out: { x: number; y: number; z: number; prop: number }[] = [];
+  city.props.forEach((p, prop) => {
+    if (p.kind !== 'lamp') return;
+    const id = city.districtAt(p.x, p.z).id;
+    const gy = city.groundHeight(p.x, p.z);
+    if (id === 'westgate' || id === 'canals') out.push({ x: p.x, y: gy + 4.6, z: p.z, prop });
+    else out.push({ x: p.x + Math.sin(p.rot) * 2.45, y: gy + 7.8, z: p.z + Math.cos(p.rot) * 2.45, prop });
+  });
+  return out;
+}

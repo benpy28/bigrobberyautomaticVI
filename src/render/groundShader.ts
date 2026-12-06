@@ -24,9 +24,9 @@
  * Render-only: reads the City, never changes it.
  */
 import * as THREE from 'three';
+import { lampHeads } from './streetHD';
 import { BLOCKS, City, CORE, CORE_Z, DISTRICTS, DistrictId } from '../world/city';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
-import { forward } from '../core/math';
 
 export interface GroundUniforms {
   uWet: { value: number };
@@ -804,12 +804,7 @@ export function groundMaterialHD(
   const lampData = new Float32Array(GX * LAMP_K * GZ * 4);
   const cells: { d: number; prop: number; x: number; y: number; z: number }[][] = Array.from({ length: GX * GZ }, () => []);
   const reach = LAMP_R + LAMP_CELL * 0.75;
-  city.props.forEach((p, prop) => {
-    if (p.kind !== 'lamp') return;
-    const f = forward(p.rot);
-    const x = p.x - f.x * 1.7;
-    const z = p.z - f.z * 1.7;
-    const y = city.groundHeight(p.x, p.z) + 6.75;
+  for (const { x, y, z, prop } of lampHeads(city)) {
     const c0 = Math.max(0, Math.floor((x - reach - ext.minX) / LAMP_CELL));
     const c1 = Math.min(GX - 1, Math.floor((x + reach - ext.minX) / LAMP_CELL));
     const r0 = Math.max(0, Math.floor((z - reach - ext.minZ) / LAMP_CELL));
@@ -822,7 +817,7 @@ export function groundMaterialHD(
         if (d < reach) cells[r * GX + c].push({ d, prop, x, y, z });
       }
     }
-  });
+  }
   const slots = new Map<number, number[]>();
   cells.forEach((list, ci) => {
     list.sort((a, b) => a.d - b.d);

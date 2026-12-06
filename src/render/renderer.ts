@@ -8,10 +8,11 @@ import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
-import { clamp, damp, forward, rayVsBox3, right, wrapAngle } from '../core/math';
+import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { buildCity, CityView } from './cityMesh';
+import { lampHeads } from './streetHD';
 import { PeopleRenderer, Pose } from './people';
 import { PeopleRendererHD } from './peopleHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
@@ -410,6 +411,7 @@ export class GameRenderer {
     }
     this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
+    this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
     this.cullInteriors();
@@ -474,15 +476,11 @@ export class GameRenderer {
    */
   private setupLampLights(): void {
     const city = this.sim.city;
-    city.props.forEach((p, i) => {
-      if (p.kind !== 'lamp') return;
-      const f = forward(p.rot);
-      const x = p.x - f.x * 1.75;
-      const z = p.z - f.z * 1.75;
+    for (const { x, y, z, prop: i } of lampHeads(city)) {
       // Older streets keep sodium lamps; about a third are newer, whiter LEDs.
       const warm = ((Math.imul(i + 1, 2654435761) >>> 0) % 100) < 64;
-      this.lamps.push({ x, y: city.groundHeight(p.x, p.z) + 6.8, z, prop: i, warm });
-    });
+      this.lamps.push({ x, y, z, prop: i, warm });
+    }
     for (let i = 0; i < LAMP_LIGHTS; i++) {
       const l = new THREE.PointLight(0xffffff, 0, 34, 2);
       l.castShadow = false;
