@@ -712,6 +712,15 @@ export class UltraPipeline {
     this.gtao.output = GTAOPass.OUTPUT.Off;
     this.gtao.needsSwap = false;
     this.gtao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.5, thickness: 2.5, scale: 1.35, samples: 16, distanceFallOff: 0.9 });
+    // The 1.6 m radius is right outdoors, but a metre from a wall (indoors, in a corner) it spans most of
+    // the screen: the samples scatter across the depth buffer and the pass costs several times more.
+    // Cap it at ~18% of the screen height (AO a metre away from a wall barely changes).
+    const gm = this.gtao.gtaoMaterial;
+    const capped = gm.fragmentShader.replace('float radiusToUse = radius;', 'float radiusToUse = min(radius, 0.36 * -viewPos.z / cameraProjectionMatrix[1][1]);');
+    if (capped !== gm.fragmentShader) {
+      gm.fragmentShader = capped;
+      gm.needsUpdate = true;
+    }
     this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
     this.composer.addPass(this.gtao);
     this.meter = new MeterPass();

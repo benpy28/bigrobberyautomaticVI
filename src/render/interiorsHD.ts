@@ -598,7 +598,11 @@ interface Uniforms {
   uITime: { value: number };
 }
 
-const NO_POINT_LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replace('#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0');
+// Street lamps, headlights and the helicopter's spotlight cast no shadows: indoors they would shine
+// straight through the walls, and every room fragment paid for all of them (14 + 3 point, 7 spot on Ultra).
+const NO_POINT_LIGHTS = THREE.ShaderChunk.lights_fragment_begin
+  .replace('#if ( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0')
+  .replace('#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )', '#if 0');
 
 function interiorMaterial(
   U: Uniforms,
@@ -624,7 +628,6 @@ function interiorMaterial(
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERT_BEGIN}`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>\n${FRAG_PARS}\n${pat === 'floor' ? FLOOR_GLSL : ''}${pat === 'wall' ? WALL_GLSL : ''}${pat === 'ceil' ? CEIL_GLSL : ''}`)
-      // Street lamps have no shadows: indoors they would shine straight through the walls.
       .replace('#include <lights_fragment_begin>', NO_POINT_LIGHTS)
       .replace('#include <color_fragment>', `#include <color_fragment>\nfloat patRough = -1.0;\nfloat patMetal = -1.0;\n${patternGLSL(pat)}`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (patRough >= 0.0) roughnessFactor = max(patRough, 0.15);')
