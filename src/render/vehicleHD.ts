@@ -71,15 +71,15 @@ function glassShader(m: THREE.MeshStandardMaterial, opacity: number, useWin = fa
     s.uniforms.uGround = groundU;
     s.uniforms.uGlassA = u;
     s.vertexShader = s.vertexShader
-      .replace('void main() {', 'attribute float win;\nvarying float vWin;\nvoid main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWin = win;');
+      .replace('void main() {', 'attribute float win;\nattribute float win2;\nvarying float vWin;\nvarying float vTint;\nvoid main() {')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWin = win;\nvTint = win2;');
     s.fragmentShader = s.fragmentShader
-      .replace('void main() {', 'uniform vec4 uGround;\nuniform float uGlassA;\nvarying float vWin;\nvoid main() {' + (useWin ? '\nif ( vWin < 0.0 ) discard;' : ''))
+      .replace('void main() {', 'uniform vec4 uGround;\nuniform float uGlassA;\nvarying float vWin;\nvarying float vTint;\nvoid main() {' + (useWin ? '\nif ( vWin < 0.0 ) discard;' : ''))
       .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + GROUND_GLSL)
       .replace(
         '#include <opaque_fragment>',
         `float fres = pow( 1.0 - saturate( dot( normal, normalize( vViewPosition ) ) ), 4.0 );
-        float ga = mix( uGlassA, 1.0, fres );
+        float ga = mix( vTint > 0.5 ? max( uGlassA, 0.86 ) : uGlassA, 1.0, fres );
         gl_FragColor = vec4( totalDiffuse * ga + reflectedLight.directSpecular * 0.45 + reflectedLight.indirectSpecular + totalEmissiveRadiance, ga );`,
       );
   };
@@ -146,7 +146,7 @@ function initMaterials(): void {
   GLASS.roughness = 0.12;
   GLASS.metalness = 0;
   GLASS.opacity = 1;
-  glassShader(GLASS, 0.55, true);
+  glassShader(GLASS, 0.66, true);
   GLASS.needsUpdate = true;
   CHROME.roughness = 0.14;
 }
@@ -504,6 +504,9 @@ export function hasBodyHD(spec: VehicleSpec): boolean {
   return CARLIKE.has(spec.body) || spec.body === 'pickup' || spec.body === 'van' || spec.body === 'bus' || spec.body === 'truck';
 }
 
+/** Where the muscle coupe's cabin sits: well back, behind a long bonnet. */
+const cabOffM = (L: number) => -L * 0.12;
+
 const WHITE_ISH = (c: number) => ((c >> 16) & 255) > 225 && ((c >> 8) & 255) > 225 && (c & 255) > 215;
 
 function finishFor(spec: VehicleSpec, color: number): 'metal' | 'solid' | 'matte' {
@@ -543,9 +546,13 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
 
   if (CARLIKE.has(b)) {
     // Real cars are lower than the gameplay box: trim the roof a little (holes are snapped to the shell).
-    if (b !== 'suv') d.roof = base + H * 0.93 - 0.035;
+    d.roof = base + H * (b === 'suv' ? 0.96 : b === 'super' ? 0.94 : 0.9) - 0.035;
     const roof = d.roof;
-    const low = b === 'super' ? 0.4 : b === 'coupe' ? 0.46 : b === 'suv' ? 0.58 : 0.48;
+    const low = b === 'super' ? 0.44 : b === 'coupe' ? 0.52 : b === 'suv' ? 0.6 : 0.54;
+    // Short overhangs: the wheels sit out at the corners.
+    const ov = Math.min(0.14, Math.max(0, ((L - wb) / 2 - 0.78) * 0.8));
+    d.axles = [wb / 2 + ov, -wb / 2 - ov];
+    d.ar = wheelR + 0.035;
     const bh = H * low;
     const cabLen = b === 'limo' ? L * 0.66 : b === 'hatch' ? L * 0.55 : b === 'super' ? L * 0.36 : b === 'coupe' ? L * 0.44 : b === 'suv' ? L * 0.62 : L * 0.5;
     const cabOff = b === 'hatch' ? -L * 0.14 : b === 'super' ? -L * 0.03 : b === 'suv' ? -L * 0.1 : -L * 0.06;
@@ -571,11 +578,13 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
     d.rTopF = b === 'suv' ? 0.12 : 0.16;
     d.rTopR = b === 'suv' || b === 'hatch' ? 0.08 : 0.09;
     d.rBotR = 0.1;
-    d.nTop = b === 'super' ? 3.4 : b === 'suv' ? 6 : k === 'classic' ? 4 : 5.5;
+    d.nTop = b === 'super' ? 4.2 : b === 'suv' ? 9 : k === 'classic' ? 4 : 8;
+    d.nBot = k === 'classic' ? 3 : 4.2;
+    d.glassInset = b === 'super' ? 0.075 : b === 'suv' ? 0.04 : 0.055;
     d.nGlass = b === 'super' ? 3 : b === 'suv' ? 5 : 3.8;
     d.tumble = b === 'super' ? 0.26 : b === 'suv' ? 0.1 : b === 'coupe' ? 0.2 : 0.17;
-    d.flare = b === 'super' ? 0.05 : k === 'sports' || k === 'muscle' || k === 'offroad' || k === 'rally' ? 0.035 : 0.015;
-    d.bulge = b === 'super' ? 0.45 : 0.58;
+    d.flare = b === 'super' ? 0.05 : k === 'sports' || k === 'muscle' || k === 'offroad' || k === 'rally' ? 0.04 : 0.028;
+    d.bulge = b === 'super' ? 0.6 : 0.78;
     if (k === 'offroad' || k === 'guard' || k === 'swat') {
       d.sill = base + 0.05;
       d.rPlanF = 0.18;
@@ -583,6 +592,25 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
       d.nTop = 7;
       d.nGlass = 7;
       d.tumble = 0.05;
+    }
+    if (k === 'muscle') {
+      d.zfb = cabOffM(L) + L * 0.19 + 0.4;
+      d.zrb = cabOffM(L) - L * 0.19;
+      d.zft = d.zfb - rise * 1.75;
+      d.zrt = d.zrb + rise * 2.3;
+      if (d.zft - d.zrt < 0.55) d.zrt = d.zft - 0.55;
+      d.noseY = d.belt - 0.06;
+      d.tailY = d.belt + 0.045;
+      d.bonnetPow = 2.8;
+      d.rPlanF = 0.26;
+      d.rPlanR = 0.2;
+      d.rTopF = 0.1;
+      d.rTopR = 0.07;
+      d.nTop = 9;
+      d.hips = 0.05;
+      d.flare = 0.03;
+      d.tumble = 0.24;
+      d.glassInset = 0.07;
     }
     const mid = (d.zft + d.zrt) / 2;
     if (b === 'coupe' || b === 'super') {
@@ -610,7 +638,7 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
     const ch = roof - d.belt;
     const sk = Math.min(1, ch / 0.62);
     seat = { x: W * 0.2, y: roof - 0.07 - 0.84 * sk, z: d.zft - 0.45, scale: sk };
-    lamp = k === 'classic' || k === 'hotrod' || k === 'microcar' ? 'round' : k === 'offroad' || k === 'guard' || k === 'swat' ? 'square' : b === 'super' || k === 'sports' || k === 'electric' || k === 'luxury' || k === 'gt' ? 'slim' : 'wrap';
+    lamp = k === 'classic' || k === 'hotrod' || k === 'microcar' ? 'round' : k === 'offroad' || k === 'guard' || k === 'swat' ? 'square' : b === 'super' || k === 'sports' || k === 'muscle' || k === 'electric' || k === 'luxury' || k === 'gt' ? 'slim' : 'wrap';
     rim = b === 'super' || k === 'sports' || k === 'interceptor' || k === 'gt' || k === 'rally' ? 'multi' : k === 'lowrider' || k === 'classic' || k === 'hotrod' ? 'wire' : k === 'offroad' || k === 'guard' || k === 'swat' || k === 'crossover' || b === 'suv' ? 'six' : k === 'taxi' || k === 'cruiser' || k === 'compact' || k === 'microcar' ? 'steel' : k === 'electric' ? 'aero' : 'split5';
   } else if (b === 'pickup') {
     d.belt = base + H * 0.5;
@@ -635,29 +663,38 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
     d.dloLean = 0;
     d.pillars = [cabZ + 0.05];
     d.bedFrom = d.zrb - 0.04;
+    d.bedFloor = d.belt - 0.4;
     d.sill = base;
+    d.glassInset = 0.03;
+    d.nBot = 5;
+    d.bulge = 0.8;
     doors = [d.zfb - 0.06, cabZ + 0.03, d.zrb + 0.04];
     seat = { x: W * 0.2, y: roof - 0.92, z: d.zft - 0.5, scale: 1 };
     lamp = 'square';
     rim = 'six';
   } else if (b === 'van') {
-    d.belt = base + H * (k === 'minivan' ? 0.4 : 0.38);
-    d.zfb = L / 2 - (k === 'minivan' ? 0.95 : 0.7);
+    d.belt = base + H * (k === 'minivan' ? 0.42 : 0.4);
+    d.zfb = L / 2 - (k === 'minivan' ? 0.95 : 0.9);
     d.zrb = -L / 2 + 0.07;
     d.zft = d.zfb - (roof - d.belt) * (k === 'minivan' ? 0.95 : 0.55);
     d.zrt = d.zrb + (roof - d.belt) * (k === 'minivan' ? 0.12 : 0.03);
-    d.noseY = d.belt - 0.12;
+    d.noseY = d.belt - (k === 'minivan' ? 0.1 : 0.07);
     d.tailY = d.belt;
-    d.bonnetPow = 1.5;
-    d.rPlanF = 0.3;
-    d.rPlanR = 0.12;
-    d.rTopF = 0.12;
-    d.rTopR = 0.06;
-    d.nTop = 6;
-    d.nGlass = k === 'minivan' ? 5 : 9;
-    d.tumble = k === 'minivan' ? 0.09 : 0.04;
-    d.roofSag = 0.01;
-    d.flare = 0.01;
+    d.bonnetPow = 2.2;
+    d.rPlanF = k === 'minivan' ? 0.26 : 0.17;
+    d.rPlanR = k === 'minivan' ? 0.1 : 0.045;
+    d.rTopF = k === 'minivan' ? 0.1 : 0.07;
+    d.rTopR = 0.03;
+    d.rBotF = 0.1;
+    d.rBotR = 0.06;
+    d.nTop = 10;
+    d.nBot = 6;
+    d.bulge = 0.82;
+    d.nGlass = k === 'minivan' ? 6 : 14;
+    d.tumble = k === 'minivan' ? 0.08 : 0.035;
+    d.glassInset = k === 'minivan' ? 0.03 : 0.012;
+    d.roofSag = 0.006;
+    d.flare = 0.018;
     d.sill = base;
     d.pillars = [d.zft - 0.55];
     if (k === 'minivan') {
@@ -670,6 +707,7 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
       d.dloLean = 0;
       d.pillars = [d.zft - 0.5];
       d.dloRear = d.zft - 0.5 - 0.62;
+      d.zrt = d.zrb; // solid rear doors (no rear screen) on the panel van
       doors = [d.zfb - 0.05, d.zft - 0.5, d.zft - 1.55, d.zft - 2.75];
     }
     seat = { x: W * 0.22, y: roof - 0.98, z: d.zft - 0.35, scale: 1 };
@@ -883,15 +921,6 @@ function liveryFor(spec: VehicleSpec, st: Style): LiverySpec | null {
           fitText(g, '27', cx, cy + sc * 0.01, sc * 0.26, sc * 0.2, '#111111', '900');
         },
       };
-    case 'muscle':
-      return {
-        ...base,
-        draw: (g, side, _px, py, sc) => {
-          if (side !== 'top') return;
-          g.fillStyle = '#f4f4f0';
-          for (const x of [-0.17, 0.17]) g.fillRect(0, py(x) - sc * 0.07, 2000, sc * 0.14);
-        },
-      };
     case 'ambulance':
       return {
         ...base,
@@ -1054,8 +1083,8 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const clad = k === 'offroad' || k === 'crossover' || k === 'guard' || k === 'swat' || b === 'pickup';
   buildLower(kit, d, 'paint|lower|M', 'under||MC', 'cabin|detail|MC', {
     pick: (c, n) => {
-      if (d.bedFrom !== undefined && c.z < d.bedFrom && n.y > 0.6 && c.y > d.belt - 0.03) {
-        return Math.abs(c.x) > sectionX(d, c.z, d.belt - 0.02) - 0.07 ? null : 'fabric||BC';
+      if (d.bedFrom !== undefined && d.bedFloor !== undefined && c.z < d.bedFrom && n.y > 0.6 && c.y > d.bedFloor - 0.03) {
+        return Math.abs(c.x) > sectionX(d, c.z, d.bedFloor - 0.02) - 0.07 ? null : 'fabric||BC';
       }
       if (clad && n.y > -0.55) {
         for (const ax of d.axles) {
@@ -1078,11 +1107,42 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     left: 'glass|glass|WL',
     right: 'glass|glass|WR',
     lining: 'liner||MC',
+    tint: b === 'bus' ? 'sides' : k === 'swat' || k === 'limo' || k === 'interceptor' || k === 'guard' ? 'all' : undefined,
   });
   void tint;
   if (d.open) {
     // Folded hood behind the seats.
     box('fabric', '', 0, d.belt + 0.05, d.zrb + 0.25, W * 0.78, 0.14, 0.42);
+  }
+
+  // ---- pickup bed: side walls with a capped rail, a tailgate, wheel tubs.
+  if (b === 'pickup' && d.bedFrom !== undefined && d.bedFloor !== undefined) {
+    const z0 = d.zMin + 0.02;
+    const z1 = d.bedFrom + 0.01;
+    const fl = d.bedFloor;
+    const h = d.belt - fl + 0.02;
+    const segs = 6;
+    for (let i = 0; i < segs; i++) {
+      const za = z0 + 0.06 + ((z1 - z0 - 0.06) * i) / segs;
+      const zb = z0 + 0.06 + ((z1 - z0 - 0.06) * (i + 1)) / segs;
+      const zc = (za + zb) / 2;
+      const x = sectionX(d, zc, fl - 0.04);
+      const region = zc > 0 ? 'M' : 'B';
+      for (const sx of [1, -1]) {
+        add('paint', '', roundedUnit(0.06, h, zb - za + 0.004), xf(sx * (x - 0.03), fl - 0.02 + h / 2, zc, 0.06, h, zb - za + 0.004), region + (sx > 0 ? 'L' : 'R'));
+        box('plastic', '', sx * (x - 0.035), d.belt + 0.012, zc, 0.085, 0.02, zb - za + 0.004);
+        box('fabric', 'detail', sx * (x - 0.065), fl + h / 2, zc, 0.01, h - 0.04, zb - za);
+      }
+    }
+    const xt = sectionX(d, z0 + 0.05, fl - 0.04) - 0.06;
+    add('paint', '', roundedUnit(xt * 2, h, 0.06), xf(0, fl - 0.02 + h / 2, z0 + 0.03, xt * 2, h, 0.06), 'BC');
+    box('fabric', 'detail', 0, fl + h / 2, z0 + 0.065, xt * 2 - 0.02, h - 0.04, 0.01);
+    box('satin', 'detail', 0, d.belt - 0.08, z0 - 0.002, 0.22, 0.035, 0.02);
+    // Cab back panel (bed side) and wheel tubs.
+    const xc = sectionX(d, d.bedFrom - 0.05, fl - 0.04) - 0.06;
+    box('fabric', 'detail', 0, fl + h / 2, d.bedFrom - 0.012, xc * 2, h, 0.02);
+    const ra = d.axles[d.axles.length - 1];
+    for (const sx of [1, -1]) box('fabric', 'detail', sx * (xc - 0.12), fl + 0.1, ra, 0.24, 0.2, d.ar * 1.8);
   }
 
   // ---- body detail
@@ -1161,7 +1221,16 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const iy0 = d.sill + (b === 'super' ? 0.03 : 0.08);
     const ih = Math.max(0.2, ol.faceEnds(iy1)[0] - 0.2);
     if (iy1 < gY0 - 0.03) patch(kit, 'grille||F', ol, iy0, iy1, () => [0, ih], 0.004, 0.004, true, 6, 2);
-    if (b === 'super' || k === 'sports' || k === 'gt' || k === 'rally') patch(kit, 'gloss||F', ol, d.sill + 0.012, d.sill + 0.03, () => [0, ol.faceEnds(d.sill + 0.02)[0] + 0.05], 0.02, 0.02, true, 8, 1);
+    if (k === 'muscle') {
+      // Aggressive corner intakes with a vertical blade, under the slim lamps.
+      const y0 = d.sill + 0.1;
+      const y1 = d.sill + 0.3;
+      const fe = ol.faceEnds((y0 + y1) / 2)[0];
+      patch(kit, 'gloss||F', ol, y0 - 0.012, y1 + 0.012, () => [fe - 0.42, fe - 0.02], 0.003, 0.003, true, 6, 2);
+      patch(kit, 'grille||F', ol, y0, y1, () => [fe - 0.4, fe - 0.04], 0.008, 0.004, true, 6, 2);
+      patch(kit, 'satin||F', ol, y0, y1, () => [fe - 0.2, fe - 0.17], 0.012, 0.006, true, 1, 2);
+    }
+    if (b === 'super' || k === 'sports' || k === 'gt' || k === 'rally' || k === 'muscle') patch(kit, 'gloss||F', ol, d.sill + 0.012, d.sill + 0.03, () => [0, ol.faceEnds(d.sill + 0.02)[0] + 0.05], 0.02, 0.02, true, 8, 1);
   }
   // Badge.
   if (b !== 'bus') {
@@ -1185,9 +1254,21 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const tMid = (tY0 + tY1) / 2;
   const [, tailStart] = ol.faceEnds(tMid);
   const tTot = ol.length(tMid);
-  if (!truckCab) {
-    const wrapT = b === 'van' || b === 'bus' || b === 'pickup' ? 0.04 : 0.16;
-    const innerT = b === 'van' || b === 'bus' || b === 'pickup' ? 0.16 : st.lamp === 'slim' ? 0.3 : 0.36;
+  if (b === 'pickup' && d.bedFloor !== undefined) {
+    // Tall lamps on the back of the bed walls.
+    const z = d.zMin + 0.035;
+    const y0 = d.bedFloor + 0.02;
+    const y1 = d.belt - 0.04;
+    for (const sx of [1, -1]) {
+      const x = sx * (sectionX(d, z + 0.05, d.bedFloor - 0.04) - 0.03);
+      box('redLens', '', x, (y0 + y1) / 2, z - 0.032, 0.05, y1 - y0, 0.012);
+      box('brake', 'brake', x, y1 - 0.1, z - 0.04, 0.035, 0.12, 0.006);
+      box('reverse', '', x, y0 + 0.08, z - 0.04, 0.035, 0.07, 0.006);
+    }
+  }
+  if (!truckCab && b !== 'pickup') {
+    const wrapT = b === 'van' || b === 'bus' ? 0.04 : 0.16;
+    const innerT = b === 'van' || b === 'bus' ? 0.16 : st.lamp === 'slim' ? 0.3 : 0.36;
     const tShape = (v: number): [number, number] => [tailStart - wrapT - (st.lamp === 'wrap' ? 0.05 * v : 0), Math.min(tTot - 0.02, tailStart + Math.min(innerT, Math.max(0.1, (tTot - tailStart) * 0.55)))];
     patch(kit, 'redLens||B', ol, tY0, tY1, tShape, 0.004, 0.006, true, 12, 3);
     // LED brake lights: two light guides inside the lens.
@@ -1200,7 +1281,17 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     patch(kit, 'reverse||B', ol, tY0 + 0.012, tY0 + tH * 0.42, () => [ru - 0.06, ru + 0.03], 0.008, 0.004, true, 3, 1);
     patch(kit, 'amber||B', ol, tY0 + tH * 0.52, tY1 - 0.012, () => [ru - 0.06, ru + 0.03], 0.008, 0.004, true, 3, 1);
     // A full-width light bar across the tail on modern cars.
-    if (k === 'electric' || k === 'luxury' || k === 'gt' || k === 'supercar' || k === 'crossover') {
+    if (k === 'electric' || k === 'luxury' || k === 'gt' || k === 'supercar' || k === 'crossover' || k === 'muscle') {
+      // The coupe's lamps sit in a gloss-black tail panel across the whole back.
+      if (k === 'muscle') {
+        const y = tMid;
+        ol.at(tTot, y, 0, P, N);
+        const hw = sectionX(d, d.zMin + 0.012, y) - 0.02;
+        box('gloss', '', 0, y, P.z - 0.004, hw * 2, tH + 0.04, 0.012);
+        box('redLens', '', 0, y + 0.012, P.z - 0.011, hw * 2 - 0.04, 0.045, 0.008);
+        box('brake', 'brake', 0, y + 0.012, P.z - 0.016, hw * 2 - 0.1, 0.014, 0.004);
+        box('reverse', '', 0, y - 0.035, P.z - 0.011, 0.3, 0.022, 0.006);
+      }
       const y = tY0 + tH * 0.72;
       patch(kit, 'redLens||B', ol, y - 0.012, y + 0.012, () => [tShape(0)[1] - 0.02, tTot], 0.005, 0.005, true, 12, 1);
       patch(kit, 'brake|brake|B', ol, y - 0.005, y + 0.005, () => [tShape(0)[1] - 0.02, tTot], 0.009, 0.004, true, 12, 1);
@@ -1245,11 +1336,14 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const mz = d.zfb - (truckCab ? 0.05 : 0.16);
     const my = d.belt + (truckCab || b === 'van' ? 0.25 : 0.07);
     const mx = sectionX(d, Math.min(mz, d.zMax - 0.05), d.belt - 0.02);
-    const big = truckCab || b === 'van' ? 1.6 : 1;
+    const tall = truckCab || b === 'van';
+    const mw = tall ? 0.2 : 0.17;
+    const mh = tall ? 0.3 : 0.1;
     for (const sx of [1, -1]) {
-      box('satin', '', sx * (mx + 0.04), my - 0.03 * big, mz, 0.09, 0.03, 0.07);
-      sph('paint', '', sx * (mx + 0.11 * big), my, mz - 0.01, 0.1 * big, 0.065 * big, 0.06 * big, 0, 0);
-      sph('mirror', '', sx * (mx + 0.11 * big), my, mz - 0.05 * big, 0.085 * big, 0.052 * big, 0.012, 0, 0);
+      box('satin', '', sx * (mx + 0.04), my - mh * 0.3, mz, 0.09, 0.03, 0.06);
+      const cx = sx * (mx + 0.06 + mw / 2);
+      box(tall ? 'plastic' : 'paint', '', cx, my, mz - 0.01, mw, mh, 0.075, 0, sx * -0.12);
+      box('mirror', '', cx - sx * 0.003, my, mz - 0.05, mw - 0.025, mh - 0.025, 0.008, 0, sx * -0.12);
     }
   }
   // Wipers, resting on the base of the windscreen.
@@ -1276,7 +1370,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   if (k !== 'electric' && !truckCab && b !== 'bus') {
     const twin = k === 'sports' || k === 'muscle' || k === 'supercar' || k === 'gt' || k === 'luxury' || k === 'interceptor';
     const ey = d.sill + 0.04;
-    for (const ex of twin ? [-W * 0.3, W * 0.3] : [-W * 0.3]) {
+    for (const ex of k === 'muscle' ? [-W * 0.33, -W * 0.27, W * 0.27, W * 0.33] : twin ? [-W * 0.3, W * 0.3] : [-W * 0.3]) {
       const ez = section(d, zR + 0.05).yBot > ey ? zR + 0.12 : zR + 0.02;
       cyl('chrome', '', ex, ey, ez, 0.038, 0.18, Math.PI / 2);
       cyl('under', '', ex, ey, ez - 0.002, 0.03, 0.182, Math.PI / 2);
@@ -1332,28 +1426,29 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const sirensR: [number, number, number, number, number, number][] = [];
   const sirensB: [number, number, number, number, number, number][] = [];
   const lightbar = (z: number, w: number) => {
+    // A slim low-profile LED bar on two feet: dark base, clear lens, LED modules inside.
     const y = roofY(z);
-    for (const sx of [-1, 1]) box('satin', '', sx * w * 0.36, y + 0.015, z, 0.06, 0.04, 0.2);
-    box('satin', '', 0, y + 0.05, z, w, 0.04, 0.3);
-    box('lens', '', 0, y + 0.115, z, w + 0.02, 0.1, 0.3);
-    const n = 5;
+    for (const sx of [-1, 1]) box('satin', '', sx * w * 0.38, y + 0.012, z, 0.05, 0.025, 0.12);
+    box('satin', '', 0, y + 0.032, z, w, 0.022, 0.24);
+    box('lens', '', 0, y + 0.07, z, w + 0.01, 0.06, 0.25);
+    const n = 6;
     for (let i = 0; i < n; i++) {
-      const x = w / 2 - 0.08 - (i * (w / 2 - 0.16)) / (n - 1);
-      for (const zz of [z + 0.08, z - 0.08]) {
-        sirensR.push([x, y + 0.11, zz, 0.085, 0.06, 0.05]);
-        sirensB.push([-x, y + 0.11, zz, 0.085, 0.06, 0.05]);
+      const x = w / 2 - 0.07 - (i * (w / 2 - 0.12)) / (n - 1);
+      for (const zz of [z + 0.075, z - 0.075]) {
+        sirensR.push([x, y + 0.068, zz, 0.07, 0.035, 0.04]);
+        sirensB.push([-x, y + 0.068, zz, 0.07, 0.035, 0.04]);
       }
     }
-    box('reflector', '', 0, y + 0.11, z + 0.1, 0.12, 0.05, 0.04);
   };
   const pushBar = (wide: number) => {
-    const y0 = d.sill + 0.12;
-    const y1 = lampY1 + 0.02;
-    ol.at(0, (y0 + y1) / 2, 0.12, P, N);
+    // A low bumper guard: two slim uprights and one rubber-faced bar under the grille (not a cage).
+    const y0 = d.sill + 0.1;
+    const y1 = Math.min(lampY1 - 0.06, d.sill + 0.42);
+    ol.at(0, (y0 + y1) / 2, 0.07, P, N);
     const z = P.z;
-    for (const x of [-wide * 0.28, wide * 0.28]) box('gloss', '', x, (y0 + y1) / 2, z, 0.06, y1 - y0, 0.06);
-    for (const y of [y0 + 0.05, y1 - 0.05]) box('gloss', '', 0, y, z + 0.02, wide * 0.7, 0.05, 0.05);
-    box('rubber', '', 0, (y0 + y1) / 2, z + 0.04, wide * 0.6, 0.12, 0.03);
+    for (const x of [-wide * 0.2, wide * 0.2]) box('plastic', '', x, (y0 + y1) / 2, z - 0.02, 0.045, y1 - y0, 0.07);
+    box('plastic', '', 0, y1 - 0.04, z, wide * 0.5, 0.05, 0.05);
+    box('rubber', '', 0, y1 - 0.04, z + 0.028, wide * 0.46, 0.035, 0.012);
   };
   const rails = (h: number) => {
     const z0 = d.zrt + 0.05;
@@ -1367,6 +1462,26 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     }
   };
 
+  if (b === 'van' && k !== 'minivan') {
+    // Panel van: roof gutters, the sliding-door track, split rear doors with hinges and handles.
+    const gx = (z: number, y: number) => (sectionX(d, z, d.belt) - (d.glassInset ?? 0)) * (1 - (d.tumble * (y - d.belt)) / Math.max(0.1, d.roof - d.belt));
+    const zg0 = d.zrb + 0.06;
+    const zg1 = d.zft - 0.15;
+    const zgc = (zg0 + zg1) / 2;
+    const gy = d.roof - 0.07;
+    for (const sx of [1, -1]) box('plastic', '', sx * (gx(zgc, gy) + 0.008), gy, zgc, 0.02, 0.018, zg1 - zg0);
+    const ty = d.belt + (d.roof - d.belt) * 0.5;
+    const tz0 = d.zrb + 0.15;
+    const tz1 = st.doors[2] ?? d.zrb + 1.2;
+    box('satin', '', -(gx((tz0 + tz1) / 2, ty) + 0.008), ty, (tz0 + tz1) / 2, 0.016, 0.03, tz1 - tz0);
+    // Rear doors: centre split, hinges at the outer edges, a handle on the right-hand door.
+    const zb = d.zrb - 0.004;
+    box('under', '', 0, (d.belt + d.roof) / 2 - 0.02, zb, 0.008, d.roof - d.belt - 0.12, 0.01);
+    ol.at(ol.length(d.belt - 0.2), d.belt - 0.2, 0, P, N);
+    box('under', '', 0, (d.sill + d.belt) / 2 + 0.06, P.z - 0.004, 0.008, d.belt - d.sill - 0.18, 0.01);
+    for (const sx of [1, -1]) for (const y of [d.belt - 0.2, d.belt + 0.25, d.roof - 0.3]) box('satin', 'detail', sx * (W / 2 - 0.06), y, (y > d.belt ? zb : P.z) - 0.01, 0.03, 0.08, 0.03);
+    box('satin', 'detail', -0.12, d.belt + 0.05, zb - 0.012, 0.14, 0.03, 0.03);
+  }
   if (k === 'cruiser') {
     lightbar((d.zft + d.zrt) / 2 + 0.1, W * 0.78);
     pushBar(W);
@@ -1419,11 +1534,11 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     box('taxiLit', '', 0, y + 0.13, z, 0.6, 0.18, 0.24);
   }
   if (k === 'muscle') {
-    // Bonnet scoop.
+    // A low power bulge down the bonnet with two heat vents.
     const z = (d.zfb + zF) / 2 - 0.05;
     const y = section(d, z).yTop;
-    box('paint', '', 0, y + 0.03, z, W * 0.32, 0.1, 0.55);
-    box('gloss', '', 0, y + 0.045, z + 0.26, W * 0.26, 0.05, 0.04);
+    box('paint', '', 0, y - 0.005, z, W * 0.36, 0.045, (zF - d.zfb) * 0.75, -0.04);
+    for (const sx of [-1, 1]) box('gloss', '', sx * W * 0.1, y + 0.018, z + 0.12, W * 0.08, 0.006, 0.16, -0.04);
   }
   if (k === 'hotrod') {
     const z = (d.zfb + zF) / 2;

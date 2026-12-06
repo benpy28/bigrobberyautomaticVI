@@ -140,8 +140,14 @@ export interface Design {
   open: boolean;
   /** Lower-body top within the cabin rises this far above the belt (hidden inside the glass). */
   cabinHump: number;
-  /** Pickup: closed bed (tonneau) from the cab back to the tail. */
+  /** Pickup: load bed from the cab back to the tail. */
   bedFrom?: number;
+  /** Pickup: the bed floor height (the lower shell drops to it behind bedFrom; walls are added separately). */
+  bedFloor?: number;
+  /** How far the side glass sits in from the body side at the beltline (the shoulder ledge). */
+  glassInset?: number;
+  /** Extra width over the rear wheels (wide hips). */
+  hips?: number;
 }
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -178,6 +184,7 @@ export function section(d: Design, z: number): Section {
   for (const ax of d.axles) {
     const dz = z - ax;
     hw += d.flare * Math.exp(-(dz * dz) / (d.ar * d.ar * 0.9));
+    if (d.hips && ax === d.axles[d.axles.length - 1]) hw += d.hips * Math.exp(-(dz * dz) / (d.ar * d.ar * 2.2));
     if (Math.abs(dz) < d.ar) arch = Math.max(arch, d.wheelR + Math.sqrt(d.ar * d.ar - dz * dz));
   }
   // Top: bonnet, cabin, boot deck.
@@ -191,6 +198,7 @@ export function section(d: Design, z: number): Section {
     const u = clamp((d.zrb - z) / Math.max(0.01, d.zrb - d.zMin), 0, 1);
     top = d.belt + (d.tailY - d.belt) * Math.pow(u, 1.5);
   }
+  if (d.bedFrom !== undefined && d.bedFloor !== undefined && z < d.bedFrom) top = d.bedFloor;
   // Inside the glasshouse the lower shell rises a little so the glass meets it flush at the belt.
   const inCab = smooth(d.zrb - 0.02, d.zrb + 0.12, z) * (1 - smooth(d.zfb - 0.12, d.zfb + 0.02, z));
   top += d.cabinHump * inCab;
@@ -382,7 +390,7 @@ export interface LowerOpts {
  * a dark cabin floor where you look in through the glass.
  */
 export function buildLower(kit: Kit, d: Design, paintKey: string, underKey: string, cabinKey: string, opts: LowerOpts = {}): void {
-  const zs = stations(d, d.zMin, d.zMax, 0.06, [d.zfb, d.zrb]);
+  const zs = stations(d, d.zMin, d.zMax, 0.06, d.bedFrom !== undefined ? [d.zfb, d.zrb, d.bedFrom + 0.01, d.bedFrom - 0.01] : [d.zfb, d.zrb]);
   const p: THREE.Vector3[][] = [];
   for (const z of zs) {
     const half = lowerRing(d, z);
@@ -460,6 +468,8 @@ export interface GlassKeys {
   trim: string;
   /** Headliner: the inside of the roof and pillars, seen through the far windows from below the roofline. */
   lining?: string;
+  /** Darker (privacy / coach) glass: on the side windows only, or on every pane. */
+  tint?: 'sides' | 'all';
 }
 
 /**
@@ -482,7 +492,7 @@ export function buildGlasshouse(kit: Kit, d: Design, keys: GlassKeys): void {
   const wTop = 0.035; // roof rail above the side glass
   const lean = Math.sqrt(1 + d.dloLean * d.dloLean);
   for (const z of zs) {
-    const gw = sectionX(d, z, d.belt) - 0.002;
+    const gw = sectionX(d, z, d.belt) - (d.glassInset ?? 0.002);
     const ring = glassRing(d, z, gw);
     const row: THREE.Vector3[] = [];
     const f: number[] = [];
@@ -528,7 +538,9 @@ export function buildGlasshouse(kit: Kit, d: Design, keys: GlassKeys): void {
         const o = e1.cross(e2).dot(nn) < 0 ? [0, 2, 1] : [0, 1, 2];
         const emit = (key: string, w: number[], lift = 0) => {
           const PP = o.map((k) => (lift ? off.copy(N[k]).multiplyScalar(lift).add(P[k]).clone() : P[k]));
-          kit.tri(key, PP[0], PP[1], PP[2], N[o[0]], N[o[1]], N[o[2]], undefined, o.map((k) => w[k]));
+          // The second window field carries the tint flag on glass (the glass shader reads it).
+          const tinted = keys.tint === 'all' ? key !== keys.paint && key !== keys.trim : keys.tint === 'sides' && (key === keys.left || key === keys.right);
+          kit.tri(key, PP[0], PP[1], PP[2], N[o[0]], N[o[1]], N[o[2]], undefined, o.map((k) => w[k]), tinted ? [1, 1, 1] : undefined);
         };
         const f = v.map(([a, b]) => wF[a][b]);
         const r = v.map(([a, b]) => wR[a][b]);

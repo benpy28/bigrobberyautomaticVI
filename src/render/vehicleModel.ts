@@ -68,7 +68,9 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     paint.push(m);
     return m;
   };
-  const wheelR = spec.body === 'bus' || spec.body === 'truck' ? 0.52 : spec.body === 'bike' ? 0.34 : spec.body === 'buggy' ? 0.45 : spec.body === 'suv' || spec.body === 'pickup' ? 0.42 : 0.36;
+  // Ultra cars get bigger wheels (modern rim/tyre sizes): the visual radius only, the sim is unchanged.
+  const hdCar = HD && hasBodyHD(spec) && spec.body !== 'bus' && spec.body !== 'truck' && spec.body !== 'van';
+  const wheelR = (spec.body === 'bus' || spec.body === 'truck' ? 0.52 : spec.body === 'bike' ? 0.34 : spec.body === 'buggy' ? 0.45 : spec.body === 'suv' || spec.body === 'pickup' ? 0.42 : 0.36) * (hdCar ? 1.07 : 1);
   const base = wheelR * 0.75;
   const brake: THREE.Mesh[] = [];
   const sirenRed: THREE.Mesh[] = [];
@@ -445,12 +447,12 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   const frontWheels: THREE.Group[] = [];
   const axles = axlesHD ? [...axlesHD] : spec.body === 'bike' ? [spec.wheelBase / 2, -spec.wheelBase / 2] : spec.body === 'bus' || spec.body === 'truck' || spec.kind === 'limo' ? [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1] : [spec.wheelBase / 2, -spec.wheelBase / 2];
   const sides = spec.body === 'bike' ? [0] : [-1, 1];
-  const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : HD && (spec.body === 'bus' || spec.body === 'truck') ? 0.32 : HD && (spec.kind === 'supercar' || spec.kind === 'sports' || spec.kind === 'gt' || spec.kind === 'muscle') ? 0.3 : 0.28;
+  const tireW = spec.body === 'bike' ? 0.16 : spec.body === 'buggy' ? 0.42 : HD && (spec.body === 'bus' || spec.body === 'truck') ? 0.32 : HD && (spec.kind === 'supercar' || spec.kind === 'sports' || spec.kind === 'gt' || spec.kind === 'muscle') ? 0.32 : hdCar ? 0.29 : 0.28;
   if (spec.body === 'boat' || spec.body === 'tank') axles.length = 0;
   axles.forEach((z, ai) => {
     for (const sdx of sides) {
       const g = new THREE.Group();
-      g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : axlesHD ? tireW / 2 + 0.03 : 0.12)), wheelR, z);
+      g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : axlesHD ? tireW / 2 + 0.008 : 0.12)), wheelR, z);
       if (HD) {
         const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic', rimHD);
         w.scale.set(tireW * (sdx || 1), wheelR, wheelR);
