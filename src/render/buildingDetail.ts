@@ -962,6 +962,11 @@ const FAR = 2400;
 const WIDE = 900;
 const MID = 330;
 const NEAR = 140;
+/**
+ * Chunk size by range: pieces drawn out to the fog are in view from many chunks at once (one draw
+ * each), so those batches get bigger chunks; the near ones keep small chunks for the distance cull.
+ */
+export const cellFor = (range: number): number => (range >= FAR ? CELL * 4 : range >= WIDE ? CELL * 2 : CELL);
 
 class Batch {
   private data: number[] = [];
@@ -990,8 +995,9 @@ class Batch {
   }
   build(out: THREE.Group, chunks: Chunk[]): void {
     const buckets = new Map<string, number[]>();
+    const cell = cellFor(this.range);
     for (let i = 0; i < this.count; i++) {
-      const key = `${Math.floor(this.data[i * 9] / CELL)},${Math.floor(this.data[i * 9 + 2] / CELL)}`;
+      const key = `${Math.floor(this.data[i * 9] / cell)},${Math.floor(this.data[i * 9 + 2] / cell)}`;
       let l = buckets.get(key);
       if (!l) buckets.set(key, (l = []));
       l.push(i);
@@ -1019,8 +1025,8 @@ class Batch {
       mesh.computeBoundingSphere();
       mesh.matrixAutoUpdate = false;
       out.add(mesh);
-      const [cx, cz] = key.split(',').map((v) => (Number(v) + 0.5) * CELL);
-      chunks.push({ mesh, x: cx, z: cz, range: this.range });
+      const [cx, cz] = key.split(',').map((v) => (Number(v) + 0.5) * cell);
+      chunks.push({ mesh, x: cx, z: cz, range: this.range, half: cell / 2 });
     }
   }
 }
@@ -1030,6 +1036,8 @@ interface Chunk {
   x: number;
   z: number;
   range: number;
+  /** Half the chunk's size. */
+  half: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -2233,8 +2241,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     u.uTime.value = performance.now() / 1000;
     facadeTime.value = u.uTime.value;
     for (const c of chunks) {
-      const dx = Math.max(0, Math.abs(c.x - p.x) - CELL / 2);
-      const dz = Math.max(0, Math.abs(c.z - p.z) - CELL / 2);
+      const dx = Math.max(0, Math.abs(c.x - p.x) - c.half);
+      const dz = Math.max(0, Math.abs(c.z - p.z) - c.half);
       c.mesh.visible = dx * dx + dz * dz < c.range * c.range;
     }
   };
