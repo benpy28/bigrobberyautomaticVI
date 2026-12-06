@@ -304,6 +304,18 @@ const GRIME = (amount: number, yLow: number, yHigh: number, scale = 3.0) => `
 }`;
 
 const matCache = new Map<string, THREE.Material>();
+
+/**
+ * Recolouring: while a kind's first model is built, every material that depends on the vehicle's
+ * colour is noted with how to make it for another colour. Later colours of that kind clone the first
+ * model (geometry shared) and swap those materials instead of sculpting the whole model again (a
+ * motorbike or a boat took 100+ ms on the main thread: a hitch whenever a new colour drove into view).
+ */
+let recolor: Map<THREE.Material, (c: number) => THREE.Material> | null = null;
+function tint<M extends THREE.Material>(m: M, make: (c: number) => THREE.Material): M {
+  recolor?.set(m, make);
+  return m;
+}
 function cached<M extends THREE.Material>(key: string, make: () => M): M {
   let m = matCache.get(key) as M | undefined;
   if (!m) matCache.set(key, (m = make()));
@@ -642,7 +654,7 @@ function bikeFront(b: Built, g: BikeGeo, parent: THREE.Group, build: (steer: THR
 function buildSportBike(color: number): Built {
   const b = shell();
   const P = new Parts();
-  const pnt = paint(color, 0.15, 0.3);
+  const pnt = tint(paint(color, 0.15, 0.3), (c) => paint(c, 0.15, 0.3));
   const blk = BLACK();
   const g: BikeGeo = { rake: 0.42, head: [0.93, 0.46], forkLen: 0.68, offset: 0.035, rF: 0.31, rR: 0.315, wF: 0.12, wR: 0.19, zR: -0.75 };
   // --- bodywork
@@ -777,7 +789,7 @@ function buildSportBike(color: number): Built {
     const R = new Parts();
     figure(
       pose({ pelvis: v3(0, 0.98, -0.25), chest: v3(0, 1.3, 0.08), head: v3(0, 1.43, 0.24), hip: v3(0.12, 0.97, -0.2), knee: v3(0.2, 0.86, 0.16), foot: v3(0.17, 0.44, -0.2), shoulder: v3(0.19, 1.27, 0.06), elbow: v3(0.27, 1.07, 0.24), hand: v3(0.3, 0.92, 0.48) }),
-      { top: pbr(0x1a1b1f, 0.45), legs: pbr(0x1a1b1f, 0.45), shoes: pbr(0x0d0d0d, 0.4), head: 'helmet', helmet: paint(color === 0x111111 ? 0xc8102e : 0x15161a, 0.05, 0.1), gloves: pbr(0x111111, 0.5) },
+      { top: pbr(0x1a1b1f, 0.45), legs: pbr(0x1a1b1f, 0.45), shoes: pbr(0x0d0d0d, 0.4), head: 'helmet', helmet: tint(paint(color === 0x111111 ? 0xc8102e : 0x15161a, 0.05, 0.1), (c) => paint(c === 0x111111 ? 0xc8102e : 0x15161a, 0.05, 0.1)), gloves: pbr(0x111111, 0.5) },
       R,
     );
     R.emit(rider);
@@ -800,8 +812,8 @@ function tagPaint(o: THREE.Object3D, ...mats: THREE.Material[]): void {
 function buildScooter(color: number): Built {
   const b = shell();
   const P = new Parts();
-  const pnt = paint(color, 0.15, 0.15);
-  const pntD = paint(color, 0.15, 0.15, THREE.DoubleSide);
+  const pnt = tint(paint(color, 0.15, 0.15), (c) => paint(c, 0.15, 0.15));
+  const pntD = tint(paint(color, 0.15, 0.15, THREE.DoubleSide), (c) => paint(c, 0.15, 0.15, THREE.DoubleSide));
   const blk = BLACK();
   const g: BikeGeo = { rake: 0.45, head: [0.93, 0.36], forkLen: 0.72, offset: 0.06, rF: 0.26, rR: 0.26, wF: 0.11, wR: 0.12, zR: -0.6 };
   // Rear bodywork: a full rounded cowl over the engine and rear wheel.
@@ -895,7 +907,7 @@ function buildScooter(color: number): Built {
 function buildChopper(color: number): Built {
   const b = shell();
   const P = new Parts();
-  const pnt = paint(color, 0.15, 0.4);
+  const pnt = tint(paint(color, 0.15, 0.4), (c) => paint(c, 0.15, 0.4));
   const blk = pbr(0x0e0e0f, 0.35, 0.3, 0.2);
   const g: BikeGeo = { rake: 0.62, head: [1.0, 0.56], forkLen: 0.83, offset: 0.04, rF: 0.34, rR: 0.33, wF: 0.09, wR: 0.24, zR: -0.9 };
   // Frame: black tubes, backbone, down tubes, lower rails and seat stays.
@@ -1073,6 +1085,7 @@ interface HullOpts {
 function hullPaint(key: string, top: number, bottom: number, boot: number, stripe: number | null, opts: HullOpts = {}): THREE.MeshPhysicalMaterial {
   return cached('hull|' + key, () => {
     const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0, clearcoat: opts.clear === false ? 0 : 0.7, clearcoatRoughness: 0.18, side: THREE.DoubleSide });
+    m.name = 'hull|' + key;
     const c = (n: number) => new THREE.Color(n);
     const u: Record<string, THREE.IUniform> = { uTop: { value: c(top) }, uBot: { value: c(bottom) }, uBoot: { value: c(boot) }, uStr: { value: c(stripe ?? top) } };
     const decl = 'uniform vec3 uTop, uBot, uBoot, uStr;\n';
@@ -1105,7 +1118,8 @@ function hullPaint(key: string, top: number, bottom: number, boot: number, strip
       sRough += (1.0 - above) * 0.45;
       diffuseColor.rgb = c;
     }`;
-    return surface(m, 'hull' + key, code, u, decl);
+    // One program per hull design: the colours are uniforms, so a new colour must not compile a new shader.
+    return surface(m, 'hull' + key.replace(/\d+$/, ''), code, u, decl);
   });
 }
 
@@ -1202,7 +1216,7 @@ function addOccupants(b: Built, seats: V3[], wheelAt: V3): void {
 function buildJetSki(color: number): Built {
   const b = shell();
   const P = new Parts();
-  const pnt = paint(color, 0.1, 0.1);
+  const pnt = tint(paint(color, 0.1, 0.1), (c) => paint(c, 0.1, 0.1));
   const H = hull(
     [
       [-1.55, 0.55, -0.16, 0.24, 0.3, 0.3, 0.14],
@@ -1214,7 +1228,8 @@ function buildJetSki(color: number): Built {
     ],
     5,
   );
-  P.add(hullPaint('jet' + color, 0xf2f2f0, 0x2a2d31, 0x2a2d31, color, { wl: -0.02, bootW: 0.0, stripeY: [0.1, 0.03, 0.03, -1.5, 1.3] }), H.shell);
+  const jetHull = (c: number) => hullPaint('jet' + c, 0xf2f2f0, 0x2a2d31, 0x2a2d31, c, { wl: -0.02, bootW: 0.0, stripeY: [0.1, 0.03, 0.03, -1.5, 1.3] });
+  P.add(tint(jetHull(color), jetHull), H.shell);
   P.add(deckMat(0x3a3d42), H.deck);
   // Upper body: tunnel, hood and nose in the main colour.
   P.add(pnt, body([[-1.5, 0.36, 0.2, 0.1, 0.06], [-0.9, 0.42, 0.22, 0.14, 0.12], [-0.1, 0.46, 0.25, 0.17, 0.16], [0.35, 0.52, 0.4, 0.26, 0.22], [0.85, 0.5, 0.42, 0.21, 0.2], [1.3, 0.42, 0.24, 0.11, 0.1], [1.55, 0.37, 0.03, 0.03, 0.03]], 4, 2.6));
@@ -1273,7 +1288,8 @@ function buildSpeedboat(color: number): Built {
   const b = shell();
   const P = new Parts();
   const white = 0xf3f1ea;
-  const accent = color === 0xffffff ? 0x1d3557 : color;
+  const accentOf = (c: number) => (c === 0xffffff ? 0x1d3557 : c);
+  const accent = accentOf(color);
   const H = hull(
     [
       [-3.5, 1.12, -0.3, 0.72, 0.36, 0.28, 0.2],
@@ -1287,7 +1303,8 @@ function buildSpeedboat(color: number): Built {
     ],
     4,
   );
-  const hp = hullPaint('speed' + color, white, 0x1d2126, accent, accent, { wl: 0.03, bootW: 0.06, stripeY: [0.5, 0.045, 0.04, -3.3, 2.9] });
+  const speedHull = (c: number) => hullPaint('speed' + c, white, 0x1d2126, accentOf(c), accentOf(c), { wl: 0.03, bootW: 0.06, stripeY: [0.5, 0.045, 0.04, -3.3, 2.9] });
+  const hp = tint(speedHull(color), speedHull);
   P.add(hp, H.shell);
   P.add(deckMat(0xe9e6de), H.deck);
   // Rub rail along the sheer.
@@ -1327,7 +1344,7 @@ function buildSpeedboat(color: number): Built {
   P.add(CHROME(), bentTube([v3(0.35, 0.78, 0.4), v3(0.35, 0.82, 0.35), v3(0.8, 0.82, 0.35), v3(0.8, 0.78, 0.4)], 0.012, 0.03));
   // Seats: two buckets on pedestals, the rear bench and a sunpad over the engine.
   const vinyl = pbr(0xeeebe4, 0.55);
-  const piping = pbr(accent, 0.5);
+  const piping = tint(pbr(accent, 0.5), (c) => pbr(accentOf(c), 0.5));
   for (const sx of [-1, 1]) {
     P.add(STEEL(), rod(v3(sx * 0.55, 0.28, -0.3), v3(sx * 0.55, 0.45, -0.3), 0.04, 10));
     P.add(vinyl, rbox(0.5, 0.12, 0.5, 0.05), T(sx * 0.55, 0.52, -0.3));
@@ -1374,7 +1391,8 @@ function buildFishingBoat(color: number): Built {
     ],
     4,
   );
-  const hp = hullPaint('fish' + color, color, 0x7a1e16, 0x161616, 0xf0ede4, { wl: 0.0, bootW: 0.1, stripeY: [0.86, 0.035, 0.06, -4.6, 4.7], rust: 0.8, clear: false });
+  const fishHull = (c: number) => hullPaint('fish' + c, c, 0x7a1e16, 0x161616, 0xf0ede4, { wl: 0.0, bootW: 0.1, stripeY: [0.86, 0.035, 0.06, -4.6, 4.7], rust: 0.8, clear: false });
+  const hp = tint(fishHull(color), fishHull);
   P.add(hp, H.shell);
   P.add(deckMat(0x6d6a62), H.deck);
   // Wooden cap rail on the bulwark, rubbing strake, tyre fenders.
@@ -1515,7 +1533,7 @@ function buildPoliceBoat(color: number): Built {
 function buildBuggy(color: number): Built {
   const b = shell();
   const P = new Parts();
-  const cage = paint(color, 0.45, 0.2);
+  const cage = tint(paint(color, 0.45, 0.2), (c) => paint(c, 0.45, 0.2));
   const r = 0.45;
   const t = 0.028;
   for (const sx of [-1, 1]) {
@@ -1554,7 +1572,7 @@ function buildBuggy(color: number): Built {
   P.add(cage, rod(v3(-0.5, 0.4, -0.5), v3(0.48, 1.4, -0.42), t * 0.9));
   // Floor pan and the fibreglass nose.
   P.add(ALLOY(), rbox(0.95, 0.02, 2.1, 0.008), T(0, 0.37, 0.0));
-  const nose = paint(color, 0.35, 0.1);
+  const nose = tint(paint(color, 0.35, 0.1), (c) => paint(c, 0.35, 0.1));
   P.add(nose, body([[0.5, 0.62, 0.42, 0.12, 0.18], [1.0, 0.64, 0.34, 0.12, 0.18], [1.45, 0.6, 0.26, 0.08, 0.12], [1.6, 0.58, 0.18, 0.04, 0.08]], 3, 2.8));
   // Seats with harnesses; steering wheel.
   const seatM = pbr(0x151515, 0.55);
@@ -2263,11 +2281,40 @@ function make(spec: VehicleSpec, color: number): Built {
 const templates = new Map<string, Built>();
 
 /** Ultra model for a non-car kind: built once per kind and colour, then cloned (geometry shared). */
+/** Kinds whose colour-dependent materials are all noted with `tint` (others have one colour). */
+const RECOLORABLE = new Set(['bike', 'scooter', 'chopper', 'jetski', 'speedboat', 'fishingboat', 'buggy']);
+/** Per kind: the first model built and how to recolour its materials. */
+const bases = new Map<string, { t: Built; recolor: Map<THREE.Material, (c: number) => THREE.Material> }>();
+
+/** Another colour of a kind already built: the base model with its colour materials swapped. */
+function recolored(base: { t: Built; recolor: Map<THREE.Material, (c: number) => THREE.Material> }, color: number): Built {
+  const root = base.t.root.clone(true);
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || Array.isArray(m.material)) return;
+    const f = base.recolor.get(m.material as THREE.Material);
+    if (f) m.material = f(color);
+  });
+  // The structure (names, wheel lists, tracks) is the base's; buildSpecialHD finds parts by name.
+  return { ...base.t, root, body: root.getObjectByName('body') as THREE.Group };
+}
+
 export function buildSpecialHD(spec: VehicleSpec, color: number): VehicleModel {
   const key = `${spec.kind}|${color}`;
   let t = templates.get(key);
+  const base = bases.get(spec.kind);
+  if (!t && base) {
+    t = recolored(base, color);
+    templates.set(key, t);
+  }
   if (!t) {
-    t = make(spec, color);
+    const rec = RECOLORABLE.has(spec.kind) ? new Map<THREE.Material, (c: number) => THREE.Material>() : null;
+    recolor = rec;
+    try {
+      t = make(spec, color);
+    } finally {
+      recolor = null;
+    }
     t.body.name = 'body';
     t.wheels.forEach((w, i) => (w.name = 'w' + i));
     t.frontWheels.forEach((f, i) => {
@@ -2282,6 +2329,7 @@ export function buildSpecialHD(spec: VehicleSpec, color: number): VehicleModel {
       }
     });
     templates.set(key, t);
+    if (rec) bases.set(spec.kind, { t, recolor: rec });
   }
   const root = t.root.clone(true);
   const by = (n: string) => root.getObjectByName(n) as THREE.Group;
