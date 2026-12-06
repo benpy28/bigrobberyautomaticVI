@@ -268,8 +268,10 @@ export function bodySpec(bt: BodyType): BodySpec {
   // in softly: never rounded); women a modest bust
   for (const s of [1, -1]) {
     if (f) T(ellipsoid(s * 0.058, 1.285, 0.058, 0.06, 0.055, 0.049), B.chest, P.torso, 0.045);
-    else T(ellipsoid(s * 0.068, 1.322, 0.056, 0.086, 0.05, 0.04), B.chest, P.torso, 0.07);
+    else T(ellipsoid(s * 0.064, 1.33, 0.058, 0.088, 0.075, 0.046), B.chest, P.torso, 0.05);
   }
+  // men: the upper chest stays full up to the collarbones (a flat plane, not a mound that falls away above)
+  if (!f) T(capsule(-0.11, 1.385, 0.042, 0.11, 1.385, 0.042, 0.03), B.chest, P.torso, 0.05);
   // shoulder girdle and trapezius
   const sh = J(B.shL);
   T(capsule(-sh[0] + 0.04, sh[1] - 0.03, -0.045, sh[0] - 0.04, sh[1] - 0.03, -0.045, lerp(0.046, 0.04, f)), B.chest, P.torso, 0.06);
