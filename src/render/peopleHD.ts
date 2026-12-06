@@ -132,6 +132,9 @@ interface Traits {
   build: number;
   belly: number;
   headS: number;
+  /** Face shape: width and height on top of the overall head size. */
+  headW: number;
+  headH: number;
   hair: HairStyle | null;
   hairCol: THREE.Color;
   hat: HatKind | null;
@@ -313,6 +316,8 @@ function makeTraits(p: PersonDraw): Traits {
     build: (sex === 0 ? 0.95 : 0.93) + r(10, 100) * 0.15,
     belly: 1 + Math.max(0, age - 0.3) * r(12, 100) * 0.5,
     headS: 0.97 + r(14, 100) * 0.06,
+    headW: 0.98 + (bits(face * 31 + 5) % 100) / 100 * 0.07,
+    headH: 0.95 + (bits(face * 17 + 3) % 100) / 100 * 0.05,
     hair,
     hairCol,
     hat,
@@ -729,7 +734,7 @@ export class PeopleRendererHD {
       case B.pelvis: return this.scaleM.makeScale(lerp(1, w, 0.7), 1, lerp(1, tr.belly, 0.4));
       case B.spine: return this.scaleM.makeScale(lerp(1, w, 0.85) * lerp(1, tr.belly, 0.3), 1, tr.belly);
       case B.chest: return this.scaleM.makeScale(w, 1, lerp(1, w, 0.6) * lerp(1, tr.belly, 0.25));
-      case B.head: return this.scaleM.makeScale(tr.headS, tr.headS, tr.headS);
+      case B.head: return this.scaleM.makeScale(tr.headS * tr.headW, tr.headS * tr.headH, tr.headS);
       case B.shL: case B.shR: case B.elL: case B.elR: return this.scaleM.makeScale(lerp(1, w, 0.8), 1, lerp(1, w, 0.8));
       case B.hipL: case B.hipR: return this.scaleM.makeScale(lerp(1, w, 0.6), 1, lerp(1, w, 0.6));
       default: return this.scaleM.identity();

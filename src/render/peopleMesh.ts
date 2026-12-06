@@ -290,22 +290,25 @@ export function bodySpec(bt: BodyType): BodySpec {
   const S = (v: number) => v * hs;
   const Y = (y: number) => hy + (y - hy) * hs;
   const Z = (z: number) => hz + (z - hz) * hs;
-  H(E(0, 1.696, -0.013, 0.0755, 0.089, 0.097), P.head, 0); // cranium
-  H(E(0, 1.636, 0.026, 0.06, 0.07, 0.064), P.head, 0.03); // midface
-  H(E(0, 1.595, 0.026, lerp(0.05, 0.044, f), 0.04, 0.06), P.head, 0.035); // jaw
+  // (a = 1 on the left side: faces are never quite symmetric)
+  H(E(0, 1.694, -0.013, 0.077, 0.085, 0.096), P.head, 0); // cranium
+  H(E(0, 1.638, 0.026, 0.062, 0.064, 0.064), P.head, 0.03); // midface
+  H(E(0, 1.598, 0.024, lerp(0.054, 0.048, f), 0.04, 0.06), P.head, 0.04); // jaw
   for (const s of [1, -1]) {
-    H(E(s * lerp(0.041, 0.038, f), 1.6, -0.01, 0.014, 0.036, 0.026), P.head, 0.03); // mandible angle
-    H(E(s * 0.05, 1.649, 0.052, 0.024, 0.017, 0.024), P.head, 0.03); // cheekbone
-    H(E(s * 0.03, 1.617, 0.066, 0.027, 0.026, 0.025), P.head, 0.03); // cheek
-    H(E(s * 0.038, 1.603, 0.048, 0.03, 0.03, 0.03), P.head, 0.03); // buccal fullness
+    const a = s > 0 ? 1 : 0;
+    H(E(s * lerp(0.043, 0.04, f), 1.601, -0.008, 0.016, 0.036, 0.028), P.head, 0.035); // mandible angle
+    H(E(s * 0.05, 1.649 + a * 0.0008, 0.052, 0.025, 0.018, 0.025), P.head, 0.03); // cheekbone
+    H(E(s * 0.032, 1.618, 0.064, 0.03, 0.028, 0.027), P.head, 0.035); // cheek
+    H(E(s * (0.044 + a * 0.0006), 1.6, 0.04, 0.031, 0.033, 0.034), P.head, 0.035); // buccal fat: no hollow cheeks
   }
-  H(E(0, lerp(1.565, 1.568, f), 0.071, lerp(0.022, 0.018, f), 0.019, 0.02), P.head, 0.03); // chin
-  H(capsule(S(-0.036), Y(1.692), Z(0.083), S(0.036), Y(1.692), Z(0.083), S(lerp(0.0135, 0.01, f))), P.head, 0.02); // brow ridge
+  H(E(0, 1.567, 0.028, 0.046, 0.02, 0.046), P.head, 0.035); // soft tissue under the jaw
+  H(E(0.0006, lerp(1.568, 1.571, f), 0.07, lerp(0.023, 0.019, f), 0.019, 0.021), P.head, 0.035); // chin
+  H(capsule(S(-0.036), Y(1.692), Z(0.082), S(0.036), Y(1.692), Z(0.082), S(lerp(0.0115, 0.0085, f))), P.head, 0.024); // brow ridge
   // eye sockets (carved), eyeballs sit in them
-  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0915, 0.018, 0.0115, 0.0125), P.head, 0.014, true);
+  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0895, 0.018, 0.0115, 0.0125), P.head, 0.014, true);
   // nose: bridge, tip, wings, nostrils
   H(cone(0, Y(1.682), Z(0.085), S(0.0095), 0, Y(1.626), Z(0.116), S(0.0115)), P.head, 0.018);
-  H(E(0, 1.621, 0.114, 0.0125, 0.012, 0.012), P.head, 0.008);
+  H(E(0.0007, 1.621, 0.113, 0.013, 0.012, 0.012), P.head, 0.01);
   for (const s of [1, -1]) {
     H(E(s * 0.0135, 1.618, 0.103, 0.0105, 0.0085, 0.011), P.head, 0.008);
     H(E(s * 0.0072, 1.6115, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
@@ -317,8 +320,9 @@ export function bodySpec(bt: BodyType): BodySpec {
   H(E(0, 1.5885, 0.1065, 0.024, 0.0014, 0.012), P.head, 0.002, true);
   // ears: shell, then the bowl carved out
   for (const s of [1, -1]) {
-    H(ellipsoidR(S(s * 0.077), Y(1.652), Z(-0.004), S(0.011), S(0.031), S(0.02), s * 0.18, s * 0.35), P.head, 0.012);
-    H(ellipsoidR(S(s * 0.0845), Y(1.656), Z(-0.001), S(0.006), S(0.022), S(0.012), s * 0.18, s * 0.35), P.head, 0.004, true);
+    const ey = s > 0 ? 0.0015 : 0;
+    H(ellipsoidR(S(s * 0.0735), Y(1.652 + ey), Z(-0.006), S(0.01), S(0.03), S(0.019), s * 0.14, s * 0.12), P.head, 0.014);
+    H(ellipsoidR(S(s * 0.0795), Y(1.656 + ey), Z(-0.004), S(0.0055), S(0.021), S(0.0115), s * 0.14, s * 0.12), P.head, 0.004, true);
   }
 
   // --- arms
@@ -735,7 +739,7 @@ function appendRaw(spec: BodySpec, raw: RawMesh, flt: Filter, out: Baked): void 
 export function eyeCentres(bt: BodyType): number[][] {
   const hs = lerp(1, 0.955, bt.sex);
   const y = 1.585 + (1.6665 - 1.585) * hs;
-  const z = -0.01 + 0.0795 * hs;
+  const z = -0.01 + 0.0775 * hs;
   return [[0.032 * hs, y, z], [-0.032 * hs, y, z]];
 }
 export const EYE_R = 0.0118;

@@ -79,7 +79,7 @@ const BODY_VERT_MAIN = /* glsl */ `
 vRest = position;
 vRestN = normal;
 vLimb = aLimb;
-vAO = aAO;
+vAO = aPart < 0.5 ? mix(aAO, 1.0, 0.45) : aAO;
 vAux = aAux;
 vPartI = int(aPart + 0.5);
 #ifdef USE_INSTANCING
@@ -119,6 +119,8 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 r2 = cross(n, sx);
   float det = dot(sx, r1) * faceDir;
   vec2 dh = vec2(dFdx(h), dFdy(h));
+  vec2 lim = 0.35 * vec2(length(sx), length(sy));
+  dh = clamp(dh, -lim, lim);
   vec3 g = sign(det) * (dh.x * r1 + dh.y * r2);
   return normalize(abs(det) * n - g);
 }
@@ -162,7 +164,7 @@ void pplSurface(inout vec3 col) {
   float vBot = (top == 11 || top == 2 || top == 7) ? 1.36 : top == 5 ? 1.3 : 9.0;
   bool vOpen = p.z > 0.0 && abs(p.x) < (p.y - vBot) * 0.75;
   float neckY = (top == 6 || top == 10 || top == 11) ? 1.37 : 1.415;
-  bool neckOpen = (openD < 1.0 && p.y > neckY) || vOpen;
+  bool neckOpen = openD < clamp((p.y - neckY) / ((top == 6 || top == 10 || top == 11) ? 0.04 : 0.025), 0.0, 1.0) || vOpen;
   float neckLine = 1.43;
   bool collar = top == 2 || top == 3 || top == 7;
   bool hood = top == 4;
@@ -174,10 +176,10 @@ void pplSurface(inout vec3 col) {
     cls = 0;
     if (hairP > 0 && p.y > pplHairline(p, fem) - 0.002 && p.z < 0.12) cls = 4;
   } else if (part == 1) {
-    cls = neckOpen ? 0 : 1;
+    cls = neckOpen || p.y > 1.5 ? 0 : 1;
     if ((collar || top == 12 || top == 8) && p.y < (top == 12 ? 1.5 : 1.47) && !vOpen) cls = 1;
   } else if (part == 2 || part == 3) {
-    cls = neckOpen ? 0 : 1;
+    cls = neckOpen && !((collar || top == 12 || top == 8) && !vOpen) ? 0 : 1;
     if (p.y < hemY) cls = skirtWearer ? 0 : 2;
     if (skirtWearer && top == 10 && p.y < hemY) cls = 2;
   } else if (armP) {
@@ -223,32 +225,34 @@ void pplSurface(inout vec3 col) {
       float red = cheek * 0.55 + nose * 0.45 + ear * 0.5;
       c *= mix(vec3(1.0), vec3(1.06, 0.9, 0.88), red);
       float socket = exp(-dot(vec2(ax - 0.032, hp.y - 0.075), vec2(ax - 0.032, hp.y - 0.075)) / 0.00035) * step(0.04, hp.z);
-      c *= mix(vec3(1.0), vec3(0.92, 0.88, 0.9), socket * 0.5);
+      c *= mix(vec3(1.0), vec3(0.95, 0.92, 0.93), socket * 0.4);
       // oily T-zone
-      float tz = (exp(-hp.x * hp.x / 0.0004) * step(0.06, hp.y) + nose) * step(0.06, hp.z);
-      rough -= tz * 0.1;
+      float tz = (exp(-hp.x * hp.x / 0.0012) * smoothstep(0.1, 0.125, hp.y) + exp(-hp.x * hp.x / 0.0002) * step(0.06, hp.y) + nose) * step(0.05, hp.z);
+      rough -= min(tz, 1.0) * 0.17;
       // forehead lines with age
       h += sin(hp.y * 900.0 + pplNoise(hp * 80.0) * 4.0) * 0.00005 * age * step(0.115, hp.y) * step(hp.y, 0.15) * step(0.04, hp.z) * fine;
       // lips
       float mx = ax / 0.0255;
       float upper = 0.0135 - 0.003 * smoothstep(0.0, 0.25, mx) * (1.0 - smoothstep(0.25, 0.6, mx)) - 0.006 * mx * mx;
       float lower = -0.0095 + 0.0055 * mx * mx;
-      float lip = pplBand(hp.y, lower, upper, px) * step(mx, 1.0) * step(0.08, hp.z);
-      lip *= 1.0 - smoothstep(0.85, 1.0, mx);
-      vec3 lipC = skin * vec3(0.82, 0.55, 0.55);
+      float lip = pplBand(hp.y, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
+      lip *= 1.0 - smoothstep(0.7, 1.0, mx);
+      vec3 lipC = skin * vec3(0.88, 0.66, 0.64);
       if (lipT > 0.66) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.75);
       c = mix(c, lipC, lip);
       rough = mix(rough, 0.33, lip);
       float mouth = pplLine(hp.y - 0.0035 - 0.002 * mx * mx, 0.0012, px) * step(mx, 0.95) * step(0.08, hp.z);
       c = mix(c, vec3(0.04, 0.015, 0.015), mouth * 0.8);
       // eyebrows
-      vec2 q = vec2(ax - 0.033, hp.y - 0.1065);
-      float yc = 0.0032 * (1.0 - (q.x / 0.026) * (q.x / 0.026)) - 0.0015 * max(0.0, q.x / 0.026);
-      float th = mix(0.0046, 0.0032, fem) * (1.0 - 0.5 * smoothstep(-0.01, 0.024, q.x));
-      float brow = (1.0 - smoothstep(th * 0.55, th, abs(q.y - yc))) * smoothstep(-0.024, -0.018, q.x) * (1.0 - smoothstep(0.022, 0.028, q.x)) * step(0.05, hp.z);
-      float strands = 0.55 + 0.45 * pplNoise(vec3(hp.x * 900.0, hp.y * 160.0, 1.0));
-      vec3 browC = mix(hairC, vec3(0.03, 0.02, 0.015), 0.35) * 0.8;
-      c = mix(c, browC, brow * strands * 0.7);
+      // (each face its own: thickness, arch and height vary, and the two sides differ a little)
+      float bs = fract(seed * 7.31), ba = fract(seed * 3.17);
+      vec2 q = vec2(ax - 0.033, hp.y - 0.1065 - (ba - 0.5) * 0.003 - side * (bs - 0.5) * 0.0012);
+      float yc = (0.0022 + 0.0022 * ba) * (1.0 - (q.x / 0.026) * (q.x / 0.026)) - 0.0015 * max(0.0, q.x / 0.026);
+      float th = mix(0.0042, 0.0029, fem) * (0.8 + 0.4 * bs) * (1.0 - 0.5 * smoothstep(-0.01, 0.024, q.x));
+      float brow = (1.0 - smoothstep(th * 0.3, th, abs(q.y - yc))) * smoothstep(-0.025, -0.016, q.x) * (1.0 - smoothstep(0.018, 0.028, q.x)) * step(0.05, hp.z);
+      float strands = 0.5 + 0.5 * pplNoise(vec3(hp.x * 900.0, hp.y * 160.0, 1.0));
+      vec3 browC = mix(hairC * 0.85, skin * 0.45, 0.3);
+      c = mix(c, browC, brow * strands * mix(0.55, 0.45, fem));
       // beard / stubble
       if (beard > 0.01 && fem < 0.5) {
         float by = ax > 0.06 ? 0.072 : mix(0.026, 0.072, smoothstep(0.034, 0.06, ax));
@@ -301,8 +305,8 @@ void pplSurface(inout vec3 col) {
     float u = vAux.x, v = vAux.y;
     float k = clamp((u - 0.05) / 0.9, -1.0, 1.0);
     float open = mix(1.0, 1.12, fem);
-    float vu = 0.46 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03;
-    float vl = -0.33 * open * pow(max(0.0, 1.0 - k * k), 0.8) - 0.02;
+    float vu = 0.37 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03;
+    float vl = -0.3 * open * pow(max(0.0, 1.0 - k * k), 0.8) - 0.02;
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
     float r = length(vec2(u - 0.02, v + 0.02));
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
@@ -313,7 +317,7 @@ void pplSurface(inout vec3 col) {
     vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.47, r));
     eye = mix(eye, vec3(0.008), 1.0 - smoothstep(0.15, 0.165, r));
     // the upper lid shadows the eyeball; lash lines
-    eye *= mix(1.0, 0.45, smoothstep(vu - 0.3, vu, v));
+    eye *= mix(1.0, 0.62, smoothstep(vu - 0.25, vu, v));
     float lash = smoothstep(vu - 0.09 - fem * 0.03, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035, v)) * 0.6;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
     // the lids themselves: skin, with a crease above
@@ -668,6 +672,8 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 r2 = cross(n, sx);
   float det = dot(sx, r1) * faceDir;
   vec2 dh = vec2(dFdx(h), dFdy(h));
+  vec2 lim = 0.35 * vec2(length(sx), length(sy));
+  dh = clamp(dh, -lim, lim);
   vec3 g = sign(det) * (dh.x * r1 + dh.y * r2);
   return normalize(abs(det) * n - g);
 }
@@ -702,6 +708,8 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 r2 = cross(n, sx);
   float det = dot(sx, r1) * faceDir;
   vec2 dh = vec2(dFdx(h), dFdy(h));
+  vec2 lim = 0.35 * vec2(length(sx), length(sy));
+  dh = clamp(dh, -lim, lim);
   vec3 g = sign(det) * (dh.x * r1 + dh.y * r2);
   return normalize(abs(det) * n - g);
 }
