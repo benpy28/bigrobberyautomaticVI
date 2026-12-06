@@ -1,8 +1,9 @@
 /**
- * Bushes and hedges (world/foliage.ts) as two instanced meshes (two draw calls for the
- * whole city). Each is seated on the ground along its whole length (foliage.ts `footing`:
- * the base follows the slope and sinks in a little, so it never floats), and drawn organic
- * by one shader: the shell is lumped by world-space noise (rounded top, irregular ends, no
+ * Bushes and hedges (world/foliage.ts) as instanced meshes, one per kind per map chunk (chunks out
+ * of view are culled whole; past FOLIAGE_FAR a chunk draws coarse shells of the same instances).
+ * Each is seated on the ground along its whole length (foliage.ts `footing`: the base follows
+ * the slope and sinks in a little, so it never floats), and drawn organic by one shader:
+ * the shell is lumped by world-space noise (rounded top, irregular ends, no
  * two segments alike and no seams between them), leaf-scale bump and colour variation come
  * from the same noise (no texture, so nothing tiles), with a dark soil skirt at the root.
  * Anything a car has driven through is squashed and tipped over the way the car went, with a
@@ -138,42 +139,115 @@ const _q = new THREE.Quaternion();
 const _axis = new THREE.Vector3();
 const _c = new THREE.Color();
 
+/** Map chunk size (m) for the foliage batches: chunks off screen are culled whole. */
+export const FOLIAGE_CELL = 110;
+/** Past this distance (m, to the chunk's centre) a chunk is drawn from the coarse shells. */
+export const FOLIAGE_FAR = 75;
+
+/** Which map chunk an item at (x, z) goes in. */
+export function foliageCell(x: number, z: number, cell = FOLIAGE_CELL): string {
+  return `${Math.floor(x / cell)},${Math.floor(z / cell)}`;
+}
+
+/**
+ * The same bush / hedge with far fewer triangles, for the far level (the lumps come from world-space
+ * noise in the shader, so the coarse shell still reads as the same plant from a distance).
+ */
+function hedgeGeometryFar(): THREE.BufferGeometry {
+  let g: THREE.BufferGeometry = new THREE.BoxGeometry(1, 1, 1, 2, 4, 6).translate(0, 0.5, 0);
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  g = mergeVertices(g);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    if (y > 0.6) x *= Math.sqrt(Math.max(0.05, 1 - 0.55 * ((y - 0.6) / 0.4) ** 2));
+    pos.setX(i, x * (1 + 0.06 * Math.sin(Math.PI * y)));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+function bushGeometryFar(): THREE.BufferGeometry {
+  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 2);
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  g = mergeVertices(g);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    pos.setY(i, (y < 0 ? y * 0.3 : y) + 0.3);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
 export class FoliageView {
   readonly group = new THREE.Group();
-  private hedges: THREE.InstancedMesh;
-  private bushes: THREE.InstancedMesh;
-  /** item index → [mesh, instance]. */
+  /** item index → [mesh, instance] (the detailed mesh of its chunk; the far mesh shares its buffers). */
   private slot: { mesh: THREE.InstancedMesh; k: number }[] = [];
   private foot: { y0: number; y1: number }[] = [];
   private shown = new Set<number>();
+  private dirty = new Set<THREE.InstancedMesh>();
 
   constructor(private readonly foliage: Foliage, city: City, ultra: boolean) {
     const items = foliage.items;
-    const nh = items.filter((i) => i.kind === 'hedge').length;
-    const nb = items.length - nh;
-    this.hedges = new THREE.InstancedMesh(hedgeGeometry(), leafMaterial(0.11), Math.max(1, nh));
-    this.bushes = new THREE.InstancedMesh(bushGeometry(), leafMaterial(0.14), Math.max(1, nb));
-    for (const m of [this.hedges, this.bushes]) {
-      m.castShadow = true;
-      m.receiveShadow = true;
-      m.count = 0;
-      this.group.add(m);
-    }
     const ground = (x: number, z: number) => city.terrain(x, z);
+    // One material per kind (one program), shared by every chunk and both levels.
+    const mats = { hedge: leafMaterial(0.11), bush: leafMaterial(0.14) };
+    const geos = { hedge: [hedgeGeometry(), hedgeGeometryFar()], bush: [bushGeometry(), bushGeometryFar()] };
+    const buckets = new Map<string, number[]>();
     items.forEach((it, i) => {
-      const mesh = it.kind === 'hedge' ? this.hedges : this.bushes;
-      const k = mesh.count++;
-      this.slot[i] = { mesh, k };
-      this.foot[i] = footing(it, ground);
-      this.place(i, it, 0, 0, 0);
-      const col = it.kind === 'hedge' ? (ultra ? 0x37552b : 0x356b3e) : [0x3d6b2c, 0x4f7a34, 0x355e2a, 0x5d8c3a][Math.floor(it.seed * 4)];
-      mesh.setColorAt(k, _c.setHex(col).multiplyScalar(0.9 + it.seed * 0.2));
+      const key = (it.kind === 'hedge' ? 'h:' : 'b:') + foliageCell(it.x, it.z);
+      let l = buckets.get(key);
+      if (!l) buckets.set(key, (l = []));
+      l.push(i);
     });
-    for (const m of [this.hedges, this.bushes]) {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      m.computeBoundingSphere();
+    for (const [key, list] of buckets) {
+      const kind = key[0] === 'h' ? 'hedge' : 'bush';
+      let cx = 0;
+      let cz = 0;
+      for (const i of list) {
+        cx += items[i].x;
+        cz += items[i].z;
+      }
+      cx /= list.length;
+      cz /= list.length;
+      const cy = ground(cx, cz);
+      const near = new THREE.InstancedMesh(geos[kind][0], mats[kind], list.length);
+      const far = new THREE.InstancedMesh(geos[kind][1], mats[kind], list.length);
+      near.count = 0;
+      for (const i of list) {
+        const it = items[i];
+        const k = near.count++;
+        this.slot[i] = { mesh: near, k };
+        this.foot[i] = footing(it, ground);
+        this.place(i, it, 0, 0, 0);
+        const col = it.kind === 'hedge' ? (ultra ? 0x37552b : 0x356b3e) : [0x3d6b2c, 0x4f7a34, 0x355e2a, 0x5d8c3a][Math.floor(it.seed * 4)];
+        near.setColorAt(k, _c.setHex(col).multiplyScalar(0.9 + it.seed * 0.2));
+      }
+      // The far shell draws the same instances (same buffers, uploaded once).
+      far.instanceMatrix = near.instanceMatrix;
+      far.instanceColor = near.instanceColor;
+      far.count = near.count;
+      const lod = new THREE.LOD();
+      lod.position.set(cx, cy, cz);
+      for (const m of [near, far]) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+        // World-space instances under a LOD placed at the chunk's centre.
+        m.position.set(-cx, -cy, -cz);
+        m.computeBoundingSphere();
+        // A bush tipped over by a car reaches a little further than it stands.
+        if (m.boundingSphere) m.boundingSphere.radius += 3;
+      }
+      lod.addLevel(near, 0);
+      lod.addLevel(far, FOLIAGE_FAR);
+      near.instanceMatrix.needsUpdate = true;
+      if (near.instanceColor) near.instanceColor.needsUpdate = true;
+      this.group.add(lod);
     }
+    this.dirty.clear();
   }
 
   /**
@@ -210,6 +284,7 @@ export class FoliageView {
       _m.premultiply(_t.makeTranslation(it.x, by, it.z));
     }
     mesh.setMatrixAt(k, _m);
+    this.dirty.add(mesh);
   }
 
   update(time: number): void {
@@ -236,8 +311,8 @@ export class FoliageView {
       dirty = true;
     }
     if (dirty) {
-      this.hedges.instanceMatrix.needsUpdate = true;
-      this.bushes.instanceMatrix.needsUpdate = true;
+      for (const m of this.dirty) m.instanceMatrix.needsUpdate = true;
+      this.dirty.clear();
     }
   }
 }
