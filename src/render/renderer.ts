@@ -186,6 +186,7 @@ export class GameRenderer {
     this.scene.add(this.cityView.group, this.people.group, this.effects.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     freezeStatic(this.cityView.group);
+    if (this.ultra) this.effects.enableHD(this.camera);
 
     // Police helicopter.
     this.heli = new THREE.Group();
@@ -642,7 +643,7 @@ export class GameRenderer {
       fog.near = 1e6;
       fog.far = 2e6;
     }
-    this.updateRain(frameDt, focus);
+    if (!this.ultra) this.updateRain(frameDt, focus);
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;

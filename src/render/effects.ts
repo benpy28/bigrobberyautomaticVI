@@ -4,6 +4,7 @@ import { forward, right } from '../core/math';
 import type { Simulation } from '../game/simulation';
 import { BOX, SPHERE } from './materials';
 import { GunEffectsHD } from './effectsHD';
+import { EffectsHD } from './fxHD';
 
 function softTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -53,6 +54,8 @@ export class Effects {
   /** Ultra: per-weapon muzzle flashes, ejected cases, impact sparks, dust and bullet holes. */
   ultra = false;
   private gunfx: GunEffectsHD | null = null;
+  /** Ultra: photoreal explosions, fire, smoke, weather and skid marks (fxHD.ts) replace the simple ones. */
+  private hd: EffectsHD | null = null;
 
   constructor() {
     this.tracerGeo.setAttribute('position', new THREE.BufferAttribute(this.tracerPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -82,7 +85,14 @@ export class Effects {
     this.waterMat = new THREE.SpriteMaterial({ map: tex, color: 0xd8e8f2, transparent: true, depthWrite: false, opacity: 0.7 });
   }
 
+  enableHD(camera: THREE.PerspectiveCamera): void {
+    this.hd = new EffectsHD(camera, this.flash);
+    this.group.add(this.hd.group);
+    this.group.remove(this.skids, ...this.fireballs);
+  }
+
   private emit(fire: boolean | 'water', x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number): void {
+    if (this.hd && fire !== 'water') return;
     if (this.particles.length > 260) {
       const old = this.particles.shift()!;
       this.group.remove(old.sprite);
@@ -241,6 +251,7 @@ export class Effects {
       q.sprite.material.opacity = (q.life / q.max) * q.fade;
       return true;
     });
+    this.hd?.update(sim, dt, camPos);
     this.shake = Math.max(0, this.shake - dt * 2.5);
   }
 }
