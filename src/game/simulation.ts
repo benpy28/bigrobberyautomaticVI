@@ -49,8 +49,9 @@ import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JO
 import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
-  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS,
+  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
 } from '../ai/police';
+import { HELI_CRUISE_Y } from '../ai/heli';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
@@ -598,6 +599,8 @@ export class Simulation {
       stoppedFor: this.playerStoppedFor,
       dangerous: this.isDangerous(),
       driving: !!v && this.mode.mode === 'driving',
+      playerY: this.player.y,
+      hidden: !!this.metro,
     };
   }
 
@@ -1895,6 +1898,13 @@ export class Simulation {
       this.inputs.set(id, inp);
     }
     this.lap('traffic');
+    // Team up: lead, cutoff, flankers and back-up instead of everyone in one lane.
+    const team: { u: PoliceUnit; v: VehicleState }[] = [];
+    for (const [id, u] of this.police) {
+      const v = this.vehicleById(id);
+      if (v && v.alive && v.driver === 'police' && !isBoat(v)) team.push({ u, v });
+    }
+    assignPursuitRoles(team, this.city, intel, this.px, this.pz);
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'police') continue;
@@ -5161,7 +5171,7 @@ export class Simulation {
         this.notify('Police chopper inbound');
       }
     }
-    if (this.heli?.alive && stars > 0) this.heli.y += (55 - this.heli.y) * Math.min(1, dt * 0.6); // climb out
+    if (this.heli?.alive && stars > 0) this.heli.y += Math.max(0, HELI_CRUISE_Y - this.heli.y) * Math.min(1, dt * 0.6); // climb out
     if (stars === 0 && this.heli) {
       // Fly back to the nearest station's roof and land.
       const st = this.nearestStation(this.heli.x, this.heli.z);

@@ -166,7 +166,7 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   lights), `navigation.ts` (road routing with turn penalties, lane discipline, corner braking,
   wall "whiskers", three-point turns; foot routing through doors and along sidewalks),
   `police.ts` (patrol / pursue / search / roadblock / leave, PIT aim, drive-by fire, cops on foot,
-  helicopter with spotlight).
+  helicopter with spotlight: `heli.ts`, needs a real 3D line of sight).
 - `src/systems/` — `wanted.ts` (0–6 stars, heat, escape timer), `detection.ts` (witness / CCTV /
   police reporting), `shop.ts` (catalogues), `hud.ts`, `minimap.ts`, `audio.ts` (DOM/WebAudio: effects, city soundscape, generative car radio on R), `news.ts`
   (local news feed, pure), `dialogue.ts` (talk / provoke, pure).
@@ -239,9 +239,25 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   (`sim.reportVel`), so the search area moves the way you went.
 - Crash damage never blows a car up on the spot (`crashDamage`): a wreck sits at 1 health, burns (HUD: "Your car is on
   fire") and goes up ~7 s later. Explosives still destroy at once.
+- Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:
+  `lead` (closest unit with eyes on you: shadows / PITs), `cutoff` (junction ahead on your predicted route; it waits
+  there, it never parks across: that's the roadblock rules), `flank` (parallel street, one each side), `trail` (back-up
+  at a gap; holds the road behind a stopped suspect). Back-up units only close in once they see you up close.
+  `driveSafely` sits on top of all police driving: brake/steer for anyone in (or stepping into) the path, keep a gap to
+  the police car ahead, look behind before reversing; `pursuitPressure` (stars, live fix, your speed) sets how careful:
+  with no real chase on they yield to traffic and ease through junctions. No pedestrians hit at 1-2 stars.
+- The helicopter (`src/ai/heli.ts`, `tests/heli.test.ts`) must SEE you: a 3D ray from it to you against every building
+  box (`skyLineClear`), plus `coveredFromAbove` (indoors, on the water under a bridge, under tree canopy) and the
+  metro. States: `track` (light follows a smoothed estimate that lags and wobbles with your speed and range) ->
+  lost for `HELI_LOSE` s -> `search` (sweeps around where it lost you, drifting the way you went; or where the radio
+  says if ground units have you) -> `acquire` (light on you with clear sight for `HELI_ACQUIRE` s) -> `track`. It flies
+  a stand-off orbit (`HELI_ORBIT`) at ~72 m above the roofs with max speed/accel/turn rate, so fast cars weaving between
+  towers lose it; in the open (parks, avenues, water, roofs) it is still a real threat. Never sees through roofs.
 - Chase tuning: `tests/helpers/chaseBot.ts` drives a bot getaway in a full Simulation and measures sightings, tail
-  time, gap, stuck/crashing police, spawns in view, injuries by cause and escapes. `tests/policefun.test.ts` runs 10
-  seeded chases with fairness/fun checks; `N=25 npx vitest run tests/chase.measure.test.ts` is the big batch.
+  time, gap, stuck/crashing police, spawns in view, injuries by cause, escapes, pedestrians hit by police (by star,
+  needs `civilians`), police-police / police-civilian bumps, pile-ups behind you, roles and heli sight without LOS.
+  `tests/policefun.test.ts` runs 10 seeded chases with fairness/fun checks; `N=25 npx vitest run
+  tests/chase.measure.test.ts` is the big batch (`CIV=1` keeps pedestrians).
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`). You can't escape a search that hasn't started.
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
