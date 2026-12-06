@@ -704,7 +704,7 @@ export class Batch {
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         mesh.computeBoundingSphere();
         // Fallen props reach further than they stand.
-        if (mesh.boundingSphere) mesh.boundingSphere.radius += 8;
+        if (mesh.boundingSphere) mesh.boundingSphere.radius += 20;
         const uPass = (this.material.userData as { uPass?: { value: number } }).uPass;
         if (uPass) {
           mesh.onBeforeRender = (_r, scene) => {
@@ -1534,8 +1534,12 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   const blades = new Batch([[bladeGeo, 0], [null, 260]], signMat, true, 'aCell', 4);
   const lensDisc = new THREE.CircleGeometry(0.12, 14).rotateY(Math.PI);
   const poleTints = [new THREE.Color(0x9da3a6), new THREE.Color(0x2c302c), new THREE.Color(0x3a3d40)];
+  // Signal poles are tagged after the props (knockdown.ts), so a tank can lay them flat.
+  let signalTag = city.props.length;
+  const lensTags: number[] = [];
   for (const n of city.traffic.nodes) {
     for (const nb of city.traffic.neighbours(n.id)) {
+      const tag = signalTag++;
       const m = city.traffic.nodes[nb];
       const dx = n.x - m.x;
       const dz = n.z - m.z;
@@ -1563,20 +1567,21 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       const world = trsY(px, gy, pz, h);
       const district = city.districtAt(px, pz).id;
       const tint = district === 'westgate' || district === 'canals' ? poleTints[1] : district === 'downtown' || district === 'lantern' ? poleTints[2] : poleTints[0];
-      sm.batch.add(world, tint);
+      sm.batch.add(world, tint, tag);
       sm.lenses.forEach((lp, i) => {
         const color = (['red', 'amber', 'green'] as const)[i % 3];
         slots.push({ node: n.id, axis, color });
         lensMats.push(world.clone().multiply(new THREE.Matrix4().makeTranslation(lp.x, lp.y, lp.z)));
+        lensTags.push(tag);
         hues.push(...LENS_HUE[color]);
       });
       // Name of the cross street on a blade on top of the arm, readable from both sides.
       const crossIdx = axis === 'z' ? nameIdx.z[n.gz] : nameIdx.x[n.gx];
-      blades.add(world.clone().multiply(M(1.35, 6.25, 0)), 0xffffff, -1, cellOf(crossIdx));
+      blades.add(world.clone().multiply(M(1.35, 6.25, 0)), 0xffffff, tag, cellOf(crossIdx));
     }
   }
-  for (const sm of signalModels.values()) group.add(sm.batch.build(null, city, 200));
-  group.add(blades.build(null, city, 200));
+  for (const sm of signalModels.values()) group.add(sm.batch.build(registry, city, 200));
+  group.add(blades.build(registry, city, 200, true));
   const trafficLens = new THREE.InstancedMesh(lensDisc, trafficLensMaterial(), Math.max(1, lensMats.length));
   const offCol = new THREE.Color(0x221d1d);
   lensMats.forEach((mm, i) => {
@@ -1586,6 +1591,11 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   trafficLens.geometry = lensDisc.clone();
   trafficLens.geometry.setAttribute('aHue', new THREE.InstancedBufferAttribute(new Float32Array(hues), 3));
   trafficLens.count = lensMats.length;
+  lensTags.forEach((t, i) => {
+    let l = registry.get(t);
+    if (!l) registry.set(t, (l = []));
+    l.push({ mesh: trafficLens, index: i, matrix: lensMats[i], hide: true });
+  });
   trafficLens.instanceMatrix.needsUpdate = true;
   trafficLens.computeBoundingSphere();
   trafficLens.frustumCulled = false;

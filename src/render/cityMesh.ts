@@ -150,7 +150,7 @@ class BoxBatch {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
-    if (this.registry && mesh.boundingSphere) mesh.boundingSphere.radius += 8;
+    if (this.registry && mesh.boundingSphere) mesh.boundingSphere.radius += 20;
     return mesh;
   }
 }
@@ -604,8 +604,14 @@ export function buildCity(city: City, hd = false): CityView {
   const poles = new BoxBatch();
   const lampSlots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[] = street ? street.slots : [];
   const lamps = new BoxBatch();
+  // Signal poles can be knocked down (by a tank): tagged after the props, as in knockdown.ts.
+  poles.registry = propInstances;
+  lamps.registry = propInstances;
+  lamps.hideTagged = true;
+  let signalTag = city.props.length;
   if (!street) for (const n of city.traffic.nodes) {
     for (const nb of city.traffic.neighbours(n.id)) {
+      poles.tag = lamps.tag = signalTag++;
       const m = city.traffic.nodes[nb];
       // Traffic coming from m towards n.
       const dx = n.x - m.x;

@@ -27,6 +27,8 @@ interface Particle {
   max: number;
   grow: number;
   fade: number;
+  /** Gravity (m/s^2): water from a broken hydrant falls back down. */
+  g: number;
 }
 
 export class Effects {
@@ -45,6 +47,7 @@ export class Effects {
   private particles: Particle[] = [];
   private smokeMat: THREE.SpriteMaterial;
   private fireMat: THREE.SpriteMaterial;
+  private waterMat: THREE.SpriteMaterial;
   private seenExplosions = new WeakSet<object>();
   shake = 0;
   /** Ultra: per-weapon muzzle flashes, ejected cases, impact sparks, dust and bullet holes. */
@@ -76,18 +79,21 @@ export class Effects {
     const tex = softTexture();
     this.smokeMat = new THREE.SpriteMaterial({ map: tex, color: 0x555560, transparent: true, depthWrite: false, opacity: 0.6 });
     this.fireMat = new THREE.SpriteMaterial({ map: tex, color: 0xff8a30, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+    this.waterMat = new THREE.SpriteMaterial({ map: tex, color: 0xd8e8f2, transparent: true, depthWrite: false, opacity: 0.7 });
   }
 
-  private emit(fire: boolean, x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number): void {
+  private emit(fire: boolean | 'water', x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, size: number): void {
     if (this.particles.length > 260) {
       const old = this.particles.shift()!;
       this.group.remove(old.sprite);
+      old.sprite.material.dispose();
     }
-    const s = new THREE.Sprite((fire ? this.fireMat : this.smokeMat).clone());
+    const water = fire === 'water';
+    const s = new THREE.Sprite((water ? this.waterMat : fire ? this.fireMat : this.smokeMat).clone());
     s.position.set(x, y, z);
     s.scale.setScalar(size);
     this.group.add(s);
-    this.particles.push({ sprite: s, vx, vy, vz, life, max: life, grow: fire ? 0.5 : 1.6, fade: fire ? 1 : 0.6 });
+    this.particles.push({ sprite: s, vx, vy, vz, life, max: life, grow: water ? 0.9 : fire ? 0.5 : 1.6, fade: water ? 0.8 : fire ? 1 : 0.6, g: water ? 9.8 : 0 });
   }
 
   update(sim: Simulation, dt: number, camPos: THREE.Vector3): void {
@@ -204,6 +210,20 @@ export class Effects {
       }
     }
 
+    // A hydrant knocked off its stand gushes for a while (knockdown.ts keeps it "fallen").
+    for (const [i, f] of sim.streetProps.fallen) {
+      const it = sim.streetProps.items[i];
+      if (it.kind !== 'hydrant' || sim.time - f.t > 50) continue;
+      if ((it.x - camPos.x) ** 2 + (it.z - camPos.z) ** 2 > 140 * 140) continue;
+      const gy = sim.city.groundHeight(it.x, it.z);
+      const fade = Math.min(1, (50 - (sim.time - f.t)) / 10);
+      for (let k = 0; k < 2; k++) {
+        if (Math.random() > dt * 22 * fade) continue;
+        this.emit('water', it.x + (Math.random() - 0.5) * 0.2, gy + 0.3, it.z + (Math.random() - 0.5) * 0.2,
+          (Math.random() - 0.5) * 1.6, 8 + Math.random() * 4, (Math.random() - 0.5) * 1.6, 1.4 + Math.random() * 0.5, 0.6);
+      }
+    }
+
     // Particles.
     this.particles = this.particles.filter((q) => {
       q.life -= dt;
@@ -215,6 +235,7 @@ export class Effects {
       q.sprite.position.x += q.vx * dt;
       q.sprite.position.y += q.vy * dt;
       q.sprite.position.z += q.vz * dt;
+      q.vy -= q.g * dt;
       q.vy *= 0.97;
       q.sprite.scale.multiplyScalar(1 + q.grow * dt);
       q.sprite.material.opacity = (q.life / q.max) * q.fade;

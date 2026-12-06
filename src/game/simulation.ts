@@ -13,7 +13,7 @@ import type { Interactable } from '../world/interiors';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex,
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
@@ -26,7 +26,7 @@ import { insideBase } from '../world/military';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
-import { PROP_DRAG, StreetProps } from '../world/knockdown';
+import { StreetProps } from '../world/knockdown';
 import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
@@ -267,6 +267,7 @@ export class Simulation {
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
     this.streetProps = new StreetProps(this.city);
+    this.city.streetBlocks = (ax, az, bx, bz, hw) => this.streetProps.blocksPath(ax, az, bx, bz, hw);
     this.metroStations = metroStations(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
@@ -708,6 +709,7 @@ export class Simulation {
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
     this.stepAi(ctx, dt);
+    for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
     this.stepJack(dt);
     this.lap('other');
@@ -890,6 +892,7 @@ export class Simulation {
           if (input.cycleWeapon) selectWeapon(p, -2);
         }
         stepPlayerOnFoot(p, input, dt, this.city);
+        this.keepOffPoles(p, PLAYER_RADIUS);
         const shots = updateWeapon(p, input, () => this.rng.next());
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
@@ -1690,19 +1693,43 @@ export class Simulation {
     if (Math.floor(this.time) !== Math.floor(this.time - dt)) this.streetProps.tidy(this.px, this.pz, this.time);
   }
 
-  /** Lamp posts, bins and the like fall over when driven into: no damage, a little speed lost. */
+  /**
+   * Street furniture (knockdown.ts): trees, signal poles, avenue lamps and planters are
+   * walls to a car; thin lamp posts go down above ~40 km/h; bins, hydrants, benches and
+   * the like are knocked flying; a tank flattens the lot.
+   */
   readonly streetProps: StreetProps;
+
+  /** People on foot walk round lamp posts, signal poles and trees, not through them. */
+  private keepOffPoles(p: { x: number; z: number; y: number; vx: number; vz: number }, r: number): void {
+    if (p.y > this.city.groundHeight(p.x, p.z) + 1.5) return;
+    const q = this.streetProps.pushOut(p.x, p.z, r);
+    if (q.x === p.x && q.z === p.z) return;
+    const nx = q.x - p.x;
+    const nz = q.z - p.z;
+    const nl = Math.hypot(nx, nz);
+    // Lose the speed into the pole, keep the slide round it.
+    const vn = (p.vx * nx + p.vz * nz) / nl;
+    if (vn < 0) {
+      p.vx -= (vn * nx) / nl;
+      p.vz -= (vn * nz) / nl;
+    }
+    p.x = q.x;
+    p.z = q.z;
+  }
 
   private knockProps(v: VehicleState): void {
     if (v.y > this.city.groundHeight(v.x, v.z) + 1.5) return; // airborne over them
-    const hit = this.streetProps.hit(v, this.time);
-    for (const i of hit) {
-      const p = this.city.props[i];
-      const keep = v.spec.kind === 'tank' ? 0.99 : PROP_DRAG[p.kind];
-      v.vx *= keep;
-      v.vz *= keep;
+    const hits = this.streetProps.collide(v, this.time);
+    for (const h of hits) {
+      // Leaning on a tree at walking pace isn't an event.
+      if (h.how === 'blocked' && h.impact < 2) continue;
+      const p = this.streetProps.items[h.index];
       this.bus.emit('propHit', { kind: p.kind, x: p.x, z: p.z });
-      if (v === this.playerVehicle) this.effectsShake = Math.max(this.effectsShake, p.kind === 'lamp' || p.kind === 'palm' ? 0.25 : 0.1);
+      if (v === this.playerVehicle && h.how !== 'blocked') {
+        const big = p.cls !== 'breakaway' || p.mass >= 85;
+        this.effectsShake = Math.max(this.effectsShake, big ? 0.3 : 0.08);
+      }
     }
   }
 

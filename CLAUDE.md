@@ -132,7 +132,9 @@ spoked wheels; `roundBox` replaces box() for the other body styles), facade reli
   shop), spawning/despawning, scoring, death/arrest/respawn.
 - `src/render/` — Three.js only: instanced city (`cityMesh.ts`, window shader), vehicle models,
   instanced people, sky + day/night cycle, effects (tracers, explosions, skids, smoke), camera rig
-  with spring arm.
+  with spring arm. Camera collision is `src/core/cameraClear.ts` (pure, tested): a sphere the size of the
+  near plane's corners swept from the target, so the frame never shows through a wall; it pulls in at once
+  and eases back out (`easePull`), and the lagging chase cam is re-checked against walls each frame.
 - `tests/` — Vitest: wanted escalation/decay, detection fairness, enter/exit state machine, traffic
   routing & lights, vehicle physics, city generation (walk-in doors), end-to-end simulation.
 
@@ -233,9 +235,17 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   collectibles, no stunt ramps: keep the world believable.
 - Mugging needs no button: point a gun at a civilian within 6 m for ~1.2 s and they hand over their
   wallet, then run for the nearest building and hide for ~30 s (and usually phone the police).
-- Street furniture (`src/world/knockdown.ts`): lamp posts, street trees, bins, hydrants, benches, café
-  tables, stalls... fall over when a vehicle drives through them (no damage, a little speed lost); the
-  renderer tips them over in the direction of travel. They're stood back up once you're 260 m away.
+- Street furniture (`src/world/knockdown.ts`, `StreetProps.items` = city props, then the traffic-signal poles):
+  **rooted** (mature trees/palms, signal poles, avenue lamp standards, planters) are walls to a car: it stops,
+  takes crash damage via `impactAt` and the jolt hurts the driver; a heavy vehicle (>= 4.5 t) over 12 m/s snaps
+  an avenue lamp (big speed loss, some damage). **Thin poles** (side-street lamps) bend and fall above ~40 km/h
+  (40% speed lost, some damage), stop you below. **Breakaway** (bins, news boxes, mailboxes, cafe tables,
+  stalls, carts, bike racks, benches, hydrants, saplings) are thrown along the impact to a rest point the sim
+  works out (never into a building); speed lost by their mass, a little damage for heavy ones; broken hydrants
+  gush (renderer only). A tank flattens anything. People on foot are pushed round poles and trees
+  (`pushOut`); AI shortcuts check them (`city.streetBlocks` in `corridorClear`). AI-driven cars (traffic, police) keep the
+  old forgiving contact (`AI_DRAG`: knock over, no damage, pass signal poles): their routing clips kerbs at corners
+  and solid poles there made pursuits crash (chase measure 0 -> 6 wall crashes). Stood back up once you're 260 m away.
 - Some civilians are brave and fight back when punched (not when a gun is out).
 - Hit locations: tyres burst (grip loss, pull to that side, drag) and take no body damage; gunfire can
   wreck a car to 16% health but never sets it on fire or blows it up (crashes and explosives can).

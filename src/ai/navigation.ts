@@ -20,6 +20,8 @@ export function corridorClear(city: City, ax: number, az: number, bx: number, bz
   for (const o of [0, -halfWidth, halfWidth]) {
     if (!city.lineOfSight(ax + px * o, az + pz * o, bx + px * o, bz + pz * o)) return false;
   }
+  // Signal poles, trees and lamp standards are as solid as a wall to a car.
+  if (city.streetBlocks?.(ax, az, bx, bz, halfWidth)) return false;
   // Keep cars off building interiors and the far side of the beach.
   return city.buildingAt(bx, bz) < 0;
 }

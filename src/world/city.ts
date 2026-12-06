@@ -286,6 +286,11 @@ export const CURB_HEIGHT = 0.18;
 export class City {
   /** Tyre grip multiplier from the weather (1 = dry). Set by the simulation each step. */
   grip = 1;
+  /**
+   * Standing street poles and trees in the way of a straight drive (set by the simulation
+   * from its StreetProps), so AI shortcuts don't cut through them. Null: none known.
+   */
+  streetBlocks: ((ax: number, az: number, bx: number, bz: number, halfWidth: number) => boolean) | null = null;
   readonly roadsX: Road[] = []; // run north-south, positioned along X
   readonly roadsZ: Road[] = []; // run east-west, positioned along Z
   readonly blocks: Block[] = [];

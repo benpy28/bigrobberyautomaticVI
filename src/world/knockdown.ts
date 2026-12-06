@@ -1,39 +1,116 @@
 /**
- * Street furniture a vehicle can knock over: lamp posts, street trees, bins,
- * hydrants, benches, café tables, stalls and so on. Pure (no Three.js).
+ * Street furniture and what happens when a vehicle hits it. Pure (no Three.js).
  *
- * Hitting one never damages the vehicle; it just costs a bit of speed (more for
- * a lamp post or a tree than a bin). The prop tips over in the direction the
- * car was going and stays down until you're well away, then it's put back.
+ * Three classes, like the real thing:
+ * - **Rooted**: mature street trees and palms, traffic-signal poles, the big lamp
+ *   standards on the avenues, concrete planters. To a car these are walls: it
+ *   stops hard, takes crash damage through the normal crash path (so a wreck
+ *   burns as usual) and the jolt hurts whoever is inside. Bikes crash off them
+ *   too. A heavy vehicle (bus, truck, armored van, SWAT truck) at speed snaps an
+ *   avenue lamp, losing a lot of speed and taking some damage.
+ * - **Thin poles**: the slim lamp posts on the side streets bend and go down
+ *   when hit above ~40 km/h (a big loss of speed and some damage); slower than
+ *   that they stop you like a wall.
+ * - **Breakaway**: bins, news boxes, mailboxes, café tables, stalls, carts, bike
+ *   racks, benches, hydrants, young saplings. They're knocked flying along the
+ *   impact; the car loses speed by their mass (a bin: nothing to speak of, a
+ *   hydrant or a bench: a real thump and a little damage).
+ * A tank flattens anything. AI-driven cars keep the old forgiving contact (AI_DRAG).
+ *
+ * Signal poles aren't `city.props` (the renderer places them from the traffic
+ * graph); `signalPoles` works them out the same way and they follow the props
+ * in `StreetProps.items` (index `props.length + k`).
+ * Knocked-down things are stood back up once you're well away (RESET_DIST).
  */
+import { segmentVsAABB } from '../core/math';
+import { collisionCircles, crashDamage, impactAt, type VehicleState } from '../vehicle/vehicle';
 import type { City, Prop } from './city';
 
+export type StreetKind = Prop['kind'] | 'signal';
+export type PropClass = 'rooted' | 'pole' | 'breakaway';
+
+/** One thing on the street a vehicle can hit. */
+export interface StreetItem {
+  kind: StreetKind;
+  x: number;
+  z: number;
+  cls: PropClass;
+  /** Collision radius (m). */
+  r: number;
+  /** Breakaway: effective mass (kg; bolted-down things count heavier). */
+  mass: number;
+  /** Rooted: a heavy vehicle at speed can snap it (avenue lamps). */
+  snaps: boolean;
+  /** A young street tree (breakaway). */
+  sapling?: boolean;
+}
+
 /** Collision radius by kind (metres). */
-export const PROP_RADIUS: Record<Prop['kind'], number> = {
-  lamp: 0.25, palm: 0.4, hydrant: 0.25, bench: 1.1, bin: 0.35, newsbox: 0.35, mailbox: 0.35,
-  planter: 0.7, bikerack: 0.9, cafe: 1.0, stall: 1.2, cart: 1.0,
+export const PROP_RADIUS: Record<StreetKind, number> = {
+  lamp: 0.22, palm: 0.35, hydrant: 0.25, bench: 1.1, bin: 0.35, newsbox: 0.35, mailbox: 0.35,
+  planter: 0.65, bikerack: 0.9, cafe: 1.0, stall: 1.2, cart: 1.0, signal: 0.22,
 };
 
-/** Fraction of speed kept after hitting one. */
-export const PROP_DRAG: Record<Prop['kind'], number> = {
+/** Effective mass (kg) of breakaway things: how much they slow a car. */
+export const PROP_MASS: Record<StreetKind, number> = {
+  lamp: 250, palm: 90, hydrant: 300, bench: 150, bin: 20, newsbox: 45, mailbox: 90,
+  planter: 600, bikerack: 70, cafe: 25, stall: 110, cart: 140, signal: 400,
+};
+
+/**
+ * AI-driven cars (traffic, police) keep the old forgiving contact: rooted things and poles
+ * tip over and breakaway things fly, for this fraction of speed kept, no damage; they pass
+ * signal poles. Their routing clips the kerb at corners (harmless before poles were solid),
+ * and making those real crashes wrecks pursuits (tests/policefun.test.ts).
+ */
+export const AI_DRAG: Record<StreetKind, number> = {
   lamp: 0.9, palm: 0.85, hydrant: 0.95, bench: 0.93, bin: 0.97, newsbox: 0.97, mailbox: 0.96,
-  planter: 0.92, bikerack: 0.95, cafe: 0.97, stall: 0.92, cart: 0.94,
+  planter: 0.92, bikerack: 0.95, cafe: 0.97, stall: 0.92, cart: 0.94, signal: 1,
 };
 
-/** Slower than this, a car just nudges it (and stops against nothing: props aren't walls). */
-export const KNOCK_SPEED = 3;
+/** Breakaway things heavy enough to dent the car. */
+const DENTS = 85;
+
+/** Breakaway things are knocked away above this speed (m/s); slower, the car just nudges past. */
+export const KNOCK_SPEED = 1.5;
+/** Thin lamp posts go down above this closing speed (~40 km/h); slower, they stop you. */
+export const POLE_BREAK_SPEED = 11.1;
+/** Heavy vehicles (bus, trucks, armored van, SWAT) snap avenue lamps above this (m/s). */
+export const SNAP_SPEED = 12;
+/** What counts as a heavy vehicle (kg). */
+export const HEAVY_MASS = 4500;
 /** Fallen props are tidied up once you're this far away and they've been down a while. */
 export const RESET_DIST = 260;
 export const RESET_AGE = 45;
 
+export type FallKind = 'tip' | 'bend' | 'snap' | 'thrown' | 'flat';
+
 export interface FallenProp {
   /** Simulation time it was hit. */
   t: number;
-  /** Direction it falls (unit vector on the ground). */
+  /** Direction it falls / flies (unit vector on the ground). */
   dx: number;
   dz: number;
+  /** How it went down. */
+  how: FallKind;
+  /** Launch speed (m/s) of a thrown thing (0 for things that tip over). */
+  speed: number;
+  /** Where it comes to rest (thrown things travel; poles stay at their base). */
+  rx: number;
+  rz: number;
 }
 
+/** What a vehicle did to a street item this step. */
+export interface PropHit {
+  index: number;
+  kind: StreetKind;
+  /** 'blocked': a rooted thing (or a slow hit on a thin pole) stopped the car. */
+  how: FallKind | 'blocked';
+  /** Closing speed (m/s). */
+  impact: number;
+}
+
+/** The minimal vehicle `hit` needs (detection only, no physics). */
 export interface KnockVehicle {
   x: number;
   z: number;
@@ -43,15 +120,87 @@ export interface KnockVehicle {
   spec: { length: number; width: number };
 }
 
+type StreetCity = Pick<City, 'props'> & Partial<Pick<City, 'roadsX' | 'roadsZ' | 'traffic' | 'forEachSolidNear'>>;
+
 const CELL = 8;
 
+/** Deterministic young-tree pick (the renderer's shortest trees). */
+function isSapling(p: Prop): boolean {
+  return p.kind === 'palm' && Math.abs(Math.sin(p.rot * 5)) < 0.22;
+}
+
+function nearestRoad(roads: readonly { c: number; width: number; avenue: boolean }[], v: number): { c: number; width: number; avenue: boolean } | null {
+  let best = null;
+  let bd = Infinity;
+  for (const r of roads) {
+    const d = Math.abs(r.c - v) - r.width / 2;
+    if (d < bd) (bd = d), (best = r);
+  }
+  return bd < 4 ? best : null;
+}
+
+/** Classify a city prop. */
+export function classify(city: StreetCity, p: Prop): StreetItem {
+  const base = { kind: p.kind, x: p.x, z: p.z, r: PROP_RADIUS[p.kind], mass: PROP_MASS[p.kind], snaps: false };
+  if (p.kind === 'lamp') {
+    // Lamps along an x-running kerb (rot 0 / PI) light a road of roadsZ; the others one of roadsX.
+    const alongX = Math.abs(Math.sin(p.rot)) < 0.5;
+    const road = city.roadsX && city.roadsZ ? nearestRoad(alongX ? city.roadsZ : city.roadsX, alongX ? p.z : p.x) : null;
+    if (road?.avenue) return { ...base, cls: 'rooted', r: 0.28, snaps: true };
+    return { ...base, cls: 'pole' };
+  }
+  if (p.kind === 'palm') {
+    if (isSapling(p)) return { ...base, cls: 'breakaway', r: 0.2, sapling: true };
+    return { ...base, cls: 'rooted' };
+  }
+  if (p.kind === 'planter') return { ...base, cls: 'rooted' };
+  return { ...base, cls: 'breakaway' };
+}
+
+/**
+ * Traffic-signal poles, placed exactly as the renderer places them: on the near-right
+ * corner of every approach to every junction, in traffic-graph order.
+ */
+export function signalPoles(city: Pick<City, 'traffic' | 'roadsX' | 'roadsZ'>): { x: number; z: number }[] {
+  const out: { x: number; z: number }[] = [];
+  for (const n of city.traffic.nodes) {
+    for (const nb of city.traffic.neighbours(n.id)) {
+      const m = city.traffic.nodes[nb];
+      const dx = n.x - m.x;
+      const dz = n.z - m.z;
+      const len = Math.hypot(dx, dz);
+      const ux = dx / len;
+      const uz = dz / len;
+      const axis = Math.abs(ux) > Math.abs(uz) ? 'x' : 'z';
+      const travelRoad = axis === 'z' ? city.roadsX[n.gx] : city.roadsZ[n.gz];
+      const crossRoad = axis === 'z' ? city.roadsZ[n.gz] : city.roadsX[n.gx];
+      // right(h) for h = atan2(ux, uz) is (-uz, ux).
+      const rx = -uz;
+      const rz = ux;
+      out.push({
+        x: n.x + rx * (travelRoad.width / 2 + 1) - ux * (crossRoad.width / 2 + 1),
+        z: n.z + rz * (travelRoad.width / 2 + 1) - uz * (crossRoad.width / 2 + 1),
+      });
+    }
+  }
+  return out;
+}
+
 export class StreetProps {
-  /** prop index → how it fell. */
+  /** Everything a vehicle can hit: city props (same indices), then signal poles. */
+  readonly items: StreetItem[];
+  /** item index → how it went down. */
   readonly fallen = new Map<number, FallenProp>();
   private grid = new Map<number, number[]>();
 
-  constructor(private readonly city: Pick<City, 'props'>) {
-    city.props.forEach((p, i) => {
+  constructor(private readonly city: StreetCity) {
+    this.items = city.props.map((p) => classify(city, p));
+    if (city.traffic && city.roadsX && city.roadsZ) {
+      for (const s of signalPoles(city as Pick<City, 'traffic' | 'roadsX' | 'roadsZ'>)) {
+        this.items.push({ kind: 'signal', x: s.x, z: s.z, cls: 'rooted', r: PROP_RADIUS.signal, mass: PROP_MASS.signal, snaps: false });
+      }
+    }
+    this.items.forEach((p, i) => {
       const k = key(Math.floor(p.x / CELL), Math.floor(p.z / CELL));
       let list = this.grid.get(k);
       if (!list) this.grid.set(k, (list = []));
@@ -59,57 +208,232 @@ export class StreetProps {
     });
   }
 
-  /**
-   * Knock over anything the vehicle is driving through. Returns the props hit
-   * this step (the caller slows the car and plays a sound).
-   */
+  private near(x: number, z: number, reach: number, fn: (i: number, p: StreetItem) => void): void {
+    const cx0 = Math.floor((x - reach) / CELL);
+    const cx1 = Math.floor((x + reach) / CELL);
+    const cz0 = Math.floor((z - reach) / CELL);
+    const cz1 = Math.floor((z + reach) / CELL);
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gz = cz0; gz <= cz1; gz++) {
+        const list = this.grid.get(key(gx, gz));
+        if (list) for (const i of list) if (!this.fallen.has(i)) fn(i, this.items[i]);
+      }
+    }
+  }
+
+  /** Standing items whose footprint overlaps the vehicle's box. */
+  private under(v: KnockVehicle, fn: (i: number, p: StreetItem, across: number) => void): void {
+    const s = Math.sin(v.heading);
+    const c = Math.cos(v.heading);
+    this.near(v.x, v.z, Math.max(v.spec.length, v.spec.width) / 2 + 1.5, (i, p) => {
+      // Into the car's frame: forward = (sin h, cos h), right = (-cos h, sin h).
+      const dx = p.x - v.x;
+      const dz = p.z - v.z;
+      const along = dx * s + dz * c;
+      const across = -dx * c + dz * s;
+      if (Math.abs(along) > v.spec.length / 2 + p.r || Math.abs(across) > v.spec.width / 2 + p.r) return;
+      fn(i, p, across);
+    });
+  }
+
+  /** Direction a struck item goes: the way the car was going, off to the side it was struck on. */
+  private fallDir(v: KnockVehicle, across: number): { dx: number; dz: number } {
+    const sp = Math.hypot(v.vx, v.vz) || 1;
+    const s = Math.sin(v.heading);
+    const c = Math.cos(v.heading);
+    const side = Math.sign(across) * 0.35;
+    const fx = v.vx / sp - c * side;
+    const fz = v.vz / sp + s * side;
+    const fl = Math.hypot(fx, fz) || 1;
+    return { dx: fx / fl, dz: fz / fl };
+  }
+
+  /** Detection only (no physics): knock over whatever the vehicle is driving through. */
   hit(v: KnockVehicle, time: number): number[] {
     const sp = Math.hypot(v.vx, v.vz);
     if (sp < KNOCK_SPEED) return [];
     const out: number[] = [];
-    const reach = Math.max(v.spec.length, v.spec.width) / 2 + 1.5;
-    const s = Math.sin(v.heading);
-    const c = Math.cos(v.heading);
-    const cx0 = Math.floor((v.x - reach) / CELL);
-    const cx1 = Math.floor((v.x + reach) / CELL);
-    const cz0 = Math.floor((v.z - reach) / CELL);
-    const cz1 = Math.floor((v.z + reach) / CELL);
-    for (let gx = cx0; gx <= cx1; gx++) {
-      for (let gz = cz0; gz <= cz1; gz++) {
-        const list = this.grid.get(key(gx, gz));
-        if (!list) continue;
-        for (const i of list) {
-          if (this.fallen.has(i)) continue;
-          const p = this.city.props[i];
-          const r = PROP_RADIUS[p.kind];
-          // Into the car's frame: forward = (sin h, cos h), right = (-cos h, sin h).
-          const dx = p.x - v.x;
-          const dz = p.z - v.z;
-          const along = dx * s + dz * c;
-          const across = -dx * c + dz * s;
-          if (Math.abs(along) > v.spec.length / 2 + r || Math.abs(across) > v.spec.width / 2 + r) continue;
-          // It falls the way the car was going, pushed a little off to the side it was struck on.
-          let fx = v.vx / sp;
-          let fz = v.vz / sp;
-          const side = Math.sign(across) * 0.35;
-          fx += -c * side;
-          fz += s * side;
-          const fl = Math.hypot(fx, fz) || 1;
-          this.fallen.set(i, { t: time, dx: fx / fl, dz: fz / fl });
-          out.push(i);
-        }
-      }
-    }
+    this.under(v, (i, p, across) => {
+      const d = this.fallDir(v, across);
+      this.fallen.set(i, { t: time, dx: d.dx, dz: d.dz, how: 'tip', speed: 0, rx: p.x, rz: p.z });
+      out.push(i);
+    });
     return out;
+  }
+
+  /**
+   * A vehicle against the street furniture, with physics: rooted things stop it like a
+   * wall (crash damage and a jolt through `impactAt`), thin poles go down or stop it,
+   * breakaway things are knocked flying for a speed loss by their mass. Call once per
+   * step after the vehicle has moved; returns what it hit (for sound and shake).
+   */
+  collide(v: VehicleState, time: number): PropHit[] {
+    const out: PropHit[] = [];
+    const sp = Math.hypot(v.vx, v.vz);
+    const tank = v.spec.kind === 'tank';
+    const heavy = v.spec.mass >= HEAVY_MASS;
+    const ai = v.driver === 'npc' || v.driver === 'police';
+    this.under(v, (i, p, across) => {
+      if (tank) {
+        if (sp < KNOCK_SPEED) return;
+        const d = this.fallDir(v, across);
+        this.fallen.set(i, { t: time, dx: d.dx, dz: d.dz, how: 'flat', speed: 0, rx: p.x, rz: p.z });
+        v.vx *= 0.985;
+        v.vz *= 0.985;
+        out.push({ index: i, kind: p.kind, how: 'flat', impact: sp });
+        return;
+      }
+      if (ai) {
+        // AI drivers keep the old, forgiving contact (see AI_DRAG): their routing clips kerbs at
+        // corners, and real pole crashes there would wreck police and traffic for no gameplay gain.
+        if (p.kind === 'signal' || sp < KNOCK_SPEED) return;
+        const d = this.fallDir(v, across);
+        if (p.cls === 'breakaway') this.throwItem(v, i, p, across, sp, time, out, true);
+        else {
+          this.fallen.set(i, { t: time, dx: d.dx, dz: d.dz, how: 'tip', speed: 0, rx: p.x, rz: p.z });
+          out.push({ index: i, kind: p.kind, how: 'tip', impact: sp });
+        }
+        const keep = AI_DRAG[p.kind];
+        v.vx *= keep;
+        v.vz *= keep;
+        return;
+      }
+      if (p.cls === 'breakaway') {
+        if (sp < KNOCK_SPEED) return;
+        this.throwItem(v, i, p, across, sp, time, out);
+        return;
+      }
+      // Rooted things and thin poles: contact against the car's collision circles.
+      const c = closestContact(v, p);
+      if (!c) return;
+      const into = c.closing;
+      const breaks = into > 0 && (
+        (p.cls === 'pole' && (into > POLE_BREAK_SPEED || (heavy && into > 4))) ||
+        (p.cls === 'rooted' && p.snaps && heavy && into > SNAP_SPEED)
+      );
+      if (breaks) {
+        const d = this.fallDir(v, across);
+        const how: FallKind = p.cls === 'pole' && !heavy ? 'bend' : 'snap';
+        this.fallen.set(i, { t: time, dx: d.dx, dz: d.dz, how, speed: 0, rx: p.x, rz: p.z });
+        // A lamp standard is no bin: it takes a big bite out of the car's speed.
+        const keep = heavy ? (p.cls === 'pole' ? 0.85 : 0.6) : 0.6;
+        const lost = sp * (1 - keep);
+        v.vx *= keep;
+        v.vz *= keep;
+        if (lost > v.jolt) (v.jolt = lost), (v.joltZone = 'front');
+        v.impact = Math.max(v.impact, lost);
+        crashDamage(v, heavy ? 8 + into * 0.8 : 4 + into * 0.7);
+        v.damage.front = Math.min(1, v.damage.front + 0.08);
+        out.push({ index: i, kind: p.kind, how, impact: into });
+        return;
+      }
+      // A wall: push the car off it and take the hit like any crash.
+      v.x += c.nx * c.depth;
+      v.z += c.nz * c.depth;
+      impactAt(v, p.x + c.nx * p.r, p.z + c.nz * p.r, c.nx, c.nz);
+      out.push({ index: i, kind: p.kind, how: 'blocked', impact: Math.max(0, into) });
+    });
+    return out;
+  }
+
+  private throwItem(v: VehicleState, i: number, p: StreetItem, across: number, sp: number, time: number, out: PropHit[], visualOnly = false): void {
+    const M = v.spec.mass;
+    const m = p.mass;
+    const e = 0.3;
+    // Momentum: the item leaves at u, the car loses m*u/M.
+    const u = (sp * (1 + e) * M) / (M + m);
+    const keep = visualOnly ? 1 : Math.max(0.5, 1 - ((1 + e) * m) / (M + m));
+    v.vx *= keep;
+    v.vz *= keep;
+    const lost = sp * (1 - keep);
+    if (lost > v.jolt) (v.jolt = lost), (v.joltZone = 'front');
+    if (m >= DENTS && !visualOnly) {
+      crashDamage(v, (m / 100) * sp * 0.3);
+      v.damage.front = Math.min(1, v.damage.front + (m / 100) * sp * 0.002);
+    }
+    const d = this.fallDir(v, across);
+    // Slides / tumbles to a stop (friction ~0.8 g), never through a wall.
+    let dist = Math.min(18, (u * u) / (2 * 0.8 * 9.8));
+    if (this.city.forEachSolidNear) {
+      const ex = p.x + d.dx * dist;
+      const ez = p.z + d.dz * dist;
+      this.city.forEachSolidNear((p.x + ex) / 2, (p.z + ez) / 2, dist / 2 + 1, -50, 500, (s) => {
+        const t = segmentVsAABB(p.x, p.z, ex, ez, s.box);
+        if (t >= 0 && t < 1) dist = Math.min(dist, Math.max(0, t * dist - 0.5));
+      });
+    }
+    this.fallen.set(i, { t: time, dx: d.dx, dz: d.dz, how: 'thrown', speed: u, rx: p.x + d.dx * dist, rz: p.z + d.dz * dist });
+    out.push({ index: i, kind: p.kind, how: 'thrown', impact: sp });
+  }
+
+  /**
+   * People on foot against standing poles and trees: push the circle (x, z, r) out of
+   * any rooted item or thin pole. Returns the corrected position (unchanged if clear).
+   */
+  pushOut(x: number, z: number, r: number): { x: number; z: number } {
+    this.near(x, z, r + 1, (_i, p) => {
+      if (p.cls === 'breakaway') return;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const d = Math.hypot(dx, dz);
+      const min = r + p.r;
+      if (d >= min) return;
+      const nx = d > 1e-6 ? dx / d : 1;
+      const nz = d > 1e-6 ? dz / d : 0;
+      x = p.x + nx * min;
+      z = p.z + nz * min;
+    });
+    return { x, z };
+  }
+
+  /**
+   * Does a straight drive from a to b (half-width hw) pass through a standing
+   * rooted item or thin pole? For AI shortcuts (`corridorClear`).
+   */
+  blocksPath(ax: number, az: number, bx: number, bz: number, hw: number): boolean {
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.01) return false;
+    const ux = (bx - ax) / len;
+    const uz = (bz - az) / len;
+    let hit = false;
+    this.near((ax + bx) / 2, (az + bz) / 2, len / 2 + hw + 1, (_i, p) => {
+      if (hit || p.cls === 'breakaway') return;
+      const t = (p.x - ax) * ux + (p.z - az) * uz;
+      if (t < 0 || t > len) return;
+      const off = Math.abs(-(p.x - ax) * uz + (p.z - az) * ux);
+      if (off < hw + p.r) hit = true;
+    });
+    return hit;
   }
 
   /** Put props back once nobody's around to see it. */
   tidy(px: number, pz: number, time: number): void {
     for (const [i, f] of this.fallen) {
-      const p = this.city.props[i];
-      if (time - f.t > RESET_AGE && Math.hypot(p.x - px, p.z - pz) > RESET_DIST) this.fallen.delete(i);
+      const p = this.items[i];
+      if (time - f.t > RESET_AGE && Math.hypot(p.x - px, p.z - pz) > RESET_DIST && Math.hypot(f.rx - px, f.rz - pz) > RESET_DIST) this.fallen.delete(i);
     }
   }
+}
+
+/** Deepest overlap between the vehicle's collision circles and an item, with the closing speed there. */
+function closestContact(v: VehicleState, p: StreetItem): { nx: number; nz: number; depth: number; closing: number } | null {
+  let best: { nx: number; nz: number; depth: number; closing: number } | null = null;
+  for (const c of collisionCircles(v)) {
+    const dx = c.x - p.x;
+    const dz = c.z - p.z;
+    const d = Math.hypot(dx, dz);
+    const depth = c.r + p.r - d;
+    if (depth <= 0) continue;
+    const nx = d > 1e-6 ? dx / d : Math.sin(v.heading + Math.PI);
+    const nz = d > 1e-6 ? dz / d : Math.cos(v.heading + Math.PI);
+    // Velocity of the contact point (linear + yaw) along the normal, into the item.
+    const rx = p.x + nx * p.r - v.x;
+    const rz = p.z + nz * p.r - v.z;
+    const k = rz * nx - rx * nz;
+    const closing = -(v.vx * nx + v.vz * nz + v.yawRate * k);
+    if (!best || depth > best.depth) best = { nx, nz, depth, closing };
+  }
+  return best;
 }
 
 function key(x: number, z: number): number {

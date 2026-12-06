@@ -9,6 +9,7 @@ import type { FallenProp } from '../world/knockdown';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
+import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
@@ -104,7 +105,6 @@ export class GameRenderer {
   cinematic = false;
   private bars = 0;
   private focusDist = 6;
-  private boomSm = 4.4;
   private pivotV = new THREE.Vector3();
   private dirV = new THREE.Vector3();
   private desiredV = new THREE.Vector3();
@@ -472,21 +472,25 @@ export class GameRenderer {
     return WEAPONS[this.sim.player.weapon].zoom;
   }
 
-  /** Spring arm: shorten the boom if a wall is between pivot and camera. */
+  /**
+   * Spring arm: how far the camera can sit from the pivot along dir before a wall gets in
+   * the way. A sphere the size of the near plane's corners is swept along the boom
+   * (cameraClear.ts), so the frame never shows through a wall, even in a tight alley.
+   */
   private boom(px: number, py: number, pz: number, dx: number, dy: number, dz: number, len: number): number {
-    let best = len;
-    const ex = px + dx * len;
-    const ez = pz + dz * len;
-    this.sim.city.grid.forEachIn(Math.min(px, ex) - 0.5, Math.min(pz, ez) - 0.5, Math.max(px, ex) + 0.5, Math.max(pz, ez) + 0.5, (s) => {
-      if (!s.collide || s.kind === 'doorway' || s.kind === 'furniture') return;
-      // Thin posts (lamp posts, signs, trees) would yank the camera in for a frame or two as you
-      // drive past: the arm ignores them.
-      if (s.box.maxX - s.box.minX < 0.9 && s.box.maxZ - s.box.minZ < 0.9) return;
-      const t = rayVsBox3(px, py, pz, dx, dy, dz, s.box.minX - 0.25, s.minY - 0.25, s.box.minZ - 0.25, s.box.maxX + 0.25, s.maxY + 0.25, s.box.maxZ + 0.25, best);
-      if (t >= 0 && t < best) best = t;
-    });
-    return Math.max(0.35, best - 0.15);
+    const r = this.probeRadius();
+    const clear = cameraClearDistance(this.sim.city.grid, { x: px, y: py, z: pz }, { x: px + dx * len, y: py + dy * len, z: pz + dz * len }, r);
+    return Math.max(0.2, clear);
   }
+
+  /** Camera collision probe radius: the near plane's corners at the widest the fov gets, plus a margin. */
+  private probeRadius(): number {
+    const fov = Math.max(this.camera.fov, 70) + 20; // the fov eases towards higher values with speed
+    return nearPlaneRadius(this.camera.near, fov, Math.max(this.camera.aspect, 16 / 9));
+  }
+
+  /** How much the collision has shortened the boom (m), eased so it lets out gently. */
+  private armPull = 0;
 
   private updateCamera(dt: number, aiming: boolean): void {
     const sim = this.sim;
@@ -516,8 +520,11 @@ export class GameRenderer {
       fov = 68 + Math.min(18, sp * 0.3) + (v.boosting ? 8 : 0);
     } else {
       const r = right(this.yaw);
-      const shoulder = 0.45 + this.aimBlend * 0.25;
+      let shoulder = 0.45 + this.aimBlend * 0.25;
       const pp = this.playerPose();
+      // Over the shoulder, but not into the wall you're standing against.
+      const head = { x: pp[0], y: pp[1] + 1.6, z: pp[2] };
+      shoulder = Math.min(shoulder, cameraClearDistance(this.sim.city.grid, head, { x: pp[0] + r.x * shoulder, y: head.y, z: pp[2] + r.z * shoulder }, this.probeRadius()));
       pivot = this.pivotV.set(pp[0] + r.x * shoulder, pp[1] + 1.6, pp[2] + r.z * shoulder);
       dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
       fov = 70 / (1 + this.aimBlend * (this.zoom() - 1));
@@ -529,20 +536,23 @@ export class GameRenderer {
       dist *= 1.35;
       fov *= 0.8;
     }
-    const hit = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
-    // Spring arm: pull in fast when something comes between (never more than a little past the
-    // wall padding), ease back out slowly; frame-rate independent.
-    if (dt > 0) {
-      if (hit < this.boomSm) this.boomSm = Math.min(hit + 0.3, this.boomSm + (hit - this.boomSm) * (1 - Math.exp(-dt * 25)));
-      else this.boomSm += (hit - this.boomSm) * (1 - Math.exp(-dt * 2.5));
-    }
-    this.boomSm = Math.min(this.boomSm, dist);
-    const len = Math.max(0.35, this.boomSm);
+    // Collision: pull in at once when something comes between, ease back out once clear.
+    const clear = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
+    this.armPull = easePull(Math.min(this.armPull, dist), dist - clear, dt);
+    const len = Math.max(0.2, Math.min(clear, dist - this.armPull));
     this.boomLen = len;
     const desired = this.desiredV.copy(pivot).addScaledVector(dir, len);
     desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
-    if (v) this.camPos.lerp(desired, 1 - Math.exp(-dt * (this.cinematic ? 6 : 14)));
-    else this.camPos.copy(desired);
+    if (v) {
+      this.camPos.lerp(desired, 1 - Math.exp(-dt * (this.cinematic ? 6 : 14)));
+      // The chase cam trails its target: never let the lag drag it through a wall.
+      const off = this.camPos.clone().sub(pivot);
+      const d = off.length();
+      if (d > 0.2) {
+        const ok = this.boom(pivot.x, pivot.y, pivot.z, off.x / d, off.y / d, off.z / d, d);
+        if (ok < d - 1e-3) this.camPos.copy(pivot).addScaledVector(off, ok / d);
+      }
+    } else this.camPos.copy(desired);
     // Recoil & shake.
     const shake = this.effects.shake;
     const sx = (Math.random() - 0.5) * shake * 0.5;
@@ -978,8 +988,11 @@ export class GameRenderer {
   private axis = new THREE.Vector3();
 
   /**
-   * Knocked-over street furniture: it pivots on its base and topples the way the
-   * car was going (gravity-like, with a little bounce), then lies there.
+   * Knocked-down street furniture (knockdown.ts). Poles and trees pivot on their base
+   * and topple the way the car was going (gravity-like, with a little bounce); a thin
+   * lamp post that was bent stays leaning; a tank lays things flat at once. Bins,
+   * hydrants, benches and the like are thrown: they fly along the impact to where the
+   * simulation says they come to rest, tumbling, with a hop.
    */
   private drawFallenProps(): void {
     const sim = this.sim;
@@ -997,23 +1010,38 @@ export class GameRenderer {
     }
     for (const [i, f] of fallen) {
       const age = sim.time - f.t;
-      const settled = this.shownFallen.get(i) === f && age > 1.6;
+      const p = sim.streetProps.items[i];
+      const travel = Math.hypot(f.rx - p.x, f.rz - p.z);
+      const flight = f.how === 'thrown' ? Math.min(1.6, Math.max(0.3, (2 * travel) / Math.max(f.speed, 1))) : 0;
+      const settled = this.shownFallen.get(i) === f && age > Math.max(1.6, flight + 0.2);
       if (settled) continue;
       this.shownFallen.set(i, f);
-      const p = sim.city.props[i];
-      const tall = p.kind === 'lamp' || p.kind === 'palm';
-      // Angle over time: accelerate like a falling pole, overshoot, settle.
-      const T = tall ? 0.95 : 0.4;
-      const lie = p.kind === 'palm' ? 1.45 : tall ? 1.52 : 1.57;
+      const tall = p.kind === 'lamp' || p.kind === 'palm' || p.kind === 'signal';
       let a: number;
-      if (age < T) a = lie * (age / T) * (age / T);
-      else {
-        const k = age - T;
-        a = lie - Math.abs(Math.sin(k * 14)) * 0.12 * Math.exp(-k * 6);
+      let ox = p.x;
+      let oz = p.z;
+      let hop = 0;
+      if (f.how === 'thrown') {
+        // Along the impact, easing out as it skids to a stop, tumbling over and over.
+        const u = Math.min(1, age / flight);
+        const ease = 1 - (1 - u) * (1 - u);
+        ox = p.x + (f.rx - p.x) * ease;
+        oz = p.z + (f.rz - p.z) * ease;
+        hop = 4 * Math.min(1.4, (f.speed * f.speed) / 400) * u * (1 - u);
+        const turns = Math.min(3, Math.round(f.speed / 9));
+        a = 1.57 * Math.min(1, u * 1.5) + Math.PI * 2 * turns * ease;
+      } else {
+        // Angle over time: accelerate like a falling pole, overshoot, settle.
+        const T = f.how === 'flat' ? 0.3 : tall ? 0.95 : 0.4;
+        const lie = f.how === 'bend' ? 0.95 : f.how === 'flat' ? 1.57 : p.kind === 'palm' ? 1.45 : tall ? 1.52 : 1.57;
+        if (age < T) a = lie * (age / T) * (age / T);
+        else {
+          const k = age - T;
+          a = lie - Math.abs(Math.sin(k * 14)) * 0.12 * Math.exp(-k * 6);
+        }
       }
-      // Small things also skid along the ground a bit.
-      const slide = tall ? 0 : Math.min(1, age / 0.5) * (p.kind === 'bin' || p.kind === 'newsbox' || p.kind === 'cafe' ? 2.2 : 1.0);
       const gy = sim.city.groundHeight(p.x, p.z);
+      const ry = sim.city.groundHeight(ox, oz) + hop;
       // Rotate about the horizontal axis at right angles to the fall, through the base.
       this.axis.set(f.dz, 0, -f.dx).normalize();
       this.tmpR.makeRotationAxis(this.axis, a);
@@ -1023,7 +1051,7 @@ export class GameRenderer {
         } else {
           this.tmpT.makeTranslation(-p.x, -gy, -p.z);
           this.tmpM.copy(this.tmpT).premultiply(this.tmpR);
-          this.tmpT.makeTranslation(p.x + f.dx * slide, gy, p.z + f.dz * slide);
+          this.tmpT.makeTranslation(ox, ry, oz);
           this.tmpM.premultiply(this.tmpT);
           this.tmpM.multiply(inst.matrix);
         }

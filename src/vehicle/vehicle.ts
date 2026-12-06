@@ -602,8 +602,11 @@ export function zoneAt(v: VehicleState, px: number, pz: number): keyof DamageZon
   return lr > 0 ? 'right' : 'left';
 }
 
-/** Impact against an immovable surface at contact point p with normal n (pointing into the car). */
-function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz: number): void {
+/**
+ * Impact against an immovable surface at contact point p with normal n (pointing into the car).
+ * Exported for rooted street furniture (knockdown.ts): a tree or a signal pole is a wall to a car.
+ */
+export function impactAt(v: VehicleState, px: number, pz: number, nx: number, nz: number): void {
   const rx = px - v.x;
   const rz = pz - v.z;
   const k = cross(rx, rz, nx, nz);
