@@ -242,6 +242,34 @@ export class TouchControls {
         });
         row.appendChild(document.createTextNode(' '));
         row.appendChild(sens);
+        if (!isStandalone()) {
+          const fs = document.createElement('button');
+          fs.className = 'small';
+          fs.textContent = 'Full screen';
+          const hint = document.createElement('p');
+          hint.className = 'fs-hint';
+          hint.hidden = true;
+          fs.addEventListener('click', () => {
+            if (this.goFullscreen()) return;
+            // iPhone Safari: pages can't go full screen; a home-screen web app can.
+            const framed = window.top !== window.self;
+            hint.innerHTML = framed
+              ? 'iPhone can\'t make an embedded page full screen. Tap <b>Open on its own</b>, then in Safari tap <b>Share → Add to Home Screen</b> and start the game from the new icon.'
+              : 'On iPhone: tap <b>Share</b> (the square with the arrow) → <b>Add to Home Screen</b>, then start the game from the new icon. It runs full screen, no browser bars.';
+            if (framed) {
+              const open = document.createElement('button');
+              open.className = 'small';
+              open.textContent = 'Open on its own';
+              open.addEventListener('click', () => window.open(location.href, '_blank'));
+              hint.appendChild(document.createElement('br'));
+              hint.appendChild(open);
+            }
+            hint.hidden = false;
+          });
+          row.appendChild(document.createTextNode(' '));
+          row.appendChild(fs);
+          row.after(hint);
+        }
       }
     }
     const rot = document.createElement('div');
@@ -250,18 +278,25 @@ export class TouchControls {
     document.body.appendChild(rot);
   }
 
-  private goFullscreen(): void {
+  /** Try real full screen; false when this browser can't (iPhone Safari pages, or a frame that isn't allowed). */
+  private goFullscreen(): boolean {
     const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    const doc = document as Document & { webkitFullscreenEnabled?: boolean; webkitFullscreenElement?: Element | null };
+    let ok = false;
     try {
-      if (!document.fullscreenElement) {
-        // iPhone Safari has no Fullscreen API for pages (add to Home Screen instead): skip quietly.
-        if (el.requestFullscreen) void el.requestFullscreen({ navigationUI: 'hide' }).then(() => this.lockLandscape()).catch(() => {});
-        else el.webkitRequestFullscreen?.();
+      if (document.fullscreenElement || doc.webkitFullscreenElement) ok = true;
+      else if (el.requestFullscreen && document.fullscreenEnabled !== false) {
+        ok = true;
+        void el.requestFullscreen({ navigationUI: 'hide' }).then(() => this.lockLandscape()).catch(() => {});
+      } else if (el.webkitRequestFullscreen && doc.webkitFullscreenEnabled) {
+        ok = true;
+        el.webkitRequestFullscreen();
       }
     } catch {
-      /* not allowed here */
+      ok = false;
     }
     this.lockLandscape();
+    return ok || isStandalone();
   }
 
   private lockLandscape(): void {
@@ -464,5 +499,15 @@ export class TouchControls {
       const el = this.buttons.get(k)!;
       if (list.includes(k)) el.style.setProperty('--slot', String(slot++));
     }
+  }
+}
+
+/** Running as a home-screen web app (already full screen, no browser bars)? */
+function isStandalone(): boolean {
+  try {
+    if ((navigator as Navigator & { standalone?: boolean }).standalone) return true;
+    return window.matchMedia?.('(display-mode: fullscreen)').matches || window.matchMedia?.('(display-mode: standalone)').matches;
+  } catch {
+    return false;
   }
 }

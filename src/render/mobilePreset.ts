@@ -43,7 +43,14 @@ export const PRESET_LABEL: Record<Preset, string> = { ...QUALITY_LABEL, phone: '
 export function detectTouch(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    if (window.matchMedia?.('(pointer: coarse)').matches) return true;
+    const mq = (q: string) => !!window.matchMedia?.(q).matches;
+    if (mq('(pointer: coarse)')) return true;
+    // Embedded viewers (in-app web views) don't always report a coarse primary pointer.
+    if (mq('(any-pointer: coarse)') && !mq('(hover: hover) and (pointer: fine)')) return true;
+    const ua = navigator.userAgent || '';
+    if ((navigator.maxTouchPoints || 0) > 0 && /iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return true;
+    // iPadOS reports itself as a Mac with touch points.
+    if ((navigator.maxTouchPoints || 0) > 1 && /Macintosh/.test(ua) && !mq('(hover: hover) and (pointer: fine)')) return true;
   } catch {
     /* old browsers */
   }
@@ -123,3 +130,22 @@ export function applyPhonePreset(view: ResolutionTarget): DynamicResolution {
   view.resize();
   return new DynamicResolution(view, Math.min(dpr, PHONE_RATIO.min), Math.min(dpr, PHONE_RATIO.max));
 }
+
+/**
+ * Ultra on a phone (the player chose it, past a warning): the full Ultra pipeline, but a
+ * 3x screen would push 9x the pixels through every post pass, so the resolution starts
+ * at 1.5x and the same governor trades sharpness for frame rate (0.6x - 2x).
+ */
+export const ULTRA_TOUCH_RATIO = { start: 1.5, min: 0.6, max: 2 };
+
+export function applyUltraTouch(view: ResolutionTarget): DynamicResolution {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  view.renderer.setPixelRatio(Math.min(dpr, ULTRA_TOUCH_RATIO.start));
+  view.resize();
+  return new DynamicResolution(view, Math.min(dpr, ULTRA_TOUCH_RATIO.min), Math.min(dpr, ULTRA_TOUCH_RATIO.max));
+}
+
+/** Shown before switching a touch device to Ultra, and under the button while it's on. */
+export const ULTRA_PHONE_WARNING =
+  'Ultra is built for desktop graphics cards. On a phone expect a low frame rate, a hot phone and fast battery drain, ' +
+  'and Safari may reload the page if it runs out of memory. The resolution drops automatically to keep it playable.';

@@ -12,10 +12,16 @@ import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
-import { applyPhonePreset, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { applyPhonePreset, applyUltraTouch, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
 
 const params = new URLSearchParams(location.search);
+function showLoading(text: string): void {
+  const l = document.getElementById('loading');
+  const t = document.getElementById('loading-text');
+  if (t) t.textContent = text;
+  if (l) l.hidden = false;
+}
 const seed = Number(params.get('seed') ?? 1337) || 1337;
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
@@ -26,10 +32,27 @@ const statsEl = document.getElementById('stats')!;
 
 const sim = new Simulation(seed);
 const touchDevice = detectTouch();
-const preset = loadPreset(touchDevice);
+// Crash guard: an Ultra start that never got going (the tab or the GPU died while building or
+// compiling) would otherwise crash again on every reload, with no way to reach the menu. Mark the
+// attempt; if the mark is still there next time, fall back to High and say why.
+const BOOT_KEY = 'bra6-ultra-boot';
+let preset = loadPreset(touchDevice);
+let ultraFellBack = false;
+try {
+  if (preset === 'ultra' && !params.has('ultra')) {
+    if (localStorage.getItem(BOOT_KEY) === 'pending') {
+      localStorage.removeItem(BOOT_KEY);
+      preset = touchDevice ? 'phone' : 'high';
+      savePreset(preset);
+      ultraFellBack = true;
+    } else localStorage.setItem(BOOT_KEY, 'pending');
+  }
+} catch {
+  /* storage blocked: no guard */
+}
 const quality = presetQuality(preset);
 const view = new GameRenderer(sim, canvas, quality);
-const dynRes = preset === 'phone' ? applyPhonePreset(view) : null;
+const dynRes = preset === 'phone' ? applyPhonePreset(view) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
@@ -80,15 +103,31 @@ if (quality === 'ultra') {
 const gfxBtn = document.getElementById('gfx');
 if (gfxBtn) {
   gfxBtn.textContent = `Graphics: ${PRESET_LABEL[preset]}`;
+  // Touch devices: Ultra only past a warning (tap once to read it, again to switch), and the note stays while it's on.
+  const onTouch = touchDevice || touch.enabled;
+  const warn = document.createElement('p');
+  warn.className = 'gfx-warn';
+  warn.textContent = ULTRA_PHONE_WARNING;
+  warn.hidden = !(onTouch && preset === 'ultra');
+  gfxBtn.parentElement?.after(warn);
+  let confirmUltra = false;
   gfxBtn.addEventListener('click', () => {
-    savePreset(nextPreset(preset, touchDevice || touch.enabled));
+    const next = nextPreset(preset, onTouch);
+    if (onTouch && next === 'ultra' && !confirmUltra) {
+      confirmUltra = true;
+      warn.hidden = false;
+      gfxBtn.textContent = 'Ultra: tap again to switch';
+      return;
+    }
+    savePreset(next);
+    showLoading(`Switching to ${PRESET_LABEL[next]} graphics…`);
     save();
     const url = new URL(location.href);
     url.searchParams.delete('low');
     url.searchParams.delete('high');
     url.searchParams.delete('ultra');
     url.searchParams.delete('phone');
-    location.replace(url.toString());
+    requestAnimationFrame(() => requestAnimationFrame(() => location.replace(url.toString())));
   });
 }
 const newSaveBtn = document.getElementById('newsave');
@@ -160,7 +199,47 @@ if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
 sim.bus.on('slept', () => save());
 sim.bus.on('arcade', () => phone.openApp('rail'));
 
+// FPS counter: on by default on Ultra (?fps shows it on any setting). Small, top-centre, updated twice a second.
+const fpsEl = quality === 'ultra' || params.has('fps') ? document.createElement('div') : null;
+if (fpsEl) {
+  fpsEl.id = 'fps';
+  ui.appendChild(fpsEl);
+}
+let fpsAcc = 0;
+let fpsFrames = 0;
+let fpsWorst = 0;
+let loaderHidden = false;
 startLoop(stepper, (_alpha, frameDt) => {
+  if (!loaderHidden) {
+    loaderHidden = true;
+    // Ran for a few seconds: this setting works here.
+    setTimeout(() => {
+      try {
+        localStorage.removeItem(BOOT_KEY);
+      } catch {
+        /* storage blocked */
+      }
+    }, 6000);
+    if (ultraFellBack) sim.notify('Ultra crashed last time on this device, so the game switched back. You can pick Ultra again under Graphics.');
+    // The first frame has been drawn (shaders compiled): drop the loading screen.
+    requestAnimationFrame(() => {
+      const l = document.getElementById('loading');
+      if (l) l.hidden = true;
+    });
+  }
+  if (fpsEl && frameDt > 0 && frameDt < 1) {
+    fpsAcc += frameDt;
+    fpsFrames++;
+    fpsWorst = Math.max(fpsWorst, frameDt);
+    if (fpsAcc >= 0.5) {
+      const fps = fpsFrames / fpsAcc;
+      fpsEl.textContent = `${fps.toFixed(0)} FPS · ${((fpsAcc / fpsFrames) * 1000).toFixed(1)} ms · worst ${(fpsWorst * 1000).toFixed(0)} ms · ${view.renderer.getPixelRatio().toFixed(2)}x`;
+      fpsEl.className = fps >= 50 ? 'good' : fps >= 30 ? 'ok' : 'bad';
+      fpsAcc = 0;
+      fpsFrames = 0;
+      fpsWorst = 0;
+    }
+  }
   const m = input.consumeMouse();
   // Full map (M): the game waits while you read it; the mouse moves the map instead of the camera.
   if (!paused && input.consumePressed('KeyM')) hud.fullMap.toggle();
@@ -188,6 +267,8 @@ startLoop(stepper, (_alpha, frameDt) => {
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
+  // Ultra lost the GPU: next load starts on a lighter setting.
+  if (preset === 'ultra') savePreset(touchDevice ? 'phone' : 'high');
   sim.notify('Graphics driver reset - reload the page if the city does not come back');
 });
 

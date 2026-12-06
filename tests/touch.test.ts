@@ -4,7 +4,7 @@ import {
   applyTouchMove, clampKnob, DRIVE_THROTTLE_DEAD, emptyPad, menuDigit, pinchToWheel, promptActions, SPRINT_PUSH, steerCurve,
   stickVector, STICK_DEADZONE, STICK_RADIUS, swipeDir, touchButtons, touchLook, type TouchContext,
 } from '../src/core/touch';
-import { choosePreset, nextPixelRatio, nextPreset, presetQuality, DynamicResolution } from '../src/render/mobilePreset';
+import { choosePreset, nextPixelRatio, nextPreset, presetQuality, DynamicResolution, ULTRA_TOUCH_RATIO } from '../src/render/mobilePreset';
 
 const ctx = (o: Partial<TouchContext> = {}): TouchContext => ({
   driving: false, busy: false, dead: false, tank: false, armed: false, carried: 1, menu: false, keys: [], ...o,
@@ -206,5 +206,22 @@ describe('phone graphics preset', () => {
     expect(ratio).toBeLessThan(1.3);
     dr.frame(5); // a tab switch: ignored
     expect(resized).toBe(1);
+  });
+});
+
+describe('Ultra on a phone', () => {
+  it('starts sharp but bounded, and the governor keeps it inside 0.6x - 2x', () => {
+    expect(ULTRA_TOUCH_RATIO.min).toBeLessThan(ULTRA_TOUCH_RATIO.start);
+    expect(ULTRA_TOUCH_RATIO.start).toBeLessThanOrEqual(ULTRA_TOUCH_RATIO.max);
+    let r = ULTRA_TOUCH_RATIO.start;
+    for (let i = 0; i < 30; i++) r = nextPixelRatio(r, 60, ULTRA_TOUCH_RATIO.min, ULTRA_TOUCH_RATIO.max); // 16 fps
+    expect(r).toBe(ULTRA_TOUCH_RATIO.min);
+    for (let i = 0; i < 60; i++) r = nextPixelRatio(r, 10, ULTRA_TOUCH_RATIO.min, ULTRA_TOUCH_RATIO.max); // 100 fps
+    expect(r).toBe(ULTRA_TOUCH_RATIO.max);
+  });
+  it('Ultra is reachable from the touch Graphics button but never auto-picked', () => {
+    expect(nextPreset('high', true)).toBe('ultra');
+    expect(nextPreset('ultra', true)).toBe('phone');
+    expect(choosePreset(new URLSearchParams(''), null, true)).toBe('phone');
   });
 });
