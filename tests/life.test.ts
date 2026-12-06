@@ -39,11 +39,16 @@ describe('daily life', () => {
     expect(sim.player.health).toBe(hp);
     expect(sim.death).toBeFalsy();
 
-    // Sprint distance over 2 s on open ground: fed vs starving.
+    // Sprint distance over 1 s on open ground: fed vs starving. The player spawns on the beach, where sand
+    // slows a sprint too (surface.ts), and the slower runner would spend longer on it; so run up the
+    // asphalt of the coast road instead.
     const run = (hunger: number) => {
       const s = freshSim();
       s.player.hunger = hunger;
       s.player.energy = 100;
+      s.player.x = s.city.beach.minX - 6;
+      s.player.heading = 0;
+      expect(s.city.surfaceKind(s.player.x, s.player.z)).toBe('asphalt');
       for (let i = 0; i < 20; i++) step(s, { moveZ: 1, sprint: true, cameraYaw: s.player.heading });
       const x0 = s.player.x, z0 = s.player.z;
       for (let i = 0; i < 60; i++) step(s, { moveZ: 1, sprint: true, cameraYaw: s.player.heading });
@@ -51,6 +56,7 @@ describe('daily life', () => {
     };
     const fed = run(80);
     const starving = run(0);
+    expect(fed).toBeGreaterThan(6); // nothing in the way
     expect(starving / fed).toBeCloseTo(0.8, 1);
   });
 
