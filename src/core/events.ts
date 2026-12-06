@@ -16,6 +16,11 @@ export interface GameEvents {
   pedHit: { pedId: number; amount: number; part: 'head' | 'torso' | 'arm' | 'leg'; health: number; maxHealth: number; x: number; y: number; z: number };
   /** The player's round hit a vehicle's bodywork or a tyre (debug damage numbers). */
   vehicleHit: { vehicleId: number; amount: number; part: 'body' | 'tyre'; health: number; maxHealth: number; x: number; y: number; z: number };
+  /**
+   * The player took damage (`amount` after the adrenaline buff, before armour). `x`/`z` is where it
+   * came from when that's known (a shooter, a car, a blast), for the HUD's damage-direction arc.
+   */
+  playerHurt: { amount: number; health: number; cause: 'shot' | 'car' | 'blast' | 'melee' | 'crash' | 'other'; x?: number; z?: number };
   playerWasted: Record<string, never>;
   playerBusted: Record<string, never>;
   notify: { text: string };

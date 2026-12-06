@@ -12,7 +12,7 @@
 import type { Simulation } from '../game/simulation';
 import type { Explosion, Tracer } from '../game/simulation';
 import { speed, type VehicleState } from '../vehicle/vehicle';
-import { WEAPONS } from '../player/player';
+import { PLAYER_MAX_HEALTH, WEAPONS } from '../player/player';
 import { doppler, engineVoice, firingHz, footfall, hornVoice, type EngineVoice, type HornVoice, type Listener, place } from './audioMix';
 
 /** A stereo panner, or a plain pass-through where the browser has none. */
@@ -91,6 +91,7 @@ export class AudioFx {
   private prevGlass = new Map<number, number>();
   private pedPhase = new Map<number, number>();
   private playerPhase = 0;
+  private heartT = 0;
 
   constructor(private readonly sim: Simulation) {
     sim.bus.on('cash', ({ amount }) => this.ding(amount));
@@ -694,6 +695,7 @@ export class AudioFx {
       }
     }
     this.updateCity(t, dt);
+    this.updateHeart(dt);
     // Radio in a car; or a jukebox playing nearby.
     const v = sim.playerVehicle;
     const jb = sim.jukebox;
@@ -713,6 +715,21 @@ export class AudioFx {
     }
     this.siren.osc.frequency.setTargetAtTime(wail, t, 0.02);
     this.siren.gain.gain.setTargetAtTime(this.muted ? 0 : sirenG, t, 0.1);
+  }
+
+  /** Below a quarter health: a heartbeat, quicker the worse it gets. */
+  private updateHeart(dt: number): void {
+    const hp = this.sim.player.health / PLAYER_MAX_HEALTH;
+    if (this.sim.death || hp >= 0.25 || this.muted) {
+      this.heartT = 0;
+      return;
+    }
+    this.heartT -= dt;
+    if (this.heartT > 0) return;
+    this.heartT = 0.55 + (hp / 0.25) * 0.4;
+    this.blip(58, 0.13, 'sine', 0.32);
+    this.burst(90, 0.8, 0.08, 0.25, 'lowpass');
+    this.blip(50, 0.15, 'sine', 0.22, 0.17);
   }
 
   /** Engines: yours, and the three nearest running vehicles, each with its own voice. */

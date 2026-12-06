@@ -13,6 +13,7 @@ import { Minimap } from './minimap';
 import { FullMap } from './fullmap';
 import { PLAYER_MAX_HEALTH } from '../player/player';
 import { ARMOR_AMOUNT } from '../world/locations';
+import { HitFeedback } from './hitFeedback';
 
 export interface Projector {
   project(x: number, y: number, z: number): { x: number; y: number } | null;
@@ -66,6 +67,7 @@ export class Hud {
   private subtitle: HTMLElement;
   readonly minimap: Minimap;
   readonly fullMap: FullMap;
+  private feedback: HitFeedback;
   private lastDistrict = '';
   private displayedCash = 0;
   /** Seconds the gun has been out (for the one-off hint). */
@@ -108,6 +110,7 @@ export class Hud {
     this.big = el('div', 'big', this.root);
     this.district = el('div', 'district', this.root);
     this.fullMap = new FullMap(sim, this.minimap, parent);
+    this.feedback = new HitFeedback(sim, this.root);
 
     sim.bus.on('notify', ({ text }) => this.toast(text));
     sim.bus.on('cash', ({ amount, reason }) => this.popup(amount, reason));
@@ -268,6 +271,7 @@ export class Hud {
       this.district.classList.add('show');
     }
 
+    this.feedback.update(cameraYaw, dt);
     this.minimap.draw(cameraYaw);
     this.fullMap.draw();
     this.drawIcons();

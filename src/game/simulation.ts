@@ -3,7 +3,7 @@
  * `step(input, dt)` advances everything by one fixed timestep; the renderer
  * and HUD only read from this object.
  */
-import { EventBus } from '../core/events';
+import { EventBus, type GameEvents } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
 import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
@@ -1053,7 +1053,7 @@ export class Simulation {
       const r = right(v.heading);
       this.player.vx += -r.x * 3 - f.x * 1.5;
       this.player.vz += -r.z * 3 - f.z * 1.5;
-      this.hurtPlayer(3);
+      this.hurtPlayer(3, { x: v.x, z: v.z, cause: 'car' });
       const b = this.traffic.get(v.id);
       if (b) b.panic = 10;
       this.annoy(v.id, 'bump', 2);
@@ -1379,9 +1379,14 @@ export class Simulation {
     return this.player.buffs.damage > 0 ? 1.5 : 1;
   }
 
-  /** Damage the player, honouring the adrenaline buff. */
-  hurtPlayer(amount: number): void {
-    damagePlayer(this.player, amount * (this.player.buffs.damage > 0 ? 0.7 : 1));
+  /**
+   * Damage the player, honouring the adrenaline buff. `from` is where it came from, when known
+   * (the HUD shows a damage-direction arc).
+   */
+  hurtPlayer(amount: number, from?: { cause: GameEvents['playerHurt']['cause']; x?: number; z?: number }): void {
+    const a = amount * (this.player.buffs.damage > 0 ? 0.7 : 1);
+    damagePlayer(this.player, a);
+    if (a > 0) this.bus.emit('playerHurt', { amount: a, health: this.player.health, cause: from?.cause ?? 'other', x: from?.x, z: from?.z });
   }
 
   /** Area blast: people, cars, the helicopter, and the player. */
@@ -1425,7 +1430,7 @@ export class Simulation {
     }
     const pd = dist(this.px, this.pz, x, z);
     if (pd < radius && !this.death) {
-      this.hurtPlayer(power * 0.6 * (1 - pd / radius));
+      this.hurtPlayer(power * 0.6 * (1 - pd / radius), { x, z, cause: 'blast' });
       if (this.mode.mode === 'onFoot') {
         const k = 1 - pd / radius;
         knockDown(this.player, ((this.px - x) / (pd || 1)) * 9 * k, ((this.pz - z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
@@ -1577,7 +1582,7 @@ export class Simulation {
     this.blastSurroundings(v.x, v.z, CAR_BLAST_RADIUS, reach);
     const pd = dist(this.px, this.pz, v.x, v.z);
     if (pd < 8 && !this.death) {
-      this.hurtPlayer((8 - pd) * 14);
+      this.hurtPlayer((8 - pd) * 14, { x: v.x, z: v.z, cause: 'blast' });
       if (this.mode.mode === 'onFoot') {
         const k = 1 - pd / 8;
         knockDown(this.player, ((this.px - v.x) / (pd || 1)) * 9 * k, ((this.pz - v.z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
@@ -1749,7 +1754,7 @@ export class Simulation {
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
-    else this.hurtPlayer(this.rng.range(7, 12));
+    else this.hurtPlayer(this.rng.range(7, 12), { x, z, cause: 'shot' });
   }
 
   /**
@@ -1762,7 +1767,7 @@ export class Simulation {
     this.sparks.push({ x: v.x + f.x * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), y: v.y + 0.8, z: v.z + f.z * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), t: 0.1, big: false });
     this.bus.emit('carHit', { part: hit.part, x: v.x, z: v.z });
     // Ducked under the dash while hot-wiring: a round through the glass usually misses you.
-    if (hit.throughToYou && (!this.hotwire || this.rng.chance(0.3))) this.hurtPlayer(this.rng.range(7, 12));
+    if (hit.throughToYou && (!this.hotwire || this.rng.chance(0.3))) this.hurtPlayer(this.rng.range(7, 12), { x: fromX, z: fromZ, cause: 'shot' });
   }
 
   private stepVehicles(dt: number): void {
@@ -1910,7 +1915,7 @@ export class Simulation {
           // contact counts once per car per second (it used to land again every step it overlapped).
           if (this.time - (this.runOverAt.get(v.id) ?? -99) < 1) break;
           this.runOverAt.set(v.id, this.time);
-          this.hurtPlayer(runOverDamage(sp, this.player.health));
+          this.hurtPlayer(runOverDamage(sp, this.player.health), { x: v.x, z: v.z, cause: 'car' });
           knockDown(this.player, v.vx * 0.7, v.vz * 0.7, Math.min(7, sp * 0.35), sp > 6 ? 1.8 : 0.9);
           if (v.driver === 'npc') {
             const b = this.traffic.get(v.id);
@@ -2092,7 +2097,7 @@ export class Simulation {
         // In a car only a real high-speed crash hurts you (a ~50 km/h change of speed or more).
         // A rider has none of that: no cap, and a real hit throws you off (rider.ts).
         const hurt = bike ? riderCrashHurt(v.jolt) : Math.min((v.jolt - CRASH_HURT_JOLT) * 2.6, PLAYER_MAX_HEALTH * (v.jolt > 38 ? 0.95 : 0.55));
-        if (hurt > 0) this.hurtPlayer(hurt);
+        if (hurt > 0) this.hurtPlayer(hurt, { cause: 'crash' });
         if (v.jolt > 9) this.effectsShake = Math.max(this.effectsShake, Math.min(1, v.jolt / 25));
         const eject = bike ? riderThrown(v.jolt) : v.jolt > 24 && v.joltZone === 'front';
         if (eject) this.ejectPlayer(v);
@@ -4315,7 +4320,7 @@ export class Simulation {
         const f = forward(p.heading);
         if (foe) hurtPed(foe, 9, f.x * 2, f.z * 2);
         else if (!this.playerVehicle) {
-          this.hurtPlayer(6);
+          this.hurtPlayer(6, { x: p.x, z: p.z, cause: 'melee' });
           this.player.vx += f.x * 2.5;
           this.player.vz += f.z * 2.5;
         }
@@ -4351,7 +4356,7 @@ export class Simulation {
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
-    else this.hurtPlayer(this.rng.range(8, 14));
+    else this.hurtPlayer(this.rng.range(8, 14), { x, z, cause: 'shot' });
   }
 
   /**
