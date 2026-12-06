@@ -171,6 +171,7 @@ const stepper = new FixedStepper((dt) => {
   debug.steps++;
   try {
     sim.step(frame, dt);
+    audio.afterStep();
   } catch (err) {
     reportError(err);
   }
@@ -280,7 +281,9 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   touch.update();
   dynRes?.frame(frameDt);
   phone.update(frameDt, view.timeOfDay);
-  audio.update();
+  const cam = view.camera.position;
+  audio.setListener(cam.x, cam.y, cam.z, view.yaw, frameDt);
+  audio.update(Math.min(0.1, frameDt));
   debug.end(frameDt);
 }, reportError);
 view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);

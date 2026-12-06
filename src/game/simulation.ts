@@ -234,6 +234,9 @@ export class Simulation {
 
   tracers: Tracer[] = [];
   explosions: Explosion[] = [];
+  /** Horns sounding this step (the player's while H is held, a traffic driver's when they lean on it). For audio. */
+  honks: { x: number; z: number; vehicleId: number }[] = [];
+  private honkPrev = new Map<number, number>();
   sparks: Spark[] = [];
 
   /** Location the player is standing in (for HUD prompts). */
@@ -721,6 +724,7 @@ export class Simulation {
     this.stepAi(ctx, dt);
     for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
+    this.collectHonks(input);
     this.stepJack(dt);
     this.lap('other');
     this.stepVehicles(dt);
@@ -1175,6 +1179,23 @@ export class Simulation {
       b.honk = Math.max(b.honk, 0.2);
       this.inputs.set(id, { throttle, steer: inp.steer, handbrake: false, boost: false });
     }
+  }
+
+  /** Who is sounding a horn this step: the player while H is held in a vehicle, traffic when its honk timer is (re)set. */
+  private collectHonks(input: InputFrame): void {
+    this.honks.length = 0;
+    const pv = this.playerVehicle;
+    if (input.horn && pv && pv.alive && this.mode.mode === 'driving') this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id });
+    for (const [id, b] of this.traffic) {
+      const was = this.honkPrev.get(id) ?? 0;
+      if (b.honk > was + 1e-6) {
+        const v = this.vehicleById(id);
+        if (v && v.alive) this.honks.push({ x: v.x, z: v.z, vehicleId: id });
+      }
+      if (b.honk > 0) this.honkPrev.set(id, b.honk);
+      else this.honkPrev.delete(id);
+    }
+    if (this.honkPrev.size > this.traffic.size) for (const id of this.honkPrev.keys()) if (!this.traffic.has(id)) this.honkPrev.delete(id);
   }
 
   /** A round through the glass hits the passenger. */
