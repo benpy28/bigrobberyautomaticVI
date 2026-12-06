@@ -661,7 +661,8 @@ export class Batch {
   add(m: THREE.Matrix4, color: number | THREE.Color = 0xffffff, tag = -1, extra?: number[]): void {
     this.items.push({ m, c: color instanceof THREE.Color ? color : new THREE.Color(color), tag, extra });
   }
-  build(registry: Map<number, PropInstance[]> | null, city: City, cell = 150, hideTagged = false): THREE.Group {
+  build(registry: Map<number, PropInstance[]> | null, city: City, cell = 150, hideTagged = false, far: FarPacker | null = null): THREE.Group {
+    const id = far ? far.nextBatch() : 0;
     const group = new THREE.Group();
     const buckets = new Map<string, Item[]>();
     const p = V();
@@ -720,11 +721,127 @@ export class Batch {
             uPass.value = v;
           };
         }
-        lod.addLevel(mesh, dist);
+        // Levels that cast no shadow are drawn from big shared chunks instead (FarPacker): the
+        // cell's mesh only holds the instances (and takes the knockdown edits).
+        if (far && !mesh.castShadow && !this.extraSize) {
+          const stand = new THREE.Object3D();
+          lod.addLevel(stand, dist);
+          far.add(id, lvl, mesh, lod, c);
+        } else lod.addLevel(mesh, dist);
       }
+      if (far) far.own(lod, c);
       group.add(lod);
     }
     return group;
+  }
+}
+
+/** Map chunk of the shared meshes: 4x4 street cells. */
+export const FAR_CELL = 600;
+
+interface FarMember {
+  lod: THREE.LOD;
+  level: number;
+  src: THREE.InstancedMesh;
+  ver: number;
+  on: boolean;
+}
+
+/**
+ * Draw calls: a batch split into 150 m cells is one draw per cell and level, and the far levels
+ * (simple trees, lamps and signals out to 600 m, lamp glass, kerb decals) were most of the
+ * street's draws. Levels that cast no shadow are drawn instead from one mesh per batch, level and
+ * 600 m chunk, holding the instances of the cells that are at that level right now. The cells
+ * keep their own meshes (out of the scene) as the source, so knocked-down props (renderer
+ * drawFallenProps) still edit them: a changed source is copied again. The packer picks every
+ * cell's level itself (the same rule as THREE.LOD) once per frame, so a cell never shows twice or
+ * not at all while it switches.
+ */
+export class FarPacker {
+  readonly group = new THREE.Group();
+  private batches = 0;
+  private lods: { lod: THREE.LOD; x: number; y: number; z: number }[] = [];
+  private pending = new Map<string, FarMember[]>();
+  private chunks: { mesh: THREE.InstancedMesh; members: FarMember[]; fresh: boolean }[] = [];
+  nextBatch(): number {
+    return this.batches++;
+  }
+  /** A cell level drawn from the shared chunk. */
+  add(batch: number, level: number, src: THREE.InstancedMesh, lod: THREE.LOD, c: THREE.Vector3): void {
+    const key = `${batch}|${level}|${Math.floor(c.x / FAR_CELL)},${Math.floor(c.z / FAR_CELL)}`;
+    let l = this.pending.get(key);
+    if (!l) this.pending.set(key, (l = []));
+    l.push({ lod, level, src, ver: -1, on: false });
+  }
+  /** The packer switches this cell's levels (not the renderer's LOD pass). */
+  own(lod: THREE.LOD, c: THREE.Vector3): void {
+    lod.autoUpdate = false;
+    this.lods.push({ lod, x: c.x, y: c.y, z: c.z });
+  }
+  /** Make the chunk meshes (after every batch is built). */
+  finish(): void {
+    for (const members of this.pending.values()) {
+      const src = members[0].src;
+      let cap = 0;
+      for (const m of members) cap += m.src.count;
+      const mesh = new THREE.InstancedMesh(src.geometry, src.material, cap);
+      if (src.instanceColor) mesh.setColorAt(0, new THREE.Color());
+      mesh.count = 0;
+      mesh.castShadow = false;
+      mesh.receiveShadow = src.receiveShadow;
+      mesh.layers.mask = src.layers.mask;
+      mesh.onBeforeRender = src.onBeforeRender;
+      mesh.matrixAutoUpdate = false;
+      this.group.add(mesh);
+      // Left visible (and empty) until the first update, so the shader precompile meets it.
+      this.chunks.push({ mesh, members, fresh: true });
+    }
+    this.pending.clear();
+  }
+  /** Once per frame, before rendering: pick every cell's level and refill the chunks that changed. */
+  update(camera: THREE.Camera): void {
+    const p = camera.position;
+    const zoom = (camera as THREE.PerspectiveCamera).zoom ?? 1;
+    for (const { lod, x, y, z } of this.lods) {
+      const d = Math.hypot(x - p.x, y - p.y, z - p.z) / zoom;
+      const lv = lod.levels;
+      let i = 1;
+      while (i < lv.length && d >= lv[i].distance) i++;
+      for (let k = 0; k < lv.length; k++) lv[k].object.visible = k === i - 1;
+      (lod as unknown as { _currentLevel: number })._currentLevel = i - 1;
+    }
+    for (const ch of this.chunks) {
+      let dirty = ch.fresh;
+      ch.fresh = false;
+      for (const m of ch.members) {
+        const on = m.lod.getCurrentLevel() === m.level;
+        if (on !== m.on || (on && m.src.instanceMatrix.version !== m.ver)) dirty = true;
+        m.on = on;
+      }
+      if (dirty) FarPacker.fill(ch.mesh, ch.members);
+    }
+  }
+  private static fill(mesh: THREE.InstancedMesh, members: FarMember[]): void {
+    const mat = mesh.instanceMatrix.array as Float32Array;
+    const col = mesh.instanceColor?.array as Float32Array | undefined;
+    let n = 0;
+    for (const m of members) {
+      m.ver = m.src.instanceMatrix.version;
+      if (!m.on) continue;
+      const k = m.src.count;
+      mat.set((m.src.instanceMatrix.array as Float32Array).subarray(0, k * 16), n * 16);
+      if (col && m.src.instanceColor) col.set((m.src.instanceColor.array as Float32Array).subarray(0, k * 3), n * 3);
+      n += k;
+    }
+    mesh.count = n;
+    mesh.visible = n > 0;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    if (n > 0) {
+      mesh.computeBoundingSphere();
+      // Fallen props reach further than they stand.
+      if (mesh.boundingSphere) mesh.boundingSphere.radius += 20;
+    }
   }
 }
 
@@ -1501,6 +1618,8 @@ export interface StreetHD {
   slots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[];
   /** Light pools under the lamps (the city view drives the opacity). */
   poolMat: THREE.MeshBasicMaterial;
+  /** Once per frame before rendering: street cell levels and the shared far chunks (FarPacker). */
+  updateFar(camera: THREE.Camera): void;
 }
 
 const LENS_HUE = { red: [1, 0.1, 0.06], amber: [1, 0.55, 0.06], green: [0.1, 1, 0.55] } as const;
@@ -1509,6 +1628,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   const group = new THREE.Group();
   const uTime = { value: 0 };
   const hard = hardMaterial();
+  const far = new FarPacker();
   const leafMat = foliageMaterial(leafTexture(), uTime, 'leaf');
   const frondMat = foliageMaterial(frondTexture(), uTime, 'frond');
   const groundMat = new THREE.MeshStandardMaterial({ map: groundTexture(), roughness: 0.85, metalness: 0.2, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
@@ -1588,7 +1708,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       blades.add(world.clone().multiply(M(1.35, 6.25, 0)), 0xffffff, tag, cellOf(crossIdx));
     }
   }
-  for (const sm of signalModels.values()) group.add(sm.batch.build(registry, city, 200));
+  for (const sm of signalModels.values()) group.add(sm.batch.build(registry, city, 200, false, far));
   group.add(blades.build(registry, city, 200, true));
   const trafficLens = new THREE.InstancedMesh(lensDisc, trafficLensMaterial(), Math.max(1, lensMats.length));
   const offCol = new THREE.Color(0x221d1d);
@@ -1779,8 +1899,8 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     }
   });
   const all: Batch[] = [...lampBatches, ...lampLens, ...treeWood, ...treeLeaves, ...palmTrunk, ...palmFronds, ...Object.values(small), ...shrubs, flowers, signs];
-  for (const b of all) if (b.items.length) group.add(b.build(registry, city));
-  group.add(grate.build(null, city), litter.build(null, city));
+  for (const b of all) if (b.items.length) group.add(b.build(registry, city, 150, false, far));
+  group.add(grate.build(null, city, 150, false, far), litter.build(null, city, 150, false, far));
 
   // Warm pools of light under the lamps: a soft radial falloff, stretched along the kerb.
   const [pc, pg] = canvas(128, 128);
@@ -1794,10 +1914,12 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   const poolMat = new THREE.MeshBasicMaterial({ map: tex(pc), color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const poolBatch = new Batch([[new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), 0], [null, 600]], poolMat, false);
   for (const pl of pools) poolBatch.add(M(pl.x, pl.y + 0.06, pl.z, 0, 0, 0, pl.s, 1, pl.s), 0xffc27a, pl.tag);
-  group.add(poolBatch.build(registry, city, 150, true));
+  group.add(poolBatch.build(registry, city, 150, true, far));
 
   // The lived-in layer: rubbish, bins, bikes, posters, scaffolding, road works, pigeons, lanterns.
-  group.add(buildStreetClutter(city, { hard, uNight, registry }));
+  group.add(buildStreetClutter(city, { hard, uNight, registry, far }));
+  far.finish();
+  group.add(far.group);
 
   // Per frame: wind time, and the lamp glass lights up at dusk.
   const dayLens = new THREE.Color(0.36, 0.37, 0.36);
@@ -1807,7 +1929,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     const k = THREE.MathUtils.smoothstep(uNight.value, 0.15, 0.6);
     lampLensMat.color.copy(dayLens).lerp(nightLens, k);
   };
-  return { group, trafficLens, slots, poolMat };
+  return { group, trafficLens, slots, poolMat, updateFar: (camera) => far.update(camera) };
 }
 
 

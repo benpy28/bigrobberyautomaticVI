@@ -942,6 +942,7 @@ export class GameRenderer {
     this.cullInteriors();
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
     this.cityView.streamInteriors?.(this.camera, frameDt);
+    this.cityView.updateFar?.(this.camera);
     this.drawFallenProps();
     this.foliageView.update(sim.time);
     this.debrisView.update(sim);

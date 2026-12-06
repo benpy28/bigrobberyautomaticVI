@@ -43,6 +43,8 @@ export interface CityView {
   interiorStandIns?: () => THREE.Object3D[];
   /** Small static detail hidden past a range from the camera (rangeCull.ts; the renderer culls it). */
   ranged: RangeItem[];
+  /** Ultra: pick the street detail levels and refill the shared far chunks (once per frame, before rendering). */
+  updateFar?: (camera: THREE.Camera) => void;
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -901,5 +903,5 @@ export function buildCity(city: City, hd = false): CityView {
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns, ranged };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
 }

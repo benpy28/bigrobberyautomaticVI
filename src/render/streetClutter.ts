@@ -16,7 +16,7 @@ import type { Building, City } from '../world/city';
 import { busStops } from '../world/transit';
 import { metroStations } from '../world/metro';
 import type { PropInstance } from './cityMesh';
-import { addBicycle, Batch, BOXG, canvas, cyl, Geo, M, noise3, rbox, rng, signMaterial, streetName, tex, tube, V } from './streetHD';
+import { addBicycle, Batch, type FarPacker, BOXG, canvas, cyl, Geo, M, noise3, rbox, rng, signMaterial, streetName, tex, tube, V } from './streetHD';
 
 type V3 = THREE.Vector3;
 
@@ -451,6 +451,8 @@ export interface ClutterOptions {
   hard: THREE.Material;
   uNight: { value: number };
   registry: Map<number, PropInstance[]>;
+  /** Shared chunks for the levels that cast no shadow (streetHD FarPacker). */
+  far?: FarPacker;
 }
 
 export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
@@ -934,6 +936,6 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
   if (wire.pos.length) group.add(new THREE.Mesh(wire.build(), hard));
 
   const all: Batch[] = [billboards, ...bags, ...wheelie, ...cardboard, dumpster, ...pallets, ...crates, cabinet, ...pigeons, barrier, cones, bikes, posters, plates, soil, heaps, lanterns];
-  for (const b of all) if (b.items.length) group.add(b.build(o.registry, city));
+  for (const b of all) if (b.items.length) group.add(b.build(o.registry, city, 150, false, o.far ?? null));
   return group;
 }
