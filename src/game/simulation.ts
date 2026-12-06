@@ -1579,7 +1579,7 @@ export class Simulation {
       if (part === 'leg') p.limp = Math.min(0.6, (p.limp ?? 0) + 0.3);
       else if (p.role === 'civ' && p.armed && this.rng.chance(0.5)) {
         p.armed = false; // drops the gun
-        if (!p.gunDropped) this.dropWeapon(p.x + this.rng.range(-0.6, 0.6), p.z + this.rng.range(-0.6, 0.6), this.gunOf(p) ?? 'pistol');
+        if (!p.gunDropped) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.6, p.z + Math.cos(p.id * 2.4) * 0.6, this.gunOf(p) ?? 'pistol');
         p.gunDropped = true;
         if (p.mode === 'fight') p.fists = true;
       }
@@ -4706,7 +4706,8 @@ export class Simulation {
       if (p.alive || p.gunDropped) continue;
       p.gunDropped = true;
       const g = this.gunOf(p);
-      if (g) this.dropWeapon(p.x + this.rng.range(-0.8, 0.8), p.z + this.rng.range(-0.8, 0.8), g);
+      // Beside the body (placed from the id: no draw on the shared random stream).
+      if (g) this.dropWeapon(p.x + Math.sin(p.id * 2.4) * 0.8, p.z + Math.cos(p.id * 2.4) * 0.8, g);
     }
     const onFoot = this.mode.mode === 'onFoot' && !this.riding && !this.player.swimming;
     for (const pk of this.pickups) {
