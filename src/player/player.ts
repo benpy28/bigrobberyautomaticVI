@@ -6,6 +6,7 @@
 import { circleVsAABB, clamp, damp, forward, right, wrapAngle } from '../core/math';
 import type { InputFrame } from '../core/input';
 import type { City } from '../world/city';
+import { findVault, type FootWorld, moveFoot, stepVault, supportAt, type Vault } from '../core/footCollision';
 import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_DRAIN, SWIM_SPRINT_SPEED, swimSurfaceAt } from './swim';
 import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
 
@@ -107,6 +108,8 @@ export interface PlayerState {
   swimming: boolean;
   /** Legs burning from sprinting on soft ground (sand, mud), 0..1: at 1 the sprint is down to a jog. */
   softTire?: number;
+  /** Mid-vault (over a bonnet, a low wall, a bench) or climbing onto a car roof: a short timed move (footCollision.ts). */
+  vault?: Vault;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
@@ -128,17 +131,26 @@ export function knockDown(p: PlayerState, vx: number, vz: number, vy: number, se
   p.aimTimer = 0;
 }
 
-export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, city: City | null): void {
+/**
+ * One step on foot. `foot` (the simulation's collision world: buildings, vehicles, low street
+ * furniture, poles) gives sub-stepped collision, standing on things and vaulting; without it
+ * only the city's solids are walls (old behaviour, for bare tests).
+ */
+export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, city: City | null, foot?: FootWorld): void {
   if (p.down > 0) {
     // Tumbling / lying on the ground: physics only, no control.
+    p.vault = undefined;
     p.down -= dt;
     const fr = p.onGround ? Math.exp(-4 * dt) : 1;
     p.vx *= fr;
     p.vz *= fr;
-    p.x += p.vx * dt;
-    p.z += p.vz * dt;
+    if (foot) moveFoot(p, PLAYER_RADIUS, p.vx * dt, p.vz * dt, foot);
+    else {
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+    }
     const wl = city ? swimSurfaceAt(city, p.x, p.z, p.y) : null;
-    const g = wl !== null ? wl - SWIM_DEPTH : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
+    const g = wl !== null ? wl - SWIM_DEPTH : foot ? supportAt(foot, p.x, p.z, p.y) : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= g) {
@@ -148,7 +160,7 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
       // Knocked into the water: you come up swimming.
       if (wl !== null) startSwimming(p);
     }
-    if (city) collidePlayer(p, city);
+    if (city && !foot) collidePlayer(p, city);
     tickBuffs(p, dt);
     p.fireCooldown = Math.max(0, p.fireCooldown - dt);
     p.fireQueued = Math.max(0, (p.fireQueued ?? 0) - dt);
@@ -160,6 +172,26 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     return;
   }
   p.swimming = false;
+  if (p.vault) {
+    // Mid-vault / climbing up: the move carries you (no steering, no shooting).
+    const v = p.vault;
+    p.vx = (v.toX - v.fromX) / v.dur;
+    p.vz = (v.toZ - v.fromZ) / v.dur;
+    p.heading = Math.atan2(v.toX - v.fromX, v.toZ - v.fromZ);
+    p.walkPhase += Math.hypot(p.vx, p.vz) * dt * 1.6;
+    if (stepVault(p, v, dt)) {
+      p.vault = undefined;
+      p.y = v.toY;
+      p.vy = 0;
+      p.onGround = true;
+      // Keep a little of the run (a vault flows on; a climb ends standing).
+      const k = v.kind === 'climb' ? 0 : 0.6;
+      p.vx *= k;
+      p.vz *= k;
+    }
+    tickTimers(p, dt);
+    return;
+  }
   const cf = forward(input.cameraYaw);
   const cr = right(input.cameraYaw);
   let mx = cf.x * input.moveZ + cr.x * input.moveX;
@@ -176,12 +208,12 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   let spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff;
   // Sand and mud: slower going, and a sprint fades to a jog after a few seconds (surface.ts).
   const ground = city && p.onGround && p.y < city.groundHeight(p.x, p.z) + 0.3 ? city.surfaceKind(p.x, p.z) : 'concrete';
-  const foot = footSpeed(ground);
+  const footing = footSpeed(ground);
   const soft = isSoftFooting(ground);
   const tire = p.softTire ?? 0;
   p.softTire = soft && p.sprinting && mag > 0.1 ? Math.min(1, tire + dt / SOFT_SPRINT) : Math.max(0, tire - dt / (soft ? 8 : 4));
-  if (p.sprinting) spd *= foot.sprint * (1 - 0.3 * (soft ? p.softTire : 0));
-  else spd *= foot.walk;
+  if (p.sprinting) spd *= footing.sprint * (1 - 0.3 * (soft ? p.softTire : 0));
+  else spd *= footing.walk;
   const accel = p.onGround ? 14 : 3;
   p.vx = damp(p.vx, mx * spd, accel, dt);
   p.vz = damp(p.vz, mz * spd, accel, dt);
@@ -198,16 +230,34 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   const hs = Math.hypot(p.vx, p.vz);
   p.walkPhase += hs * dt * 1.6;
 
+  // Vaulting: sprinting (or jumping) into something waist-to-chest high with room beyond goes
+  // over it; jumping at something higher you can stand on (a car roof) climbs up. Not while aiming.
+  if (foot && mag > 0.3 && (p.sprinting || input.jump) && (p.onGround || p.vy > 0) && !input.aim && p.aimTimer <= 0) {
+    const n = Math.hypot(mx, mz);
+    const v = findVault(foot, p.x, p.z, p.y, mx / n, mz / n, PLAYER_RADIUS, input.jump);
+    if (v) {
+      p.vault = v;
+      p.onGround = false;
+      p.vy = 0;
+      tickTimers(p, dt);
+      return;
+    }
+  }
+
   // Jump & gravity.
   if (input.jump && p.onGround) {
     p.vy = JUMP_SPEED * (p.buffs.jump > 0 ? 1.45 : 1);
     p.onGround = false;
   }
-  p.x += p.vx * dt;
-  p.z += p.vz * dt;
-  // Roofs are walkable once you're up there. Over water (off a quay) there's nothing to stand on.
+  if (foot) moveFoot(p, PLAYER_RADIUS, p.vx * dt, p.vz * dt, foot);
+  else {
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+  }
+  // Roofs (and car roofs, bonnets, wall tops) are walkable once you're up there. Over water
+  // (off a quay) there's nothing to stand on.
   const wl = city ? swimSurfaceAt(city, p.x, p.z, p.y) : null;
-  const g = wl !== null ? wl - SWIM_DEPTH : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
+  const g = wl !== null ? wl - SWIM_DEPTH : foot ? supportAt(foot, p.x, p.z, p.y) : city ? city.surfaceAt(p.x, p.z, p.y) : 0;
   if (p.onGround) {
     if (g >= p.y - 0.4) p.y = g;
     else p.onGround = false;
@@ -232,8 +282,11 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
       p.onGround = true;
     }
   }
-  if (city) collidePlayer(p, city);
+  if (city && !foot) collidePlayer(p, city);
+  tickTimers(p, dt);
+}
 
+function tickTimers(p: PlayerState, dt: number): void {
   tickBuffs(p, dt);
   p.punchAnim = Math.max(0, p.punchAnim - dt);
   p.muzzleFlash = Math.max(0, p.muzzleFlash - dt);

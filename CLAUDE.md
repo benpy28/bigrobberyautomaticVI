@@ -116,6 +116,10 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids).
 - `src/player/player.ts` — on-foot controller (walk/sprint/jump, collision), 13 weapons with distinct
   damage/rate/spread/pellets/explosive/zoom/mobility, buffs (speed/jump/disguise/adrenaline).
+  On-foot collision is `src/core/footCollision.ts` (`sim.footWorld`): every collider is a box with a top (solids,
+  planters/benches, cars as body + cabin from `vehicle/bodyBox.ts`, whose drawn heights bullets and seated occupants use
+  too), sub-stepped, 0.35 m step-ups, you stand on tops, sprinting/jumping into 0.5-1.3 m with room beyond vaults
+  (`player.vault`) and a jump at a car roof climbs onto it.
 - `src/vehicle/` — `specs.ts` (20 vehicle kinds incl. bike, bus, armored van, 3 police kinds) and
   `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
   body (slip), handbrake drift, nitro, crest airtime, sub-stepped building collision with damage,

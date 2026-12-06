@@ -9,7 +9,8 @@ import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOriented
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
-import type { Interactable } from '../world/interiors';
+import type { Interactable, Solid } from '../world/interiors';
+import type { FootBox, FootWorld } from '../core/footCollision';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -1035,9 +1036,12 @@ export class Simulation {
           if (input.cycleWeapon) selectWeapon(p, -2);
         }
         const wasSwimming = p.swimming;
-        stepPlayerOnFoot(p, input, dt, this.city);
+        // Vehicles where they are now (spawned / moved since the last contacts pass included).
+        const pv = this.playerVehicle;
+        this.vehicleGrid.build(this.vehicles, (q) => q === pv);
+        stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
-        this.keepOffPoles(p, PLAYER_RADIUS);
+        if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
         const shots = updateWeapon(p, input, () => this.rng.next());
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
@@ -2098,7 +2102,8 @@ export class Simulation {
           break;
         }
       }
-      if (v !== pv && this.playerOnFoot && !this.death && this.mode.mode === 'onFoot') {
+      // Up on its bonnet or roof (or vaulting over it) it can't run you down.
+      if (v !== pv && this.playerOnFoot && !this.death && this.mode.mode === 'onFoot' && this.player.y < v.y + beltLine(v.spec) - 0.1) {
         for (const c of collisionCircles(v)) {
           if (dist2(this.px, this.pz, c.x, c.z) > (c.r + 0.45) ** 2) continue;
           // Getting hit by a car hurts and you go flying, but one hit never kills you outright: the
@@ -2155,6 +2160,40 @@ export class Simulation {
 
   private readonly vehicleGrid = new VehicleGrid();
   private readonly crowdGrid = new CrowdGrid();
+  /** City solids as foot-collision boxes (made once per solid, on first contact). */
+  private readonly solidBoxes = new WeakMap<Solid, FootBox>();
+
+  /**
+   * What the player on foot collides with (footCollision.ts): building solids (walls, furniture,
+   * low walls, fences), vehicles (body + cabin boxes), low street furniture (planters, benches)
+   * and, as circles, poles and trees. Vaulting and standing on things use the same boxes.
+   */
+  readonly footWorld: FootWorld = {
+    boxes: (x, z, r, fn) => {
+      const y = this.player.y;
+      this.city.forEachSolidNear(x, z, r, y - 3, y + 4, (s) => {
+        let b = this.solidBoxes.get(s);
+        if (!b) {
+          const a = s.box;
+          // heading 0: the box's width (hw) runs along x, its length (hl) along z.
+          b = { x: (a.minX + a.maxX) / 2, z: (a.minZ + a.maxZ) / 2, heading: 0, hw: (a.maxX - a.minX) / 2, hl: (a.maxZ - a.minZ) / 2, y0: s.minY, y1: s.maxY, kind: 'solid', id: s.building };
+          this.solidBoxes.set(s, b);
+        }
+        fn(b);
+      });
+      this.vehicleGrid.forEachBox(x, z, r, fn);
+      this.streetProps.footBoxes(x, z, r, fn);
+    },
+    ground: (x, z, y) => this.city.surfaceAt(x, z, y),
+    poles: (x, z, r) => {
+      if (this.player.y > this.city.groundHeight(x, z) + 1.5) return { x, z };
+      // Poles and trees, then hedges and bushes (foliage.ts).
+      const q = this.streetProps.pushOut(x, z, r, true);
+      return this.foliage.pushOut(q.x, q.z, r);
+    },
+    indoors: (x, z) => this.city.buildingAt(x, z) >= 0,
+    clamp: (x, z, r) => this.city.clampToBounds(x, z, r),
+  };
   private crowdBodies: PedState[] = [];
   private crowdR: number[] = [];
   private crowdW: number[] = [];
@@ -2169,7 +2208,7 @@ export class Simulation {
     this.vehicleGrid.build(this.vehicles, (v) => v === pv);
     const p = this.player;
     const playerFree = this.mode.mode === 'onFoot' && !this.riding && !this.metro && !this.climbing && !this.death;
-    if (playerFree) this.vehicleGrid.pushOut(p, PLAYER_RADIUS, p.swimming);
+    if (playerFree && !p.vault) this.vehicleGrid.pushOut(p, PLAYER_RADIUS, p.swimming);
     const bodies = this.crowdBodies;
     const R = this.crowdR;
     const W = this.crowdW;
