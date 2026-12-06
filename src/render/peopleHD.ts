@@ -453,6 +453,9 @@ function legacyWeapon(size: number): HeldId {
 }
 
 const NEAR = 10;
+/** How far a foot's ground may rise above / drop below the floor the body stands on (a step, a kerb). */
+const GROUND_UP = 0.4;
+const GROUND_DOWN = 0.6;
 /** Animation level of detail: posed every frame within LOD_FULL m, every 3rd frame past LOD_THIRD m. */
 const LOD_FULL = 30;
 const LOD_THIRD = 65;
@@ -1020,7 +1023,7 @@ export class PeopleRendererHD {
       gin.quick = false;
       gin.turnRate = 14;
     }
-    this.flatY = p.y;
+    this.setFloor(p.x, p.y, p.z);
     const go = st.go;
     stepGait(st.gait, bd, gin, this.groundFn, go);
     // ---- upper body over the gait
@@ -1419,7 +1422,24 @@ export class PeopleRendererHD {
   /** Ground height for feet (the renderer sets it from the city; flat at the body's height otherwise). */
   ground: ((x: number, z: number, y: number) => number) | null = null;
   private flatY = 0;
-  private groundFn = (x: number, z: number, y: number): number => (this.ground ? this.ground(x, z, y) : this.flatY);
+  /** The body isn't standing on the city's surface here (a floor indoors over a hill, a deck, a seat). */
+  private offSurface = false;
+  /**
+   * Ground for the feet and the ragdoll. The sim stands the body on its floor at y = flatY; the feet
+   * follow the city's surface only where that agrees with it (slopes, kerbs, steps), never a surface
+   * well above or below the floor the body is on (terrain under a building's floor, the street under a
+   * bridge or a boat, a roof's edge).
+   */
+  private groundFn = (x: number, z: number, y: number): number => {
+    if (!this.ground || this.offSurface) return this.flatY;
+    const g = this.ground(x, z, y);
+    return g > this.flatY + GROUND_UP || g < this.flatY - GROUND_DOWN ? this.flatY : g;
+  };
+  /** Set the floor the body stands on this frame (and whether the city's surface agrees with it). */
+  private setFloor(x: number, y: number, z: number): void {
+    this.flatY = y;
+    this.offSurface = !!this.ground && Math.abs(this.ground(x, z, y + 0.3) - y) > 0.12;
+  }
   private limb = newLimb();
   private hipP = new Float64Array(6);
   private hipV = [this.hipP.subarray(0, 3), this.hipP.subarray(3, 6)];
@@ -1569,7 +1589,7 @@ export class PeopleRendererHD {
       st.ragX = p.x;
       st.ragY = p.y;
       st.ragZ = p.z;
-      this.flatY = p.y;
+      this.setFloor(p.x, p.y, p.z);
       if (!fresh && p.deadTime > 1) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
     }
     const rag = st.rag;
@@ -1582,7 +1602,7 @@ export class PeopleRendererHD {
       st.ragY = p.y;
       st.ragZ = p.z;
     }
-    this.flatY = p.y;
+    this.setFloor(p.x, p.y, p.z);
     stepRagdoll(rag, this.dt, this.groundFn);
     this.bonesFromRagdoll(rag.p, off, h);
     void dist;
