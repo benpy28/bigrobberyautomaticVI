@@ -181,6 +181,28 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
 
 export const NO_INPUT: VehicleInput = { throttle: 0, steer: 0, handbrake: false, boost: false };
 
+/**
+ * Put a vehicle that has just been placed down on the ground there, tilted with the slope (as
+ * stepVehicle keeps a moving one). createVehicle leaves y at 0, and a car parked at rest never
+ * steps (it sleeps), so without this one parked on a hillside sat buried in it. Boats: the water.
+ */
+export function settleVehicle(v: VehicleState, city: City): void {
+  v.vy = 0;
+  v.airborne = false;
+  if (v.spec.body === 'boat') {
+    v.y = city.waterLevelAt(v.x, v.z) ?? v.y;
+    v.slopeF = 0;
+    v.slopeR = 0;
+    return;
+  }
+  v.y = city.groundHeight(v.x, v.z);
+  const g = city.gradient(v.x, v.z);
+  const f = forward(v.heading);
+  const r = right(v.heading);
+  v.slopeF = g.gx * f.x + g.gz * f.z;
+  v.slopeR = g.gx * r.x + g.gz * r.z;
+}
+
 // ---------------------------------------------------------------- spec helpers
 
 /** Peak tyre friction coefficient. */

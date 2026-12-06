@@ -18,7 +18,7 @@ import {
 } from '../player/player';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
-  collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, speed, stepVehicle, VehicleInput, VehicleState,
+  collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { beltLine, bodyTop } from '../vehicle/bodyBox';
@@ -542,6 +542,8 @@ export class Simulation {
   spawnVehicle(kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
     const spec = SPECS[kind];
     const v = createVehicle(this.nextVehicleId++, kind, x, z, heading, color ?? this.rng.pick(spec.colors));
+    // On the ground (or the water) where it's put, tilted with the slope: parked cars never step.
+    settleVehicle(v, this.city);
     this.vehicles.push(v);
     return v;
   }
@@ -556,7 +558,7 @@ export class Simulation {
   spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
     const node = this.city.peds.nearest(x, z);
     const p: PedState = {
-      id: this.nextPedId++, role, x, z, y: 0, vx: 0, vz: 0, heading: this.rng.range(-Math.PI, Math.PI),
+      id: this.nextPedId++, role, x, z, y: this.city.groundHeight(x, z), vx: 0, vz: 0, heading: this.rng.range(-Math.PI, Math.PI),
       from: node, to: this.city.peds.neighbours(node)[0] ?? node, mode: role === 'cop' ? 'cop' : 'walk', timer: 0,
       threatX: x, threatZ: z, health: role === 'cop' ? 90 : 60, alive: true, deadTime: 0,
       shirt: role === 'cop' ? 0x1e3a8a : this.rng.pick(SHIRTS), pants: role === 'cop' ? 0x0f172a : this.rng.pick(PANTS),
