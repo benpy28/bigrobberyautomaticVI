@@ -259,15 +259,16 @@ export function bodySpec(bt: BodyType): BodySpec {
   T(ellipsoid(0, 0.955, -0.005, wHip, 0.11, lerp(0.105, 0.11, f)), B.pelvis, P.pelvis, 0);
   for (const s of [1, -1]) T(ellipsoid(s * 0.068, 0.9, lerp(-0.048, -0.056, f), lerp(0.085, 0.092, f), lerp(0.098, 0.105, f), lerp(0.072, 0.08, f)), B.pelvis, P.pelvis, 0.05);
   // lower abdomen + waist
-  T(ellipsoid(0, 1.075, 0.003, lerp(0.142, 0.123, f), 0.12, lerp(0.098, 0.088, f)), B.spine, P.torso, 0.08);
+  T(ellipsoid(0, 1.075, 0.003, lerp(0.15, 0.123, f), 0.12, lerp(0.096, 0.088, f)), B.spine, P.torso, 0.08); // men: a straighter waist
   // ribcage
-  T(ellipsoid(0, 1.255, -0.01, lerp(0.162, 0.142, f), 0.175, lerp(0.112, 0.1, f)), B.chest, P.torso, 0.08);
+  T(ellipsoid(0, 1.255, -0.01, lerp(0.172, 0.142, f), 0.175, lerp(0.112, 0.1, f)), B.chest, P.torso, 0.08); // men: a broader ribcage
   // upper back / lats
-  T(ellipsoid(0, 1.3, -0.045, lerp(0.172, 0.148, f), 0.13, 0.08), B.chest, P.torso, 0.06);
-  // chest: pecs (m) / breasts (f)
+  T(ellipsoid(0, 1.3, -0.045, lerp(0.182, 0.148, f), 0.13, 0.08), B.chest, P.torso, 0.06);
+  // chest: men get flat pectoral planes a few millimetres proud of the ribcage (wide, thin, blended
+  // in softly: never rounded); women a modest bust
   for (const s of [1, -1]) {
-    if (f) T(ellipsoid(s * 0.058, 1.285, 0.062, 0.062, 0.058, 0.055), B.chest, P.torso, 0.045);
-    else T(ellipsoid(s * 0.072, 1.315, 0.058, 0.085, 0.058, 0.048), B.chest, P.torso, 0.05);
+    if (f) T(ellipsoid(s * 0.058, 1.285, 0.058, 0.06, 0.055, 0.049), B.chest, P.torso, 0.045);
+    else T(ellipsoid(s * 0.068, 1.322, 0.056, 0.086, 0.05, 0.04), B.chest, P.torso, 0.07);
   }
   // shoulder girdle and trapezius
   const sh = J(B.shL);
@@ -291,33 +292,36 @@ export function bodySpec(bt: BodyType): BodySpec {
   const Y = (y: number) => hy + (y - hy) * hs;
   const Z = (z: number) => hz + (z - hz) * hs;
   // (a = 1 on the left side: faces are never quite symmetric)
-  H(E(0, 1.694, -0.013, 0.077, 0.085, 0.096), P.head, 0); // cranium
+  H(E(0, 1.696, -0.013, 0.077, 0.087, 0.096), P.head, 0); // cranium (eyes near half the head's height)
   H(E(0, 1.638, 0.026, 0.062, 0.064, 0.064), P.head, 0.03); // midface
-  H(E(0, 1.598, 0.024, lerp(0.054, 0.048, f), 0.04, 0.06), P.head, 0.04); // jaw
+  H(E(0, 1.594, 0.022, lerp(0.05, 0.044, f), 0.043, 0.058), P.head, 0.032); // jaw
   for (const s of [1, -1]) {
     const a = s > 0 ? 1 : 0;
-    H(E(s * lerp(0.043, 0.04, f), 1.601, -0.008, 0.016, 0.036, 0.028), P.head, 0.035); // mandible angle
-    H(E(s * 0.05, 1.649 + a * 0.0008, 0.052, 0.025, 0.018, 0.025), P.head, 0.03); // cheekbone
-    H(E(s * 0.032, 1.618, 0.064, 0.03, 0.028, 0.027), P.head, 0.035); // cheek
-    H(E(s * (0.044 + a * 0.0006), 1.6, 0.04, 0.031, 0.033, 0.034), P.head, 0.035); // buccal fat: no hollow cheeks
+    // mandible: angle and the line down to the chin (men square, women fine)
+    H(E(s * lerp(0.047, 0.041, f), 1.592, -0.006, lerp(0.016, 0.013, f), 0.03, 0.026), P.head, lerp(0.022, 0.03, f));
+    H(capsule(S(s * lerp(0.046, 0.039, f)), Y(1.575), Z(0.0), S(s * lerp(0.02, 0.013, f)), Y(1.556), Z(0.062), S(lerp(0.012, 0.009, f))), P.head, lerp(0.016, 0.022, f));
+    H(E(s * 0.05, 1.651 + a * 0.0008, 0.05, 0.024, 0.016, 0.024), P.head, 0.026); // cheekbone
+    H(E(s * 0.033, 1.622, 0.062, 0.024, 0.024, 0.022), P.head, 0.03); // cheek
+    H(E(s * (0.045 + a * 0.0006), 1.604, 0.036, 0.025, 0.028, 0.028), P.head, 0.03); // buccal: lean, not hollow
   }
-  H(E(0, 1.567, 0.028, 0.046, 0.02, 0.046), P.head, 0.035); // soft tissue under the jaw
-  H(E(0.0006, lerp(1.568, 1.571, f), 0.07, lerp(0.023, 0.019, f), 0.019, 0.021), P.head, 0.035); // chin
-  H(capsule(S(-0.036), Y(1.692), Z(0.082), S(0.036), Y(1.692), Z(0.082), S(lerp(0.0115, 0.0085, f))), P.head, 0.024); // brow ridge
+  H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
+  H(E(0.0006, lerp(1.561, 1.565, f), 0.071, lerp(0.025, 0.018, f), 0.02, 0.021), P.head, lerp(0.022, 0.03, f)); // chin
+  const browZ = Z(lerp(0.085, 0.082, f));
+  H(capsule(S(-0.037), Y(1.693), browZ, S(0.037), Y(1.693), browZ, S(lerp(0.0135, 0.0082, f))), P.head, 0.022); // brow ridge: heavier on men
   // eye sockets (carved), eyeballs sit in them
-  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0895, 0.018, 0.0115, 0.0125), P.head, 0.014, true);
-  // nose: bridge, tip, wings, nostrils
-  H(cone(0, Y(1.682), Z(0.085), S(0.0095), 0, Y(1.626), Z(0.116), S(0.0115)), P.head, 0.018);
+  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0895, 0.0195, 0.0128, 0.0132), P.head, 0.013, true);
+  // nose: a bridge that stands out between the eyes, tip, wings, nostrils
+  H(cone(0, Y(1.684), Z(0.088), S(lerp(0.0105, 0.009, f)), 0, Y(1.624), Z(0.117), S(0.0112)), P.head, 0.014);
   H(E(0.0007, 1.621, 0.113, 0.013, 0.012, 0.012), P.head, 0.01);
   for (const s of [1, -1]) {
     H(E(s * 0.0135, 1.618, 0.103, 0.0105, 0.0085, 0.011), P.head, 0.008);
     H(E(s * 0.0072, 1.6115, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
   }
   // muzzle, lips, mouth line
-  H(E(0, 1.6, 0.077, 0.036, 0.034, 0.03), P.head, 0.025);
-  H(E(0, 1.5935, 0.0985, 0.025, lerp(0.0075, 0.0085, f), 0.011), P.head, 0.008);
-  H(E(0, 1.583, 0.096, 0.022, lerp(0.0078, 0.0092, f), 0.0115), P.head, 0.008);
-  H(E(0, 1.5885, 0.1065, 0.024, 0.0014, 0.012), P.head, 0.002, true);
+  H(E(0, 1.597, 0.075, 0.033, 0.035, 0.03), P.head, 0.022);
+  H(E(0, 1.5905, 0.0985, 0.025, lerp(0.0075, 0.0085, f), 0.011), P.head, 0.008);
+  H(E(0, 1.58, 0.096, 0.022, lerp(0.0078, 0.0092, f), 0.0115), P.head, 0.008);
+  H(E(0, 1.5855, 0.1065, 0.024, 0.0014, 0.012), P.head, 0.002, true);
   // ears: shell, then the bowl carved out
   for (const s of [1, -1]) {
     const ey = s > 0 ? 0.0015 : 0;
@@ -742,7 +746,7 @@ export function eyeCentres(bt: BodyType): number[][] {
   const z = -0.01 + 0.0775 * hs;
   return [[0.032 * hs, y, z], [-0.032 * hs, y, z]];
 }
-export const EYE_R = 0.0118;
+export const EYE_R = 0.0122;
 
 function appendEyes(bt: BodyType, segs: number, out: Baked): void {
   for (const [cx, cy, cz] of eyeCentres(bt)) {

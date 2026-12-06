@@ -124,13 +124,43 @@ export function nearSkin(o: ArrayLike<number>, at: number, skinAt = 8): boolean 
   const dh = Math.min(Math.abs(hsl.h - hsl2.h), 1 - Math.abs(hsl.h - hsl2.h));
   return (dh < 0.09 || hsl.s < 0.2) && Math.abs(hsl.s - hsl2.s) < 0.4 && Math.abs(hsl.l - hsl2.l) < 0.17;
 }
-/** Push a garment colour's lightness well away from the skin's (the hue stays: descriptions still match). */
+/**
+ * Is this a flesh colour (peach, tan, beige, nude...)? Any of those on a torso can read as bare skin
+ * at a distance, or on someone lying on the ground, whoever wears it.
+ */
+export function fleshy(o: ArrayLike<number>, at: number): boolean {
+  // judged as seen (sRGB): skin runs from pale peach to deep brown with moderate chroma; a red or an
+  // orange shirt is far more chromatic, a grey or a khaki-grey far less
+  c0.setRGB(o[at], o[at + 1], o[at + 2]).convertLinearToSRGB();
+  const { r, g, b } = c0;
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  c0.getHSL(hsl);
+  return r >= g && g >= b && hsl.h > 0.012 && hsl.h < 0.125 && chroma > 0.1 && chroma < 0.5 && hsl.l > 0.12 && hsl.l < 0.9;
+}
+/**
+ * Keep a garment from reading as skin: flesh tones go greige (beige stays beige, brown stays brown, just
+ * clearly cloth), and the lightness moves well away from the wearer's own skin.
+ */
 function awayFromSkin(o: Float32Array, at: number): void {
+  for (let i = 0; i < 3 && (fleshy(o, at) || nearSkin(o, at)); i++) towardCloth(o, at);
+}
+function towardCloth(o: Float32Array, at: number): void {
+  if (fleshy(o, at)) {
+    // chroma down to well under any skin's (in sRGB), hue and lightness kept
+    c0.setRGB(o[at], o[at + 1], o[at + 2]).convertLinearToSRGB();
+    const m = (c0.r + c0.g + c0.b) / 3;
+    const k = 0.07 / Math.max(0.07, Math.max(c0.r, c0.g, c0.b) - Math.min(c0.r, c0.g, c0.b));
+    c0.setRGB(m + (c0.r - m) * k, m + (c0.g - m) * k, m + (c0.b - m) * k).convertSRGBToLinear();
+    o[at] = c0.r;
+    o[at + 1] = c0.g;
+    o[at + 2] = c0.b;
+  }
   if (!nearSkin(o, at)) return;
   c0.setRGB(o[8], o[9], o[10]).getHSL(hsl2);
   c0.setRGB(o[at], o[at + 1], o[at + 2]).getHSL(hsl);
   const sl = hsl2.l;
-  const l = (hsl.l >= sl && sl + 0.24 <= 0.86) || sl - 0.24 < 0.03 ? sl + 0.24 : sl - 0.24;
+  // darker reads as cloth best; only on very dark skin does it go lighter (HSL lightness, linear)
+  const l = sl - 0.24 >= 0.03 ? sl - 0.24 : sl + 0.24;
   c0.setHSL(hsl.h, hsl.s, l);
   o[at] = c0.r;
   o[at + 1] = c0.g;
@@ -141,11 +171,14 @@ function dye(o: Float32Array, at: number, rnd: () => number, strength = 1): void
   c0.setRGB(o[at], o[at + 1], o[at + 2]);
   c0.getHSL(hsl);
   const grey = hsl.s < 0.12;
-  const s = grey ? hsl.s : hsl.s * lerp(0.42, 0.78, rnd()) * strength + hsl.s * (1 - strength);
+  // Each person their own shade of the sim's colour (only nine shirt hues: neighbours often share one):
+  // deep to mid, dusty to rich, the hue drifting a little; the colour's name (what witnesses report)
+  // stays the same.
+  const s = grey ? hsl.s : hsl.s * lerp(0.28, 0.85, rnd()) * strength + hsl.s * (1 - strength);
   let l = hsl.l * lerp(0.62, 1.0, rnd());
-  if (!grey) l = Math.min(l, 0.42);
-  else if (l > 0.5) l = lerp(0.48, 0.62, rnd()); // whites are off-white
-  c0.setHSL((hsl.h + (rnd() - 0.5) * 0.03 + 1) % 1, s, l);
+  if (!grey) l = lerp(lerp(0.1, 0.46, Math.pow(rnd(), 0.8)), Math.min(l, 0.42), 1 - strength);
+  else if (l > 0.5) l = lerp(0.46, 0.64, rnd()); // whites are off-white
+  c0.setHSL((hsl.h + (rnd() - 0.5) * 0.08 + 1) % 1, s, l);
   o[at] = c0.r;
   o[at + 1] = c0.g;
   o[at + 2] = c0.b;

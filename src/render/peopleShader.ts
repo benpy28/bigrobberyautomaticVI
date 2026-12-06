@@ -247,7 +247,12 @@ void pplSurface(inout vec3 col) {
     h += (pore - 0.5) * 0.00007 * near + (pplNoise(p * 2200.0) - 0.5) * 0.00006 * fine;
     pSpec *= 0.75 + 0.45 * smoothstep(0.2, 0.8, pore) * near + 0.25 * (1.0 - near);
     // freckles on some fair skins
-    if (skin.r > 0.42 && hA > 0.72) c *= 1.0 - smoothstep(0.62, 0.8, pplNoise(p * 420.0 + seed * 3.0)) * 0.22 * (1.0 - smoothstep(1.2, 1.4, 1.75 - p.y) * 0.6);
+    // (few people, sparse, faint, and only where the sun reaches: across the nose and cheeks, the
+    // shoulders and forearms; dense dark speckle all over reads as a rash)
+    if (skin.r > 0.42 && hA > 0.84 && !pplFar) {
+      float fz = part == 0 ? exp(-pow((p.y - 1.63) / 0.03, 2.0)) * step(0.04, p.z) : part == 5 ? 0.6 : part == 2 && p.y > 1.38 ? 0.5 : 0.0;
+      c *= 1.0 - smoothstep(0.74, 0.86, pplNoise(p * 380.0 + seed * 3.0)) * 0.13 * fz;
+    }
     if ((part == 0 || part == 1) && !pplFar) {
       float hs = mix(1.0, 0.955, fem);
       vec3 hp = (p - vec3(0.0, 1.585, -0.01)) / hs;
@@ -309,7 +314,8 @@ void pplSurface(inout vec3 col) {
       float mx = ax / 0.0255;
       float upper = 0.0135 - 0.003 * smoothstep(0.0, 0.25, mx) * (1.0 - smoothstep(0.25, 0.6, mx)) - 0.006 * mx * mx;
       float lower = -0.0095 + 0.0055 * mx * mx;
-      float lip = pplBand(hp.y, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
+      float ly = hp.y + 0.003; // the mouth sits 3 mm below the face's centre line
+      float lip = pplBand(ly, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
       lip *= 1.0 - smoothstep(0.7, 1.0, mx);
       vec3 lipC = skin * mix(vec3(0.88, 0.66, 0.64), vec3(0.95, 0.72, 0.68), 1.0 - fair);
       // fine vertical lines on the lips
@@ -319,7 +325,7 @@ void pplSurface(inout vec3 col) {
       c = mix(c, lipC, lip);
       rough = mix(rough, 0.33, lip);
       pSpec = mix(pSpec, 1.1, lip);
-      float mouth = pplLine(hp.y - 0.0035 - 0.002 * mx * mx, 0.0012, px) * step(mx, 0.95) * step(0.08, hp.z);
+      float mouth = pplLine(ly - 0.0035 - 0.002 * mx * mx, 0.0012, px) * step(mx, 0.95) * step(0.08, hp.z);
       c = mix(c, vec3(0.04, 0.015, 0.015), mouth * 0.8);
       // eyebrows
       // (each face its own: thickness, arch and height vary, and the two sides differ a little)

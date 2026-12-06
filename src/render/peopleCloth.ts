@@ -79,7 +79,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
     vec3 dh = vec3(0.0);
     // jaw width (below the cheekbones, away from the middle)
     float jm = smoothstep(0.045, -0.03, hp.y) * smoothstep(0.012, 0.045, ax) * smoothstep(-0.075, -0.02, hp.y + 0.0 * hp.z);
-    dh.x += hp.x * jm * (jaw * mix(0.28, 0.18, fem) + (1.0 - fem) * 0.04);
+    dh.x += hp.x * jm * ((jaw - 0.45) * mix(0.16, 0.1, fem) + (1.0 - fem) * 0.025); // narrower or wider, never puffed out
     // chin: forward / down, and narrower or squarer
     float cm = pplG(vec3(hp.x * 0.8, hp.y + 0.017, hp.z - 0.075), 0.03);
     dh.z += cm * chin * 0.012;
@@ -98,7 +98,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
     dh.y -= tip * pplH1(seed, 3.3) * 0.004;
     dh.z += pplG(vec3(hp.x * 1.5, hp.y - 0.07, hp.z - 0.1), 0.012) * hump * 0.004;
     // lips: fullness
-    dh += n * pplG(vec3(hp.x * 0.75, hp.y - 0.005, hp.z - 0.1), 0.016) * (lip * 0.004 + fem * 0.0008);
+    dh += n * pplG(vec3(hp.x * 0.75, hp.y - 0.001, hp.z - 0.1), 0.016) * (lip * 0.004 + fem * 0.0008);
     // brow ridge (above the sockets), forehead slope
     dh.z += pplG(vec3(hp.x * 0.5, hp.y - 0.108, hp.z - 0.09), 0.018) * (brow * 0.004 + (1.0 - fem) * 0.0012);
     dh.z += smoothstep(0.12, 0.17, hp.y) * smoothstep(0.03, 0.08, hp.z) * fh * 0.008;
@@ -119,7 +119,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
     float bs = pplH1(seed, 5.31);
     for (int s = 0; s < 2; s++) {
       float sx = s == 0 ? 1.0 : -1.0;
-      d += n * pplG((p - vec3(sx * 0.058, 1.285, 0.075)) * vec3(1.0, 1.0, 0.8), 0.05) * bs * 0.016;
+      d += n * pplG((p - vec3(sx * 0.058, 1.285, 0.075)) * vec3(1.0, 1.0, 0.8), 0.05) * bs * 0.006; // modest
     }
   }
   if ((part == 3 || part == 7) && !(bot == 3 || bot == 7)) { // never push a seat out through a skirt
@@ -156,7 +156,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       float t = pplTopT(top);
       bool loose = !(top == 6 || top == 10 || top == 8 || top == 9);
       // loose tops hang from the chest over the waist; a lip at the hem
-      if (loose) t += smoothstep(1.24, 1.06, p.y) * smoothstep(-0.06, 0.04, p.z) * mix(0.007, 0.012, fem);
+      if (loose) t += smoothstep(1.24, 1.06, p.y) * smoothstep(-0.06, 0.04, p.z) * mix(0.003, 0.008, fem);
       t += (1.0 - smoothstep(0.0, 0.025, p.y - hemY)) * 0.0025;
       if (top == 13) t += (0.5 + 0.5 * cos(p.y * 6.2832 / 0.085)) * 0.007; // quilting channels
       if ((top == 8 || top == 9) && p.y > 1.0 && p.y < 1.43 && abs(n.x) < 0.75) t += 0.018; // plate carrier

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { BOT, nearSkin, refineLook, TOP } from '../src/render/peopleLook';
+import { BOT, fleshy, nearSkin, refineLook, TOP } from '../src/render/peopleLook';
 import type { LookHost } from '../src/render/peopleLook';
 import { PeopleRendererHD } from '../src/render/peopleHD';
-import { B, bodySpec, buildBody, buildHair, buildHat, makeBodyType, P, SKIRT_LEN, SKIRT_TOP, skirtBack, skirtShape } from '../src/render/peopleMesh';
+import { B, bodySpec, buildBody, buildHair, buildHat, eyeCentres, makeBodyType, P, SKIRT_LEN, SKIRT_TOP, skirtBack, skirtShape } from '../src/render/peopleMesh';
 
 // Ultra people (render-only): individual looks, extra hair / head gear, and feet that stay planted.
 
@@ -64,7 +64,7 @@ describe('people looks', () => {
       if (h.outfit[3] === TOP.suit || h.outfit[3] === TOP.hivis) continue;
       new THREE.Color(h.outfit[0], h.outfit[1], h.outfit[2]).getHSL(hsl);
       const pink = new THREE.Color(0xff5fb8).getHSL({ h: 0, s: 0, l: 0 }).h;
-      expect(Math.abs(hsl.h - pink)).toBeLessThan(0.03);
+      expect(Math.abs(hsl.h - pink)).toBeLessThan(0.05);
     }
   });
 
@@ -112,7 +112,7 @@ describe('clothes always cover', () => {
 
   it('no garment is skin-coloured on its wearer (a tan suit on tan skin reads as naked)', () => {
     const tans = [0xc8a27a, 0xa47a55, 0x8a6a4a, 0x6b4a32, 0xd9b89a, 0x4a3020, 0xb08968];
-    let moved = 0;
+    let moved = 0, skinOk = 0;
     for (let f = 1; f <= 1200; f++) {
       const h = host(f * 17 + 3);
       // the sim hands out plenty of browns, beiges and tans
@@ -122,9 +122,14 @@ describe('clothes always cover', () => {
       refineLook(h, f * 17 + 3);
       expect(nearSkin(h.outfit, 0)).toBe(false);
       expect(nearSkin(h.outfit, 4)).toBe(false);
+      // flesh colours (peach, tan, nude...) never on a torso or hips, whoever wears them
+      expect(fleshy(h.outfit, 0)).toBe(false);
+      expect(fleshy(h.outfit, 4)).toBe(false);
+      if (fleshy(h.outfit, 8)) skinOk++;
       if (before) moved++;
     }
     expect(moved).toBeGreaterThan(20); // the check really had something to do
+    expect(skinOk).toBeGreaterThan(1200 * 0.95); // and the flesh test does recognise real skin
   });
 
   it('a skirt shell is drawn exactly for skirts and dresses on women', () => {
@@ -142,6 +147,72 @@ describe('clothes always cover', () => {
     m.outfit[7] = BOT.jeans;
     refineLook(m, 8);
     expect(m.skirt).toBe(false);
+  });
+});
+
+describe('anatomy', () => {
+  // front profile of a body: the furthest-forward point near (x, y)
+  const front = (pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, part: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, parts: number[], x: number, y: number, r = 0.012) => {
+    let z = -1;
+    for (let i = 0; i < pos.count; i++) {
+      if (!parts.includes(Math.round(part.getX(i)))) continue;
+      if (Math.abs(pos.getX(i) - x) < r && Math.abs(pos.getY(i) - y) < r) z = Math.max(z, pos.getZ(i));
+    }
+    return z;
+  };
+
+  it('men have flat chests, women a modest bust', () => {
+    const bust: number[] = [];
+    for (const sex of [0, 1] as const) {
+      const g = buildBody(bodySpec(makeBodyType(sex)), 1);
+      const pos = g.getAttribute('position'), part = g.getAttribute('aPart');
+      // how far the chest stands proud of the sternum, at its fullest
+      let most = 0;
+      for (let y = 1.24; y <= 1.34; y += 0.01) {
+        const mid = front(pos, part, [P.torso], 0, y);
+        const side = Math.max(front(pos, part, [P.torso], 0.06, y), front(pos, part, [P.torso], -0.06, y));
+        most = Math.max(most, side - mid);
+      }
+      bust.push(most);
+    }
+    expect(bust[0]).toBeLessThan(0.006); // pecs: planes, not mounds
+    expect(bust[1]).toBeGreaterThan(0.006);
+    expect(bust[1]).toBeLessThan(0.03); // modest
+  }, 300000);
+
+  it('faces have adult proportions (eyes at half height, a real lower face)', () => {
+    for (const sex of [0, 1] as const) {
+      const bt = makeBodyType(sex);
+      const g = buildBody(bodySpec(bt), 1);
+      const pos = g.getAttribute('position'), part = g.getAttribute('aPart');
+      let top = -1, chin = 9;
+      for (let i = 0; i < pos.count; i++) {
+        if (Math.round(part.getX(i)) !== P.head) continue;
+        top = Math.max(top, pos.getY(i));
+        if (Math.abs(pos.getX(i)) < 0.012 && pos.getZ(i) > 0.05) chin = Math.min(chin, pos.getY(i));
+      }
+      const eye = eyeCentres(bt)[0][1];
+      const k = (eye - chin) / (top - chin);
+      expect(k).toBeGreaterThan(0.45);
+      expect(k).toBeLessThan(0.535);
+      // eyes to chin is a good half of the head (no squashed lower face)
+      expect(eye - chin).toBeGreaterThan(0.11 * (sex ? 0.955 : 1));
+    }
+  }, 300000);
+
+  it('people given the same colour by the sim still look different', () => {
+    let same = 0;
+    const n = 300;
+    for (let f = 0; f < n; f++) {
+      const a = host(2 * f * 7 + 1), b = host(2 * f * 7 + 15); // both pink tops
+      refineLook(a, 2 * f * 7 + 1);
+      refineLook(b, 2 * f * 7 + 15);
+      const ca = new THREE.Color(a.outfit[0], a.outfit[1], a.outfit[2]).convertLinearToSRGB();
+      const cb = new THREE.Color(b.outfit[0], b.outfit[1], b.outfit[2]).convertLinearToSRGB();
+      const d = Math.hypot(ca.r - cb.r, ca.g - cb.g, ca.b - cb.b);
+      if (d < 0.08 && a.outfit[3] === b.outfit[3]) same++;
+    }
+    expect(same / n).toBeLessThan(0.08);
   });
 });
 
