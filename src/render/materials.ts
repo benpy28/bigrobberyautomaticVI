@@ -92,6 +92,35 @@ export function posterMaterial(uNight: { value: number }, variant: number): THRE
   return m;
 }
 
+/**
+ * Ultra: galvanised chain-link mesh (diamond weave) cut out with alpha-to-coverage; where the weave is
+ * finer than a pixel it fades to an even, faint veil instead of shimmering. Axis-aligned panels only.
+ */
+export function chainLinkMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0x8a8f8d, roughness: 0.55, metalness: 0.35, side: THREE.DoubleSide, alphaToCoverage: true, transparent: false });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vCW;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvCW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vCW;')
+      .replace(
+        '#include <alphatest_fragment>',
+        `{
+          vec2 q = vec2(vCW.x + vCW.z, vCW.y) / 0.06;
+          vec2 d = vec2(q.x + q.y, q.x - q.y) * 0.5;
+          vec2 f = abs(fract(d) - 0.5);
+          float fw = length(fwidth(d));
+          // Wires run where either diagonal coordinate is near a whole number.
+          float wire = smoothstep(0.43 - fw, 0.47 + fw, max(f.x, f.y));
+          diffuseColor.a = mix(wire, 0.15, smoothstep(0.25, 0.6, fw));
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'chainlink';
+  return m;
+}
+
 const basic = new Map<number, THREE.MeshBasicMaterial>();
 let glowBoost = 1;
 

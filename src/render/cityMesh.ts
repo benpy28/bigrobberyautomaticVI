@@ -15,7 +15,7 @@ import { buildingDetail } from './buildingDetail';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { facadeInfo, facadeMaterial } from './facade';
 import { forward, right } from '../core/math';
-import { BOX, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
+import { BOX, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 
@@ -388,6 +388,9 @@ export function buildCity(city: City, hd = false): CityView {
   group.add(esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false }));
 
   // ---- Metro entrances: a stairwell with railings and a lit sign.
+  const metroHD = hd
+    ? { stone: new THREE.MeshStandardMaterial({ color: 0x55575a, roughness: 0.7 }), steel: new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.35, metalness: 0.8 }) }
+    : null;
   for (const st of metroStations(city)) {
     const gy = city.groundHeight(st.x, st.z);
     const g = new THREE.Group();
@@ -396,22 +399,44 @@ export function buildCity(city: City, hd = false): CityView {
     hole.scale.set(1.8, 0.05, 3);
     hole.position.y = 0.03;
     g.add(hole);
-    for (const sx of [-1, 1]) {
-      const r = new THREE.Mesh(BOX, rail);
-      r.scale.set(0.08, 1, 3);
-      r.position.set(sx * 0.95, 0.5, 0);
-      g.add(r);
+    const put = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
+      const o = new THREE.Mesh(BOX, m);
+      o.scale.set(w, h, d);
+      o.position.set(x, y, z);
+      g.add(o);
+    };
+    if (hd) {
+      // Ultra: a granite upstand round the stairwell, steel posts and a tube handrail.
+      const kerb = metroHD!.stone;
+      for (const sx of [-1, 1]) put(kerb, 0.22, 0.3, 3.1, sx * 1.0, 0.15, 0);
+      put(kerb, 2.22, 0.3, 0.22, 0, 0.15, -1.5);
+      for (const sx of [-1, 1]) {
+        for (const z of [-1.45, -0.5, 0.5, 1.45]) put(metroHD!.steel, 0.05, 0.9, 0.05, sx * 1.0, 0.75, z);
+        put(metroHD!.steel, 0.06, 0.06, 2.96, sx * 1.0, 1.2, 0);
+      }
+      for (const x of [-0.5, 0.5]) put(metroHD!.steel, 0.05, 0.9, 0.05, x, 0.75, -1.5);
+      put(metroHD!.steel, 2.0, 0.06, 0.06, 0, 1.2, -1.5);
+    } else {
+      for (const sx of [-1, 1]) {
+        const r = new THREE.Mesh(BOX, rail);
+        r.scale.set(0.08, 1, 3);
+        r.position.set(sx * 0.95, 0.5, 0);
+        g.add(r);
+      }
+      const back = new THREE.Mesh(BOX, rail);
+      back.scale.set(1.9, 1, 0.08);
+      back.position.set(0, 0.5, -1.5);
+      g.add(back);
     }
-    const back = new THREE.Mesh(BOX, rail);
-    back.scale.set(1.9, 1, 0.08);
-    back.position.set(0, 0.5, -1.5);
-    g.add(back);
     // Two single-sided signs back to back, so the text reads correctly from both sides.
-    const signMat = new THREE.MeshBasicMaterial({ map: textTexture('M ' + st.name.toUpperCase(), '#18f0ff'), toneMapped: false });
+    const signTex = textTexture('M ' + st.name.toUpperCase(), hd ? '#e8f4ff' : '#18f0ff', hd ? 'rgba(18,44,88,1)' : undefined);
+    const signMat = hd ? nightGlow(uNight, 0.55, 0.9) : new THREE.MeshBasicMaterial({ map: signTex, toneMapped: false });
+    if (hd) signMat.map = signTex;
+    if (hd) put(metroHD!.steel, 2.75, 0.8, 0.1, 0, 2.4, -1.5);
     for (const flip of [0, Math.PI]) {
       const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), signMat);
       sign.scale.set(2.6, 0.65, 1);
-      sign.position.set(0, 2.4, -1.5 + (flip ? -0.01 : 0.01));
+      sign.position.set(0, 2.4, -1.5 + (flip ? -1 : 1) * (hd ? 0.056 : 0.01));
       sign.rotation.y = flip;
       g.add(sign);
     }
@@ -425,7 +450,7 @@ export function buildCity(city: City, hd = false): CityView {
 
   // ---- Fort Bayview: chain-link fence, posts, a guard booth and a sign at the gate.
   if (city.base) {
-    const fenceMat = new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
+    const fenceMat = hd ? chainLinkMaterial() : new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
     const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
     const posts = new BoxBatch();
     for (const f of city.base.fences) {
@@ -433,7 +458,8 @@ export function buildCity(city: City, hd = false): CityView {
       const cz = (f.minZ + f.maxZ) / 2;
       const gy = city.terrain(cx, cz);
       const mesh = new THREE.Mesh(BOX, fenceMat);
-      mesh.scale.set(f.maxX - f.minX, 3, f.maxZ - f.minZ);
+      // (Ultra: the mesh is a single sheet; a thick box would draw the weave twice, offset.)
+      mesh.scale.set(hd ? Math.max(0.01, f.maxX - f.minX) * (f.maxX - f.minX > f.maxZ - f.minZ ? 1 : 0.02) : f.maxX - f.minX, 3, hd ? Math.max(0.01, f.maxZ - f.minZ) * (f.maxZ - f.minZ > f.maxX - f.minX ? 1 : 0.02) : f.maxZ - f.minZ);
       mesh.position.set(cx, gy + 1.5, cz);
       group.add(mesh);
       const len = Math.max(f.maxX - f.minX, f.maxZ - f.minZ);
@@ -441,7 +467,16 @@ export function buildCity(city: City, hd = false): CityView {
       for (let t = 0; t <= len; t += 4) {
         const px = alongX ? f.minX + t : cx;
         const pz = alongX ? cz : f.minZ + t;
-        posts.add(px, city.terrain(px, pz) + 1.65, pz, 0.15, 3.3, 0.15, 0x4b5320);
+        if (hd) posts.add(px, city.terrain(px, pz) + 1.7, pz, 0.07, 3.4, 0.07, 0x8b908e);
+        else posts.add(px, city.terrain(px, pz) + 1.65, pz, 0.15, 3.3, 0.15, 0x4b5320);
+      }
+      if (hd) {
+        // Galvanised top and bottom rails, and three strands of barbed wire on top.
+        const ex = alongX ? len : 0.05;
+        const ez = alongX ? 0.05 : len;
+        posts.add(cx, gy + 3.0, cz, ex, 0.05, ez, 0x8b908e);
+        posts.add(cx, gy + 0.08, cz, ex, 0.04, ez, 0x6f7472);
+        for (const h of [3.2, 3.3, 3.4]) posts.add(cx, gy + h, cz, alongX ? len : 0.015, 0.015, alongX ? 0.015 : len, 0x55595a);
       }
     }
     group.add(posts.build(BOX, postMat, { cast: true, receive: false }));
@@ -450,6 +485,21 @@ export function buildCity(city: City, hd = false): CityView {
     booth.scale.set(2.2, 2.6, 2.2);
     booth.position.set(bt.x, city.terrain(bt.x, bt.z) + 1.3, bt.z);
     group.add(booth);
+    if (hd) {
+      // Guard booth: a window band all round under an overhanging flat roof.
+      const by = city.terrain(bt.x, bt.z);
+      const glassM = new THREE.MeshStandardMaterial({ color: 0x1c2428, roughness: 0.15, metalness: 0.1 });
+      const roofM = new THREE.MeshStandardMaterial({ color: 0x3d4036, roughness: 0.7 });
+      const win = new THREE.Mesh(BOX, glassM);
+      win.scale.set(2.24, 1.0, 2.24);
+      win.position.set(bt.x, by + 1.75, bt.z);
+      group.add(win);
+      const roof = new THREE.Mesh(BOX, roofM);
+      roof.scale.set(2.9, 0.18, 2.9);
+      roof.position.set(bt.x, by + 2.69, bt.z);
+      roof.castShadow = true;
+      group.add(roof);
+    }
     const g = city.base.gate;
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: textTexture('FORT BAYVIEW - RESTRICTED', '#e9edc9'), toneMapped: false }));
     sign.scale.set(7, 1.2, 1);

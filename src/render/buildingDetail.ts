@@ -390,7 +390,7 @@ const WORLD_POS_V = `#include <worldpos_vertex>
 function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMaterial {
   return standard(lobby ? 'lobbyglass' : 'shopglass', { roughness: 0.14, metalness: 0.0 }, u, 1, (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nvarying vec3 vSc;\nvarying vec3 vON;\nvarying float vSeed;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
@@ -409,7 +409,7 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
         }`,
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nvarying vec3 vSc;\nvarying vec3 vON;\nvarying float vSeed;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
       .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\ndiffuseColor.rgb = vec3(0.012, 0.014, 0.016);')
       .replace(
         '#include <emissivemap_fragment>',

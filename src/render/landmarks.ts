@@ -64,6 +64,112 @@ class Batch {
 
 const shade = (c: number, k: number) => new THREE.Color(c).multiplyScalar(k).getHex();
 
+/**
+ * Ultra: the front of a Victorian bay window. Painted panels (the instance colour) with a tall sash
+ * window per storey on the facade's 3.4 m grid: white frames, glazing bars, glass that mirrors the
+ * sky, rooms behind lit at random at night.
+ */
+function bayWindowMaterial(uNight: { value: number }): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uBNight = uNight;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBP;\nflat varying vec3 vBS;\nvarying vec3 vBN;\nflat varying float vBSeed;')
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        {
+          mat4 im = modelMatrix;
+          #ifdef USE_INSTANCING
+            im = modelMatrix * instanceMatrix;
+          #endif
+          vBS = vec3(length(im[0].xyz), length(im[1].xyz), length(im[2].xyz));
+          vBP = position * vBS;
+          vBN = normal;
+          vBSeed = fract(sin(dot(im[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+        }`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uBNight;\nvarying vec3 vBP;\nflat varying vec3 vBS;\nvarying vec3 vBN;\nflat varying float vBSeed;\nfloat bBand(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float bGlass = 0.0;
+        vec3 bRoom = vec3(0.0);
+        if (vBN.z > 0.5) {
+          vec2 p = vBP.xy + vBS.xy * 0.5;
+          float y = p.y + 0.4;
+          float row = floor(y / 3.4);
+          float fy = y - row * 3.4;
+          vec2 fw = fwidth(p) + 1e-4;
+          float win = bBand(p.x, 0.2, vBS.x - 0.2, fw.x) * bBand(fy, 0.75, 2.95, fw.y);
+          float inner = bBand(p.x, 0.29, vBS.x - 0.29, fw.x) * bBand(fy, 0.84, 2.86, fw.y);
+          float bars = max(1.0 - smoothstep(0.03, 0.03 + fw.x, abs(p.x - vBS.x * 0.5)), 1.0 - smoothstep(0.035, 0.035 + fw.y, abs(fy - 1.85)));
+          float casing = bBand(p.x, 0.12, vBS.x - 0.12, fw.x) * bBand(fy, 0.67, 3.05, fw.y);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.84, 0.8), casing);
+          diffuseColor.rgb *= mix(1.0, 0.75, casing * (1.0 - win));
+          bGlass = inner * (1.0 - bars);
+          float h = fract(sin(row * 17.3 + vBSeed * 91.1) * 4375.85);
+          float lit = step(h, mix(0.05, 0.55, uBNight));
+          // Curtains pulled half across, a warm lamp behind, a dim room by day.
+          float curt = 1.0 - smoothstep(0.25, 0.27, abs(p.x / vBS.x - 0.5) * 2.0 - 0.45 * fract(h * 7.0));
+          vec3 roomC = mix(vec3(1.0, 0.72, 0.42) * (0.25 + 0.3 * smoothstep(1.0, 2.6, fy)), vec3(0.7, 0.42, 0.3) * 0.35, curt);
+          bRoom = roomC * lit * mix(0.25, 1.4, uBNight) + vec3(0.02, 0.018, 0.016) * (1.0 - uBNight);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.015), bGlass);
+        }`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.12, bGlass);')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += bRoom * bGlass;');
+  };
+  m.customProgramCacheKey = () => 'bayWindow';
+  return m;
+}
+
+/** Ultra: clipped hedges: leafy colour variation and bumpy leaves instead of a flat green box. */
+function hedgeMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHW;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n{ vec4 hp = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nhp = instanceMatrix * hp;\n#endif\nvHW = (modelMatrix * hp).xyz; }');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vHW;
+        float hH(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+        float hN(vec3 p) {
+          vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(hH(i), hH(i + vec3(1, 0, 0)), f.x), mix(hH(i + vec3(0, 1, 0)), hH(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(hH(i + vec3(0, 0, 1)), hH(i + vec3(1, 0, 1)), f.x), mix(hH(i + vec3(0, 1, 1)), hH(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float hLeaf = hN(vHW * 9.0) * 0.6 + hN(vHW * 2.3) * 0.4;
+        float hDet = 1.0 - smoothstep(0.02, 0.08, length(fwidth(vHW)));
+        diffuseColor.rgb *= mix(0.85, 0.55 + 0.75 * hLeaf, hDet);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.15, 1.1, 0.7), smoothstep(0.65, 0.9, hN(vHW * 0.9)) * 0.5);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          float bh = hN(vHW * 9.0) * hDet;
+          vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
+          float bx = dFdx(bh), by = dFdy(bh);
+          vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
+          float det = dot(dpx, r1);
+          vec3 grad = sign(det) * (bx * r1 + by * r2);
+          normal = normalize(abs(det) * normal - grad * 0.35);
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'hedge';
+  return m;
+}
+
 /** Per-district building dressing. */
 export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const group = new THREE.Group();
@@ -72,6 +178,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const glows = new Batch();
   const pools = new Batch();
   const faces = new Batch();
+  const bays = new Batch();
+  const hedges = new Batch();
   const cones = new Batch();
   for (const b of city.buildings) {
     const d = b.door;
@@ -93,7 +201,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         const bwx = d.x + f.x * 0.55 - r.x * fw * 0.22;
         const bwz = d.z + f.z * 0.55 - r.z * fw * 0.22;
         boxes.add(bwx, b.base + 4.4 + (b.height - 4.4) / 2, bwz, Math.min(2.6, fw * 0.4), b.height - 5, 1.0, shade(b.color, 1.08), d.facing);
-        glows.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, 0xffe2a8, d.facing);
+        if (fx) bays.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, shade(b.color, 1.08), d.facing);
+        else glows.add(bwx + f.x * 0.51, b.base + 4.4 + (b.height - 4.4) / 2, bwz + f.z * 0.51, Math.min(2.2, fw * 0.34), b.height - 6, 0.04, 0xffe2a8, d.facing);
         break;
       }
       case 'canalhouse': {
@@ -132,7 +241,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         const hx = bx - f.x * (fd / 2 + 2.5);
         const hz = bz - f.z * (fd / 2 + 2.5);
         (fx ? pools : glows).add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
-        for (const sgn of [-1, 1]) boxes.add(bx + r.x * sgn * (fw / 2 + 3), b.base + 0.7, bz + r.z * sgn * (fw / 2 + 3), 0.8, 1.4, fd + 6, 0x2d6a4f, d.facing);
+        for (const sgn of [-1, 1]) (fx ? hedges : boxes).add(bx + r.x * sgn * (fw / 2 + 3), b.base + 0.7, bz + r.z * sgn * (fw / 2 + 3), 0.8, 1.4, fd + 6, fx ? 0x2f4a26 : 0x2d6a4f, d.facing);
         break;
       }
       case 'clocktower': {
@@ -170,7 +279,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
           const sx = bx + r.x * sgn * (fw / 2 + 0.03);
           const sz = bz + r.z * sgn * (fw / 2 + 0.03);
           const h = Math.min(b.height - 1, 7);
-          for (let k = 0; k < 3; k++) {
+          for (let k = 0; k < 3 && !fx; k++) {
             boxes.add(sx, b.base + 1 + h * (0.2 + k * 0.28), sz, sideW * (0.9 - k * 0.2), h * 0.26, 0.04, palette[(Math.floor(b.pick * 97) + k + sgn) % palette.length], d.facing + Math.PI / 2);
           }
         }
@@ -204,6 +313,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
   group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
   // Ultra: villa pools are real (rippled, reflective) water.
+  if (fx) group.add(bays.build(BOX, bayWindowMaterial(fx.uNight), false));
+  if (fx) group.add(hedges.build(BOX, hedgeMaterial(), true));
   if (fx) group.add(faces.build(BOX, litFromInside(fx.uNight, 0.0, 1.5, 0.5), false));
   if (fx) group.add(pools.build(BOX, waterMaterial({ color: 0x0d4a55, bank: 0.8, chop: 0.35 }, fx.uTime, fx.uNight, null), false));
   return group;

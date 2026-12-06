@@ -59,11 +59,11 @@ const VERT_PARS = `#include <common>
 varying vec3 vWPos;
 varying vec3 vONormal;
 attribute float aBase;
-varying float vBase;
+flat varying float vBase;
 attribute vec4 aInfo;
-varying vec4 vInfo;
+flat varying vec4 vInfo;
 attribute vec4 aBox;
-varying vec4 vBox;`;
+flat varying vec4 vBox;`;
 
 const VERT_MAIN = `#include <worldpos_vertex>
 vBase = aBase;
@@ -77,12 +77,14 @@ vWPos = (modelMatrix * fwp).xyz;
 vONormal = normal;`;
 
 /** Helpers: hashing, value noise, box-filtered pulses, the interior-mapped room. */
+// Per-building values are flat: interpolating a constant can wobble in the last bits, and hashing
+// that (room lit or not, curtains...) scattered lit windows into salt-and-pepper speckle.
 const FRAG_PARS = /* glsl */ `#include <common>
 varying vec3 vWPos;
 varying vec3 vONormal;
-varying float vBase;
-varying vec4 vInfo;
-varying vec4 vBox;
+flat varying float vBase;
+flat varying vec4 vInfo;
+flat varying vec4 vBox;
 uniform float uNight;
 
 float fH(vec2 p) {
