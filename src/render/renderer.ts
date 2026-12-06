@@ -15,6 +15,7 @@ import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
 import { PeopleRenderer, Pose } from './people';
 import { PeopleRendererHD } from './peopleHD';
+import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { Effects } from './effects';
 import { Sky } from './sky';
@@ -107,6 +108,7 @@ export class GameRenderer {
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high') {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
+    this.effects.ultra = this.ultra;
     this.carDraw = this.low ? 180 : this.ultra ? 700 : 420;
     this.interiorDraw = this.low ? 70 : this.ultra ? 260 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
@@ -159,6 +161,7 @@ export class GameRenderer {
       boostGlows(3);
     }
     this.people = this.ultra ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
+    if (this.ultra) this.scene.add(gunWallDisplay(sim.city));
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
       this.setupLampLights();
@@ -785,7 +788,7 @@ export class GameRenderer {
         x: p.x, y: p.y, z: p.z, heading: p.heading, phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
-        face: 424242,
+        face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
       });
     }
     for (const q of sim.peds) {
@@ -801,7 +804,7 @@ export class GameRenderer {
       pr.add({
         x: q.x, y: q.y, z: q.z, heading: q.heading, phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
-        face: q.id * 31 + 7,
+        face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
       });
     }
     pr.end();

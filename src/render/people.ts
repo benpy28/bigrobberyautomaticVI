@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { BOX } from './materials';
+import type { WeaponId } from '../player/player';
 
 export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
 
@@ -28,6 +29,12 @@ export interface PersonDraw {
   deadTime: number;
   /** Seed for their face and hair (stable per person). */
   face?: number;
+  /** Which weapon is in the hand (Ultra models it; otherwise gunSize is used). */
+  weapon?: WeaponId;
+  /** Muzzle-flash timer (jumps up on each shot): drives recoil, slides, pumps, spinning barrels. */
+  fire?: number;
+  /** Aim pitch (radians, up positive) for the player. */
+  aimPitch?: number;
 }
 
 const HAIR = [0x1b1b1b, 0x3b2314, 0x6b4423, 0xa0522d, 0xd9b26f, 0xe8e1d5, 0x7a7a7a, 0x9b2335, 0x2b4c7e];

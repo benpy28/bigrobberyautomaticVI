@@ -19,6 +19,8 @@ import type { PersonDraw } from './people';
 import { B, bodySpec, buildBody, buildHair, buildHat, buildSkirt, eyeCentres, makeBodyType, NBONES, PARENT, STRIDE, unpack } from './peopleMesh';
 import type { BodySpec, BodyType, HairStyle, HatKind, Lod, PackedGeometry, PeopleJob } from './peopleMesh';
 import { makeBodyMaterial, makeGearMaterial, makeHairMaterial } from './peopleShader';
+import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } from './weaponsHD';
+import type { HeldId, WeaponModel } from './weaponsHD';
 
 function bits(seed: number): number {
   let h = (seed * 2654435761) >>> 0;
@@ -123,8 +125,6 @@ const LIPSTICK = [0x8a1c2c, 0xb03a5a, 0x7a3a3a, 0xa8484f];
 const enum Top { Tee, Long, Shirt, Polo, Hoodie, Jacket, Tank, Police, Swat, Army, Dress, Blouse, Sweater }
 const enum Bot { Jeans, Chinos, Shorts, Skirt, Joggers, Uniform, Cargo, DressBot, Leggings }
 const enum Shoe { Sneaker, Leather, Boot, Flats, Runner }
-
-type Weapon = 'pistol' | 'smg' | 'rifle' | 'bat' | 'knife';
 
 interface Traits {
   sex: 0 | 1;
@@ -340,12 +340,6 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number, r
   g.translate(x, y, z);
   return g;
 }
-function cyl(r0: number, r1: number, len: number, x: number, y: number, z: number): THREE.BufferGeometry {
-  // along -Y from y
-  const g = new THREE.CylinderGeometry(r1, r0, len, 12);
-  g.translate(x, y - len / 2, z);
-  return g;
-}
 function merge(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const ok = gs.map((g) => {
     const n = g.index ? g.toNonIndexed() : g;
@@ -355,47 +349,14 @@ function merge(gs: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return mergeGeometries(ok)!;
 }
 
-/**
- * Weapons in the right hand's frame (I-pose: fingers -Y, palm +X, thumb +Z; origin at the wrist).
- * Barrels point along the fingers; grips run across the palm towards the little finger.
- */
-function weaponGeo(w: Weapon): THREE.BufferGeometry {
-  const gx = 0.032;
-  switch (w) {
-    case 'pistol':
-      return merge([
-        box(0.026, 0.185, 0.03, gx, -0.135, 0.046),
-        box(0.024, 0.15, 0.022, gx, -0.12, 0.022),
-        box(0.028, 0.034, 0.105, gx, -0.072, -0.015, -0.28),
-        box(0.006, 0.04, 0.03, gx, -0.115, 0.0),
-      ]);
-    case 'smg':
-      return merge([
-        box(0.034, 0.3, 0.05, gx, -0.15, 0.05),
-        box(0.012, 0.12, 0.012, gx, -0.35, 0.06, 0, 0.003),
-        box(0.03, 0.035, 0.1, gx, -0.07, -0.015, -0.25),
-        box(0.026, 0.035, 0.14, gx, -0.17, -0.02, 0.1),
-        box(0.02, 0.18, 0.025, gx, 0.08, 0.04),
-      ]);
-    case 'rifle':
-      return merge([
-        box(0.04, 0.34, 0.065, gx, -0.12, 0.055),
-        box(0.045, 0.26, 0.05, gx, -0.4, 0.06),
-        cyl(0.009, 0.008, 0.2, gx, -0.53, 0.065),
-        box(0.03, 0.035, 0.1, gx, -0.06, -0.015, -0.3),
-        box(0.028, 0.04, 0.15, gx, -0.19, -0.03, 0.15),
-        box(0.035, 0.26, 0.06, gx, 0.16, 0.035),
-        box(0.025, 0.12, 0.03, gx, -0.08, 0.1),
-      ]);
-    case 'bat':
-      return merge([cyl(0.014, 0.034, 0.72, gx - 0.005, 0.06, 0.0), new THREE.SphereGeometry(0.018, 10, 8).translate(gx - 0.005, 0.065, 0)]);
-    case 'knife':
-      return merge([box(0.022, 0.1, 0.026, gx - 0.005, -0.07, 0.0), box(0.004, 0.13, 0.026, gx - 0.005, -0.18, 0.004, 0, 0.0015)]);
-  }
-}
-
 // ---------------------------------------------------------------- IK helpers
 
+const _x = new THREE.Vector3(1, 0, 0);
+/** Per weapon: how far the gun comes back (m) and how far the muzzle rises (rad) on a shot. */
+const RECOIL: Partial<Record<HeldId, [number, number]>> = {
+  pistol: [0.022, 0.13], revolver: [0.035, 0.32], smg: [0.01, 0.035], shotgun: [0.035, 0.13], autoshotgun: [0.025, 0.08],
+  rifle: [0.012, 0.035], lmg: [0.012, 0.03], sniper: [0.045, 0.1], launcher: [0.03, 0.05], minigun: [0.005, 0.012],
+};
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _c = new THREE.Vector3();
@@ -463,6 +424,28 @@ function bump(ph: number, c: number, s: number): number {
 interface Live {
   ph: number;
   seen: number;
+  /** Last muzzle timer seen, time of the last shot, shots so far (render-side bookkeeping). */
+  fire: number;
+  shotT: number;
+  shots: number;
+  /** Minigun barrel angle and spin rate. */
+  spin: number;
+  spinV: number;
+}
+
+/** A weapon's meshes: the body and (optionally) its moving part. */
+interface HeldMesh {
+  model: WeaponModel;
+  body: Rigid;
+  moving: Rigid | null;
+  /** Gun frame -> right hand bone frame, and the inverse. */
+  toHand: THREE.Matrix4;
+  fromHand: THREE.Matrix4;
+}
+
+/** Legacy size code -> weapon (for callers that don't say which weapon). */
+function legacyWeapon(size: number): HeldId {
+  return size <= 0.5 ? 'knife' : size >= 2 ? 'rifle' : size >= 1.55 ? 'bat' : size >= 1.3 ? 'smg' : 'pistol';
 }
 
 const NEAR = 10;
@@ -477,9 +460,10 @@ export class PeopleRendererHD {
   private hairs = new Map<string, Rigid[]>(); // `${sex}:${style}` -> [near, mid]
   private hats = new Map<HatKind, Rigid>();
   private glasses: Rigid;
-  private weapons = new Map<Weapon, Rigid>();
+  private weapons = new Map<HeldId, HeldMesh>();
   private phone: Rigid;
   private holster: Rigid;
+  private holsterGun: THREE.Matrix4;
   private traits = new Map<number, Traits>();
   private live = new Map<number, Live>();
   private time = 0;
@@ -549,17 +533,19 @@ export class PeopleRendererHD {
     }
     this.glasses = new Rigid(glassesGeo(this.types[0]), new THREE.MeshPhysicalMaterial({ color: 0x0c0c0e, roughness: 0.25, metalness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.2 }), max, false);
     this.group.add(this.glasses.mesh);
-    const metal = makeGearMaterial(2, 0.38, 0.55);
-    for (const w of ['pistol', 'smg', 'rifle', 'knife'] as Weapon[]) {
-      const r = new Rigid(weaponGeo(w), metal, max);
-      this.weapons.set(w, r);
-      this.group.add(r.mesh);
+    const wm = weaponMaterial();
+    for (const [id, model] of weaponModels()) {
+      const body = new Rigid(model.body, wm, max);
+      const moving = model.moving ? new Rigid(model.moving.geo, wm, max) : null;
+      const toHand = gunToHand(model);
+      this.weapons.set(id, { model, body, moving, toHand, fromHand: toHand.clone().invert() });
+      this.group.add(body.mesh);
+      if (moving) this.group.add(moving.mesh);
     }
-    const bat = new Rigid(weaponGeo('bat'), makeGearMaterial(2, 0.5), max);
-    this.weapons.set('bat', bat);
-    this.group.add(bat.mesh);
-    this.phone = new Rigid(merge([box(0.009, 0.148, 0.072, 0.03, -0.075, 0.004, 0, 0.004)]), new THREE.MeshPhysicalMaterial({ color: 0x0a0a0c, roughness: 0.2, metalness: 0.4, emissive: 0x30506a, emissiveIntensity: 0.4 }), max);
+    this.phone = new Rigid(phoneGeo(), wm, max);
     this.group.add(this.phone.mesh);
+    // A sidearm in the hip holster: muzzle down, the grip out of the top towards the back.
+    this.holsterGun = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0.013, 0, 1, 0, -0.058, 0, 0, 0, 1);
     this.holster = new Rigid(merge([box(0.045, 0.15, 0.07, 0, -0.06, 0, 0, 0.01), box(0.03, 0.05, 0.09, 0, 0.03, -0.01, -0.3, 0.008)]), makeGearMaterial(2, 0.45), max);
     this.group.add(this.holster.mesh);
     // eslint-disable-next-line no-console
@@ -633,6 +619,7 @@ export class PeopleRendererHD {
     this.frame++;
     for (const c of this.crowds.flat()) c.begin();
     for (const c of this.skirts.flat()) c.begin();
+    heldGuns.length = 0;
     if (this.camera) {
       this.camera.getWorldPosition(this.camPos);
       this.haveCam = true;
@@ -666,13 +653,24 @@ export class PeopleRendererHD {
     // gait phase: our own, with a stride that lengthens with speed
     let lv = this.live.get(face);
     if (!lv) {
-      lv = { ph: tr.seed, seen: this.time };
+      lv = { ph: tr.seed, seen: this.time, fire: 0, shotT: -9, shots: 0, spin: tr.seed * 6, spinV: 0 };
       this.live.set(face, lv);
     }
     lv.seen = this.time;
     const sp = p.pose === 'dead' ? 0 : p.speed;
     const stride = 0.95 + 0.5 * sp;
     lv.ph = (lv.ph + (sp * this.dt) / stride) % 1;
+    // shots: the muzzle timer jumps up on every shot
+    const fire = p.fire ?? 0;
+    if (fire > lv.fire + 1e-4) {
+      lv.shotT = this.time;
+      lv.shots++;
+    }
+    lv.fire = fire;
+    const firing = this.time - lv.shotT < 0.12;
+    lv.spinV = firing ? Math.min(42, lv.spinV + this.dt * 160) : Math.max(0, lv.spinV - this.dt * 30);
+    lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
+    this.lv = lv;
 
     this.pose(p, tr, lv.ph, dist);
     // outfit after the bones
@@ -687,7 +685,10 @@ export class PeopleRendererHD {
     for (const c of this.skirts.flat()) c.end();
     for (const r of this.hairs.values()) for (const x of r) x.end();
     for (const r of this.hats.values()) r.end();
-    for (const r of this.weapons.values()) r.end();
+    for (const r of this.weapons.values()) {
+      r.body.end();
+      r.moving?.end();
+    }
     this.glasses.end();
     this.phone.end();
     this.holster.end();
@@ -709,17 +710,78 @@ export class PeopleRendererHD {
     if (tr.glasses && dist < 25 && !(p.pose === 'dead' && p.deadTime > 0.5)) this.glasses.push(head);
     const hand = this.W[B.wrR];
     const law = tr.outfit[23] > 0;
-    const aiming = p.pose === 'aim';
-    if (p.gun && (aiming || !law)) {
-      const w: Weapon = p.gunSize <= 0.5 ? 'knife' : p.gunSize >= 2 ? 'rifle' : p.gunSize >= 1.55 ? 'bat' : p.gunSize >= 1.3 ? 'smg' : 'pistol';
-      this.weapons.get(w)!.push(hand, w === 'bat' ? col.setHex(0x8a6038) : col.setHex(0x1a1a1d));
-    }
+    const held = this.inHand(p, tr);
+    if (held) this.drawHeld(held, hand, dist);
     if (p.pose === 'phone') this.phone.push(hand);
     if (law && tr.outfit[23] !== 3) {
-      // holster on the right hip
+      // holster on the right hip, with the sidearm in it unless it's in the hand
       this.M.copy(this.W[B.pelvis]).multiply(this.M2.makeTranslation(-0.175 * tr.build, -0.07, 0.0));
       this.holster.push(this.M, col.setHex(0x0e0e0e));
+      if (held?.model.cls !== 'pistol' && dist < 30) {
+        const pg = this.weapons.get('pistol')!;
+        this.M.multiply(this.holsterGun);
+        pg.body.push(this.M);
+        pg.moving?.push(this.M);
+      }
     }
+  }
+
+  /** Which weapon this person holds (null: none / fists). */
+  private heldId(p: PersonDraw): HeldId | null {
+    if (!p.gun || p.weapon === 'fists') return null;
+    return p.weapon ?? legacyWeapon(p.gunSize);
+  }
+
+  /** The weapon in the hand, if it's out (officers keep a pistol holstered until they aim). */
+  private inHand(p: PersonDraw, tr: Traits): HeldMesh | null {
+    const id = this.heldId(p);
+    if (!id) return null;
+    const hm = this.weapons.get(id)!;
+    const law = tr.outfit[23] > 0;
+    if (law && (p.pose === 'dead' || (p.pose !== 'aim' && hm.model.cls === 'pistol'))) return null;
+    return hm;
+  }
+
+  /** Offset of a weapon's moving part along the bore (slide, pump) for the current person. */
+  private travel(m: WeaponModel): number {
+    const t = this.time - this.lv.shotT;
+    if (!m.moving || t < 0 || t > 0.7) return 0;
+    if (m.moving.kind === 'slide') return -0.027 * smooth(0, 0.008, t) * (1 - smooth(0.02, 0.075, t));
+    if (m.moving.kind === 'pump') return -0.085 * (smooth(0.18, 0.3, t) - smooth(0.34, 0.48, t));
+    return 0;
+  }
+
+  private G = new THREE.Matrix4();
+  private L = new THREE.Matrix4();
+  private drawHeld(hm: HeldMesh, hand: THREE.Matrix4, dist: number): void {
+    const G = this.G.copy(hand).multiply(hm.toHand);
+    const m = hm.model;
+    hm.body.push(G);
+    if (hm.moving && m.moving) {
+      const mv = m.moving;
+      const L = this.L;
+      if (mv.kind === 'slide' || mv.kind === 'pump') L.makeTranslation(0, 0, this.travel(m));
+      else {
+        const t = this.time - this.lv.shotT;
+        const a = mv.kind === 'barrels' ? this.lv.spin : (this.lv.shots + smooth(0.0, 0.09, t) - 1) * (TAU / 6);
+        const ax = mv.axis ?? [0, 0, 0];
+        L.makeRotationZ(a).setPosition(ax[0], ax[1], ax[2]);
+      }
+      this.M.copy(G).multiply(L);
+      hm.moving.push(this.M);
+    }
+    if (m.cls === 'bat' || m.cls === 'knife' || dist > 150) return;
+    const e = G.elements;
+    const mz = this.v.set(m.muzzle[0], m.muzzle[1], m.muzzle[2]).applyMatrix4(G);
+    const ej = m.eject ? this.s.set(m.eject[0], m.eject[1], m.eject[2]).applyMatrix4(G) : mz;
+    const sc = 1 / Math.hypot(e[8], e[9], e[10]);
+    heldGuns.push({
+      id: m.id, mx: mz.x, my: mz.y, mz: mz.z,
+      fx: e[8] * sc, fy: e[9] * sc, fz: e[10] * sc,
+      ux: e[4] * sc, uy: e[5] * sc, uz: e[6] * sc,
+      lx: e[0] * sc, ly: e[1] * sc, lz: e[2] * sc,
+      ex: ej.x, ey: ej.y, ez: ej.z,
+    });
   }
 
   /** Skin matrix of a bone for the current person (W * scale * bindInverse). */
@@ -752,6 +814,25 @@ export class PeopleRendererHD {
     this.rot[b * 3] += x;
     this.rot[b * 3 + 1] += y;
     this.rot[b * 3 + 2] += z;
+  }
+
+  private lv!: Live;
+  private gP = new THREE.Vector3();
+  private gF = new THREE.Vector3();
+  private gU = new THREE.Vector3();
+  private gL = new THREE.Vector3();
+  private chestM = new THREE.Matrix4();
+  private tmpM = new THREE.Matrix4();
+
+  /** Root (person) frame -> chest frame, from the current pelvis / spine / chest rotations. */
+  private chestInverse(pelX: number): THREE.Matrix4 {
+    const m = this.chestM.identity();
+    for (const b of [B.pelvis, B.spine, B.chest]) {
+      this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ'));
+      this.tmpM.compose(this.v.set(this.off[b * 3] + (b === B.pelvis ? pelX : 0), this.off[b * 3 + 1], this.off[b * 3 + 2]), this.q, this.s.set(1, 1, 1));
+      m.multiply(this.tmpM);
+    }
+    return m.invert();
   }
 
   private pose(p: PersonDraw, tr: Traits, ph: number, dist: number): void {
@@ -863,8 +944,115 @@ export class PeopleRendererHD {
       this.setR(B.knL + o, 0, 0, -s * 1.45 * k);
       this.setR(B.fiL + o, 0, 0, -s * 1.6 * k);
     };
+    /**
+     * Hold a weapon: place the gun in the person's frame (aimed, shouldered, at the low ready, on
+     * the hip or over the shoulder), then solve both arms so the shooting hand wraps the grip and
+     * the support hand sits on the handguard / pump / foregrip / the other hand.
+     */
+    const holdGun = (hm: HeldMesh, mode: 'aim' | 'carry') => {
+      const m = hm.model;
+      const cls = m.cls;
+      const eyeY = J[B.head * 3 + 1] + 0.07;
+      const shY = J[B.shR * 3 + 1];
+      const P = this.gP, Fw = this.gF, U = this.gU, L = this.gL;
+      Fw.set(0, 0, 1);
+      U.set(0, 1, 0);
+      let poleR = chestLocal(-1, -1, 0);
+      let poleL = chestLocal(1, -1, 0);
+      let support = !!m.support;
+      if (cls === 'pistol') {
+        P.set(-0.03, eyeY - 0.085 - m.sightY, 0.47);
+        this.addR(B.chest, 0.02, 0.02, 0);
+        this.addR(B.head, 0.04, 0, 0);
+      } else if (cls === 'long' && mode === 'aim') {
+        // cheek on the stock, the butt in the shoulder pocket, left side bladed forward
+        this.addR(B.chest, 0.03, -0.3, 0);
+        this.addR(B.neck, 0.05, 0.13, 0.05);
+        this.addR(B.head, 0.12, 0.15, 0.17);
+        off[B.shL * 3 + 2] += 0.05;
+        P.set(-0.08, eyeY - 0.075 - m.sightY, 0.03 - m.butt);
+        poleR = chestLocal(-1, -0.45, -0.2);
+        poleL = chestLocal(0.25, -1, 0);
+      } else if (cls === 'long') {
+        // low ready: butt under the shoulder, muzzle down and in
+        this.addR(B.chest, 0.04, -0.18, 0);
+        this.addR(B.neck, 0, 0.09, 0);
+        this.addR(B.head, 0, 0.08, 0);
+        Fw.set(0.25, -0.62, 0.75).normalize();
+        P.set(-0.1, shY - 0.13, 0.05).addScaledVector(Fw, -m.butt);
+        poleR = chestLocal(-1, -0.7, -0.3);
+        poleL = chestLocal(0.4, -1, 0);
+      } else if (cls === 'heavy') {
+        // on the hip, leaning back against the weight
+        this.addR(B.spine, -0.07, 0, 0);
+        this.addR(B.chest, -0.03, -0.12, 0);
+        this.addR(B.neck, 0.08, 0.08, 0);
+        Fw.set(0, mode === 'aim' ? 0.03 : -0.1, 1).normalize();
+        P.set(-0.15, J[B.pelvis * 3 + 1] + 0.05, 0.27);
+        poleR = chestLocal(-1, -0.6, -0.4);
+        poleL = chestLocal(0.8, -0.6, 0.2);
+      } else if (cls === 'launcher') {
+        // the tube on the right shoulder, eye to the sight on its left
+        this.addR(B.chest, 0.02, -0.22, 0);
+        this.addR(B.neck, 0.1, 0.1, 0.08);
+        this.addR(B.head, 0.12, 0.12, 0.2);
+        off[B.shL * 3 + 2] += 0.04;
+        if (mode !== 'aim') Fw.set(0, -0.06, 1).normalize();
+        P.set(-0.16, shY + 0.075 - 0.115, 0.17);
+        poleR = chestLocal(-0.7, -1, 0);
+        poleL = chestLocal(0.4, -1, 0);
+      } else {
+        // a bat resting on the shoulder
+        U.set(0.06, 0.62, -0.78).normalize();
+        Fw.set(0, 0.78, 0.62);
+        P.set(-0.13, shY - 0.2, 0.2);
+        poleR = chestLocal(-1, -1, -0.2);
+        support = false;
+      }
+      // the player aims up and down; NPCs aim level
+      if (mode === 'aim' && p.aimPitch && cls !== 'bat') {
+        const a = -clamp(p.aimPitch, -0.7, 0.7);
+        const piv = this.s.set(J[B.shR * 3], shY, J[B.shR * 3 + 2]);
+        P.sub(piv).applyAxisAngle(_x, a).add(piv);
+        Fw.applyAxisAngle(_x, a);
+        U.applyAxisAngle(_x, a);
+      }
+      // recoil: back and muzzle up, settling within a few frames
+      const st = this.time - this.lv.shotT;
+      if (st >= 0 && st < 0.5 && cls !== 'bat') {
+        const k = Math.exp(-st / 0.07) * smooth(0, 0.012, st);
+        const [kick, rise] = RECOIL[m.id] ?? [0.01, 0.03];
+        P.addScaledVector(Fw, -kick * k);
+        const ra = rise * k;
+        const f0 = Fw.clone();
+        Fw.multiplyScalar(Math.cos(ra)).addScaledVector(U, Math.sin(ra));
+        U.multiplyScalar(Math.cos(ra)).addScaledVector(f0, -Math.sin(ra));
+      }
+      U.addScaledVector(Fw, -U.dot(Fw)).normalize();
+      L.crossVectors(U, Fw);
+      const Gc = this.G.makeBasis(L, U, Fw).setPosition(P).premultiply(this.chestInverse(pelX));
+      // shooting hand
+      const Hw = this.L.copy(Gc).multiply(hm.fromHand);
+      const he = Hw.elements;
+      armIK(-1, chestLocal(he[12], he[13], he[14]), poleR, chestLocal(-he[4], -he[5], -he[6]), chestLocal(he[8], he[9], he[10]));
+      fist(-1, cls === 'bat' ? 1 : 0.85);
+      // support hand
+      if (support && m.support) {
+        const sp = m.support;
+        const c = chestLocal(sp.c[0], sp.c[1], sp.c[2] + (m.moving?.kind === 'pump' ? this.travel(m) : 0)).applyMatrix4(Gc);
+        const fl = chestLocal(sp.f[0], sp.f[1], sp.f[2]).transformDirection(Gc);
+        const tl = chestLocal(sp.t[0], sp.t[1], sp.t[2]).transformDirection(Gc);
+        const qL = basis(fl, tl, new THREE.Quaternion());
+        c.sub(FIST_L.clone().applyQuaternion(qL));
+        armIK(1, c, poleL, fl, tl);
+        fist(1, 0.75);
+      }
+    };
+    const hm = p.gun ? this.inHand(p, tr) : null;
     // the chest-frame origin is the chest joint; shoulders sit ~0.16 above it
-    if (pose === 'aim') {
+    if (pose === 'aim' && hm) {
+      holdGun(hm, 'aim');
+    } else if (pose === 'aim') {
       const rifle = p.gunSize > 1.4;
       this.addR(B.chest, 0.02, rifle ? 0.18 : 0.08, 0);
       this.addR(B.neck, 0.05, rifle ? -0.12 : -0.05, 0);
@@ -903,21 +1091,17 @@ export class PeopleRendererHD {
     } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.idle === 1 && tr.outfit[7] !== 3 && tr.outfit[7] !== 7) {
       // hands in the front pockets
       for (const s of [1, -1]) armIK(s, chestLocal(s * 0.135 * tr.build, -0.37, 0.07), chestLocal(s, -0.2, -0.8), chestLocal(-s * 0.15, -1, 0.3), chestLocal(0, 0, 1));
-    } else if (pose === 'walk' && p.gun && p.gunSize > 1.4 && p.gunSize < 1.55) {
-      // smg/rifle carried at the low ready
-      armIK(-1, chestLocal(-0.1, -0.12, 0.2), chestLocal(-1, -0.5, -0.4), chestLocal(0.1, -0.5, 1), chestLocal(0, 1, 0.4));
-      armIK(1, chestLocal(-0.02, -0.15, 0.4), chestLocal(1, -1, 0), chestLocal(-0.5, 0, 0.5), chestLocal(-0.3, 0.3, 1));
-    } else if (pose === 'walk' && p.gun && p.gunSize >= 2) {
-      armIK(-1, chestLocal(-0.1, -0.12, 0.18), chestLocal(-1, -0.5, -0.4), chestLocal(0.1, -0.5, 1), chestLocal(0, 1, 0.4));
-      armIK(1, chestLocal(-0.02, -0.12, 0.42), chestLocal(1, -1, 0), chestLocal(-0.5, 0, 0.5), chestLocal(-0.3, 0.3, 1));
-    } else if (pose === 'walk' && p.gun) {
+    } else if (pose === 'walk' && hm && hm.model.cls !== 'pistol' && hm.model.cls !== 'knife') {
+      // long guns at the low ready, heavy ones on the hip, the launcher on the shoulder, a bat over it
+      holdGun(hm, 'carry');
+    } else if (pose === 'walk' && hm) {
       // a pistol / knife / bat held down at the side
       this.addR(B.shR, -0.08, 0, 0);
       this.setR(B.elR, -0.35 - run * 0.8, 0, 0);
       this.setR(B.wrR, 0.25, 0.3, 0);
       fist(-1, 0.8);
     }
-    if (p.gun && pose !== 'aim') fist(-1, 0.8);
+    if (hm && pose !== 'aim') fist(-1, 0.8);
 
     if (pose === 'cower') {
       this.setR(B.spine, 0.35, 0, 0);

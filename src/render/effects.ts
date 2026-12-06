@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { forward, right } from '../core/math';
 import type { Simulation } from '../game/simulation';
 import { BOX, SPHERE } from './materials';
+import { GunEffectsHD } from './effectsHD';
 
 function softTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -46,6 +47,9 @@ export class Effects {
   private fireMat: THREE.SpriteMaterial;
   private seenExplosions = new WeakSet<object>();
   shake = 0;
+  /** Ultra: per-weapon muzzle flashes, ejected cases, impact sparks, dust and bullet holes. */
+  ultra = false;
+  private gunfx: GunEffectsHD | null = null;
 
   constructor() {
     this.tracerGeo.setAttribute('position', new THREE.BufferAttribute(this.tracerPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -130,10 +134,17 @@ export class Effects {
     for (let i = sim.explosions.length; i < this.fireballs.length; i++) this.fireballs[i].visible = false;
     this.flash.intensity = flash * 400;
 
+    // Ultra: modelled flashes, cases, impacts (replace the spark cubes and the player-only light).
+    if (this.ultra && !this.gunfx) {
+      this.gunfx = new GunEffectsHD();
+      this.group.add(this.gunfx.group);
+    }
+    if (this.gunfx) this.gunfx.update(sim, dt);
+
     // Sparks.
     const m = new THREE.Matrix4();
     let sc = 0;
-    for (const s of sim.sparks) {
+    if (!this.gunfx) for (const s of sim.sparks) {
       for (let k = 0; k < (s.big ? 4 : 2) && sc < 64; k++) {
         const j = (Math.sin(sim.time * 97 + k * 13 + sc) * 0.5) * (s.big ? 1.2 : 0.5);
         m.makeTranslation(s.x + j, s.y + Math.abs(j) * 0.7, s.z - j);
@@ -146,7 +157,11 @@ export class Effects {
 
     // Muzzle flash light.
     const p = sim.player;
-    if (p.muzzleFlash > 0 && sim.playerOnFoot) {
+    if (this.gunfx) {
+      const fl = this.gunfx.flashLight;
+      this.muzzle.position.copy(fl.pos);
+      this.muzzle.intensity = fl.intensity;
+    } else if (p.muzzleFlash > 0 && sim.playerOnFoot) {
       const f = forward(p.heading);
       this.muzzle.position.set(p.x + f.x * 0.9, p.y + 1.4, p.z + f.z * 0.9);
       this.muzzle.intensity = 30;
