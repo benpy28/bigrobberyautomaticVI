@@ -20,6 +20,7 @@ import { forward, right } from '../core/math';
 import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
+import { buildInteriorsHD } from './interiorsHD';
 
 export interface CityView {
   group: THREE.Group;
@@ -181,7 +182,7 @@ export function buildCity(city: City, hd = false): CityView {
     const z = (s.box.minZ + s.box.maxZ) / 2;
     const y = (s.minY + s.maxY) / 2;
     if (s.kind === 'doorway' || s.building < 0) continue;
-    if (s.kind === 'furniture') (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color);
+    if (s.kind === 'furniture') { if (!hd) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
     else {
       const b = city.buildings[s.building];
       // Ultra: weathered, believable wall colours instead of the bold design palette.
@@ -280,8 +281,10 @@ export function buildCity(city: City, hd = false): CityView {
     const bw = b.box.maxX - b.box.minX;
     const bd = b.box.maxZ - b.box.minZ;
     const by = b.base;
-    floors.add(bx, by + 0.09, bz, bw - 1.2, 0.02, bd - 1.2, FLOOR_COLORS[b.interior]);
-    floors.add(bx, by + CEILING - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2); // ceiling underside
+    if (!hd) {
+      floors.add(bx, by + 0.09, bz, bw - 1.2, 0.02, bd - 1.2, FLOOR_COLORS[b.interior]);
+      floors.add(bx, by + CEILING - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2); // ceiling underside
+    }
     if (b.height <= CEILING) floors.add(bx, by + b.height + 0.05, bz, bw, 0.1, bd, 0x555060);
     // Roof parapet + clutter.
     if (b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') {
@@ -342,6 +345,9 @@ export function buildCity(city: City, hd = false): CityView {
   if (hd) group.add(buildStreetDressing(city));
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
+  // Ultra: modelled interiors (interiorsHD.ts) instead of the furniture boxes and flat floors.
+  const interiorsHD = hd ? buildInteriorsHD(city, uNight) : null;
+  if (interiorsHD) group.add(interiorsHD.group);
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
   const neonMesh = neon.build(BOX, hd ? nightGlow(uNight, 0.22, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
@@ -814,5 +820,5 @@ export function buildCity(city: City, hd = false): CityView {
     for (const r of rings) (r.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(time * 4) * 0.3;
   };
   void LIGHT_CYCLE;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children] };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])] };
 }
