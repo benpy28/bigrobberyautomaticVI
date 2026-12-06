@@ -670,14 +670,17 @@ function land(ft: Foot, ground: Ground, y: number): void {
 
 /** Swing a foot from its lift-off to its target: eased along the ground, lifted, pitched. */
 function swingTo(ft: Foot, u: number, run: number, L: number, sp: number, pitch: number): void {
-  // running: the heel kicks up behind first, then the foot comes through
-  const s = run > 0 ? lerp(smooth01(u), smooth01(Math.pow(u, 1.35)), run) : smooth01(u);
+  // running: the heel kicks up behind first (heel recovery: the knee folds hard), then the foot
+  // comes through low and reaches forward for the landing
+  // (in the world the foot leaves at rest and whips through fast, then slows to land: it must not
+  // trail far behind the hip while the body flies on)
+  const s = run > 0 ? lerp(smooth01(u), 1 - (1 - u) * (1 - u), run * 0.65) : smooth01(u);
   ft.x = lerp(ft.sx, ft.tx, s);
   ft.z = lerp(ft.sz, ft.tz, s);
   const dy = wrapAngle(ft.tyaw - ft.syaw);
   ft.yaw = ft.syaw + dy * s;
-  const uu = lerp(u, Math.pow(u, 0.7), run);
-  const lift = ft.step ? ft.lift : lerp(0.05 + 0.02 * Math.min(sp, 2), 0.1 + 0.07 * sp, run) * L;
+  const uu = lerp(u, Math.pow(u, 0.6), run);
+  const lift = ft.step ? ft.lift : lerp(0.05 + 0.02 * Math.min(sp, 2), Math.min(0.72, 0.2 + 0.075 * sp), run) * L;
   ft.y = lerp(ft.sy, ft.ty, s) + lift * Math.pow(Math.sin(Math.PI * uu), 0.8);
   ft.pitch = pitch;
 }

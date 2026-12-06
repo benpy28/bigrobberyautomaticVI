@@ -23,19 +23,23 @@ const RAD = [0.1, 0.11, 0.06, 0.1, 0.06, 0.045, 0.035, 0.06, 0.045, 0.035, 0.08,
 /** Relative mass (inverse used in the solver). */
 const MASS = [12, 14, 3, 5, 2, 1.6, 0.6, 2, 1.6, 0.6, 8, 4, 1.2, 0.4, 8, 4, 1.2, 0.4];
 
-/** Constraints: [a, b, stiffness]. Rest lengths come from the starting pose. */
-const LINKS: [number, number, number][] = [
-  // torso: braced, a little give between pelvis and chest
-  [RP.pelvis, RP.chest, 1], [RP.chest, RP.neck, 1], [RP.neck, RP.head, 1],
-  [RP.pelvis, RP.hipL, 1], [RP.pelvis, RP.hipR, 1], [RP.hipL, RP.hipR, 1],
-  [RP.chest, RP.shL, 1], [RP.chest, RP.shR, 1], [RP.shL, RP.shR, 1], [RP.neck, RP.shL, 1], [RP.neck, RP.shR, 1],
-  [RP.hipL, RP.chest, 0.6], [RP.hipR, RP.chest, 0.6], [RP.pelvis, RP.shL, 0.35], [RP.pelvis, RP.shR, 0.35],
-  [RP.hipL, RP.shR, 0.2], [RP.hipR, RP.shL, 0.2], [RP.pelvis, RP.neck, 0.5],
-  [RP.head, RP.shL, 0.25], [RP.head, RP.shR, 0.25], [RP.chest, RP.head, 0.5],
+/**
+ * Constraints: [a, b, stiffness, slack]. Rest lengths come from the starting pose; a link with slack
+ * may shorten by that share of its length (the spine and neck bend: a limp body folds, it doesn't
+ * stay a plank) but never stretch.
+ */
+const LINKS: [number, number, number, number][] = [
+  // torso: the bones themselves, then soft braces that let the spine curl and the head loll
+  [RP.pelvis, RP.chest, 1, 0], [RP.chest, RP.neck, 1, 0], [RP.neck, RP.head, 1, 0],
+  [RP.pelvis, RP.hipL, 1, 0], [RP.pelvis, RP.hipR, 1, 0], [RP.hipL, RP.hipR, 1, 0],
+  [RP.chest, RP.shL, 1, 0], [RP.chest, RP.shR, 1, 0], [RP.shL, RP.shR, 1, 0], [RP.neck, RP.shL, 1, 0], [RP.neck, RP.shR, 1, 0],
+  [RP.hipL, RP.chest, 0.5, 0.12], [RP.hipR, RP.chest, 0.5, 0.12], [RP.pelvis, RP.shL, 0.3, 0.16], [RP.pelvis, RP.shR, 0.3, 0.16],
+  [RP.hipL, RP.shR, 0.2, 0.1], [RP.hipR, RP.shL, 0.2, 0.1], [RP.pelvis, RP.neck, 0.4, 0.14],
+  [RP.head, RP.shL, 0.2, 0.22], [RP.head, RP.shR, 0.2, 0.22], [RP.chest, RP.head, 0.4, 0.16],
   // limbs
-  [RP.shL, RP.elL, 1], [RP.elL, RP.wrL, 1], [RP.shR, RP.elR, 1], [RP.elR, RP.wrR, 1],
-  [RP.hipL, RP.kneeL, 1], [RP.kneeL, RP.ankL, 1], [RP.ankL, RP.toeL, 1], [RP.kneeL, RP.toeL, 0.5],
-  [RP.hipR, RP.kneeR, 1], [RP.kneeR, RP.ankR, 1], [RP.ankR, RP.toeR, 1], [RP.kneeR, RP.toeR, 0.5],
+  [RP.shL, RP.elL, 1, 0], [RP.elL, RP.wrL, 1, 0], [RP.shR, RP.elR, 1, 0], [RP.elR, RP.wrR, 1, 0],
+  [RP.hipL, RP.kneeL, 1, 0], [RP.kneeL, RP.ankL, 1, 0], [RP.ankL, RP.toeL, 1, 0], [RP.kneeL, RP.toeL, 0.5, 0],
+  [RP.hipR, RP.kneeR, 1, 0], [RP.kneeR, RP.ankR, 1, 0], [RP.ankR, RP.toeR, 1, 0], [RP.kneeR, RP.toeR, 0.5, 0],
 ];
 
 export interface Ragdoll {
@@ -43,6 +47,8 @@ export interface Ragdoll {
   q: Float64Array; // previous positions (Verlet)
   rest: Float64Array;
   asleep: boolean;
+  /** Seconds since the trunk first touched the ground (-1 before): the limbs go slack after it. */
+  landed: number;
   still: number;
   t: number;
   acc: number;
@@ -69,7 +75,7 @@ export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dt
     const [a, b] = LINKS[i];
     rest[i] = Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
   }
-  return { p, q, rest, asleep: false, still: 0, t: 0, acc: 0 };
+  return { p, q, rest, asleep: false, landed: -1, still: 0, t: 0, acc: 0 };
 }
 
 /** Add a velocity (m/s) to one point. */
@@ -91,24 +97,43 @@ export function shiftRagdoll(r: Ragdoll, dx: number, dy: number, dz: number): vo
   }
 }
 
-/** The collapse: legs give way (knees forward and down), the hit part is shoved. */
+/**
+ * The collapse: knees and hips buckle together (the pelvis drops, the trunk folds over it), the hit
+ * part is shoved, and the upper body turns and tips to one side so not every body lands flat on its
+ * back. `fx, fz`: facing; `hitX, hitZ`: the shove direction.
+ */
 export function collapse(r: Ragdoll, fx: number, fz: number, hitX: number, hitZ: number, part: string, power: number, seed: number): void {
-  // knees buckle forward
-  // knees buckle forward (less when shoved backwards: the body topples more than it sits)
+  // shoved backwards the body topples more than it sits
   const back = Math.max(0, -(fx * hitX + fz * hitZ));
-  const kb = 0.8 * (1 - back * 0.6);
-  pushPoint(r, RP.kneeL, fx * kb, -0.4, fz * kb);
-  pushPoint(r, RP.kneeR, fx * kb * 0.8, -0.35, fz * kb * 0.8);
-  pushPoint(r, RP.pelvis, -fx * 0.2 * back, -0.25, -fz * 0.2 * back);
+  const kb = 0.75 * (1 - back * 0.5);
+  pushPoint(r, RP.kneeL, fx * kb, -0.5, fz * kb);
+  pushPoint(r, RP.kneeR, fx * kb * 0.8, -0.45, fz * kb * 0.8);
+  pushPoint(r, RP.pelvis, -fx * 0.25 * (1 - back), -0.7, -fz * 0.25 * (1 - back));
+  pushPoint(r, RP.hipL, 0, -0.6, 0);
+  pushPoint(r, RP.hipR, 0, -0.6, 0);
+  // the trunk goes slack: the chest drops forward over the hips, the head lags behind it
+  const fold = 0.7 * (1 - back * 0.8);
+  pushPoint(r, RP.chest, fx * fold, -0.3, fz * fold);
+  pushPoint(r, RP.neck, fx * fold * 0.8, -0.2, fz * fold * 0.8);
+  // twist and a sideways tip (per person): one shoulder leads, the body rolls onto a side
+  const lx = fz, lz = -fx; // body left
+  const tw = (seed - 0.5) * 2; // -1..1
+  const side = tw * 0.9 * (0.6 + power * 0.4);
+  for (const i of TOP) pushPoint(r, i, lx * side, 0, lz * side);
+  pushPoint(r, RP.shL, fx * tw * 0.8, 0, fz * tw * 0.8);
+  pushPoint(r, RP.shR, -fx * tw * 0.8, 0, -fz * tw * 0.8);
+  // the leg on the side it tips to gives first
+  const kn = tw > 0 ? RP.kneeL : RP.kneeR;
+  pushPoint(r, kn, lx * Math.sign(tw) * 0.4, -0.3, lz * Math.sign(tw) * 0.4);
   const j = (seed - 0.5) * 0.6;
   const s = power;
   if (part === 'head') {
     pushPoint(r, RP.head, hitX * 3.2 * s, 0.4 * s, hitZ * 3.2 * s);
     pushPoint(r, RP.neck, hitX * 1.4 * s, 0, hitZ * 1.4 * s);
   } else if (part === 'leg') {
-    const kn = seed < 0.5 ? RP.kneeL : RP.kneeR;
-    pushPoint(r, kn, hitX * 1.8 * s, -0.8, hitZ * 1.8 * s);
-    pushPoint(r, kn + 1, hitX * 1.4 * s, 0, hitZ * 1.4 * s);
+    const k2 = seed < 0.5 ? RP.kneeL : RP.kneeR;
+    pushPoint(r, k2, hitX * 1.8 * s, -0.8, hitZ * 1.8 * s);
+    pushPoint(r, k2 + 1, hitX * 1.4 * s, 0, hitZ * 1.4 * s);
   } else if (part === 'arm') {
     const sh = seed < 0.5 ? RP.shL : RP.shR;
     pushPoint(r, sh, hitX * 2.2 * s, 0, hitZ * 2.2 * s);
@@ -117,12 +142,13 @@ export function collapse(r: Ragdoll, fx: number, fz: number, hitX: number, hitZ:
     // run down: legs taken out, the body thrown up and over
     for (let i = 0; i < NRP; i++) pushPoint(r, i, hitX * s * (i >= RP.hipL ? 1.2 : 0.8), s * (i >= RP.hipL ? 0.9 : 0.4), hitZ * s * (i >= RP.hipL ? 1.2 : 0.8));
   } else {
-    pushPoint(r, RP.chest, hitX * 2.4 * s, 0, hitZ * 2.4 * s);
-    pushPoint(r, RP.neck, hitX * 2.6 * s, 0, hitZ * 2.6 * s);
+    pushPoint(r, RP.chest, hitX * 2.2 * s, 0, hitZ * 2.2 * s);
+    pushPoint(r, RP.neck, hitX * 2.2 * s, 0, hitZ * 2.2 * s);
     pushPoint(r, RP.shL, hitX * (1.6 + j) * s, 0, hitZ * (1.6 + j) * s);
     pushPoint(r, RP.shR, hitX * (1.6 - j) * s, 0, hitZ * (1.6 - j) * s);
   }
 }
+const TOP = [RP.chest, RP.neck, RP.head, RP.shL, RP.shR];
 
 /** Advance by dt (sub-stepped at 120 Hz). Returns true while it's still moving. */
 export function stepRagdoll(r: Ragdoll, dt: number, ground: RagGround): boolean {
@@ -138,6 +164,11 @@ export function stepRagdoll(r: Ragdoll, dt: number, ground: RagGround): boolean 
 }
 
 const gY = new Float64Array(NRP);
+/** Limb point and the point it hangs from (damped relative to it once the body is down). */
+const SLACK: [number, number][] = [
+  [RP.kneeL, RP.hipL], [RP.ankL, RP.kneeL], [RP.toeL, RP.ankL], [RP.kneeR, RP.hipR], [RP.ankR, RP.kneeR], [RP.toeR, RP.ankR],
+  [RP.elL, RP.shL], [RP.wrL, RP.elL], [RP.elR, RP.shR], [RP.wrR, RP.elR], [RP.head, RP.neck],
+];
 /** Per-substep velocity kept (air drag plus the body's own soft-tissue damping). */
 const DAMP = 0.988;
 function substep(r: Ragdoll, ground: RagGround): void {
@@ -155,12 +186,26 @@ function substep(r: Ragdoll, ground: RagGround): void {
     p[o + 2] += vz;
     gY[i] = ground(p[o], p[o + 2], q[o + 1] + 0.5) + RAD[i];
   }
+  // once the trunk is down the limbs lose what was left of their tone: their motion relative to the
+  // joint they hang from dies away (legs flop and settle instead of springing back up)
+  if (r.landed < 0 && (p[RP.pelvis * 3 + 1] < gY[RP.pelvis] + 0.03 || p[RP.chest * 3 + 1] < gY[RP.chest] + 0.03)) r.landed = 0;
+  if (r.landed >= 0) {
+    r.landed += RAG_DT;
+    const k = Math.min(0.12, 0.03 + r.landed * 0.15);
+    for (const [c, par] of SLACK) {
+      const oc = c * 3, op = par * 3;
+      for (let a = 0; a < 3; a++) {
+        const vc = p[oc + a] - q[oc + a], vp = p[op + a] - q[op + a];
+        q[oc + a] += (vc - vp) * k;
+      }
+    }
+  }
   for (let it = 0; it < 8; it++) {
     for (let c = 0; c < LINKS.length; c++) {
-      const [a, b, k] = LINKS[c];
-      dist(p, a, b, r.rest[c], r.rest[c], k);
+      const L = LINKS[c];
+      dist(p, L[0], L[1], r.rest[c] * (1 - L[3]), r.rest[c], L[2]);
     }
-    limits(p);
+    limits(p, r.landed >= 0);
     // ground
     for (let i = 0; i < NRP; i++) {
       const o = i * 3;
@@ -197,6 +242,7 @@ function dist(p: Float64Array, a: number, b: number, lo: number, hi: number, k: 
 }
 
 const fw = new Float64Array(3);
+const up = new Float64Array(3);
 const LEGS = [[RP.hipL, RP.kneeL, RP.ankL], [RP.hipR, RP.kneeR, RP.ankR]] as const;
 const ARMS = [[RP.shL, RP.elL, RP.wrL], [RP.shR, RP.elR, RP.wrR]] as const;
 /** Body forward (from the hips and the spine): left x up. */
@@ -213,10 +259,33 @@ function torsoForward(p: Float64Array, l: number, r: number, lo: number, hi: num
   out[2] /= n;
 }
 
-/** Knees bend forward only, elbows backwards only, neither folds flat; the head stays on the neck. */
-function limits(p: Float64Array): void {
+/**
+ * Knees bend forward only, elbows backwards only, neither folds flat; the hips don't flex the thigh
+ * up to the chest (less still once the body is down: a limp leg never draws itself up); the head stays
+ * on the neck.
+ */
+function limits(p: Float64Array, down: boolean): void {
   torsoForward(p, RP.hipL, RP.hipR, RP.pelvis, RP.chest, fw);
+  const ux = p[RP.chest * 3] - p[0], uy = p[RP.chest * 3 + 1] - p[1], uz = p[RP.chest * 3 + 2] - p[2];
+  const ul = Math.hypot(ux, uy, uz) || 1;
+  up[0] = ux / ul;
+  up[1] = uy / ul;
+  up[2] = uz / ul;
+  const maxUp = down ? 0.05 : 0.45;
   for (const [h, k, a] of LEGS) {
+    {
+      // hip flexion: the thigh's rise along the trunk axis is capped
+      const o = k * 3, oh = h * 3;
+      const tx = p[o] - p[oh], ty = p[o + 1] - p[oh + 1], tz = p[o + 2] - p[oh + 2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      const along = (tx * up[0] + ty * up[1] + tz * up[2]) / tl;
+      if (along > maxUp) {
+        const c = (along - maxUp) * tl * 0.5;
+        p[o] -= up[0] * c;
+        p[o + 1] -= up[1] * c;
+        p[o + 2] -= up[2] * c;
+      }
+    }
     hinge(p, h, k, a, fw, 1);
     // folded no tighter than ~150 degrees, not hyper-extended
     const thigh = len(p, h, k), shin = len(p, k, a);
@@ -239,16 +308,16 @@ function limits(p: Float64Array): void {
   }
   // the head can't drop behind / through the chest: keep it on the neck's side of the shoulders
   const n = RP.neck * 3, h = RP.head * 3, c = RP.chest * 3;
-  const ux = p[n] - p[c], uy = p[n + 1] - p[c + 1], uz = p[n + 2] - p[c + 2];
-  const ul = Math.hypot(ux, uy, uz) || 1;
+  const nx2 = p[n] - p[c], ny2 = p[n + 1] - p[c + 1], nz2 = p[n + 2] - p[c + 2];
+  const nl2 = Math.hypot(nx2, ny2, nz2) || 1;
   const hx = p[h] - p[n], hy = p[h + 1] - p[n + 1], hz = p[h + 2] - p[n + 2];
-  const along = (hx * ux + hy * uy + hz * uz) / ul;
+  const along = (hx * nx2 + hy * ny2 + hz * nz2) / nl2;
   const hl = Math.hypot(hx, hy, hz) || 1;
   if (along < 0.35 * hl) {
-    const k = ((0.35 * hl - along) / ul) * 0.5;
-    p[h] += ux * k;
-    p[h + 1] += uy * k;
-    p[h + 2] += uz * k;
+    const k = ((0.35 * hl - along) / nl2) * 0.5;
+    p[h] += nx2 * k;
+    p[h + 1] += ny2 * k;
+    p[h + 2] += nz2 * k;
   }
 }
 
