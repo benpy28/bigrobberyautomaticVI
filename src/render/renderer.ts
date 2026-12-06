@@ -10,6 +10,7 @@ import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
+import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
@@ -178,6 +179,14 @@ export class GameRenderer {
       boostGlows(3);
     }
     this.people = this.ultra ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
+    if (this.people instanceof PeopleRendererHD) {
+      // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
+      const hd = this.people;
+      hd.ground = (x, z, y) => sim.city.surfaceAt(x, z, y);
+      sim.bus.on('pedHit', (e) => hd.noteHit(e.pedId * 31 + 7, e.part, e.x - sim.player.x, e.z - sim.player.z));
+      sim.bus.on('speech', (e) => hd.noteSpeech(e.pedId * 31 + 7));
+      sim.bus.on('driverEjected', (e) => hd.noteEjected(e.x, e.z));
+    }
     if (this.ultra) this.scene.add(gunWallDisplay(sim.city));
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
@@ -1182,6 +1191,9 @@ export class GameRenderer {
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
+        health: p.health,
+        act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : undefined,
+        actT: sim.mode.mode === 'entering' ? 1 - sim.mode.timer / (sim.mode.jacking ? JACK_DURATION : ENTER_DURATION) : undefined,
       });
     }
     for (const q of sim.peds) {
@@ -1199,6 +1211,7 @@ export class GameRenderer {
         x: qp[0], y: qp[1], z: qp[2], heading: qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
+        mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
       });
     }
     pr.end();

@@ -24,7 +24,13 @@ import type { HeldId, WeaponModel } from './weaponsHD';
 import { refineLook } from './peopleLook';
 import type { Look } from './peopleLook';
 import { PeopleGear } from './peopleGear';
-import { applyProportions, PeopleAnim, proportionScale, strideOf } from './peopleAnim';
+import { applyProportions, PeopleAnim, proportionScale } from './peopleAnim';
+import type { AnimState } from './peopleAnim';
+import { stepGait, wrapAngle as wrap } from './peopleGait';
+import type { GaitBody, GaitInput, GaitOut } from './peopleGait';
+import { newLimb, solveLimb } from './peopleIK';
+import { collapse, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
+import { Fidget, stepFidget } from './peopleMotion';
 
 function bits(seed: number): number {
   let h = (seed * 2654435761) >>> 0;
@@ -402,28 +408,8 @@ function ikArm(S: THREE.Vector3, T: THREE.Vector3, pole: THREE.Vector3, a: numbe
   return Math.PI - Math.acos(cosB);
 }
 
-/** Planar leg IK (sagittal): hip-to-ankle offset (dy < 0, dz), returns [hipRx, kneeRx]. */
-function ikLeg(dy: number, dz: number, a: number, b: number): [number, number] {
-  let d = Math.hypot(dy, dz);
-  d = clamp(d, 0.05, a + b - 0.001);
-  const g = Math.atan2(dz, -dy);
-  const al = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1));
-  const be = Math.acos(clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
-  return [-(g + al), Math.PI - be];
-}
 
-/** Pelvis roll (the swing-side hip drops; standing, the weight sits on one leg). */
-function pelRollOf(ph: number, amt: number, run: number, fem: number, idle: number, t: number, seed: number): number {
-  const ws = Math.tanh(Math.sin(t * 0.7 + seed * 10) * 3);
-  return 0.05 * Math.sin(TAU * ph) * amt * lerp(1, 1.7, fem) * (1 - run * 0.5) + idle * ws * 0.04;
-}
 
-/** Circular gaussian bump on the gait phase. */
-function bump(ph: number, c: number, s: number): number {
-  let d = ph - c;
-  d -= Math.round(d);
-  return Math.exp(-(d * d) / (2 * s * s));
-}
 
 // ---------------------------------------------------------------- the renderer
 
@@ -669,10 +655,8 @@ export class PeopleRendererHD {
       this.live.set(face, lv);
     }
     lv.seen = this.time;
-    const sp = p.pose === 'dead' ? 0 : p.speed;
-    const stride = strideOf(sp, tr.look, tr.height);
-    if (face === 424242) this.anim.notePlayer(p.x, p.y, p.z, p.gun);
-    lv.ph = (lv.ph + (sp * this.dt) / stride) % 1;
+    if (face === 424242) this.anim.notePlayer(p.x, p.y, p.z, p.gun && p.weapon !== 'fists', p.fire ?? 0);
+    else if (p.pose !== 'dead') this.anim.noteCrowd(p.x, p.y, p.z);
     // shots: the muzzle timer jumps up on every shot
     const fire = p.fire ?? 0;
     if (fire > lv.fire + 1e-4) {
@@ -685,7 +669,7 @@ export class PeopleRendererHD {
     lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
     this.lv = lv;
 
-    this.pose(p, tr, lv.ph, dist);
+    this.pose(p, tr, dist);
     // outfit after the bones
     this.block.set(tr.outfit, NBONES * 16);
     crowd[lod].push(this.block);
@@ -707,6 +691,24 @@ export class PeopleRendererHD {
     this.holster.end();
     this.gear.end();
   }
+
+  /** The sim's hit event: a round hit this person (part), travelling (dx, dz). */
+  noteHit(face: number, part: string, dx: number, dz: number): void {
+    this.anim.hit(face, part, dx, dz);
+  }
+  /** Someone spoke (T / G dialogue): gestures for the length of the line. */
+  noteSpeech(face: number, provoke = false): void {
+    this.anim.speech(face, provoke);
+  }
+  /** A driver was pulled out here: whoever appears at this spot stumbles out. */
+  noteEjected(x: number, z: number): void {
+    this.ejX = x;
+    this.ejZ = z;
+    this.ejT = this.anim.time;
+  }
+  private ejX = 0;
+  private ejZ = 0;
+  private ejT = -9;
 
   // ------------------------------------------------------------ attachments
 
@@ -853,7 +855,7 @@ export class PeopleRendererHD {
     return m.invert();
   }
 
-  private pose(p: PersonDraw, tr: Traits, ph: number, dist: number): void {
+  private pose(p: PersonDraw, tr: Traits, dist: number): void {
     const bt = this.types[tr.sex];
     const J = bt.joints;
     const t = this.time + tr.seed * 100;
@@ -873,76 +875,131 @@ export class PeopleRendererHD {
 
     const fem = tr.sex;
     const pose = p.pose;
-    this.anim.begin(p.face ?? 7, pose + (p.gun ? 'g' : '') + (p.speed < 0.3 ? 's' : 'm'), this.dt);
+    const face = p.face ?? 7;
+    const player = face === 424242;
+    const dt = this.dt;
+    const look = tr.look;
+    const age = tr.outfit[29];
+    const mode = p.mode ?? '';
+    const guard = mode === 'fight' && (pose === 'watch' || pose === 'punch') && !p.gun;
+    const hands = (p.mugged ?? 0) > 0 && pose !== 'dead' && pose !== 'cower';
+    const act = p.act && pose !== 'dead' ? p.act : '';
+    // idle fidgets (people standing about with nothing in their hands)
+    const st0 = this.anim.get(face, tr.seed);
+    const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call';
+    stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5));
+    const fk = st0.fidget.kind;
+    const talking = this.anim.time - st0.speechT < 3.6;
+    const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '');
+    const st = this.anim.begin(face, tr.seed, key, dt, player);
     const dead = pose === 'dead';
-    const moving = pose === 'walk' || pose === 'aim' || pose === 'phone' || pose === 'punch';
-    const sp = moving ? p.speed : 0;
-    const amt = smooth(0.05, 1.0, sp);
-    const run = smooth(2.4, 4.6, sp);
-    const size = clamp(sp / 1.4, 0.35, 1.15);
+    if (dead) {
+      this.poseDead(p, tr, st, dist);
+      return;
+    }
+    if (st.rag) {
+      // getting up from a fall: blend everything (legs too) out of the lying pose
+      st.gait.hy = st.rag.p[1];
+      st.rag = null;
+      st.gait.init = false;
+      this.anim.kick(0.7, true);
+    }
+    // a driver dragged out of a car: stumbles out, arms flung out, catching their balance
+    if (!st.has && this.anim.time - this.ejT < 1 && Math.hypot(p.x - this.ejX, p.z - this.ejZ) < 2.5) st.ejectT = this.anim.time;
+    // reactions: a health drop the sim didn't announce is a hit from the player's side (or unseen)
+    if (p.health !== undefined) {
+      if (st.health >= 0 && p.health < st.health - 0.5 && this.anim.time - st.hitT > 0.25) {
+        const pl = this.anim.player;
+        const dx = p.x - pl.x, dz = p.z - pl.z;
+        this.anim.hit(face, 'torso', this.anim.havePlayer && Math.hypot(dx, dz) < 60 ? dx : -Math.sin(p.heading), this.anim.havePlayer && Math.hypot(dx, dz) < 60 ? dz : -Math.cos(p.heading));
+      }
+      st.health = p.health;
+    }
+    // ---- gait: feet planted in the world, legs solved to them after the pelvis is placed
+    const h = tr.height;
+    const bd = this.bd;
+    const thigh = Math.hypot(off[B.kneeL * 3], off[B.kneeL * 3 + 1], off[B.kneeL * 3 + 2]);
+    const shin = Math.hypot(off[B.ankL * 3], off[B.ankL * 3 + 1], off[B.ankL * 3 + 2]);
+    const old = clamp((age - 0.7) / 0.3, 0, 1);
+    bd.thigh = thigh * h;
+    bd.shin = shin * h;
+    bd.ankleH = (J[B.ankL * 3 + 1] + 0.005) * h;
+    bd.hipDrop = -off[B.hipL * 3 + 1] * h;
+    bd.hipHalfW = off[B.hipL * 3] * h;
+    bd.heelY = -(J[B.ankL * 3 + 1] - 0.007) * h;
+    bd.heelZ = -0.05 * h;
+    bd.ballY = (off[B.toeL * 3 + 1] - 0.012) * h;
+    bd.ballZ = off[B.toeL * 3 + 2] * h;
+    bd.stanceW = (off[B.hipL * 3] + 0.012 + tr.seed * 0.035 - fem * 0.012) * h * (1 + st.crouch * 0.6);
+    bd.toeOut = (0.07 + ((tr.seed * 7.31) % 1) * 0.12 - fem * 0.03) * (1 + st.crouch);
+    bd.strideK = (look?.walk.stride ?? 1) * (1 - old * 0.22);
+    bd.sway = (look?.walk.sway ?? 1) * lerp(1, 1.45, fem);
+    bd.stagger = (((tr.seed * 3.7) % 1) - 0.5) * 0.14 + st.crouch * 0.12;
+    const crouchT = pose === 'cower' ? 1 : guard ? 0.18 : act === 'enter' || act === 'jack' ? 0 : 0;
+    st.crouch += (crouchT - st.crouch) * (1 - Math.exp(-dt / (player ? 0.1 : 0.2)));
+    const gin = this.gin;
+    gin.x = p.x;
+    gin.y = p.y;
+    gin.z = p.z;
+    gin.dt = dt;
+    gin.crouch = st.crouch;
+    gin.limp = p.limp ?? 0;
+    gin.limpSide = tr.seed < 0.5 ? 1 : -1;
+    gin.quick = player;
+    gin.turnRate = mode === 'flee' ? 16 : guard ? 14 : 0;
+    // getting into a car: turn to the door, then back to face the way the car faces as you sit
+    let actU = 0;
+    gin.heading = p.heading;
+    if (act === 'enter' || act === 'jack') {
+      actU = clamp(p.actT ?? 0, 0, 1);
+      const face2 = actU < (act === 'jack' ? 0.75 : 0.45) ? 1 : 1 - smooth(act === 'jack' ? 0.75 : 0.45, 1, actU);
+      gin.heading = p.heading - (Math.PI / 2) * face2 * 0.8;
+      gin.quick = false;
+      gin.turnRate = 14;
+    }
+    this.flatY = p.y;
+    const go = st.go;
+    stepGait(st.gait, bd, gin, this.groundFn, go);
+    // ---- upper body over the gait
+    const flee = mode === 'flee' ? 1 : 0;
+    this.anim.upper(this.rot, go, look, age, fem, tr.build, t, flee);
+    this.anim.style(this.rot, look, go.amt);
+    // posture: slouch keeps the eyes level
+    if (look) {
+      this.addR(B.spine, look.slouch * 0.35, 0, 0);
+      this.addR(B.chest, look.slouch * 0.6, 0, 0);
+      this.addR(B.neck, look.slouch * 0.45, 0, 0);
+      this.addR(B.head, -look.slouch * 1.25, 0, 0);
+    }
+    const amt = go.amt;
+    const run = go.run;
     const idle = 1 - amt;
-    let pelX = 0;
+    let pelX = go.sway / h;
     let pelY = 0;
     let pelZ = 0;
-
-    // ---- legs: walk/run gait
-    for (const s of [1, -1]) {
-      const pp = s > 0 ? ph : (ph + 0.5) % 1;
-      const hipW = 0.17 + 0.33 * Math.cos(TAU * (pp - 0.9));
-      const hipR = 0.3 + 0.62 * Math.cos(TAU * (pp - 0.86));
-      const kneeW = 0.08 + 0.22 * bump(pp, 0.15, 0.07) + 0.95 * bump(pp, 0.73, 0.11);
-      const kneeR = 0.3 + 0.4 * bump(pp, 0.16, 0.06) + 1.85 * bump(pp, 0.68, 0.13);
-      const footW = pp < 0.08 ? lerp(-0.25, 0, smooth(0, 0.08, pp)) : pp < 0.4 ? 0 : pp < 0.62 ? 0.78 * smooth(0.4, 0.62, pp) : pp < 0.76 ? 0.78 * (1 - smooth(0.62, 0.76, pp)) : -0.25 * smooth(0.76, 1, pp);
-      const footR = pp < 0.36 ? 0.85 * smooth(0.1, 0.36, pp) : pp < 0.55 ? 0.85 * (1 - smooth(0.36, 0.55, pp)) + 0.1 : 0.1 - 0.15 * smooth(0.55, 1, pp);
-      const hip = lerp(hipW * size, hipR, run) * amt;
-      const knee = lerp(kneeW * lerp(0.6, 1, size), kneeR, run) * amt;
-      const foot = lerp(footW * size, footR, run) * amt;
-      const toe = pp > 0.38 && pp < 0.64 && run < 0.5 ? -Math.max(0, foot) * 0.9 : 0;
-      const o = s > 0 ? 0 : 4;
-      const hx = -hip;
-      // idle stance: weight on one leg (contrapposto), the other knee relaxed
-      const ws = Math.tanh(Math.sin(t * 0.7 + tr.seed * 10) * 3);
-      const relaxed = idle * Math.max(0, -s * ws) * 0.2;
-      this.setR(B.hipL + o, hx - relaxed * 0.3, s * 0.07, s * relaxed * 0.25 + s * 0.035 - pelRollOf(ph, amt, run, fem, idle, t, tr.seed));
-      this.setR(B.kneeL + o, knee + relaxed, 0, 0);
-      this.setR(B.ankL + o, foot - (hx - relaxed * 0.3) - (knee + relaxed), 0, 0);
-      this.setR(B.toeL + o, toe, 0, 0);
+    // fleeing: glance back over the shoulder now and then
+    let extraYaw = clamp(wrap(p.heading - go.heading), -1, 1) * 0.6;
+    if (flee) {
+      st.lookBackT -= dt;
+      if (st.lookBackT < 0) {
+        st.lookBack = st.lookBack ? 0 : tr.seed < 0.5 ? 1 : -1;
+        st.lookBackT = st.lookBack ? 0.55 : 1.2 + ((this.anim.time * 0.37 + tr.seed) % 1) * 2;
+      }
+    } else st.lookBack = 0;
+    st.acc += ((st.lookBack ? 1 : 0) - st.acc) * (1 - Math.exp(-dt / 0.12));
+    if (st.acc > 0.01) {
+      const lb = (tr.seed < 0.5 ? 1 : -1) * st.acc;
+      extraYaw += lb * 1.1;
+      this.addR(B.chest, 0, lb * 0.35, 0);
+      this.addR(B.spine, 0, lb * 0.15, 0);
     }
-    // ---- pelvis: sway, roll, yaw; idle weight shift
-    const ws = Math.tanh(Math.sin(t * 0.7 + tr.seed * 10) * 3);
-    const sway = lerp(1, 1.7, fem);
-    const pelYaw = -0.08 * Math.cos(TAU * (ph - 0.9)) * amt * (1 - run * 0.4);
-    const pelRoll = pelRollOf(ph, amt, run, fem, idle, t, tr.seed);
-    pelX = 0.014 * Math.sin(TAU * ph) * amt * sway * (1 - run) + idle * ws * 0.025;
-    this.setR(B.pelvis, 0, pelYaw, pelRoll);
-    // ---- spine and chest: lean, counter-rotation, breathing
-    const breath = Math.sin(t * lerp(1.6, 2.6, run)) * lerp(0.012, 0.02, run);
-    this.setR(B.spine, 0.03 + run * 0.16 + amt * 0.04, -pelYaw * 0.4, -pelRoll * 0.6);
-    this.setR(B.chest, 0.02 + breath, -pelYaw * 1.2, -pelRoll * 0.4 - idle * ws * 0.015);
-    // ---- head: stabilised gaze, idle glances
-    const look = idle * (0.32 * Math.sin(t * 0.37 + tr.seed * 7) * Math.sin(t * 0.13 + tr.seed * 3));
-    this.setR(B.neck, -0.06 - run * 0.08, -(pelYaw * -0.2) * 0.5 + look * 0.4, pelRoll * 0.3);
-    this.setR(B.head, 0.04 - run * 0.04 + idle * 0.03 * Math.sin(t * 0.23), look * 0.6, -pelRoll * 0.3);
-    // ---- arms: swing opposite the legs
-    for (const s of [1, -1]) {
-      const pp = s > 0 ? ph : (ph + 0.5) % 1;
-      const hipFlex = Math.cos(TAU * (pp - 0.9));
-      const swingW = 0.3 * hipFlex * size;
-      const swingR = 0.75 * Math.cos(TAU * (pp - 0.86));
-      const sw = lerp(swingW, swingR, run) * amt;
-      const o = s > 0 ? 0 : 5;
-      const elb = lerp(0.14 + 0.32 * Math.max(0, -sw), 1.45 + 0.25 * Math.sin(TAU * pp), run) * Math.max(amt, 0) + idle * 0.14;
-      this.setR(B.shL + o, sw - 0.03 * amt, 0, s * (0.1 + run * 0.1 + (tr.build - 1) * 0.4) + idle * s * 0.02 * Math.sin(t * 1.6));
-      this.setR(B.elL + o, -elb, 0, 0);
-      this.setR(B.wrL + o, run * 0.1, -s * lerp(0.45, 0.9, run), 0);
-      const curl = lerp(tr.look?.curl ?? 0.22, 1.25, run);
-      this.setR(B.knL + o, 0, 0, -s * curl);
-      this.setR(B.fiL + o, 0, 0, -s * curl * 1.2);
-    }
-
-    if (!dead && pose !== 'cower') this.anim.legs(this.rot, off, ph, amt, run, strideOf(sp, tr.look, tr.height), tr.height);
-    this.anim.style(this.rot, tr.look, amt, run);
-    if (pose === 'walk' || pose === 'watch' || pose === 'phone') this.anim.lookAt(this.rot, tr.look, p.x, p.y, p.z, p.heading, amt, this.dt);
+    const aimingHead = pose === 'aim' || pose === 'punch' || guard || hands;
+    if (!aimingHead) {
+      const wander = fk === Fidget.LookAround ? 1.8 : pose === 'phone' ? 0.5 : 1 - amt * 0.6;
+      const aware = mode === 'watch' || mode === 'call' ? 0.6 : 0;
+      this.anim.gazeAt(this.rot, look, p.x, p.y, p.z, go.heading, amt, dt, player ? 0 : wander, aware, extraYaw);
+    } else this.addR(B.neck, 0, extraYaw * 0.5, 0);
+    this.lv.ph = go.ph;
     // ---- poses
     const chestLocal = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
     const sh = (s: number) => new THREE.Vector3(off[(s > 0 ? B.shL : B.shR) * 3], off[(s > 0 ? B.shL : B.shR) * 3 + 1], off[(s > 0 ? B.shL : B.shR) * 3 + 2]);
@@ -1082,7 +1139,20 @@ export class PeopleRendererHD {
     };
     const hm = p.gun ? this.inHand(p, tr) : null;
     // the chest-frame origin is the chest joint; shoulders sit ~0.16 above it
-    if (pose === 'aim' && hm) {
+    const fists = guard || (pose === 'punch' && !hm);
+    if (fists && pose === 'punch' && st.t === 0) st.punchSide = -st.punchSide;
+    const fid = idleNow && st.go.amt < 0.25 ? fk : Fidget.None;
+    if (hands && pose !== 'aim') {
+      // held up at gunpoint: hands up and open, palms out, elbows bent; a tremble; eyes on the gun
+      const tw = Math.sin(t * 29) * 0.006 + Math.sin(t * 17) * 0.004;
+      for (const s of SIDES) armIK(s, chestLocal(s * 0.29, 0.43 + tw, 0.1), chestLocal(s, -0.6, -0.4), chestLocal(s * 0.08, 1, 0.12), chestLocal(-s, 0, 0.15));
+      fist(1, 0.12);
+      fist(-1, 0.12);
+      this.addR(B.spine, -0.06, 0, 0);
+      this.addR(B.neck, 0.12, 0, 0);
+      this.addR(B.head, 0.08, 0, 0);
+      pelY -= 0.02;
+    } else if (pose === 'aim' && hm) {
       holdGun(hm, 'aim');
     } else if (pose === 'aim') {
       const rifle = p.gunSize > 1.4;
@@ -1098,19 +1168,66 @@ export class PeopleRendererHD {
       }
       fist(-1, 0.85);
       fist(1, 0.7);
-    } else if (pose === 'punch') {
-      this.addR(B.chest, 0.05, 0.3, 0);
-      this.addR(B.neck, 0, -0.2, 0);
-      armIK(-1, chestLocal(-0.04, 0.15, 0.56), chestLocal(-1, -0.3, -0.5), chestLocal(0, 0, 1), chestLocal(0, 1, 0));
-      armIK(1, chestLocal(0.07, 0.22, 0.24), chestLocal(1, -1, -0.3), chestLocal(-0.3, 0.6, 0.7), chestLocal(0, 0.5, -1));
-      fist(-1, 1);
-      fist(1, 1);
+    } else if (fists) {
+      // a fighting guard: fists up by the chin, elbows in, bladed (left side forward), bouncing;
+      // punches drive from the back foot through the hips and shoulders and snap back to the guard
+      const pt = pose === 'punch' ? st.t : 9;
+      const e = pt < 0.06 ? -0.2 * smooth(0, 0.06, pt) : pt < 0.15 ? lerp(-0.2, 1, smooth(0.06, 0.15, pt)) : pt < 0.2 ? 1 : 1 - smooth(0.2, 0.42, pt);
+      const ps = st.punchSide; // +1 left jab, -1 right cross
+      const bounce = Math.sin(t * 9) * 0.012;
+      const turn = -0.28 + (ps < 0 ? 0.55 : 0.12) * Math.max(0, e);
+      this.addR(B.pelvis, 0, turn * 0.4, 0);
+      this.addR(B.spine, 0.12 + 0.06 * Math.max(0, e), turn * 0.3, 0);
+      this.addR(B.chest, 0.08, turn * 0.5, 0);
+      this.addR(B.neck, 0.1, -turn * 0.6, 0);
+      this.addR(B.head, 0.05, -turn * 0.4, 0);
+      for (const s of SIDES) {
+        const ext = s === ps ? Math.max(0, e) : 0;
+        const back = s === ps ? Math.min(0, e) : 0;
+        const gx = s > 0 ? 0.12 : -0.07, gz = s > 0 ? 0.3 : 0.22;
+        armIK(s, chestLocal(lerp(gx, -s * 0.02, ext), 0.27 + bounce - ext * 0.03, gz + ext * 0.33 + back * 0.08), chestLocal(s, -1, -0.2), chestLocal(-s * 0.15, 0.3 + ext * -0.3, 1), chestLocal(-s * 0.2, 1, 0));
+        fist(s, 1);
+      }
+      pelY -= 0.01 + bounce * 0.5;
+      pelZ += Math.max(0, e) * 0.045 / h;
+    } else if (act === 'enter' || act === 'jack') {
+      // the door: reach for the handle, pull it open (or reach in and drag the driver out), then
+      // duck in, the car's sill at the knees
+      const jack = act === 'jack';
+      const u = actU;
+      if (jack) {
+        const reach = smooth(0, 0.22, u) * (1 - smooth(0.32, 0.62, u));
+        const pull = smooth(0.3, 0.55, u) * (1 - smooth(0.66, 0.8, u));
+        for (const s of SIDES) armIK(s, chestLocal(s * 0.12 - 0.08, 0.05 + reach * 0.12 - pull * 0.1, 0.22 + reach * 0.32 - pull * 0.05), chestLocal(s, -1, -0.3), chestLocal(0, 0.1, 1), chestLocal(-s, 0.3, 0));
+        fist(1, 0.4 + pull * 0.6);
+        fist(-1, 0.4 + pull * 0.6);
+        this.addR(B.spine, 0.18 * reach - 0.28 * pull, 0, 0);
+        this.addR(B.chest, 0.1 * reach - 0.1 * pull, 0.2 * pull, 0);
+        pelZ -= pull * 0.12 / h;
+      } else {
+        const reach = smooth(0, 0.2, u) * (1 - smooth(0.36, 0.5, u));
+        const pull = smooth(0.18, 0.36, u) * (1 - smooth(0.4, 0.55, u));
+        armIK(-1, chestLocal(-0.06 + pull * 0.18, -0.12 + reach * 0.08, 0.25 + reach * 0.22 - pull * 0.2), chestLocal(-1, -1, -0.2), chestLocal(0.1, -0.2, 1), chestLocal(0.3, 1, 0));
+        fist(-1, 0.5 + pull * 0.5);
+        this.addR(B.spine, 0.1 * reach, 0, 0);
+      }
+      // ducking in: lower, lean forward, slide sideways into the seat (the car hides the rest)
+      const duck = smooth(jack ? 0.78 : 0.5, 1, u);
+      pelY -= duck * 0.32;
+      pelX -= duck * 0.3 / h;
+      this.addR(B.spine, duck * 0.35, 0, 0);
+      this.addR(B.neck, duck * 0.3, 0, 0);
+      if (duck > 0) armIK(1, chestLocal(0.2, 0.3, 0.28), chestLocal(1, -1, 0), chestLocal(-0.3, 0.6, 0.6), chestLocal(0, 1, 0));
     } else if (pose === 'phone') {
+      // hand to the ear; the other hand talks (or holds the elbow); weight shifts and wandering eyes
       this.addR(B.head, 0.12, 0.05, -0.12);
       armIK(-1, chestLocal(-0.085, 0.31, 0.055), chestLocal(-1, -1, -0.2), chestLocal(0.25, 1, -0.15), chestLocal(0, 0, -1));
       fist(-1, 0.45);
-    } else if (pose === 'watch') {
-      if (tr.watch === 0) {
+      const g = Math.max(0, Math.sin(t * 1.7 + tr.seed * 9)) ** 2;
+      if (tr.seed > 0.4) armIK(1, chestLocal(0.1 + 0.04 * Math.sin(t * 3.1), -0.12 + g * 0.12, 0.2 + g * 0.08), chestLocal(1, -1, -0.2), chestLocal(-0.2, 0.2, 1), chestLocal(0, 1, 0.2));
+      else armIK(1, chestLocal(-0.06, -0.02, 0.16), chestLocal(1, -1, 0.1), chestLocal(-1, 0.1, 0.1), chestLocal(0, 0, 1));
+    } else if (pose === 'watch' || fid === Fidget.CrossArms || fid === Fidget.HandsHips) {
+      if (fid === Fidget.CrossArms || (fid !== Fidget.HandsHips && tr.watch === 0)) {
         // arms crossed
         armIK(1, chestLocal(-0.09, 0.04, 0.16), chestLocal(1, -1, 0.2), chestLocal(-1, 0.1, 0), chestLocal(0, 0, 1));
         armIK(-1, chestLocal(0.1, 0.07, 0.17), chestLocal(-1, -1, 0.2), chestLocal(1, -0.1, 0.1), chestLocal(0, 0, 1));
@@ -1120,16 +1237,37 @@ export class PeopleRendererHD {
         armIK(-1, chestLocal(-0.17 * tr.build, -0.3, 0.03), chestLocal(-1, 0, -0.6), chestLocal(0.3, -1, 0.4), chestLocal(0, -0.4, 1));
       }
       this.addR(B.head, 0.03, 0, 0);
-    } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.look?.texting) {
-      // looking at a phone held in both hands
-      armIK(-1, chestLocal(-0.05, -0.06, 0.27), chestLocal(-1, -1, -0.3), chestLocal(0.1, 0.3, 1), chestLocal(-1, 0, 0));
-      armIK(1, chestLocal(0.02, -0.09, 0.25), chestLocal(1, -1, -0.3), chestLocal(-0.3, 0.2, 1), chestLocal(1, 0, 0));
-      this.addR(B.neck, 0.22, 0, 0);
-      this.addR(B.head, 0.32, 0, 0);
-      this.anim.texting = true;
-    } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.idle === 1 && tr.outfit[7] !== 3 && tr.outfit[7] !== 7) {
-      // hands in the front pockets
-      for (const s of [1, -1]) armIK(s, chestLocal(s * 0.135 * tr.build, -0.37, 0.07), chestLocal(s, -0.2, -0.8), chestLocal(-s * 0.15, -1, 0.3), chestLocal(0, 0, 1));
+    } else if (fid === Fidget.Scratch || fid === Fidget.RubNeck) {
+      const s = st.fidget.side;
+      const w = Math.sin(t * 14) * 0.012;
+      if (fid === Fidget.Scratch) armIK(s, chestLocal(s * 0.06 + w, 0.47, -0.04), chestLocal(s, 0.3, -0.2), chestLocal(-s * 0.4, 0.3, 0.5), chestLocal(0, 1, 0));
+      else armIK(s, chestLocal(s * 0.03, 0.34 + w, -0.07), chestLocal(s, -0.2, -0.3), chestLocal(-s * 0.8, 0.2, 0), chestLocal(0, 1, 0));
+      this.addR(B.neck, 0.12, 0, -s * 0.08);
+      this.addR(B.head, 0.08, 0, -s * 0.06);
+    } else if (fid === Fidget.Bag) {
+      const s = st.fidget.side;
+      armIK(s, chestLocal(s * 0.11, 0.19 + Math.sin(st.fidget.t * 3) * 0.02, 0.09), chestLocal(s, -1, -0.2), chestLocal(-s * 0.2, 1, 0.3), chestLocal(-s, 0, 0.2));
+      fist(s, 0.8);
+      this.addR(B.chest, 0, s * 0.1, s * 0.04);
+    } else if (fid === Fidget.Watch) {
+      armIK(1, chestLocal(0.03, 0.04, 0.3), chestLocal(1, -1, 0), chestLocal(-1, 0.15, 0.15), chestLocal(0, 1, 0));
+      this.addR(B.neck, 0.18, 0.1, 0);
+      this.addR(B.head, 0.25, 0.1, 0);
+    } else if (fid === Fidget.Stretch) {
+      for (const s of SIDES) armIK(s, chestLocal(s * 0.07, 0.5, -0.1), chestLocal(s, 0.3, -0.1), chestLocal(-s, 0.2, 0), chestLocal(0, 0, 1));
+      this.addR(B.chest, -0.12, 0, 0);
+      this.addR(B.head, -0.15, 0, 0);
+    } else if (talking && !p.gun && pose === 'walk' && idle > 0.5) {
+      // talking: beat gestures from the elbow, bigger and two-handed when provoked; nods
+      const prov = st.provoke ? 1 : 0;
+      const beat = Math.pow(Math.abs(Math.sin(t * 4.3)), 3) * (0.6 + 0.4 * Math.sin(t * 1.3));
+      for (const s of SIDES) {
+        if (s > 0 && !prov && tr.seed < 0.5) continue;
+        armIK(s, chestLocal(s * 0.14 - (s > 0 ? 0 : 0.03), -0.1 + beat * (0.1 + prov * 0.08) + 0.03 * s, 0.24 + beat * 0.08 + prov * 0.06), chestLocal(s, -1, -0.2), chestLocal(-s * 0.4, 0.3 + beat * 0.3, 1), chestLocal(-s * 0.3, 1, 0.2));
+        fist(s, prov ? 0.5 : 0.15);
+      }
+      this.addR(B.head, 0.04 * Math.sin(t * 5.1) - prov * 0.05, 0, 0);
+      this.addR(B.spine, prov * 0.06, 0, 0);
     } else if (pose === 'walk' && hm && hm.model.cls !== 'knife') {
       // long guns at the low ready, heavy ones on the hip, the launcher on the shoulder, a bat over it
       holdGun(hm, 'carry');
@@ -1143,62 +1281,42 @@ export class PeopleRendererHD {
     if (hm && pose !== 'aim') fist(-1, 0.8);
 
     if (pose === 'cower') {
-      this.setR(B.spine, 0.35, 0, 0);
-      this.setR(B.chest, 0.3, 0, 0);
-      this.setR(B.neck, 0.25, 0, 0);
-      this.setR(B.head, 0.25, 0, 0);
-      this.setR(B.pelvis, 0.25, 0, 0);
-      armIK(1, chestLocal(0.06, 0.44, 0.14), chestLocal(1, 0.2, 0.8), chestLocal(-0.6, 0.4, -0.2), chestLocal(0, 1, 0));
-      armIK(-1, chestLocal(-0.06, 0.44, 0.14), chestLocal(-1, 0.2, 0.8), chestLocal(0.6, 0.4, -0.2), chestLocal(0, 1, 0));
-      const thigh = -off[B.kneeL * 3 + 1];
-      const shin = -off[B.ankL * 3 + 1];
-      for (const s of [1, -1]) {
-        const o = s > 0 ? 0 : 4;
-        // pelvis tilted 0.25: the hip-to-ankle vector in the pelvis frame rotates with it
-        const [hx, kx] = ikLeg(-0.47, 0.16 + 0.12, thigh, shin);
-        this.setR(B.hipL + o, hx - 0.25, 0, s * 0.18);
-        this.setR(B.kneeL + o, kx, 0, 0);
-        this.setR(B.ankL + o, -(hx - 0.25) - kx - 0.25 + 0.2, 0, 0);
-        this.setR(B.toeL + o, -0.3, 0, 0);
-      }
-      pelY = -0.38;
-      pelZ = -0.06;
+      // crouched (the gait bends the knees over planted feet), curled over, hands over the head; shaking
+      const sh = Math.sin(t * 23) * 0.012 + Math.sin(t * 13.7) * 0.008;
+      const c = st.crouch;
+      this.setR(B.pelvis, 0.25 * c, go.yaw * (1 - c), go.roll * (1 - c));
+      this.setR(B.spine, 0.35 * c + sh, 0, 0);
+      this.setR(B.chest, 0.3 * c, 0, sh);
+      this.setR(B.neck, 0.25 * c, 0, 0);
+      this.setR(B.head, 0.25 * c + sh, 0, 0);
+      armIK(1, chestLocal(0.06, 0.44, 0.14 + sh), chestLocal(1, 0.2, 0.8), chestLocal(-0.6, 0.4, -0.2), chestLocal(0, 1, 0));
+      armIK(-1, chestLocal(-0.06, 0.44, 0.14 - sh), chestLocal(-1, 0.2, 0.8), chestLocal(0.6, 0.4, -0.2), chestLocal(0, 1, 0));
+      pelZ = -0.06 * c;
     }
-    // ---- dead: fall back, then lie loose
-    let fall = 0;
-    if (dead) {
-      fall = Math.min(1, p.deadTime * 2.6);
-      const lie = smooth(0.6, 1, fall);
-      const buckle = Math.sin(fall * Math.PI) * 0.9;
-      const v2 = tr.seed;
-      for (const s of [1, -1]) {
-        const o = s > 0 ? 0 : 5;
-        const l = s > 0 ? 0 : 4;
-        this.setR(B.shL + o, lerp(-0.3, -0.2 - v2 * 0.6 * (s > 0 ? 1 : 0), lie), 0, s * lerp(0.4, 0.9 + v2 * 0.6, lie));
-        this.setR(B.elL + o, -lerp(0.3, 0.25 + (s > 0 ? v2 : 1 - v2) * 0.9, lie), 0, 0);
-        this.setR(B.wrL + o, 0, -s * 0.6, 0);
-        this.setR(B.knL + o, 0, 0, -s * 0.5);
-        this.setR(B.fiL + o, 0, 0, -s * 0.6);
-        this.setR(B.hipL + l, -buckle * 0.6 - lie * (s > 0 ? v2 * 0.4 : 0.05), 0, s * lerp(0.03, 0.12, lie));
-        this.setR(B.kneeL + l, buckle * 1.2 + lie * (s > 0 ? v2 * 0.7 : 0.1), 0, 0);
-        this.setR(B.ankL + l, 0.5 * lie, 0, 0);
-        this.setR(B.toeL + l, 0, 0, 0);
-      }
-      this.setR(B.pelvis, 0, 0, 0);
-      this.setR(B.spine, -0.05 * lie, 0, 0);
-      this.setR(B.chest, -0.05 * lie, 0, 0);
-      this.setR(B.neck, 0, (v2 - 0.5) * 1.2 * lie, 0);
-      this.setR(B.head, -0.15 * lie, (v2 - 0.5) * 0.6 * lie, 0);
-      pelX = 0;
+    const te = this.anim.time - st.ejectT;
+    if (te >= 0 && te < 1.4) {
+      const k = 1 - smooth(0.2, 1.4, te);
+      const wob = Math.sin(te * 11) * k;
+      this.addR(B.spine, 0.35 * k, 0, 0.1 * wob);
+      this.addR(B.chest, 0.15 * k, 0.2 * wob, 0);
+      this.addR(B.shL, -0.6 * k, 0, 0.7 * k);
+      this.addR(B.shR, -0.4 * k, 0, -0.8 * k);
+      this.addR(B.elL, -0.5 * k, 0, 0);
+      this.addR(B.elR, -0.6 * k, 0, 0);
+      this.addR(B.head, -0.2 * k, 0.2 * wob, 0);
+      pelY -= 0.12 * k;
     }
+    // ---- reactions: hits by body part, startles at gunfire
+    this.anim.react(this.rot, go.heading, this.camDist(p), this.reactOut);
+    pelY -= this.reactOut.drop / h;
 
-    // ---- forward kinematics
+    // ---- forward kinematics (legs solved to the planted feet once the pelvis is placed)
     const W = this.W;
     const root = this.M;
-    this.e.set(-fall * Math.PI / 2, p.heading, 0, 'YXZ');
+    this.e.set(0, go.heading, 0, 'YXZ');
     this.q.setFromEuler(this.e);
-    const hscale = tr.height;
-    root.compose(this.v.set(p.x, p.y + 0.01 + fall * 0.13, p.z), this.q, this.s.set(hscale, hscale, hscale));
+    root.compose(this.v.set(p.x, p.y, p.z), this.q, this.s.set(h, h, h));
+    pelY += (go.pelvisY - p.y) / h - off[B.pelvis * 3 + 1];
     for (let b = 0; b < NBONES; b++) {
       const pa = PARENT[b];
       const R = this.anim.blend(b, this.ikSet[b] ? this.Rq[b] : this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ')));
@@ -1210,31 +1328,334 @@ export class PeopleRendererHD {
       }
       this.M2.compose(this.v.set(ox, oy, oz), R, this.s.set(1, 1, 1));
       W[b].multiplyMatrices(pa >= 0 ? W[pa] : root, this.M2);
+      if (b === B.pelvis) this.legIK(go, off, h);
     }
-    // ---- keep the feet on the ground (walk bob falls out of this)
-    if (!dead) {
-      let low = Infinity;
-      for (const [ank, toe] of [[B.ankL, B.toeL], [B.ankR, B.toeR]]) {
-        // heel and toe tip, from the ankle and toe frames
-        const heel = this.v.set(0, -0.068, -0.05).applyMatrix4(W[ank]).y;
-        const ball = this.v.set(0, -0.01, 0).applyMatrix4(W[toe]).y;
-        const tip = this.v.set(0, -0.012, 0.07).applyMatrix4(W[toe]).y;
-        low = Math.min(low, heel, ball, tip);
-      }
-      const flight = run * 0.04 * Math.max(0, Math.sin(TAU * ph * 2 - 1.2));
-      const dy = p.y + 0.012 + flight - low;
-      if (Math.abs(dy) < 0.6) for (const m of W) m.elements[13] += dy;
-    }
-    // ---- write skin matrices
+    this.snapshot(st, dist);
+    this.writeBlock(bt, tr);
+  }
+
+  private reactOut = { drop: 0 };
+  private camDist(p: PersonDraw): number {
+    return this.anim.havePlayer ? Math.hypot(p.x - this.anim.player.x, p.z - this.anim.player.z) : 99;
+  }
+
+  private writeBlock(bt: BodyType, tr: Traits): void {
     const blk = this.block;
     const bindInv = bt.bindInv;
+    const W = this.W;
     for (let b = 0; b < NBONES; b++) {
       this.M2.copy(W[b]).multiply(this.boneScale(b, tr)).multiply(bindInv[b]);
       blk.set(this.M2.elements, b * 16);
     }
+  }
+
+  // ------------------------------------------------------------ legs
+
+  private bd: GaitBody = { thigh: 0.425, shin: 0.42, ankleH: 0.08, hipDrop: 0.05, hipHalfW: 0.09, heelY: -0.068, heelZ: -0.05, ballY: -0.07, ballZ: 0.14, stanceW: 0.1, toeOut: 0.1, strideK: 1, sway: 1, stagger: 0 };
+  private gin: GaitInput = { x: 0, y: 0, z: 0, heading: 0, dt: 0, crouch: 0, limp: 0, limpSide: 1, quick: false };
+  /** Ground height for feet (the renderer sets it from the city; flat at the body's height otherwise). */
+  ground: ((x: number, z: number, y: number) => number) | null = null;
+  private flatY = 0;
+  private groundFn = (x: number, z: number, y: number): number => (this.ground ? this.ground(x, z, y) : this.flatY);
+  private limb = newLimb();
+  private hipP = new Float64Array(6);
+  private tgt = new Float64Array(3);
+  private pole = new Float64Array(3);
+  private restU = new Float64Array(3);
+  private restL = new Float64Array(3);
+  private qa = new THREE.Quaternion();
+  private qb = new THREE.Quaternion();
+  private qp = new THREE.Quaternion();
+  private m3 = new THREE.Matrix4();
+
+  /** Two-bone IK of both legs to the gait's ankle targets (after the pelvis is in place). */
+  private legIK(go: GaitOut, off: Float32Array, h: number): void {
+    const Wp = this.W[B.pelvis];
+    const e = Wp.elements;
+    let lower = 0;
+    for (let k = 0; k < 2; k++) {
+      const hb = k === 0 ? B.hipL : B.hipR;
+      const kb = hb + 1, ab = hb + 2;
+      this.v.set(off[hb * 3], off[hb * 3 + 1], off[hb * 3 + 2]).applyMatrix4(Wp);
+      this.hipP[k * 3] = this.v.x;
+      this.hipP[k * 3 + 1] = this.v.y;
+      this.hipP[k * 3 + 2] = this.v.z;
+      const L = (Math.hypot(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]) + Math.hypot(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2])) * h * 0.9995;
+      const dx = go.ankle[k * 3] - this.v.x, dz = go.ankle[k * 3 + 2] - this.v.z;
+      const maxY = go.ankle[k * 3 + 1] + Math.sqrt(Math.max(0, L * L - dx * dx - dz * dz));
+      // only a foot on the ground holds the pelvis down; a swinging leg just straightens
+      if (go.stance[k] > 0) lower = Math.max(lower, this.v.y - maxY);
+    }
+    // a leg that can't reach: the pelvis comes down to it (never over-stretched, never floating)
+    if (lower > 0) {
+      e[13] -= lower;
+      this.hipP[1] -= lower;
+      this.hipP[4] -= lower;
+    }
+    this.qp.setFromRotationMatrix(this.m3.extractRotation(Wp));
+    for (let k = 0; k < 2; k++) {
+      const hb = k === 0 ? B.hipL : B.hipR;
+      const kb = hb + 1, ab = hb + 2, tb = hb + 3;
+      const a = Math.hypot(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]);
+      const b = Math.hypot(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2]);
+      this.restU[0] = off[kb * 3] / a;
+      this.restU[1] = off[kb * 3 + 1] / a;
+      this.restU[2] = off[kb * 3 + 2] / a;
+      this.restL[0] = off[ab * 3] / b;
+      this.restL[1] = off[ab * 3 + 1] / b;
+      this.restL[2] = off[ab * 3 + 2] / b;
+      this.tgt[0] = go.ankle[k * 3];
+      this.tgt[1] = go.ankle[k * 3 + 1];
+      this.tgt[2] = go.ankle[k * 3 + 2];
+      // the knee points over the foot, a little out
+      const fy = go.footYaw[k];
+      const s = k === 0 ? 1 : -1;
+      const hd = go.heading;
+      this.pole[0] = Math.sin(fy) + Math.cos(hd) * s * 0.12;
+      this.pole[1] = 0.05;
+      this.pole[2] = Math.cos(fy) - Math.sin(hd) * s * 0.12;
+      const hip = this.hipP.subarray(k * 3, k * 3 + 3);
+      const sol = solveLimb(hip, this.tgt, this.pole, a * h, b * h, this.restU, this.restL, this.limb);
+      // world rotations -> local: hip = pelvis^-1 * U, knee = U^-1 * L, ankle = L^-1 * foot
+      const U = sol.upper, Lw = sol.lower;
+      this.m3.set(U[0], U[3], U[6], 0, U[1], U[4], U[7], 0, U[2], U[5], U[8], 0, 0, 0, 0, 1);
+      this.qa.setFromRotationMatrix(this.m3);
+      this.Rq[hb].copy(this.qp).invert().multiply(this.qa);
+      this.m3.set(Lw[0], Lw[3], Lw[6], 0, Lw[1], Lw[4], Lw[7], 0, Lw[2], Lw[5], Lw[8], 0, 0, 0, 0, 1);
+      this.qb.setFromRotationMatrix(this.m3);
+      this.Rq[kb].copy(this.qa).invert().multiply(this.qb);
+      this.q.setFromEuler(this.e.set(go.footPitch[k], fy, go.footRoll[k], 'YXZ'));
+      this.Rq[ab].copy(this.qb).invert().multiply(this.q);
+      this.ikSet[hb] = this.ikSet[kb] = this.ikSet[ab] = 1;
+      this.setR(tb, go.toe[k], 0, 0);
+      this.ikSet[tb] = 0;
+    }
+  }
+
+  // ------------------------------------------------------------ deaths
+
+  /** Joint positions as ragdoll points (from this frame's bones), kept for the next frames. */
+  private snapshot(st: AnimState, dist: number): void {
+    if (dist > 70) {
+      st.jpOk = false;
+      return;
+    }
+    const tmp = st.jpPrev;
+    st.jpPrev = st.jp;
+    st.jp = tmp;
+    st.jpPrevT = st.jpT;
+    st.jpT = this.anim.time;
+    jointsOf(this.W, st.jp, this.v);
+    if (!st.jpOk) {
+      st.jpPrev.set(st.jp);
+      st.jpPrevT = st.jpT - 1 / 60;
+    }
+    st.jpOk = true;
+  }
+
+  private restPos = new Float32Array(NBONES * 3);
+  private fr = new Float64Array(9);
+  private Rw: THREE.Quaternion[] = Array.from({ length: NBONES }, () => new THREE.Quaternion());
+
+  /** Dead: a ragdoll-lite falls from the last pose (or lies where the body was found). */
+  private poseDead(p: PersonDraw, tr: Traits, st: AnimState, dist: number): void {
+    const bt = this.types[tr.sex];
+    const off = this.off;
+    const h = tr.height;
+    const W = this.W;
+    if (!st.rag) {
+      const fresh = st.jpOk && this.anim.time - st.jpT < 0.4;
+      if (!fresh) {
+        // first seen dead: a standing body here, dropped and settled before anyone sees it
+        this.e.set(0, p.heading, 0, 'YXZ');
+        this.q.setFromEuler(this.e);
+        this.M.compose(this.v.set(p.x, p.y, p.z), this.q, this.s.set(h, h, h));
+        for (let b = 0; b < NBONES; b++) {
+          const pa = PARENT[b];
+          this.M2.makeTranslation(off[b * 3], off[b * 3 + 1], off[b * 3 + 2]);
+          W[b].multiplyMatrices(pa >= 0 ? W[pa] : this.M, this.M2);
+        }
+        jointsOf(W, st.jp, this.v);
+        st.jpPrev.set(st.jp);
+        st.jpT = this.anim.time;
+        st.jpPrevT = st.jpT - 1 / 60;
+      }
+      const rag = startRagdoll(st.jp, st.jpPrev, Math.max(1 / 240, st.jpT - st.jpPrevT));
+      // which way: the round's direction if hit just now, else backwards (or forwards when running)
+      const hd = st.gait.init ? st.go.heading : p.heading;
+      const fx = Math.sin(hd), fz = Math.cos(hd);
+      const recent = this.anim.time - st.hitT < 0.8;
+      let dx = recent ? st.hitX : -fx, dz = recent ? st.hitZ : -fz;
+      let part = recent ? st.hitPart : 'torso';
+      const sp = st.go.speed;
+      if (!recent && p.face === 424242 && fresh) {
+        // the player knocked down (a car): thrown along
+        part = 'car';
+        dx = sp > 0.5 ? st.gait.vx / sp : -fx;
+        dz = sp > 0.5 ? st.gait.vz / sp : -fz;
+      } else if (!recent && sp > 2.5) {
+        dx = fx;
+        dz = fz;
+      }
+      // a little sideways variety per person
+      const j = (tr.seed - 0.5) * 0.8;
+      const rx = dx * Math.cos(j) - dz * Math.sin(j), rz = dx * Math.sin(j) + dz * Math.cos(j);
+      collapse(rag, fx, fz, rx, rz, part, part === 'car' ? 4 : recent ? 1 : 0.6, tr.seed);
+      st.rag = rag;
+      st.ragX = p.x;
+      st.ragY = p.y;
+      st.ragZ = p.z;
+      this.flatY = p.y;
+      if (!fresh && p.deadTime > 1) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
+    }
+    const rag = st.rag;
+    // the sim moved the corpse (knocked along, dragged): the body comes with it
+    if (Math.abs(p.x - st.ragX) + Math.abs(p.z - st.ragZ) + Math.abs(p.y - st.ragY) > 1e-5) {
+      shiftRagdoll(rag, p.x - st.ragX, p.y - st.ragY, p.z - st.ragZ);
+      rag.asleep = false;
+      rag.still = 0;
+      st.ragX = p.x;
+      st.ragY = p.y;
+      st.ragZ = p.z;
+    }
+    this.flatY = p.y;
+    stepRagdoll(rag, this.dt, this.groundFn);
+    this.bonesFromRagdoll(rag.p, off, h);
     void dist;
+    this.writeBlock(bt, tr);
+  }
+
+  private V = Array.from({ length: 12 }, () => [0, 0, 0]);
+  /** Pose the skeleton on the ragdoll's points: each bone aligned to its segment, twist from the body. */
+  private bonesFromRagdoll(P: Float64Array, off: Float32Array, h: number): void {
+    const W = this.W;
+    const R = this.restPos;
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      for (let k = 0; k < 3; k++) R[b * 3 + k] = off[b * 3 + k] + (pa >= 0 ? R[pa * 3 + k] : 0);
+    }
+    const V = this.V;
+    // world rotation of a bone from (primary, secondary) vectors now and at rest
+    const align = (b: number, py: number[], sx: number[], ry: number[], rx: number[]) => {
+      frame2(ry, rx, this.fr);
+      this.m3.set(this.fr[0], this.fr[3], this.fr[6], 0, this.fr[1], this.fr[4], this.fr[7], 0, this.fr[2], this.fr[5], this.fr[8], 0, 0, 0, 0, 1);
+      this.qa.setFromRotationMatrix(this.m3);
+      frame2(py, sx, this.fr);
+      this.m3.set(this.fr[0], this.fr[3], this.fr[6], 0, this.fr[1], this.fr[4], this.fr[7], 0, this.fr[2], this.fr[5], this.fr[8], 0, 0, 0, 0, 1);
+      this.qb.setFromRotationMatrix(this.m3);
+      this.Rw[b].copy(this.qb).multiply(this.qa.invert());
+    };
+    const d = (o: number[], a: number, b: number) => {
+      o[0] = P[b * 3] - P[a * 3];
+      o[1] = P[b * 3 + 1] - P[a * 3 + 1];
+      o[2] = P[b * 3 + 2] - P[a * 3 + 2];
+      return o;
+    };
+    const rd = (o: number[], a: number, b: number) => {
+      o[0] = R[b * 3] - R[a * 3];
+      o[1] = R[b * 3 + 1] - R[a * 3 + 1];
+      o[2] = R[b * 3 + 2] - R[a * 3 + 2];
+      return o;
+    };
+    const hipX = d(V[0], RP.hipR, RP.hipL), shX = d(V[1], RP.shR, RP.shL);
+    const restHipX = rd(V[2], B.hipR, B.hipL), restShX = rd(V[3], B.shR, B.shL);
+    align(B.pelvis, d(V[4], RP.pelvis, RP.chest), hipX, rd(V[5], B.pelvis, B.chest), restHipX);
+    const mx = V[6], rmx = V[7];
+    for (let k = 0; k < 3; k++) {
+      mx[k] = hipX[k] + shX[k];
+      rmx[k] = restHipX[k] + restShX[k];
+    }
+    align(B.spine, d(V[4], RP.pelvis, RP.chest), mx, rd(V[5], B.pelvis, B.chest), rmx);
+    align(B.chest, d(V[4], RP.chest, RP.neck), shX, rd(V[5], B.chest, B.neck), restShX);
+    const hr = V[5];
+    hr[0] = R[B.head * 3] - R[B.neck * 3];
+    hr[1] = R[B.head * 3 + 1] + 0.1 - R[B.neck * 3 + 1];
+    hr[2] = R[B.head * 3 + 2] + 0.02 - R[B.neck * 3 + 2];
+    align(B.neck, d(V[4], RP.neck, RP.head), shX, hr, restShX);
+    this.Rw[B.head].copy(this.Rw[B.neck]);
+    // limbs: along the segment, twist from the body's lateral axis; the lower bone keeps the hinge plane
+    for (let i = 0; i < 4; i++) {
+      const sb = LIMB_B[i * 3], eb = LIMB_B[i * 3 + 1], wb = LIMB_B[i * 3 + 2];
+      const ps = LIMB_P[i * 3], pe = LIMB_P[i * 3 + 1], pw = LIMB_P[i * 3 + 2];
+      const lat = i < 2 ? shX : hipX, rlat = i < 2 ? restShX : restHipX;
+      align(sb, d(V[4], pe, ps), lat, rd(V[5], eb, sb), rlat);
+      const u = d(V[8], ps, pe), w = d(V[9], pe, pw);
+      const n = V[10];
+      n[0] = u[1] * w[2] - u[2] * w[1];
+      n[1] = u[2] * w[0] - u[0] * w[2];
+      n[2] = u[0] * w[1] - u[1] * w[0];
+      const nl = Math.hypot(n[0], n[1], n[2]);
+      const side = n[0] * lat[0] + n[1] * lat[1] + n[2] * lat[2] < 0 ? -1 : 1;
+      for (let k = 0; k < 3; k++) n[k] *= side;
+      align(eb, d(V[4], pw, pe), nl > 1e-3 ? n : lat, rd(V[5], wb, eb), rlat);
+      if (i >= 2) {
+        // the foot: along ankle -> toe
+        const tb = wb + 1, pt = pw + 1;
+        align(wb, d(V[4], pw, pt), hipX, rd(V[5], wb, tb), restHipX);
+      }
+    }
+    for (let b = 0; b < NBONES; b++) if (b === B.wrL || b === B.wrR || b === B.knL || b === B.knR || b === B.fiL || b === B.fiR || b === B.toeL || b === B.toeR) this.Rw[b].copy(this.Rw[PARENT[b]]);
+    // local rotations and FK; the root (unrotated) sits so the pelvis lands on its point
+    this.M.compose(this.v.set(P[0] - off[B.pelvis * 3] * h, P[1] - off[B.pelvis * 3 + 1] * h, P[2] - off[B.pelvis * 3 + 2] * h), this.q.identity(), this.s.set(h, h, h));
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      const q = this.qp.copy(pa >= 0 ? this.Rw[pa] : this.q.identity()).invert().multiply(this.Rw[b]);
+      // relaxed fingers
+      if (b === B.knL || b === B.knR) q.multiply(this.qa.setFromEuler(this.e.set(0, 0, (b === B.knL ? -1 : 1) * 0.5, 'XYZ')));
+      if (b === B.fiL || b === B.fiR) q.multiply(this.qa.setFromEuler(this.e.set(0, 0, (b === B.fiL ? -1 : 1) * 0.6, 'XYZ')));
+      this.anim.blend(b, q);
+      this.M2.compose(this.v.set(off[b * 3], off[b * 3 + 1], off[b * 3 + 2]), q, this.s.set(1, 1, 1));
+      W[b].multiplyMatrices(pa >= 0 ? W[pa] : this.M, this.M2);
+    }
   }
 }
+
+const LIMB_B = [B.shL, B.elL, B.wrL, B.shR, B.elR, B.wrR, B.hipL, B.kneeL, B.ankL, B.hipR, B.kneeR, B.ankR];
+const LIMB_P = [RP.shL, RP.elL, RP.wrL, RP.shR, RP.elR, RP.wrR, RP.hipL, RP.kneeL, RP.ankL, RP.hipR, RP.kneeR, RP.ankR];
+
+/** Ragdoll points from posed bones (world). */
+function jointsOf(W: THREE.Matrix4[], out: Float64Array, v: THREE.Vector3): void {
+  for (let i = 0; i < JOINT_B.length; i++) {
+    const b = JOINT_B[i];
+    if (b === B.head) v.set(0, 0.1, 0.02);
+    else v.set(0, 0, 0);
+    v.applyMatrix4(W[b]);
+    out[i * 3] = v.x;
+    out[i * 3 + 1] = v.y;
+    out[i * 3 + 2] = v.z;
+  }
+}
+/** Bone at each ragdoll point (RP order). */
+const JOINT_B = [B.pelvis, B.chest, B.neck, B.head, B.shL, B.elL, B.wrL, B.shR, B.elR, B.wrR, B.hipL, B.kneeL, B.ankL, B.toeL, B.hipR, B.kneeR, B.ankR, B.toeR];
+
+/** Orthonormal frame from a primary (Y) and a secondary (X) direction: columns X, Y, Z. */
+function frame2(y: number[], x: number[], o: Float64Array): void {
+  let l = Math.hypot(y[0], y[1], y[2]) || 1;
+  const y0 = y[0] / l, y1 = y[1] / l, y2 = y[2] / l;
+  const dd = x[0] * y0 + x[1] * y1 + x[2] * y2;
+  let x0 = x[0] - y0 * dd, x1 = x[1] - y1 * dd, x2 = x[2] - y2 * dd;
+  l = Math.hypot(x0, x1, x2);
+  if (l < 1e-6) {
+    x0 = Math.abs(y0) < 0.9 ? 1 : 0;
+    x1 = 0;
+    x2 = Math.abs(y0) < 0.9 ? 0 : 1;
+    const d2 = x0 * y0 + x2 * y2;
+    x0 -= y0 * d2;
+    x1 -= y1 * d2;
+    x2 -= y2 * d2;
+    l = Math.hypot(x0, x1, x2) || 1;
+  }
+  x0 /= l;
+  x1 /= l;
+  x2 /= l;
+  o[0] = x0; o[1] = x1; o[2] = x2;
+  o[3] = y0; o[4] = y1; o[5] = y2;
+  o[6] = x1 * y2 - x2 * y1;
+  o[7] = x2 * y0 - x0 * y2;
+  o[8] = x0 * y1 - x1 * y0;
+}
+
+const SIDES = [1, -1] as const;
 
 /** Glasses: two rims, a bridge and the arms (head bind space). */
 function glassesGeo(bt: BodyType): THREE.BufferGeometry {

@@ -35,6 +35,14 @@ export interface PersonDraw {
   fire?: number;
   /** Aim pitch (radians, up positive) for the player. */
   aimPitch?: number;
+  /** Ultra animation hints (all optional, read-only copies of sim state): the ped's mode, health,
+   *  leg wound, hold-up progress, and the player getting into a car ('enter' / 'jack', 0..1). */
+  mode?: string;
+  health?: number;
+  limp?: number;
+  mugged?: number;
+  act?: 'enter' | 'jack';
+  actT?: number;
 }
 
 const HAIR = [0x1b1b1b, 0x3b2314, 0x6b4423, 0xa0522d, 0xd9b26f, 0xe8e1d5, 0x7a7a7a, 0x9b2335, 0x2b4c7e];

@@ -1,42 +1,109 @@
 /**
- * Ultra people: animation layered on the renderer's procedural gait (render-only state).
+ * Ultra people: per-person animation state and the layers on top of the gait (render-only state).
  *
  * - Proportions: shoulder / hip width and limb, torso and neck lengths per person (joint offsets plus
  *   matching bone stretch, so the skin follows).
- * - Walk styles: stride, arm swing, hip sway, lean, elbows and a swagger's shoulder roll; posture
- *   (slouching people round their shoulders but keep their eyes level).
- * - Head look-at: people glance at the player when they're close (and stare at a drawn gun), turning
- *   neck and head with a little lag.
- * - Pose blending: when someone switches pose (walk -> cower, phone, watch, aim...) their bones ease
- *   from where they were instead of snapping (a short crossfade from a snapshot of the last frame).
+ * - Upper body over the gait (peopleGait.ts): pelvis rotation, counter-rotating thorax, arm swing
+ *   opposite the legs with the elbows bending more the faster they go, forward lean growing with
+ *   speed and acceleration, leaning into turns, the head leading a turn and staying level.
+ * - Walk styles and posture (slouch, age stoop), breathing.
+ * - Gaze: fixations and quick head saccades; the player, a drawn gun, gunshots, other people nearby.
+ * - Pose changes are inertialized: the offset from where each bone was heading decays smoothly to
+ *   the new pose (no snapshot freeze, no pop).
+ * - Reactions: hit flinches by body part (from the sim's hit events, or a health drop), startles at
+ *   gunfire, look-back while fleeing, talking gestures.
  */
 import * as THREE from 'three';
 import { B, NBONES } from './peopleMesh';
 import type { Look } from './peopleLook';
+import { newGait, newGaitOut } from './peopleGait';
+import type { GaitOut, GaitState } from './peopleGait';
+import { impulse, inertialize, newFidget, newGaze, stepGaze } from './peopleMotion';
+import type { FidgetState, Gaze } from './peopleMotion';
+import type { Ragdoll } from './peopleRagdoll';
+import { NRP } from './peopleRagdoll';
 
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const smooth = (x: number) => {
-  const t = clamp(x, 0, 1);
-  return t * t * (3 - 2 * t);
-};
 function wrap(a: number): number {
   a %= Math.PI * 2;
   if (a > Math.PI) a -= Math.PI * 2;
   if (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
+const TAU = Math.PI * 2;
 
-interface State {
+/** Bones the leg IK owns (never inertialized: the feet are exact). */
+const LEG = new Uint8Array(NBONES);
+for (const b of [B.hipL, B.kneeL, B.ankL, B.toeL, B.hipR, B.kneeR, B.ankR, B.toeR]) LEG[b] = 1;
+
+export interface AnimState {
   key: string;
+  /** Seconds in the current pose key. */
   t: number;
-  dur: number;
   has: boolean;
-  snap: Float32Array;
-  last: Float32Array;
-  yaw: number;
-  pitch: number;
   seen: number;
+  /** Last two frames' local rotations (for inertialization). */
+  last: Float32Array;
+  prev: Float32Array;
+  /** Inertialization: per bone axis (xyz) and initial angle; elapsed and duration; pending start. */
+  iAxis: Float32Array;
+  iX0: Float32Array;
+  it: number;
+  idur: number;
+  pending: boolean;
+  gait: GaitState;
+  go: GaitOut;
+  gaze: Gaze;
+  fidget: FidgetState;
+  fidgetKind: number;
+  crouch: number;
+  /** Reactions: last hit (time, part, direction the round travelled), startle, speech, ejection. */
+  hitT: number;
+  hitPart: string;
+  hitX: number;
+  hitZ: number;
+  health: number;
+  startleT: number;
+  speechT: number;
+  provoke: boolean;
+  ejectT: number;
+  lookBackT: number;
+  lookBack: number;
+  /** Joint positions (ragdoll points) for the last two frames, and when. */
+  jp: Float64Array;
+  jpPrev: Float64Array;
+  jpT: number;
+  jpPrevT: number;
+  jpOk: boolean;
+  rag: Ragdoll | null;
+  ragX: number;
+  ragZ: number;
+  ragY: number;
+  /** Get-up from a ragdoll: the root it left, time since. */
+  upT: number;
+  upRoot: THREE.Matrix4 | null;
+  /** Level of detail: frames until the next full update, cached root-local bone matrices. */
+  skip: number;
+  local: Float32Array | null;
+  acc: number;
+  punch: number;
+  punchSide: number;
+  legsToo: boolean;
+}
+
+function newState(key: string, seed: number, time: number): AnimState {
+  return {
+    key, t: 0, has: false, seen: time,
+    last: new Float32Array(NBONES * 4), prev: new Float32Array(NBONES * 4),
+    iAxis: new Float32Array(NBONES * 3), iX0: new Float32Array(NBONES), it: 1, idur: 0.3, pending: false,
+    gait: newGait(seed), go: newGaitOut(), gaze: newGaze(seed), fidget: newFidget(seed), fidgetKind: 0, crouch: 0,
+    hitT: -9, hitPart: 'torso', hitX: 0, hitZ: 0, health: -1, startleT: -9, speechT: -9, provoke: false, ejectT: -9,
+    lookBackT: 1 + seed * 2, lookBack: 0,
+    jp: new Float64Array(NRP * 3), jpPrev: new Float64Array(NRP * 3), jpT: -9, jpPrevT: -9, jpOk: false,
+    rag: null, ragX: 0, ragZ: 0, ragY: 0, upT: 9, upRoot: null,
+    skip: 0, local: null, acc: 0, punch: 0, punchSide: 1, legsToo: false,
+  };
 }
 
 /** Shoulder / hip width and segment lengths: scale the joint offsets (I-pose, parent frame). */
@@ -46,11 +113,14 @@ export function applyProportions(off: Float32Array, look: Look | undefined): voi
   off[B.shR * 3] *= look.shW;
   off[B.hipL * 3] *= look.hipW;
   off[B.hipR * 3] *= look.hipW;
-  for (const b of [B.kneeL, B.ankL, B.kneeR, B.ankR]) off[b * 3 + 1] *= look.legK;
-  for (const b of [B.elL, B.wrL, B.elR, B.wrR]) off[b * 3 + 1] *= look.armK;
-  for (const b of [B.chest, B.neck]) off[b * 3 + 1] *= look.torsoK;
+  for (const b of LEGS) off[b * 3 + 1] *= look.legK;
+  for (const b of ARMS) off[b * 3 + 1] *= look.armK;
+  off[B.chest * 3 + 1] *= look.torsoK;
+  off[B.neck * 3 + 1] *= look.torsoK;
   off[B.head * 3 + 1] *= look.neckK;
 }
+const LEGS = [B.kneeL, B.ankL, B.kneeR, B.ankR];
+const ARMS = [B.elL, B.wrL, B.elR, B.wrR];
 
 /** Matching bone stretch (multiplies a diagonal scale matrix in place). */
 export function proportionScale(b: number, look: Look | undefined, m: THREE.Matrix4): THREE.Matrix4 {
@@ -67,236 +137,358 @@ export function proportionScale(b: number, look: Look | undefined, m: THREE.Matr
   return m;
 }
 
-/** Distance covered per gait cycle (two steps) at a speed: the phase advances by speed / stride. */
+/** Distance covered per gait cycle (kept for callers; the gait now uses peopleGait.strideLength). */
 export function strideOf(sp: number, look: Look | undefined, height: number): number {
   const base = 0.95 + 0.5 * sp;
   return look ? base * look.walk.stride * look.legK * height : base;
 }
 
-/** Planar two-bone leg IK: ankle at (dy < 0, dz) from the hip -> [hip x-rotation, knee flexion]. */
-function legIK(dy: number, dz: number, a: number, b: number, out: number[]): void {
-  let d = Math.hypot(dy, dz);
-  d = clamp(d, 0.05, a + b - 0.001);
-  const g = Math.atan2(dz, -dy);
-  const al = Math.acos(clamp((a * a + d * d - b * b) / (2 * a * d), -1, 1));
-  const be = Math.acos(clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
-  out[0] = -(g + al);
-  out[1] = Math.PI - be;
-}
-const ik = [0, 0];
-const legTmp = new Float32Array(8);
-/** Foot pitch at heel strike (toes up) and at toe-off (heel up). */
-const STANCE_P0 = -0.22, STANCE_P1 = 0.85;
-/** Heel contact point in the ankle frame (body units). */
-const HEEL_Y = -0.068, HEEL_Z = -0.05;
-/**
- * Where the ankle sits, relative to where it sits with the foot flat, when the foot is pitched by p
- * about its heel (p < 0) or the ball (p > 0) and that point stays put: P - R(p) P.
- */
-function pivotZ(p: number, ballY: number, ballZ: number): number {
-  const y = p < 0 ? HEEL_Y : ballY, z = p < 0 ? HEEL_Z : ballZ;
-  return z - (y * Math.sin(p) + z * Math.cos(p));
-}
-function pivotY(p: number, ballY: number, ballZ: number): number {
-  const y = p < 0 ? HEEL_Y : ballY, z = p < 0 ? HEEL_Z : ballZ;
-  return y - (y * Math.cos(p) - z * Math.sin(p));
-}
-
 export class PeopleAnim {
-  private st = new Map<number, State>();
-  private cur: State | null = null;
-  private time = 0;
+  private st = new Map<number, AnimState>();
+  cur!: AnimState;
+  time = 0;
   private calls = 0;
   private q0 = new THREE.Quaternion();
-  /** The player (people look at them): position, and whether a gun is out. */
-  private player = new THREE.Vector3();
-  private havePlayer = false;
-  private playerGun = false;
+  private q1 = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
+  private ax = new THREE.Vector3();
+  /** The player (people look at them): position, whether a gun is out, last shot. */
+  readonly player = new THREE.Vector3();
+  havePlayer = false;
+  playerGun = false;
+  playerShotT = -9;
+  private playerFire = 0;
+  /** People drawn last frame (x, y, z per person) for glances at each other. */
+  crowd = new Float32Array(160 * 3);
+  crowdN = 0;
+  private next = new Float32Array(160 * 3);
+  private nextN = 0;
   /** Set by the renderer while posing someone who is texting (the phone goes in their hand). */
   texting = false;
 
   frame(dt: number): void {
     this.time += dt;
     this.havePlayer = false;
-    if (++this.calls % 600 === 0) for (const [k, s] of this.st) if (this.time - s.seen > 10) this.st.delete(k);
+    // swap the crowd lists
+    const t = this.crowd;
+    this.crowd = this.next;
+    this.crowdN = this.nextN;
+    this.next = t;
+    this.nextN = 0;
+    if (++this.calls % 600 === 0) for (const [k, s] of this.st) if (this.time - s.seen > 20 && !(s.rag && this.time - s.seen < 400)) this.st.delete(k);
   }
 
-  notePlayer(x: number, y: number, z: number, gun: boolean): void {
+  notePlayer(x: number, y: number, z: number, gun: boolean, fire: number): void {
     this.player.set(x, y, z);
     this.havePlayer = true;
     this.playerGun = gun;
+    if (fire > this.playerFire + 1e-4) this.playerShotT = this.time;
+    this.playerFire = fire;
   }
 
-  /** Start posing one person; `key` names their pose (a change starts a crossfade). */
-  begin(face: number, key: string, dt: number): void {
+  noteCrowd(x: number, y: number, z: number): void {
+    if (this.nextN >= 160) return;
+    this.next[this.nextN * 3] = x;
+    this.next[this.nextN * 3 + 1] = y;
+    this.next[this.nextN * 3 + 2] = z;
+    this.nextN++;
+  }
+
+  get(face: number, seed: number): AnimState {
     let s = this.st.get(face);
     if (!s) {
-      s = { key, t: 1, dur: 0.3, has: false, snap: new Float32Array(NBONES * 4), last: new Float32Array(NBONES * 4), yaw: 0, pitch: 0, seen: this.time };
+      s = newState('', seed, this.time);
       this.st.set(face, s);
     }
-    if (this.time - s.seen > 0.5) s.has = false; // out of sight a while: no stale blend
-    s.seen = this.time;
-    if (s.key !== key) {
-      if (s.has) {
-        s.snap.set(s.last);
-        s.t = 0;
-        s.dur = /aim|punch/.test(key) ? 0.14 : /dead/.test(key) ? 0.2 : 0.32;
-      }
-      s.key = key;
-    } else s.t += dt;
-    this.cur = s;
-    this.texting = false;
+    return s;
+  }
+  peek(face: number): AnimState | undefined {
+    return this.st.get(face);
   }
 
-  /** Ease a bone's local rotation from the snapshot (in place) and remember it. */
+  /** A round hit this person (part, and the direction it travelled). */
+  hit(face: number, part: string, dx: number, dz: number): void {
+    const s = this.st.get(face);
+    if (!s) return;
+    const l = Math.hypot(dx, dz) || 1;
+    s.hitT = this.time;
+    s.hitPart = part;
+    s.hitX = dx / l;
+    s.hitZ = dz / l;
+  }
+  speech(face: number, provoke: boolean): void {
+    const s = this.st.get(face);
+    if (!s) return;
+    s.speechT = this.time;
+    s.provoke = provoke;
+  }
+
+  /** Start posing one person; `key` names their pose (a change starts an inertialized blend). */
+  begin(face: number, seed: number, key: string, dt: number, quick: boolean): AnimState {
+    const s = this.get(face, seed);
+    if (this.time - s.seen > 0.5) {
+      s.has = false; // out of sight a while: no stale blend
+      s.jpOk = false;
+    }
+    s.seen = this.time;
+    if (s.key !== key) {
+      const dead = /^dead/.test(key) || /^dead/.test(s.key);
+      if (s.has && !dead) this.kick(/aim|punch/.test(key) ? (quick ? 0.1 : 0.16) : quick ? 0.16 : 0.32);
+      s.key = key;
+      s.t = 0;
+    } else s.t += dt;
+    s.it += dt;
+    this.cur = s;
+    this.texting = false;
+    return s;
+  }
+
+  /** Blend from the current motion into whatever the bones do from this frame on, over `dur`. */
+  kick(dur: number, legs = false): void {
+    const s = this.cur;
+    if (!s || !s.has) return;
+    s.legsToo = legs;
+    // a blend already running is folded in (the new offset is measured from where it is now)
+    s.pending = true;
+    s.it = 0;
+    s.idur = dur;
+  }
+
+  /** Inertialize a bone's local rotation (in place) and remember it. */
   blend(b: number, q: THREE.Quaternion): THREE.Quaternion {
     const s = this.cur;
     if (!s) return q;
-    const w = smooth(s.t / s.dur);
-    if (w < 1 && s.has) {
-      const a = s.snap;
-      this.q0.set(a[b * 4], a[b * 4 + 1], a[b * 4 + 2], a[b * 4 + 3]);
-      q.copy(this.q0.slerp(q, w));
+    const o = b * 4;
+    if ((!LEG[b] || s.legsToo) && s.has) {
+      if (s.pending) {
+        // where the bone was heading: last frame's rotation, carried on at last frame's rate
+        this.q0.set(s.last[o], s.last[o + 1], s.last[o + 2], s.last[o + 3]);
+        this.q1.set(s.prev[o], s.prev[o + 1], s.prev[o + 2], s.prev[o + 3]);
+        this.q2.copy(this.q1).invert().premultiply(this.q0); // last * prev^-1
+        const vel = 2 * Math.acos(clamp(Math.abs(this.q2.w), 0, 1));
+        if (vel < 0.25) this.q0.premultiply(this.q2);
+        // offset = source * target^-1, as axis-angle
+        this.q1.copy(q).invert().premultiply(this.q0);
+        if (this.q1.w < 0) this.q1.set(-this.q1.x, -this.q1.y, -this.q1.z, -this.q1.w);
+        const ang = 2 * Math.acos(clamp(this.q1.w, -1, 1));
+        const sn = Math.sqrt(Math.max(0, 1 - this.q1.w * this.q1.w));
+        s.iX0[b] = ang;
+        if (sn > 1e-6) {
+          s.iAxis[b * 3] = this.q1.x / sn;
+          s.iAxis[b * 3 + 1] = this.q1.y / sn;
+          s.iAxis[b * 3 + 2] = this.q1.z / sn;
+        } else s.iX0[b] = 0;
+      }
+      if (s.it < s.idur && s.iX0[b] > 1e-5) {
+        const x = inertialize(s.iX0[b], 0, s.it, s.idur);
+        if (x > 1e-6) {
+          this.ax.set(s.iAxis[b * 3], s.iAxis[b * 3 + 1], s.iAxis[b * 3 + 2]);
+          q.premultiply(this.q0.setFromAxisAngle(this.ax, x));
+        }
+      }
     }
-    q.toArray(s.last, b * 4);
-    if (b === NBONES - 1) s.has = true;
+    s.prev[o] = s.last[o];
+    s.prev[o + 1] = s.last[o + 1];
+    s.prev[o + 2] = s.last[o + 2];
+    s.prev[o + 3] = s.last[o + 3];
+    q.toArray(s.last, o);
+    if (b === NBONES - 1) {
+      if (!s.has) s.prev.set(s.last);
+      s.has = true;
+      s.pending = false;
+      if (s.it >= s.idur) s.legsToo = false;
+    }
     return q;
   }
 
   /**
-   * Planted feet: walking and running legs from foot placement instead of joint curves. In stance the
-   * ankle sweeps back under the hip at exactly the body's speed (less the heel-to-toe roll), so the
-   * foot on the ground stays put; in swing it travels forward with a lift. Overrides the hip, knee,
-   * ankle and toe pitch of the base gait, blended in with walking speed. `stride` is the distance per
-   * cycle (the renderer advances the phase by speed / stride).
+   * Upper body over the gait (XYZ Euler per bone, in place): pelvis rotation from the gait, thorax
+   * counter-rotation, arm swing, elbows, lean (speed, acceleration, turns), breathing, head.
+   * `age` 0..1, `fem` 0..1, `t` this person's clock.
    */
-  legs(rot: Float32Array, off: Float32Array, ph: number, amt: number, run: number, stride: number, height: number): void {
-    if (amt <= 0.001) return;
-    const a = -off[B.kneeL * 3 + 1], b = -off[B.ankL * 3 + 1];
-    const L = a + b;
-    // bone lengths are in the body's own units; the stride is in metres
-    const st = stride / height;
-    const D = 0.62 - 0.26 * run; // duty factor: share of the cycle a foot is on the ground
-    // the body covers D * st while a foot is down; the planted point (heel, sole, then ball) must not move
-    const sweep = D * st;
-    const K = sweep * lerp(0.53, 0.42, run);
-    const ballY = off[B.toeL * 3 + 1] - 0.01, ballZ = off[B.toeL * 3 + 2];
-    const p0 = STANCE_P0 * (1 - run * 0.7);
-    const zf = K + pivotZ(p0, ballY, ballZ);
-    const zb = K - sweep + pivotZ(STANCE_P1, ballY, ballZ);
-    // the stance leg is a near-straight strut the body vaults over (running: a compressed spring)
-    const Le = L * lerp(0.985, 0.9, run);
-    let hipH = Infinity;
+  upper(rot: Float32Array, go: GaitOut, look: Look | undefined, age: number, _fem: number, build: number, t: number, flee: number): void {
+    const amt = go.amt, run = go.run, sp = go.speed;
+    const ph = go.ph;
+    const w = look?.walk;
+    const fwdK = sp > 0.1 ? clamp(go.fwd / sp, -1, 1) : 1;
+    const old = clamp((age - 0.7) / 0.3, 0, 1);
+    // ---- pelvis: forward tilt grows running; the gait's yaw and roll
+    const tilt = (0.04 + run * 0.1) * amt + old * 0.05;
+    set(rot, B.pelvis, tilt, go.yaw, go.roll);
+    // ---- trunk: lean with speed and acceleration (a sprinter's drive, braking leans back), turns
+    const accLean = clamp(go.acc * 0.035, -0.12, 0.2);
+    const turnLean = clamp(-(sp * go.yawRate) / 9.81, -0.3, 0.3) * 0.8;
+    const lean = (w?.lean ?? 0) * amt + run * lerp(0.08, 0.16, clamp((sp - 3) / 4, 0, 1)) + amt * 0.03 * fwdK + accLean + flee * 0.08;
+    const stoop = old * 0.2;
+    const breathRate = lerp(1.6, 3.2, run) + flee * 1.2;
+    const breath = Math.sin(t * breathRate) * lerp(0.012, 0.028, Math.max(run, flee));
+    // thorax counter-rotates against the pelvis (shoulders swing opposite the hips)
+    const counter = -go.yaw * lerp(1.7, 2.2, run) * (1 + (w ? w.roll * 0.5 : 0)) - 0.12 * Math.cos(TAU * ph) * amt * run * fwdK;
+    set(rot, B.spine, 0.03 + lean * 0.55 + stoop * 0.15 - tilt * 0.6, -go.yaw * 0.45 + counter * 0.3, -go.roll * 0.55 + turnLean * 0.5);
+    set(rot, B.chest, 0.02 + lean * 0.45 + stoop * 0.3 + breath - tilt * 0.3, counter * 0.7, -go.roll * 0.35 + turnLean * 0.5);
+    // ---- head: level gaze (undo the trunk's pitch and roll), leads into turns
+    const pitchSum = tilt + lean + stoop * 1 + breath;
+    set(rot, B.neck, -pitchSum * 0.4 + stoop * 0.9, -counter * 0.45, go.roll * 0.4 - turnLean * 0.4);
+    set(rot, B.head, -pitchSum * 0.55 + 0.03, -counter * 0.4, go.roll * 0.3 - turnLean * 0.5);
+    // ---- arms: swing opposite the legs; walking from the shoulder, running driven from bent elbows
+    const swingAmp = lerp(lerp(0.12, 0.38, clamp(sp / 1.6, 0, 1)), lerp(0.55, 0.95, clamp((sp - 3) / 5, 0, 1)), run) * amt * (w?.arms ?? 1) * (1 - old * 0.4) * (0.6 + 0.4 * Math.abs(fwdK)) * (1 + flee * 0.3);
     for (let k = 0; k < 2; k++) {
-      const pp = k === 0 ? ph : (ph + 0.5) % 1;
-      let dz: number, lift: number, pitch: number;
-      if (pp < D) {
-        const u = pp / D;
-        // heel strike toes-up, flat, then the heel peels off and the foot rolls onto the ball
-        pitch = u < 0.12 ? lerp(p0, 0, u / 0.12) : u > 0.6 ? STANCE_P1 * smooth((u - 0.6) / 0.4) : 0;
-        dz = K - sweep * u + pivotZ(pitch, ballY, ballZ);
-        lift = 0;
-        hipH = Math.min(hipH, Math.sqrt(Math.max(0.01, Le * Le - dz * dz)));
-      } else {
-        const u = (pp - D) / (1 - D);
-        // Hermite swing: the foot leaves and lands moving back under the body (ground speed matched),
-        // so it doesn't skate at touch-down; the leg reaches a little past its landing point and retracts
-        const m = -st * (1 - D) * lerp(0.45, 0.85, run);
-        const u2 = u * u, u3 = u2 * u;
-        dz = (2 * u3 - 3 * u2 + 1) * zb + (u3 - 2 * u2 + u) * m + (3 * u2 - 2 * u3) * zf + (u3 - u2) * m;
-        lift = Math.pow(Math.sin(Math.PI * Math.min(1, u * lerp(1.12, 1, run))), 0.8) * lerp(0.08, 0.3, run) * L;
-        pitch = u < 0.25 ? STANCE_P1 * (1 - smooth(u / 0.25)) : p0 * smooth((u - 0.6) / 0.4);
-      }
-      // the ankle rises as the foot pivots on its heel or ball
-      lift += pivotY(pitch, ballY, ballZ);
-      legTmp[k * 4] = dz;
-      legTmp[k * 4 + 1] = lift;
-      legTmp[k * 4 + 2] = pitch;
-      legTmp[k * 4 + 3] = pp < D ? 1 : 0;
+      const s = k === 0 ? 1 : -1;
+      // left arm forward with the right leg (right heel strike at ph 0.5), lagging a touch
+      const a = Math.cos(TAU * (ph - 0.5 - 0.04 - k * 0.5));
+      const sh = k === 0 ? B.shL : B.shR;
+      const el = k === 0 ? B.elL : B.elR;
+      const wr = k === 0 ? B.wrL : B.wrR;
+      const fwdSwing = -swingAmp * a * fwdK + swingAmp * 0.15 * run; // - = forward
+      const abduct = s * (0.09 + run * 0.06 + (build - 1) * 0.4 + flee * 0.05);
+      // running arms cross a little in front of the body
+      set(rot, sh, fwdSwing - 0.03 * amt, s * run * 0.1 * Math.max(0, -a), abduct);
+      // elbows: ~20-30 degrees walking, bending more as the arm swings forward; ~90 running
+      const elb = lerp(0.2 + 0.25 * Math.max(0, -a) * amt, 1.45 + 0.28 * a * -1 + 0.15 * clamp((sp - 5) / 3, 0, 1), run) * Math.max(amt, 0) + (1 - amt) * 0.14 + (w?.elbow ?? 0) * amt + old * 0.15;
+      set(rot, el, -elb, 0, 0);
+      set(rot, wr, run * 0.1, -s * lerp(0.45, 0.9, run), 0);
+      const curl = lerp(look?.curl ?? 0.22, 1.2, run);
+      set(rot, k === 0 ? B.knL : B.knR, 0, 0, -s * curl);
+      set(rot, k === 0 ? B.fiL : B.fiR, 0, 0, -s * curl * 1.2);
     }
-    if (!isFinite(hipH)) hipH = Le * 0.985; // in flight
-    const w = smooth(amt * 1.4);
-    for (let k = 0; k < 2; k++) {
-      const dz = legTmp[k * 4], lift = legTmp[k * 4 + 1], pitch = legTmp[k * 4 + 2], stance = legTmp[k * 4 + 3];
-      const dy = stance ? -Math.sqrt(Math.max(0.01, Le * Le - dz * dz)) + lift : -hipH + lift;
-      legIK(dy, dz, a, b, ik);
-      const o = k === 0 ? 0 : 4;
-      const h0 = rot[(B.hipL + o) * 3], k0 = rot[(B.kneeL + o) * 3], a0 = rot[(B.ankL + o) * 3];
-      const hx2 = lerp(h0, ik[0], w), kx2 = lerp(k0, ik[1], w);
-      rot[(B.hipL + o) * 3] = hx2;
-      rot[(B.kneeL + o) * 3] = kx2;
-      // foot pitch in the world = hip + knee + ankle
-      rot[(B.ankL + o) * 3] = lerp(a0 + h0 + k0, pitch, w) - hx2 - kx2;
-      // the toes stay flat on the ground while the heel is up, and level out after toe-off
-      rot[(B.toeL + o) * 3] = lerp(rot[(B.toeL + o) * 3], -Math.max(0, pitch), w);
-    }
+    // idle: shoulders rise with the breath; weight shift shows in the shoulders
+    const idle = 1 - amt;
+    rot[B.shL * 3 + 2] += idle * 0.02 * Math.sin(t * 1.6);
+    rot[B.shR * 3 + 2] -= idle * 0.02 * Math.sin(t * 1.6);
+    rot[B.chest * 3 + 2] -= idle * go.ws * 0.03;
+    rot[B.neck * 3 + 2] += idle * go.ws * 0.035;
   }
 
-  /**
-   * Walk style and posture on the gait's local rotations (XYZ Euler per bone, in place).
-   * amt: how much the person is walking (0 idle .. 1), run: 0 walk .. 1 run.
-   */
-  style(rot: Float32Array, look: Look | undefined, amt: number, run: number): void {
+  /** Walk style touches the gait doesn't cover: elbows held, a swagger's shoulder roll. */
+  style(rot: Float32Array, look: Look | undefined, amt: number): void {
     if (!look) return;
     const w = look.walk;
-    const k = amt * (1 - run * 0.6);
-    for (const s of [1, -1]) {
-      const hip = s > 0 ? B.hipL : B.hipR;
-      const ank = s > 0 ? B.ankL : B.ankR;
-      const sh = s > 0 ? B.shL : B.shR;
-      const el = s > 0 ? B.elL : B.elR;
-      void hip;
-      void ank;
-      rot[sh * 3] *= 1 + (w.arms - 1) * k;
-      rot[sh * 3 + 2] += s * 0.07 * w.roll * amt;
-      rot[el * 3] -= w.elbow * amt;
-    }
-    // hip sway: pelvis roll and yaw, the legs compensating the roll
-    const roll = rot[B.pelvis * 3 + 2];
-    const dr = roll * (w.sway - 1) * k;
-    rot[B.pelvis * 3 + 2] += dr;
-    rot[B.pelvis * 3 + 1] *= 1 + (w.sway - 1) * k;
-    rot[B.hipL * 3 + 2] -= dr;
-    rot[B.hipR * 3 + 2] -= dr;
-    rot[B.chest * 3 + 1] *= 1 + w.roll * 0.9 * k;
-    // lean and posture (eyes stay level)
-    rot[B.spine * 3] += w.lean * amt + look.slouch * 0.35;
-    rot[B.chest * 3] += look.slouch * 0.6;
-    rot[B.neck * 3] += look.slouch * 0.45;
-    rot[B.head * 3] -= look.slouch * 1.25 + w.lean * amt * 0.8;
+    rot[B.shL * 3 + 2] += 0.07 * w.roll * amt;
+    rot[B.shR * 3 + 2] -= 0.07 * w.roll * amt;
   }
 
   /**
-   * Turn the head towards the player when they're close and in view (idle or walking people only).
-   * Adds to neck and head yaw / pitch.
+   * Gaze: where the head points (adds to neck and head yaw / pitch). Interest: the player close by
+   * (a drawn gun from further, a gunshot from further still), otherwise people nearby now and then,
+   * otherwise a wandering gaze with quick re-fixations.
    */
-  lookAt(rot: Float32Array, look: Look | undefined, x: number, y: number, z: number, heading: number, amt: number, dt: number): void {
+  gazeAt(rot: Float32Array, look: Look | undefined, x: number, y: number, z: number, heading: number, amt: number, dt: number, wander: number, aware: number, extraYaw: number): void {
     const s = this.cur;
-    if (!s || !look) return;
-    let yaw = 0, pitch = 0;
+    let pYaw = 0, pPitch = 0, want = 0;
     if (this.havePlayer) {
       const dx = this.player.x - x, dz = this.player.z - z;
       const d = Math.hypot(dx, dz);
-      const range = this.playerGun ? 16 : 7.5;
+      const shot = this.time - this.playerShotT < 3 && d < 32;
+      const range = shot ? 32 : this.playerGun ? 16 : 7.5;
       if (d > 0.4 && d < range) {
         const rel = wrap(Math.atan2(dx, dz) - heading);
-        const fov = this.playerGun ? 2.2 : 1.7;
+        const fov = shot ? 3 : this.playerGun ? 2.2 : 1.7;
         if (Math.abs(rel) < fov) {
-          const want = (this.playerGun ? 1 : look.curious) * smooth((range - d) / 2.5) * smooth((fov - Math.abs(rel)) / 0.4);
-          const lim = 1.15 - amt * 0.55;
-          yaw = clamp(rel, -lim, lim) * want;
-          pitch = clamp(-Math.atan2(this.player.y + 1.5 - (y + 1.6), d), -0.4, 0.4) * want;
+          want = (shot || this.playerGun ? 1 : (look?.curious ?? 0.5)) * clamp((range - d) / 2.5, 0, 1) * clamp((fov - Math.abs(rel)) / 0.4, 0, 1);
+          pYaw = rel;
+          pPitch = clamp(-Math.atan2(this.player.y + 1.5 - (y + 1.6), d), -0.4, 0.4);
         }
       }
     }
-    // heads turn with a little lag
-    const k = 1 - Math.exp(-dt * 4);
-    s.yaw += (yaw - s.yaw) * k;
-    s.pitch += (pitch - s.pitch) * k;
-    rot[B.neck * 3 + 1] += s.yaw * 0.4;
-    rot[B.head * 3 + 1] += s.yaw * 0.6;
-    rot[B.chest * 3 + 1] += s.yaw * 0.15;
-    rot[B.head * 3] += s.pitch * 0.7;
-    rot[B.neck * 3] += s.pitch * 0.3;
+    if (want < 0.3 && this.crowdN > 1 && wander > 0) {
+      // glance at someone nearby in front (picked by a slow per-person clock)
+      const pick = Math.floor((this.time * 0.17 + (s.gaze.r % 1000) / 1000) % 1 * 9);
+      if (pick < this.crowdN && pick % 3 === 0) {
+        const cx = this.crowd[pick * 3], cz = this.crowd[pick * 3 + 2];
+        const dx = cx - x, dz = cz - z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.6 && d < 9) {
+          const rel = wrap(Math.atan2(dx, dz) - heading);
+          if (Math.abs(rel) < 1.4) {
+            pYaw = rel;
+            pPitch = 0;
+            want = 0.5;
+          }
+        }
+      }
+    }
+    want = Math.max(want, aware);
+    // fixations and quick head moves
+    const g = s.gaze;
+    stepGaze(g, dt, pYaw, pPitch, want, wander);
+    const lim = 1.2 - amt * 0.5;
+    const yaw = clamp(g.yaw + extraYaw, -lim, lim), pitch = g.pitch;
+    rot[B.neck * 3 + 1] += yaw * 0.42;
+    rot[B.head * 3 + 1] += yaw * 0.5;
+    rot[B.chest * 3 + 1] += yaw * 0.12;
+    rot[B.spine * 3 + 1] += yaw * 0.04;
+    rot[B.head * 3] += pitch * 0.7;
+    rot[B.neck * 3] += pitch * 0.3;
+    // a little head tilt follows a turned head
+    rot[B.head * 3 + 2] += -yaw * 0.06;
   }
+
+  /** Flinch from a hit (by part), a startle at gunfire nearby. Additive, in the person's frame. */
+  react(rot: Float32Array, heading: number, dist: number, out: { drop: number }): void {
+    const s = this.cur;
+    out.drop = 0;
+    const th = this.time - s.hitT;
+    if (th >= 0 && th < 1.2) {
+      // direction the round travelled, in body axes: hz forward, hx left
+      const fx = Math.sin(heading), fz = Math.cos(heading);
+      const hz = s.hitX * fx + s.hitZ * fz;
+      const hx = s.hitX * fz - s.hitZ * fx;
+      const snap = impulse(th, 0.07);
+      const slow = impulse(th, 0.22) * 0.5;
+      const k = snap + slow;
+      switch (s.hitPart) {
+        case 'head':
+          add(rot, B.neck, hz * 0.35 * k, 0, -hx * 0.3 * k);
+          add(rot, B.head, hz * 0.5 * k - 0.1 * snap, (s.hitX > 0 ? 1 : -1) * 0.15 * snap, -hx * 0.35 * k);
+          add(rot, B.chest, hz * 0.1 * k, 0, 0);
+          break;
+        case 'arm': {
+          const sh = hx > 0 ? B.shR : B.shL;
+          add(rot, sh, -hz * 0.5 * k, 0, (sh === B.shL ? 1 : -1) * 0.35 * k);
+          add(rot, sh === B.shL ? B.elL : B.elR, -0.5 * k, 0, 0);
+          add(rot, B.chest, 0, (sh === B.shL ? 0.25 : -0.25) * k, 0);
+          break;
+        }
+        case 'leg':
+          add(rot, B.spine, 0.25 * k, 0, -hx * 0.1 * k);
+          add(rot, B.chest, 0.15 * k, 0, 0);
+          add(rot, B.head, -0.15 * k, 0, 0);
+          out.drop = 0.09 * k;
+          break;
+        default:
+          add(rot, B.spine, hz * 0.3 * k + 0.08 * snap, 0, -hx * 0.22 * k);
+          add(rot, B.chest, hz * 0.3 * k + 0.12 * snap, hx * 0.25 * k, -hx * 0.2 * k);
+          add(rot, B.neck, -hz * 0.15 * k, 0, 0);
+          add(rot, B.shL, -0.3 * snap, 0, 0.25 * snap);
+          add(rot, B.shR, -0.3 * snap, 0, -0.25 * snap);
+          add(rot, B.elL, -0.4 * snap, 0, 0);
+          add(rot, B.elR, -0.4 * snap, 0, 0);
+          out.drop = 0.03 * snap;
+      }
+    }
+    // startle: a shot nearby (not the shooter): shoulders up, head ducks, a flinch down
+    const ts = this.time - this.playerShotT;
+    if (ts >= 0 && ts < 0.8 && dist > 1.5 && dist < 28) {
+      if (s.startleT < this.playerShotT) s.startleT = this.playerShotT;
+      const k = impulse(ts, 0.09) * clamp((28 - dist) / 14, 0.25, 1);
+      add(rot, B.shL, 0, 0, -0.12 * k);
+      add(rot, B.shR, 0, 0, 0.12 * k);
+      add(rot, B.neck, 0.12 * k, 0, 0);
+      add(rot, B.head, 0.1 * k, 0, 0);
+      add(rot, B.elL, -0.3 * k, 0, 0);
+      add(rot, B.elR, -0.3 * k, 0, 0);
+      out.drop += 0.03 * k;
+    }
+  }
+}
+
+function set(rot: Float32Array, b: number, x: number, y: number, z: number): void {
+  rot[b * 3] = x;
+  rot[b * 3 + 1] = y;
+  rot[b * 3 + 2] = z;
+}
+function add(rot: Float32Array, b: number, x: number, y: number, z: number): void {
+  rot[b * 3] += x;
+  rot[b * 3 + 1] += y;
+  rot[b * 3 + 2] += z;
 }
