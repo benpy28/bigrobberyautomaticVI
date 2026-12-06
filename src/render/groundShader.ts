@@ -900,6 +900,7 @@ GSurf gGrass(vec2 p, float fw, float dry) {
   return s;
 }
 
+${coastGLSL('uGBeach.y')}
 GSurf gSand(vec2 p, vec3 baseMap, float fw) {
   GSurf s;
   s.metal = 0.0; s.tilt = vec2(0.0); s.pud = 0.0;
@@ -1141,7 +1142,6 @@ GSurf gGround(vec3 baseMap, float fw) {
   gFaceN = normalize(vec3(-nIn.x, 0.12, -nIn.y));
   return s;
 }
-${coastGLSL('uGBeach.y')}
 `;
 
 /** Prepend globals that gGround writes (the face weight/normal) before the functions. */
