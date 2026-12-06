@@ -25,6 +25,7 @@ import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crim
 import { insideBase } from '../world/military';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
+import { CrowdGrid, VehicleGrid } from '../ai/crowd';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { StreetProps } from '../world/knockdown';
@@ -740,6 +741,7 @@ export class Simulation {
     this.stepVehicles(dt);
     this.stepImpacts(dt);
     this.stepCrashInjuries();
+    this.stepContacts(dt);
     this.lap('vehicles');
     this.stepPerception(dt);
     // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
@@ -1956,6 +1958,46 @@ export class Simulation {
       }
     }
     void dt;
+  }
+
+  private readonly vehicleGrid = new VehicleGrid();
+  private readonly crowdGrid = new CrowdGrid();
+  private crowdBodies: PedState[] = [];
+  private crowdR: number[] = [];
+  private crowdW: number[] = [];
+
+  /**
+   * Nobody walks through a car or another person: everyone on foot is pushed out of every
+   * vehicle (parked and slow ones too: no damage, that's the run-over path above), and people
+   * keep a little apart (soft, with a step to the right when walking into someone).
+   */
+  private stepContacts(dt: number): void {
+    const pv = this.playerVehicle;
+    this.vehicleGrid.build(this.vehicles, (v) => v === pv);
+    const p = this.player;
+    const playerFree = this.mode.mode === 'onFoot' && !this.riding && !this.metro && !this.climbing && !this.death;
+    if (playerFree) this.vehicleGrid.pushOut(p, PLAYER_RADIUS);
+    const bodies = this.crowdBodies;
+    const R = this.crowdR;
+    const W = this.crowdW;
+    bodies.length = 0;
+    R.length = 0;
+    W.length = 0;
+    if (playerFree) {
+      bodies.push(p as unknown as PedState);
+      R.push(PLAYER_RADIUS);
+      W.push(0.35);
+    }
+    for (const q of this.peds) {
+      if (!q.alive) continue;
+      // Running back to their own car to get in: let them reach the door.
+      if (q.role === 'cop' && this.copCar.has(q.id) && this.police.get(this.copCar.get(q.id)!)?.recall) continue;
+      this.vehicleGrid.pushOut(q, PED_RADIUS);
+      bodies.push(q);
+      R.push(PED_RADIUS);
+      W.push(q.fixed ? 0 : 1);
+    }
+    this.crowdGrid.separate(bodies, R, W, dt);
   }
 
   /**
