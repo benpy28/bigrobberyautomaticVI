@@ -670,6 +670,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
 
   // Stuck against something: reverse out the other way and re-plan.
   if (act.input.throttle > 0.5 && Math.abs(forwardSpeed(v)) < 2.5) u.stuck += dt;
+  else u.stuck = Math.max(0, u.stuck - dt * 2);
   // Backing up (a three-point turn) into something that doesn't give: drop the plan and think again.
   u.backBlocked = act.input.throttle < -0.3 && Math.abs(forwardSpeed(v)) < 0.3 && u.reverse <= 0 ? (u.backBlocked ?? 0) + dt : 0;
   if (u.backBlocked > 2) {
@@ -681,7 +682,6 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       u.uTurnT = 2;
     }
   }
-  else u.stuck = Math.max(0, u.stuck - dt * 2);
   if (u.stuck > 1.6 || (v.impact > 6 && forwardSpeed(v) < 3)) {
     u.stuck = 0;
     u.reverse = 1.2;
