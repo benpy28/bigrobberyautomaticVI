@@ -37,12 +37,12 @@ describe('horns', () => {
     }
     expect(sim.city.isOnRoad(ahead.x, ahead.z)).toBe(true);
     sim.step({ ...emptyInput(), horn: true, handbrake: true }, DT);
-    expect(sim.honks.some((h) => h.vehicleId === v.id && h.start)).toBe(true);
+    expect(sim.honks.some((h) => h.vehicleId === v.id)).toBe(true);
     // Looks round at the car.
     expect(Math.cos(ahead.heading)).toBeLessThan(-0.9);
     expect(behind.heading).toBe(0);
     sim.step({ ...emptyInput(), horn: true, handbrake: true }, DT);
-    expect(sim.honks.find((h) => h.vehicleId === v.id)?.start).toBe(false); // still sounding
+    expect(sim.honks.some((h) => h.vehicleId === v.id)).toBe(true); // still sounding
     for (let i = 0; i < 180; i++) sim.step({ ...emptyInput(), handbrake: true }, DT);
     expect(sim.honks.length).toBe(0);
     // Out of the car's path.

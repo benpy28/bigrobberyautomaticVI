@@ -328,7 +328,7 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   honks once, then goes round it through the next lane when it's clear for a safe distance and gets back
   in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light; hotheads
   (and anyone already wound up) stay behind your car and fume instead (road rage).
-- Horns: `sim.honks` ({x, z, vehicleId, start}) each step for audio; people in the road ahead of a horn
+- Horns: `sim.honks` (`collectHonks`: the player's while H is held, traffic on onset) for audio; people in the road ahead of a horn
   step aside.
 - No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:
   view cone from `cameraYaw` + a roof-height march for buildings in the way) and stay while in plain view

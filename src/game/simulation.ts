@@ -808,10 +808,10 @@ export class Simulation {
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
     this.stepAi(ctx, dt);
-    this.stepHorns();
     for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
     this.collectHonks(input);
+    this.reactToHorns();
     this.stepJack(dt);
     this.lap('other');
     this.stepVehicles(dt);
@@ -976,7 +976,7 @@ export class Simulation {
           const sp = speed(v);
           if (sp > BAIL_SPEED && v.alive) {
             // Bailing out: you hit the road and tumble along with the car's speed.
-            this.hurtPlayer(bailHurt(sp));
+            this.hurtPlayer(bailHurt(sp), { cause: 'crash' });
             knockDown(p, v.vx * 0.6, v.vz * 0.6, 2, bailDownTime(sp));
             this.notify('You bailed out');
           } else {
@@ -2050,24 +2050,12 @@ export class Simulation {
     void dt;
   }
 
-  /**
-   * Horns sounding this step (for audio): the player's (H held, in a vehicle) and traffic's.
-   * `start` marks the step a horn starts.
-   */
-  honks: { x: number; z: number; vehicleId: number; start: boolean }[] = [];
-
-  /** Collect this step's horns; people in the road in front of a horn that's just started look round and step aside. */
-  private stepHorns(): void {
-    this.honks.length = 0;
+  /** People in the road in front of a horn that's just started look round and step aside (on the pavement: a glance). */
+  private reactToHorns(): void {
     const pv = this.playerVehicle;
-    if (pv && pv.alive && this.lastInput.horn) this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id, start: this.hornEdge });
-    for (const [id, b] of this.traffic) {
-      if (b.honk <= 0) continue;
-      const v = this.vehicleById(id);
-      if (v && v.alive && v.driver === 'npc') this.honks.push({ x: v.x, z: v.z, vehicleId: id, start: !!b.honked });
-    }
     for (const h of this.honks) {
-      if (!h.start) continue;
+      // Traffic horns are listed on their onset; the player's every step H is held, so react on the press.
+      if (pv && h.vehicleId === pv.id && !this.hornEdge) continue;
       const v = this.vehicleById(h.vehicleId)!;
       const f = forward(v.heading);
       for (const p of this.peds) {
