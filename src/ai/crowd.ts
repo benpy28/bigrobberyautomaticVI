@@ -33,6 +33,7 @@ interface Circle {
   z: number;
   r: number;
   y: number;
+  boat: boolean;
 }
 
 /** Vehicles' collision circles bucketed by an 8 m grid (rebuilt each step). */
@@ -55,16 +56,17 @@ export class VehicleGrid {
           list = this.pool.pop() ?? [];
           this.cells.set(k, list);
         }
-        list.push({ x: c.x, z: c.z, r: c.r, y: v.y });
+        list.push({ x: c.x, z: c.z, r: c.r, y: v.y, boat: v.spec.body === 'boat' });
       }
     }
   }
 
   /**
    * Push a person of radius r out of any vehicle they overlap (and take away their speed into
-   * it). Returns true if they were touching one.
+   * it). Boats only push swimmers (someone on the quay or the beach can step aboard a moored
+   * boat whose hull reaches under the shore). Returns true if they were touching one.
    */
-  pushOut(b: Body, r: number): boolean {
+  pushOut(b: Body, r: number, swimming = false): boolean {
     let touched = false;
     const cx = Math.floor(b.x / VCELL);
     const cz = Math.floor(b.z / VCELL);
@@ -73,6 +75,7 @@ export class VehicleGrid {
         const list = this.cells.get(key(cx + i, cz + j));
         if (!list) continue;
         for (const c of list) {
+          if (c.boat && !swimming) continue;
           // Up on a bridge over a boat, or down in the water under a car on the bridge.
           if (Math.abs(b.y - c.y) > 1.6) continue;
           const dx = b.x - c.x;

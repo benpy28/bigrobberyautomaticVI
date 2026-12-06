@@ -2009,7 +2009,7 @@ export class Simulation {
     this.vehicleGrid.build(this.vehicles, (v) => v === pv);
     const p = this.player;
     const playerFree = this.mode.mode === 'onFoot' && !this.riding && !this.metro && !this.climbing && !this.death;
-    if (playerFree) this.vehicleGrid.pushOut(p, PLAYER_RADIUS);
+    if (playerFree) this.vehicleGrid.pushOut(p, PLAYER_RADIUS, p.swimming);
     const bodies = this.crowdBodies;
     const R = this.crowdR;
     const W = this.crowdW;
@@ -2025,7 +2025,7 @@ export class Simulation {
       if (!q.alive) continue;
       // Running back to their own car to get in: let them reach the door.
       if (q.role === 'cop' && this.copCar.has(q.id) && this.police.get(this.copCar.get(q.id)!)?.recall) continue;
-      this.vehicleGrid.pushOut(q, PED_RADIUS);
+      this.vehicleGrid.pushOut(q, PED_RADIUS, q.swimming);
       bodies.push(q);
       R.push(PED_RADIUS);
       W.push(q.fixed ? 0 : 1);
