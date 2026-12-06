@@ -16,8 +16,9 @@
  * badges and patches, tactical vests, camouflage; shoes with soles and laces.
  */
 import * as THREE from 'three';
-import { NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE } from './peopleMesh';
-import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN } from './peopleCloth';
+import { EYE_Y, FACE_K, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
+import { FACE_GLSL } from './anthropometry';
+import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN, NECK_GLSL } from './peopleCloth';
 
 let patched = false;
 
@@ -120,6 +121,9 @@ vec4 pplOutfit(int k) {
 }
 ${NOISE}
 ${HAIRLINE}
+${FACE_GLSL}
+${UNWARP_GLSL}
+${NECK_GLSL}
 
 // Mikkelsen bump from a height field in metres (unnormalised screen derivatives, so the bump is true to scale).
 vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
@@ -160,6 +164,7 @@ void pplSurface(inout vec3 col) {
   int eyeI = eyeW % 8; bool watch = (eyeW / 8) % 2 == 1; int earring = eyeW / 16;
   int pat = patW % 4; int print = (patW / 4) % 8; int makeup = (patW / 32) % 4; float dirt = float(patW / 128) / 3.0;
   float hA = fract(sin(seed * 91.7 + 3.1) * 43758.5), hB = fract(sin(seed * 47.3 + 1.7) * 24634.6);
+  pplFace(o0, o1, o3, o4, o5, o6, o7);
 
   // ---------------------------------------------------- what covers this point
   // 0 skin, 1 top, 2 bottom, 3 shoe, 4 scalp hair, 5 eye, 6 sock, 7 belt, 8 glove, 9 inner shirt
@@ -174,13 +179,9 @@ void pplSurface(inout vec3 col) {
   if (top == 5 || top == 8 || top == 9 || top == 13) hemY = 0.885;
   if (top == 14) hemY = 0.86; // suit jacket
   if (top == 10) hemY = 0.97;
-  // neckline: an opening around the neck (wider for scoop necks), plus a V for open collars
-  vec2 openR = (top == 6 || top == 10 || top == 11) ? vec2(0.1, 0.1) : vec2(0.074, 0.074);
-  float openD = length(vec2(p.x / openR.x, (p.z + 0.018 - ((top == 6 || top == 10 || top == 11) ? 0.025 : 0.0)) / openR.y));
-  float vBot = (top == 11 || top == 2 || top == 7 || top == 16) ? 1.36 : top == 5 ? 1.3 : 9.0;
-  bool vOpen = p.z > 0.0 && abs(p.x) < (p.y - vBot) * 0.75;
-  float neckY = (top == 6 || top == 10 || top == 11) ? 1.37 : 1.415;
-  bool neckOpen = openD < clamp((p.y - neckY) / ((top == 6 || top == 10 || top == 11) ? 0.04 : 0.025), 0.0, 1.0) || vOpen;
+  // the neckline: a smooth signed distance (peopleCloth.NECK_GLSL), so its edge is clean at any angle
+  float nsd = pplNeckSD(p, top);
+  bool neckOpen = nsd < 0.0;
   float neckLine = 1.43;
   bool collar = top == 2 || top == 3 || top == 7 || top == 14;
   bool hood = top == 4;
@@ -190,12 +191,12 @@ void pplSurface(inout vec3 col) {
   else if (part == 11) cls = 2;
   else if (part == 0) {
     cls = 0;
-    if (hairP > 0 && p.y > pplHairline(p, fem) - 0.002 && p.z < 0.12) cls = 4;
+    // (the measured forehead height moves the front of the hair line)
+    if (hairP > 0 && p.y > pplHairline(p, fem) + FM_forehead * (1.0 - smoothstep(0.5, 1.3, abs(atan(p.x, p.z + 0.01)))) - 0.002 && p.z < 0.12) cls = 4;
   } else if (part == 1) {
-    cls = neckOpen || p.y > 1.5 ? 0 : 1;
-    if ((collar || top == 12 || top == 8) && p.y < (top == 12 ? 1.5 : 1.47) && !vOpen) cls = 1;
+    cls = neckOpen ? 0 : 1;
   } else if (part == 2 || part == 3) {
-    cls = neckOpen && !((collar || top == 12 || top == 8) && !vOpen) ? 0 : 1;
+    cls = neckOpen ? 0 : 1;
     // below the top's hem it's always the bottom: trousers, or (under a skirt shell) the skirt's cloth,
     // so nothing that pokes through a skirt, or shows when it swings away, is ever bare skin
     if (p.y < hemY) cls = 2;
@@ -255,12 +256,14 @@ void pplSurface(inout vec3 col) {
     }
     if ((part == 0 || part == 1) && !pplFar) {
       float hs = mix(1.0, 0.955, fem);
-      vec3 hp = (p - vec3(0.0, 1.585, -0.01)) / hs;
+      // face paint in sculpt coordinates (the face below the eyes was compressed into place); ears in mesh ones
+      vec3 hp = (vec3(p.x, pplUnwarp(p.y, 1.585 + (${EYE_Y} - 1.585) * hs), p.z) - vec3(0.0, 1.585, -0.01)) / hs;
+      vec3 hr = (p - vec3(0.0, 1.585, -0.01)) / hs;
       float ax = abs(hp.x);
       // flush: cheeks, nose, ears, chin; slightly darker around the eyes
       float cheek = exp(-dot(vec2(ax - 0.046, hp.y - 0.052), vec2(ax - 0.046, hp.y - 0.052)) / 0.0005) * step(0.03, hp.z);
-      float nose = exp(-dot(vec2(hp.x, hp.y - 0.036), vec2(hp.x, hp.y - 0.036)) / 0.00025) * step(0.09, hp.z);
-      float ear = smoothstep(0.068, 0.078, ax) * step(0.03, hp.y) * step(hp.y, 0.105);
+      float nose = exp(-dot(vec2(hp.x, hp.y - 0.047), vec2(hp.x, hp.y - 0.047)) / 0.00025) * step(0.09, hp.z);
+      float ear = smoothstep(0.068, 0.078, ax) * step(0.03, hr.y) * step(hr.y, 0.105);
       float red = cheek * 0.55 + nose * 0.45 + ear * 0.5;
       // darker skins flush less visibly
       float fair = smoothstep(0.08, 0.4, skin.r);
@@ -272,7 +275,7 @@ void pplSurface(inout vec3 col) {
       // age: crow's feet, the folds from nose to mouth, bags and shadows under the eyes
       float ageF = smoothstep(0.35, 0.95, age);
       {
-        vec2 a0 = vec2(0.017, 0.03), a1 = vec2(0.034, -0.004);
+        vec2 a0 = vec2(0.018, 0.043), a1 = vec2(0.034, -0.004);
         vec2 q = vec2(ax, hp.y) - a0, ab = a1 - a0;
         float tq = clamp(dot(q, ab) / dot(ab, ab), 0.0, 1.0);
         float dl = length(q - ab * tq);
@@ -291,7 +294,7 @@ void pplSurface(inout vec3 col) {
       }
       // earrings: a stud or a small hoop on the lobe
       if (earring > 0) {
-        vec2 lo = vec2(ax - 0.078, hp.y - 0.031);
+        vec2 lo = vec2(ax - 0.078, hr.y - 0.031 - FM_earY / hs);
         float stud = 1.0 - smoothstep(0.0022, 0.003, length(vec2(lo.x * 0.6, lo.y)));
         if (earring == 2) stud = max(stud, pplLine(length(vec2(lo.x * 0.4, lo.y + 0.006)) - 0.0065, 0.0012, px));
         stud *= smoothstep(0.06, 0.07, ax) * step(hp.z, 0.025);
@@ -312,8 +315,9 @@ void pplSurface(inout vec3 col) {
       h += sin(hp.y * 900.0 + pplNoise(hp * 80.0) * 4.0) * 0.00005 * age * step(0.115, hp.y) * step(hp.y, 0.15) * step(0.04, hp.z) * fine;
       // lips
       float mx = ax / 0.0255;
-      float upper = 0.0135 - 0.003 * smoothstep(0.0, 0.25, mx) * (1.0 - smoothstep(0.25, 0.6, mx)) - 0.006 * mx * mx;
-      float lower = -0.0095 + 0.0055 * mx * mx;
+      // vermilion heights from the person's measurements (sculpt units: compressed by FACE_K below the eyes)
+      float upper = 0.0135 + FM_lipU / (${FACE_K} * hs) - 0.003 * smoothstep(0.0, 0.25, mx) * (1.0 - smoothstep(0.25, 0.6, mx)) - 0.006 * mx * mx;
+      float lower = -0.0095 - FM_lipL / (${FACE_K} * hs) + 0.0055 * mx * mx;
       float ly = hp.y + 0.003; // the mouth sits 3 mm below the face's centre line
       float lip = pplBand(ly, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
       lip *= 1.0 - smoothstep(0.7, 1.0, mx);
@@ -403,8 +407,9 @@ void pplSurface(inout vec3 col) {
   // ---------------------------------------------------- eyes (lids painted on the eyeball)
   if (cls == 5) {
     float u = vAux.x, v = vAux.y;
-    float k = clamp((u - 0.05) / 0.9, -1.0, 1.0);
-    float open = mix(1.0, 1.12, fem);
+    // the eye's opening: measured fissure width and height (relative to the mean for the sex)
+    float k = clamp((u - 0.05) / (0.9 * (1.0 + FM_fissW)), -1.0, 1.0);
+    float open = mix(1.0, 1.12, fem) * (1.0 + FM_fissH);
     float vu = 0.37 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03;
     float vl = -0.3 * open * pow(max(0.0, 1.0 - k * k), 0.8) - 0.02;
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
@@ -545,10 +550,12 @@ void pplSurface(inout vec3 col) {
         h += hemB * 0.0005;
         c *= 1.0 - pplLine(p.y - hemY - 0.019, 0.0015, px) * 0.2;
         // neckline rib
-        float nb = smoothstep(1.0, 1.08, openD) * (1.0 - smoothstep(1.2, 1.26, openD)) * smoothstep(neckY - 0.004, neckY + 0.012, p.y);
+        // binding round the neckline (crew, scoop and V alike): a raised band with a stitch line
+        float nb = smoothstep(0.0, 0.0015, nsd) * (1.0 - smoothstep(0.011, 0.014, nsd));
         if (!collar) {
-          h += nb * 0.0007;
-          c *= 1.0 - pplLine(openD - 1.23, 0.02, fwidth(openD)) * 0.2 * smoothstep(neckY - 0.004, neckY + 0.012, p.y);
+          h += nb * 0.0007 + smoothstep(0.0, 0.003, nsd) * (1.0 - smoothstep(0.003, 0.006, nsd)) * 0.0003;
+          c *= 1.0 - pplLine(nsd - 0.0125, 0.0012, px) * 0.22;
+          c *= 1.0 - (1.0 - smoothstep(0.0, 0.0025, nsd)) * 0.12; // the inside of the band shows a little
         }
       }
       // stripes / checks: woven into the cloth, so they drape (low-frequency sag, pulled along the

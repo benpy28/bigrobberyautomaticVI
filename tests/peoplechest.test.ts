@@ -19,8 +19,12 @@ describe('posed chests', () => {
       }
       const tr = r.traits.get(face);
       expect(tr.sex).toBe(sex);
+      // the chest's own shape: an average build (body fat is measured per person, see anthropometry.test)
+      tr.build = 1;
+      tr.belly = 1;
       const g = buildBody(bodySpec(makeBodyType(sex)), 1);
       const pos = g.getAttribute('position'), si = g.getAttribute('skinIndex'), sw = g.getAttribute('skinWeight');
+      const part = g.getAttribute('aPart');
       const v = new THREE.Vector3(), acc = new THREE.Vector3(), t = new THREE.Vector3();
       const P: number[][] = [];
       for (let i = 0; i < pos.count; i++) {
@@ -30,13 +34,14 @@ describe('posed chests', () => {
           const w = sw.getComponent(i, k);
           if (w) acc.add(t.copy(v).applyMatrix4(r.skin(si.getComponent(i, k), tr)).multiplyScalar(w));
         }
-        P.push([acc.x, acc.y, acc.z]);
+        P.push([acc.x, acc.y, acc.z, Math.round(part.getX(i))]);
       }
       const top = Math.max(...P.map((p) => p[1]));
       // furthest-forward point of the front, a few cm either side of the midline, at a height
       const front = (yy: number) => {
         let z = -1;
-        for (const p of P) if (Math.abs(p[0]) < 0.06 && Math.abs(p[1] - yy * top) < 0.012) z = Math.max(z, p[2]);
+        // the torso only (hands in front of the chest in some idles are not the chest)
+        for (const p of P) if ((p[3] === 2 || p[3] === 3) && Math.abs(p[0]) < 0.06 && Math.abs(p[1] - yy * top) < 0.012) z = Math.max(z, p[2]);
         return z;
       };
       let peak = -1, peakY = 0;

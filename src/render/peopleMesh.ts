@@ -198,6 +198,46 @@ function ellipsoidR(cx: number, cy: number, cz: number, rx: number, ry: number, 
 
 // ---------------------------------------------------------------- body description
 
+/** Pupil height of the base male head (bind space); the female head is this scaled by 0.955 about 1.585. */
+export const EYE_Y = 1.6665;
+/** How much the face below the eye line is compressed (sculpt -> mesh). */
+export const FACE_K = 0.85;
+/** The nose is sculpted this much higher (sculpt metres) than it first was: n-sn and sn-sto in adult ratio. */
+export const NOSE_UP = 0.011;
+const FACE_E = 0.012;
+/** Mesh height -> sculpt height below the eye line (C1-smooth at the pivot). */
+export function faceUnwarp(y: number, pivot: number): number {
+  const s = pivot - y;
+  if (s <= 0) return y;
+  const g = 1 / FACE_K - 1;
+  return y - g * (s > FACE_E ? s - FACE_E / 2 : (s * s) / (2 * FACE_E));
+}
+/** Sculpt height -> mesh height (inverse of faceUnwarp, by bisection-free Newton steps). */
+export function faceWarpY(ys: number, pivot: number): number {
+  let y = ys;
+  for (let i = 0; i < 8; i++) {
+    const s = pivot - y;
+    const d = s <= 0 ? 1 : 1 + (1 / FACE_K - 1) * Math.min(1, s / FACE_E);
+    y -= (faceUnwarp(y, pivot) - ys) / d;
+  }
+  return y;
+}
+/** GLSL twin of faceUnwarp (shaders paint and morph the face in sculpt coordinates). */
+export const UNWARP_GLSL = /* glsl */ `
+float pplUnwarp(float y, float pivot) {
+  float s = pivot - y;
+  if (s <= 0.0) return y;
+  float g = ${(1 / FACE_K - 1).toFixed(6)};
+  return y - g * (s > ${FACE_E.toFixed(4)} ? s - ${(FACE_E / 2).toFixed(4)} : s * s / ${(2 * FACE_E).toFixed(4)});
+}
+`;
+/** A head volume sculpted in face-sculpt space, evaluated in mesh space. */
+function faceWarp(d: SDF, pivot: number): SDF {
+  const w: SDF = (x, y, z) => d(x, faceUnwarp(y, pivot), z) * FACE_K;
+  if (d.b) w.b = [d.b[0], faceWarpY(d.b[1], pivot), d.b[2], d.b[3]];
+  return w;
+}
+
 /** Region a volume is polygonised in (near LOD builds them separately at different resolutions). */
 const enum R {
   body = 0,
@@ -283,7 +323,11 @@ export function bodySpec(bt: BodyType): BodySpec {
   const neckBody = cone(0, 1.39, -0.035, neckR0, 0, 1.6, -0.005, neckR1);
   T(sameB((x, y, z) => neckBody(x, y, z) + 0.002 * clamp01((y - 1.49) / 0.02), neckBody), B.neck, P.neck, 0.04, R.body, { bone2: B.head, y0: 1.52, y1: 1.6 });
   // --- head (own region)
-  const H = (d: SDF, part: number = P.head, k = 0.02, carve = false) => T(d, B.head, part, k, R.head, { carve });
+  // The face below the eye line is sculpted on a stretched grid and compressed into place (FACE_K):
+  // adult proportions (pupil to chin ~0.48 of the head's height, nose, philtrum and chin in the
+  // measured ratios), while the volumes below keep the numbers they were modelled with.
+  const pivot = 1.585 + (EYE_Y - 1.585) * lerp(1, 0.955, f);
+  const H = (d: SDF, part: number = P.head, k = 0.02, carve = false, warp = part === P.head) => T(warp ? faceWarp(d, pivot) : d, B.head, part, k, R.head, { carve });
   T(sameB((x, y, z) => neckBody(x, y, z) - 0.001, neckBody), B.neck, P.neck, 0, R.head, { bone2: B.head, y0: 1.52, y1: 1.6 });
   if (!f) H(ellipsoid(0, 1.522, 0.042, 0.011, 0.016, 0.011), P.neck, 0.015); // Adam's apple
   const hs = lerp(1, 0.955, f); // head size
@@ -295,16 +339,16 @@ export function bodySpec(bt: BodyType): BodySpec {
   const Z = (z: number) => hz + (z - hz) * hs;
   // (a = 1 on the left side: faces are never quite symmetric)
   H(E(0, 1.696, -0.013, 0.077, 0.087, 0.096), P.head, 0); // cranium (eyes near half the head's height)
-  H(E(0, 1.638, 0.026, 0.062, 0.064, 0.064), P.head, 0.03); // midface
-  H(E(0, 1.594, 0.022, lerp(0.05, 0.044, f), 0.043, 0.058), P.head, 0.032); // jaw
+  H(E(0, 1.638, 0.026, 0.057, 0.064, 0.064), P.head, 0.03); // midface
+  H(E(0, 1.594, 0.022, lerp(0.042, 0.039, f), 0.043, 0.058), P.head, 0.032); // jaw
   for (const s of [1, -1]) {
     const a = s > 0 ? 1 : 0;
     // mandible: angle and the line down to the chin (men square, women fine)
-    H(E(s * lerp(0.047, 0.041, f), 1.592, -0.006, lerp(0.016, 0.013, f), 0.03, 0.026), P.head, lerp(0.022, 0.03, f));
-    H(capsule(S(s * lerp(0.046, 0.039, f)), Y(1.575), Z(0.0), S(s * lerp(0.02, 0.013, f)), Y(1.556), Z(0.062), S(lerp(0.012, 0.009, f))), P.head, lerp(0.016, 0.022, f));
-    H(E(s * 0.05, 1.651 + a * 0.0008, 0.05, 0.024, 0.016, 0.024), P.head, 0.026); // cheekbone
-    H(E(s * 0.033, 1.622, 0.062, 0.024, 0.024, 0.022), P.head, 0.03); // cheek
-    H(E(s * (0.045 + a * 0.0006), 1.604, 0.036, 0.025, 0.028, 0.028), P.head, 0.03); // buccal: lean, not hollow
+    H(E(s * lerp(0.033, 0.03, f), 1.588, -0.008, lerp(0.012, 0.011, f), 0.03, 0.024), P.head, lerp(0.022, 0.03, f));
+    H(capsule(S(s * lerp(0.041, 0.036, f)), Y(1.572), Z(-0.004), S(s * lerp(0.02, 0.013, f)), Y(1.556), Z(0.062), S(lerp(0.012, 0.009, f))), P.head, lerp(0.016, 0.022, f));
+    H(E(s * 0.041, 1.651 + a * 0.0008, 0.04, 0.021, 0.016, 0.024), P.head, 0.026); // cheekbone
+    H(E(s * 0.031, 1.624, 0.062, 0.022, 0.024, 0.022), P.head, 0.03); // cheek
+    H(E(s * (0.034 + a * 0.0006), 1.604, 0.036, 0.021, 0.028, 0.026), P.head, 0.03); // buccal: lean, not hollow
   }
   H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
   H(E(0.0006, lerp(1.561, 1.565, f), 0.071, lerp(0.025, 0.018, f), 0.02, 0.021), P.head, lerp(0.022, 0.03, f)); // chin
@@ -313,11 +357,11 @@ export function bodySpec(bt: BodyType): BodySpec {
   // eye sockets (carved), eyeballs sit in them
   for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0895, 0.0195, 0.0128, 0.0132), P.head, 0.013, true);
   // nose: a bridge that stands out between the eyes, tip, wings, nostrils
-  H(cone(0, Y(1.684), Z(0.088), S(lerp(0.0105, 0.009, f)), 0, Y(1.624), Z(0.117), S(0.0112)), P.head, 0.014);
-  H(E(0.0007, 1.621, 0.113, 0.013, 0.012, 0.012), P.head, 0.01);
+  H(cone(0, Y(1.684), Z(0.088), S(lerp(0.0105, 0.009, f)), 0, Y(1.624 + NOSE_UP), Z(0.117), S(0.0112)), P.head, 0.014);
+  H(E(0.0007, 1.621 + NOSE_UP, 0.113, 0.013, 0.012, 0.012), P.head, 0.01);
   for (const s of [1, -1]) {
-    H(E(s * 0.0135, 1.618, 0.103, 0.0105, 0.0085, 0.011), P.head, 0.008);
-    H(E(s * 0.0072, 1.6115, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
+    H(E(s * 0.0098, 1.618 + NOSE_UP, 0.103, 0.0072, 0.0085, 0.011), P.head, 0.008);
+    H(E(s * 0.0062, 1.6115 + NOSE_UP, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
   }
   // muzzle, lips, mouth line
   H(E(0, 1.597, 0.075, 0.033, 0.035, 0.03), P.head, 0.022);
@@ -327,8 +371,9 @@ export function bodySpec(bt: BodyType): BodySpec {
   // ears: shell, then the bowl carved out
   for (const s of [1, -1]) {
     const ey = s > 0 ? 0.0015 : 0;
-    H(ellipsoidR(S(s * 0.0735), Y(1.652 + ey), Z(-0.006), S(0.01), S(0.03), S(0.019), s * 0.14, s * 0.12), P.head, 0.014);
-    H(ellipsoidR(S(s * 0.0795), Y(1.656 + ey), Z(-0.004), S(0.0055), S(0.021), S(0.0115), s * 0.14, s * 0.12), P.head, 0.004, true);
+    // (not compressed with the face: an ear keeps its length, it only rides up with the cheek)
+    H(ellipsoidR(S(s * 0.0735), Y(1.6545 + ey), Z(-0.006), S(0.01), S(0.0315), S(0.019), s * 0.14, s * 0.12), P.head, 0.014, false, false);
+    H(ellipsoidR(S(s * 0.0795), Y(1.6585 + ey), Z(-0.004), S(0.0055), S(0.022), S(0.0115), s * 0.14, s * 0.12), P.head, 0.004, true, false);
   }
 
   // --- arms

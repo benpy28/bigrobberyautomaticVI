@@ -22,6 +22,8 @@ import { makeBodyMaterial, makeGearMaterial, makeHairMaterial } from './peopleSh
 import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } from './weaponsHD';
 import type { HeldId, WeaponModel } from './weaponsHD';
 import { refineLook } from './peopleLook';
+import { adultAge, ageCode, packFace } from './anthropometry';
+import type { FaceShape, Person } from './anthropometry';
 import type { Look } from './peopleLook';
 import { PeopleGear } from './peopleGear';
 import { applyProportions, PeopleAnim, proportionScale } from './peopleAnim';
@@ -170,6 +172,12 @@ interface Traits {
   cols: [number, number, number, number];
   /** Proportions, walk, gear... (peopleLook). */
   look?: Look;
+  /** Measured body and face (peopleLook / anthropometry). */
+  person?: Person;
+  face?: FaceShape;
+  thigh?: number;
+  /** The outfit as the GPU gets it: face morphs packed into spare precision (anthropometry.packFace). */
+  gpu?: Float32Array;
 }
 
 const col = new THREE.Color();
@@ -195,7 +203,8 @@ function makeTraits(p: PersonDraw): Traits {
   const law = p.hat === 0x0b1640;
   const uni = law ? (p.shirt === 0x1f2937 ? 2 : p.shirt === 0x4b5320 ? 3 : 1) : 0;
   const sex: 0 | 1 = player ? 0 : law ? (r(3, 4) < 0.25 ? 1 : 0) : ((b >>> 4) & 1) as 0 | 1;
-  const age = ((b3 >>> 3) % 100) / 100;
+  // adults out in public (anthropometry.AGE_BANDS: median ~38), as the 0..1 age code
+  const age = player ? 0.3 : Math.round(ageCode(adultAge((((b3 >>> 3) % 1000) + 0.5) / 1000)) * 100) / 100;
   const seed = ((b3 >>> 11) % 1000) / 1000;
   const o = new Array<number>(32).fill(0);
   let top: Top;
@@ -652,6 +661,8 @@ export class PeopleRendererHD {
     if (!tr || tr.cols[0] !== p.shirt || tr.cols[1] !== p.pants || tr.cols[2] !== hat || tr.cols[3] !== p.skin) {
       tr = makeTraits(p);
       refineLook(tr, face);
+      tr.gpu = Float32Array.from(tr.outfit);
+      if (tr.face) packFace(tr.gpu, tr.face.morph);
       this.traits.set(face, tr);
       if (this.traits.size > 4000) this.traits.clear();
     }
@@ -691,7 +702,7 @@ export class PeopleRendererHD {
 
     this.poseLod(p, tr, dist, face);
     // outfit after the bones
-    this.block.set(tr.outfit, NBONES * 16);
+    this.block.set(tr.gpu ?? tr.outfit, NBONES * 16);
     crowd[lod].push(this.block);
     if (tr.sex === 1 && tr.skirt) this.skirts[0][lod].push(this.block);
     this.attachments(p, tr, lod, dist);
@@ -836,9 +847,11 @@ export class PeopleRendererHD {
       case B.pelvis: return this.scaleM.makeScale(lerp(1, w, 0.7), 1, lerp(1, tr.belly, 0.4));
       case B.spine: return this.scaleM.makeScale(lerp(1, w, 0.85) * lerp(1, tr.belly, 0.3), 1, tr.belly);
       case B.chest: return this.scaleM.makeScale(w, 1, lerp(1, w, 0.6) * lerp(1, tr.belly, 0.25));
-      case B.head: return this.scaleM.makeScale(tr.headS * tr.headW, tr.headS * tr.headH, tr.headS);
+      // the measured head: breadth, face height and length over the base sculpt's
+      case B.head: return tr.face ? this.scaleM.makeScale(tr.face.head[0], tr.face.head[1], tr.face.head[2]) : this.scaleM.makeScale(tr.headS * tr.headW, tr.headS * tr.headH, tr.headS);
+      case B.neck: return tr.face ? this.scaleM.makeScale(tr.face.neck, 1, tr.face.neck) : this.scaleM.identity();
       case B.shL: case B.shR: case B.elL: case B.elR: return this.scaleM.makeScale(lerp(1, w, 0.8), 1, lerp(1, w, 0.8));
-      case B.hipL: case B.hipR: return this.scaleM.makeScale(lerp(1, w, 0.6), 1, lerp(1, w, 0.6));
+      case B.hipL: case B.hipR: return this.scaleM.makeScale(lerp(1, w, 0.6) * (tr.thigh ?? 1), 1, lerp(1, w, 0.6) * (tr.thigh ?? 1));
       default: return this.scaleM.identity();
     }
   }

@@ -10,6 +10,8 @@
  */
 import * as THREE from 'three';
 import type { HairStyle, HatKind } from './peopleMesh';
+import { coilyChance, faceShape, hairColourFor, samplePerson, skinFromSim, yearsOf } from './anthropometry';
+import type { FaceShape, Person } from './anthropometry';
 
 /** Outfit codes shared with peopleShader (`top` / `bot` in the outfit block). */
 export const TOP = { tee: 0, long: 1, shirt: 2, polo: 3, hoodie: 4, jacket: 5, tank: 6, police: 7, swat: 8, army: 9, dress: 10, blouse: 11, sweater: 12, puffer: 13, suit: 14, hivis: 15, scrubs: 16, apron: 17 } as const;
@@ -69,6 +71,11 @@ export interface LookHost {
   look?: Look;
   /** Wears the skirt shell (skirt or dress); kept in step with the bottom chosen here. */
   skirt?: boolean;
+  /** Measured body and face (anthropometry.ts) and what the renderer makes of the face. */
+  person?: Person;
+  face?: FaceShape;
+  /** Extra thigh girth (body fat carried on the hips and thighs). */
+  thigh?: number;
 }
 
 function mix32(x: number): number {
@@ -101,7 +108,6 @@ const SKIN_RAMP: [number, number, number][] = [
   [0.115, 0.064, 0.041],
   [0.068, 0.039, 0.028],
 ];
-const SIM_SKIN: Record<number, number> = { 0xffdbac: 0.02, 0xf1c27d: 0.16, 0xe0ac69: 0.3, 0xc68642: 0.47, 0x8d5524: 0.68, 0x6b4226: 0.84 };
 
 function skinAt(u: number, out: number[]): void {
   const x = clamp01(u) * (SKIN_RAMP.length - 1);
@@ -207,14 +213,17 @@ export function refineLook(tr: LookHost, face: number): Look {
   let top = o[3];
   let bot = o[7];
   let gear = 0;
+  let skinU = 0;
 
   // ---- skin: a continuous range of real tones and undertones
   {
-    // recover the sim tone from the renderer's albedo (darker skins have a lower red)
+    // recover the sim tone from the renderer's albedo (darker skins have a lower red), then place the
+    // person in the population's range of tones (anthropometry.SKIN_MIX): each of the sim's six tones
+    // owns a sixth of the quantiles, so lighter stays lighter
     const red = o[8];
-    let u = red > 0.83 ? SIM_SKIN[0xffdbac] : red > 0.66 ? SIM_SKIN[0xf1c27d] : red > 0.47 ? SIM_SKIN[0xe0ac69] : red > 0.25 ? SIM_SKIN[0xc68642] : red > 0.12 ? SIM_SKIN[0x8d5524] : SIM_SKIN[0x6b4226];
-    u += (r() - 0.5) * 0.16;
-    if (u > 0.8) u += r() * 0.14;
+    const rank = red > 0.83 ? 0 : red > 0.66 ? 1 : red > 0.47 ? 2 : red > 0.25 ? 3 : red > 0.12 ? 4 : 5;
+    const u = skinFromSim(rank, r());
+    skinU = u;
     const sk = [0, 0, 0];
     skinAt(u, sk);
     // undertone: pink, golden or olive
@@ -300,19 +309,25 @@ export function refineLook(tr: LookHost, face: number): Look {
   // the skirt shell is only drawn for skirts and dresses, and only women have one
   tr.skirt = tr.sex === 1 && (bot === BOT.skirt || bot === BOT.dressBot);
 
-  // ---- hair: more styles, greying with age
+  // ---- hair: natural colour and texture over the whole range of tones (never one per group),
+  // more styles, greying with age
+  if (!player) {
+    const HAIR = [0x0d0a08, 0x1e140d, 0x2f1e12, 0x4a2f1c, 0x6e4a2c, 0x8a6a40, 0xb89a68, 0x7a3418];
+    tr.hairCol.setHex(HAIR[hairColourFor(skinU, r())]);
+    o[16] = tr.hairCol.r;
+    o[17] = tr.hairCol.g;
+    o[18] = tr.hairCol.b;
+  }
+  const coily = r() < coilyChance(skinU);
   if (civ && !tr.hat) {
-    const dark = o[8] < 0.22;
     const h = r();
-    if (!fem) {
+    if (coily) tr.hair = fem ? (['afro', 'braids', 'rows', 'curly', 'bun'] as const)[Math.floor(h * 5)] : (['afro', 'rows', 'curly', 'crop', 'crop'] as const)[Math.floor(h * 5)];
+    else if (tr.hair === 'afro' || tr.hair === 'rows' || tr.hair === 'braids') tr.hair = fem ? (h < 0.5 ? 'long' : 'bob') : h < 0.5 ? 'crop' : 'curly';
+    if (!fem && !coily) {
       if (age > 0.62 && h < 0.3) tr.hair = 'fringe';
       else if (h < 0.08) tr.hair = 'slick';
       else if (h < 0.13) tr.hair = 'long';
       else if (h < 0.17) tr.hair = 'bun';
-      else if (h < 0.22 && dark) tr.hair = 'rows';
-    } else {
-      if (h < 0.12 && dark) tr.hair = 'braids';
-      else if (h < 0.17 && dark) tr.hair = 'rows';
     }
   }
   if (tr.hair === 'fringe') o[19] = 4;
@@ -357,11 +372,32 @@ export function refineLook(tr: LookHost, face: number): Look {
   const pat = civ && o[31] % 4 > 0 && (mix32(face * 7 + 3) & 1023) < 512 ? 0 : o[31] % 4;
   o[31] = pat + 4 * print + 32 * makeup + 128 * dirt;
 
-  // ---- body, posture and walk
-  const sh = fem ? lerp(0.93, 1.04, r()) : lerp(0.94, 1.09, r());
-  const hip = fem ? lerp(0.98, 1.14, r()) : lerp(0.94, 1.04, r());
-  const legK = lerp(0.95, 1.05, r());
-  const torsoK = lerp(0.96, 1.04, r());
+  // ---- body, from the measured person (anthropometry.ts): stature, shoulders, hips, arm and leg
+  // length; body fat (BMI) as girth, a belly on men, hips and thighs on women (and a belly with age)
+  const years = yearsOf(age);
+  const per = samplePerson(face, tr.sex, years);
+  const M = per.meas;
+  const sx = tr.sex;
+  const bmi = per.bmi;
+  // the rig: head-top height, shoulder joint x, hip width, arm (acromion to fingertip) and the
+  // part of it the arm bones scale (upper arm + forearm), at height scale 1
+  const RIG = { top: [1.783, 1.774], shX: [0.178, 0.158], hip: [0.36, 0.39], arm: [0.75, 0.707], upFore: [0.555, 0.525] };
+  const legK = 1 + (M.legRatio / (sx ? 466 : 471) - 1) * 1.09;
+  const torsoK = 1;
+  // overall scale: the stature over the rig's (legs share 0.845 m of it), the head never above 1.97 m
+  let height = M.stature / 1000 / (RIG.top[sx] + 0.845 * (legK - 1));
+  height = Math.min(height, 1.955 / (RIG.top[sx] + 0.845 * (legK - 1)));
+  tr.height = height;
+  const girth = Math.pow(Math.sqrt(Math.max(17, bmi) / 22.5), 0.75);
+  tr.build = per.muscular ? Math.max(girth, 1.06) : girth;
+  tr.belly = per.muscular ? 1 : sx ? 1 + Math.max(0, bmi - 25) * 0.014 + Math.max(0, years - 45) * Math.max(0, bmi - 23) * 0.0004 : 1 + Math.max(0, bmi - 24) * 0.03;
+  tr.thigh = sx ? 1 + Math.max(0, bmi - 23) * 0.011 : 1;
+  const sh = (M.biacromial / 2000 / height - 0.02) / RIG.shX[sx] + (per.muscular ? 0.03 : 0);
+  const pelvisW = 1 + (tr.build - 1) * 0.7;
+  const hip = 1 + (M.hip / 1000 / height / (RIG.hip[sx] * pelvisW) - 1) / 0.8;
+  const armK = 1 + (M.arm / 1000 / height - RIG.arm[sx]) / RIG.upFore[sx];
+  tr.person = per;
+  tr.face = faceShape(per);
   const slouch = lerp(-0.03, 0.08, r()) + Math.max(0, age - 0.7) * 0.35;
   const w = r();
   let walk: WalkStyle;
@@ -378,9 +414,9 @@ export function refineLook(tr: LookHost, face: number): Look {
     shW: sh,
     hipW: hip,
     legK,
-    armK: lerp(0.97, 1.03, r()) * (0.5 + legK * 0.5),
+    armK,
     torsoK,
-    neckK: lerp(0.9, 1.1, r()),
+    neckK: 1,
     curl: lerp(0.38, 0.62, r()),
     curious: civ ? lerp(0.2, 1, r()) : 0.6,
     texting: civ && young && r() < 0.22,

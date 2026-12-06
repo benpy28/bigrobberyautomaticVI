@@ -41,9 +41,10 @@ describe('people looks', () => {
       tops.add(h.outfit[3]);
       if (l.gear) gear++;
       combos.add(`${h.outfit[3]}|${h.hair}|${l.gear}|${l.walk.stride}|${Math.round(l.shW * 20)}`);
+      // (measured shoulders and arms on the rig: women's run wider and longer than the base sculpt's)
       for (const k of [l.shW, l.hipW, l.legK, l.armK, l.torsoK, l.neckK]) {
-        expect(k).toBeGreaterThan(0.85);
-        expect(k).toBeLessThan(1.2);
+        expect(k).toBeGreaterThan(0.8);
+        expect(k).toBeLessThan(1.3);
       }
       // real skin keeps more red than green than blue
       expect(h.outfit[8]).toBeGreaterThan(h.outfit[9]);
