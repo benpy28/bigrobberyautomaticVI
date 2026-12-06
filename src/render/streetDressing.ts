@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import type { City } from '../world/city';
 import { busStops } from '../world/transit';
 import { metroStations } from '../world/metro';
-import { BOX, CYL, SPHERE } from './materials';
-import { hedgeMaterial } from './landmarks';
+import { CYL } from './materials';
 
 /**
  * Ultra: the pavements of the built-up districts get what real city pavements have between the lamp posts
- * and the bins: street trees in iron grates and bollards at the corners. Render-only: none of it is a
+ * and the bins: street trees (spots only: streetHD.ts draws them with its modelled species) and bollards
+ * at the corners. Render-only: none of it is a
  * Solid or a Prop, so the simulation is the same on every setting. Trees stand at the kerb line with the
  * lamps (the walking line stays clear); nothing goes in front of doors, bus stops or metro entrances.
  */
@@ -43,12 +43,8 @@ function hash(i: number, k: number): number {
   return s - Math.floor(s);
 }
 
-export function buildStreetDressing(city: City): THREE.Group {
-  const group = new THREE.Group();
-  const trunks = new Batch();
-  const crowns = new Batch();
-  const iron = new Batch();
-  const bollards = new Batch();
+/** Street-tree spots between the lamps and the bins (the HD tree models are placed by streetHD.ts). */
+export function dressingTreeSpots(city: City): { x: number; z: number; k: number }[] {
   const doors = city.buildings.map((b) => b.door);
   const stops = busStops(city);
   const metro = metroStations(city);
@@ -58,34 +54,9 @@ export function buildStreetDressing(city: City): THREE.Group {
     metro.some((m) => Math.hypot(m.x - x, m.z - z) < 5) ||
     city.props.some((p) => Math.hypot(p.x - x, p.z - z) < 2.6) ||
     !!city.waterAt(x, z);
-  let n = 0;
+  const out: { x: number; z: number; k: number }[] = [];
   const tree = (x: number, z: number): void => {
-    if (blocked(x, z)) return;
-    const k = n++;
-    const g = city.groundHeight(x, z);
-    const h = 4.2 + hash(k, 1) * 2.2;
-    const r = 1.6 + hash(k, 2) * 0.9;
-    // Grate: a square iron frame flush with the paving, dark soil inside.
-    iron.add(x, g + 0.012, z, 1.3, 0.024, 1.3, 0x1d1e1f);
-    iron.add(x, g + 0.016, z, 1.0, 0.024, 1.0, 0x2a2420);
-    // A slim trunk with a slight lean, staked young trees get a guard.
-    const lean = (hash(k, 3) - 0.5) * 0.08;
-    trunks.add(x, g + h * 0.32, z, 0.11, h * 0.64, 0.11, 0x4a3f36, 0, lean, lean * 0.5);
-    if (hash(k, 4) < 0.35) for (const s of [-1, 1]) iron.add(x + s * 0.32, g + 0.7, z, 0.025, 1.4, 0.025, 0x2b2d2f);
-    // Crown: three overlapping leafy masses, lifted clear of people's heads.
-    const leaf = [0x3c5a2c, 0x46632f, 0x334f2a, 0x55683a][Math.floor(hash(k, 5) * 4)];
-    for (let j = 0; j < 6; j++) {
-      const a = hash(k, 10 + j) * Math.PI * 2;
-      const d = j === 0 ? 0 : r * (0.45 + 0.25 * hash(k, 20 + j));
-      const cr = r * (j === 0 ? 0.8 : 0.5 + 0.2 * hash(k, 30 + j));
-      crowns.add(x + Math.cos(a) * d, g + h * 0.7 + (j === 0 ? 0.5 : hash(k, 40 + j) * 1.4), z + Math.sin(a) * d, cr, cr * 0.85, cr, leaf, a);
-    }
-  };
-  const bollard = (x: number, z: number): void => {
-    if (doors.some((d) => Math.hypot(d.x - x, d.z - z) < 3) || city.props.some((p) => Math.hypot(p.x - x, p.z - z) < 1.2)) return;
-    const g = city.groundHeight(x, z);
-    bollards.add(x, g + 0.45, z, 0.09, 0.9, 0.09, 0x26282a);
-    bollards.add(x, g + 0.82, z, 0.1, 0.06, 0.1, 0x8d8f91);
+    if (!blocked(x, z)) out.push({ x, z, k: out.length });
   };
   for (const b of city.blocks) {
     if (b.park || !DISTRICTS.has(b.district)) continue;
@@ -100,6 +71,27 @@ export function buildStreetDressing(city: City): THREE.Group {
       tree(box.minX + inset, z);
       tree(box.maxX - inset, z);
     }
+  }
+  return out;
+}
+
+export function buildStreetDressing(city: City): THREE.Group {
+  const group = new THREE.Group();
+  const bollards = new Batch();
+  const doors = city.buildings.map((b) => b.door);
+  const bollard = (x: number, z: number, k: number): void => {
+    if (doors.some((d) => Math.hypot(d.x - x, d.z - z) < 3) || city.props.some((p) => Math.hypot(p.x - x, p.z - z) < 1.2)) return;
+    const g = city.groundHeight(x, z);
+    // Not all quite plumb, a few repainted, one in a while knocked crooked.
+    const lean = hash(k, 7) < 0.12 ? (hash(k, 8) - 0.5) * 0.25 : (hash(k, 8) - 0.5) * 0.03;
+    const shade = hash(k, 9) < 0.25 ? 0x3a3c3f : 0x26282a;
+    bollards.add(x, g + 0.45, z, 0.09, 0.9, 0.09, shade, 0, lean, (hash(k, 10) - 0.5) * 0.03);
+    bollards.add(x, g + 0.82, z + lean * 0.37, 0.1, 0.06, 0.1, hash(k, 11) < 0.3 ? 0x9a8f6a : 0x8d8f91, 0, lean);
+  };
+  let n = 0;
+  for (const b of city.blocks) {
+    if (b.park || !DISTRICTS.has(b.district)) continue;
+    const { box } = b;
     // Corner bollards keep cars off the corner where the crossings start.
     if (b.district === 'downtown' || b.district === 'strip') {
       const cs: [number, number, number, number][] = [
@@ -110,39 +102,13 @@ export function buildStreetDressing(city: City): THREE.Group {
       ];
       for (const [cx, cz, sx, sz] of cs) {
         for (const t of [3.2, 4.6]) {
-          bollard(cx + sx * t, cz + sz * 0.45);
-          bollard(cx + sx * 0.45, cz + sz * t);
+          bollard(cx + sx * t, cz + sz * 0.45, n++);
+          bollard(cx + sx * 0.45, cz + sz * t, n++);
         }
       }
     }
   }
   const metalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.6 });
-  group.add(trunks.build(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95 }), true));
-  group.add(crowns.build(SPHERE, leafMaterial(), true));
-  group.add(iron.build(BOX, metalMat, false));
   group.add(bollards.build(CYL, metalMat, true));
   return group;
-}
-
-/** Leafy crowns: the hedge shader with a ragged, see-through silhouette (alpha to coverage under MSAA). */
-function leafMaterial(): THREE.MeshStandardMaterial {
-  const m = hedgeMaterial();
-  m.alphaToCoverage = true;
-  const base = m.onBeforeCompile;
-  m.onBeforeCompile = (sh, r) => {
-    base.call(m, sh, r);
-    sh.fragmentShader = sh.fragmentShader.replace(
-      '#include <alphatest_fragment>',
-      `#include <alphatest_fragment>
-      {
-        float rim = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
-        float holes = hN(vHW * 3.1) * 0.55 + hN(vHW * 7.3) * 0.45;
-        diffuseColor.a = smoothstep(rim * 0.9 - 0.05, rim * 0.9 + 0.08, holes + 0.12);
-        // Deeper inside the crown is darker.
-        diffuseColor.rgb *= mix(1.0, 0.7, rim * 0.0 + (1.0 - holes) * 0.4);
-      }`,
-    );
-  };
-  m.customProgramCacheKey = () => 'treeLeaf';
-  return m;
 }

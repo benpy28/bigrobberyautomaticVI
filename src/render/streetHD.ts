@@ -17,14 +17,16 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { City } from '../world/city';
 import { right } from '../core/math';
 import type { PropInstance } from './cityMesh';
+import { dressingTreeSpots } from './streetDressing';
+import { buildStreetClutter } from './streetClutter';
 
 type V3 = THREE.Vector3;
-const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
+export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
 const I = new THREE.Matrix4();
 
 /** Small deterministic random stream (the look is the same every load). */
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
   let s = (seed >>> 0) || 1;
   return () => {
     s = (s + 0x6d2b79f5) >>> 0;
@@ -34,13 +36,13 @@ function rng(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const hash = (n: number) => {
+export const hash = (n: number) => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 };
 
 /** Cheap smooth 3D value noise in [0, 1] (bark mottling, paint wear). */
-function noise3(x: number, y: number, z: number): number {
+export function noise3(x: number, y: number, z: number): number {
   const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
   const xf = x - xi, yf = y - yi, zf = z - zi;
   const s = (t: number) => t * t * (3 - 2 * t);
@@ -59,7 +61,7 @@ const _e = new THREE.Euler();
 const _s = new THREE.Vector3();
 const _p = new THREE.Vector3();
 /** Transform: translate, rotate (XYZ Euler), scale. */
-function M(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
+export function M(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, sz = sx): THREE.Matrix4 {
   return new THREE.Matrix4().compose(_p.set(x, y, z), _q.setFromEuler(_e.set(rx, ry, rz)), _s.set(sx, sy, sz));
 }
 
@@ -76,7 +78,7 @@ interface AddOpts {
  * Accumulates transformed pieces into one non-indexed geometry with per-vertex
  * colour, roughness/metalness (aRM) and how much the instance colour tints it (aTint).
  */
-class Geo {
+export class Geo {
   pos: number[] = [];
   nrm: number[] = [];
   col: number[] = [];
@@ -135,7 +137,7 @@ class Geo {
 }
 
 /** A tube along points with a radius per (t along, angle around): branches, poles, arms, palm trunks. */
-function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 6, capEnd = false): THREE.BufferGeometry {
+export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 6, capEnd = false): THREE.BufferGeometry {
   const n = pts.length;
   const pos: number[] = [];
   const nor: number[] = [];
@@ -186,7 +188,7 @@ function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 6, capE
 }
 
 /** Points along a quadratic Bézier. */
-function bez(a: V3, b: V3, c: V3, n: number): V3[] {
+export function bez(a: V3, b: V3, c: V3, n: number): V3[] {
   const out: V3[] = [];
   for (let i = 0; i <= n; i++) {
     const t = i / n;
@@ -196,15 +198,15 @@ function bez(a: V3, b: V3, c: V3, n: number): V3[] {
   return out;
 }
 
-const lathe = (pts: [number, number][], seg = 12) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg);
-const cyl = (rt: number, rb: number, h: number, seg = 10, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open);
-const rbox = (w: number, h: number, d: number, r = 0.02, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2.01, h / 2.01, d / 2.01));
-const BOXG = new THREE.BoxGeometry(1, 1, 1);
+export const lathe = (pts: [number, number][], seg = 12) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg);
+export const cyl = (rt: number, rb: number, h: number, seg = 10, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open);
+export const rbox = (w: number, h: number, d: number, r = 0.02, seg = 2) => new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2.01, h / 2.01, d / 2.01));
+export const BOXG = new THREE.BoxGeometry(1, 1, 1);
 // ---------------------------------------------------------------------------
 // Materials
 
 /** Hard-surface material: colour, roughness and metalness come from the vertices; instance colour only where aTint says. */
-function hardMaterial(): THREE.MeshStandardMaterial {
+export function hardMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1 });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
@@ -309,13 +311,13 @@ function foliageMaterial(map: THREE.Texture, uTime: { value: number }, key: stri
   return m;
 }
 
-function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   return [c, c.getContext('2d')!];
 }
-function tex(c: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
+export function tex(c: HTMLCanvasElement, srgb = true): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
@@ -603,7 +605,7 @@ function signAtlas(names: string[]): THREE.CanvasTexture {
 }
 
 /** Sign material: one atlas, each instance picks its cell (aCell = offset.xy, scale.zw). */
-function signMaterial(map: THREE.Texture): THREE.MeshStandardMaterial {
+export function signMaterial(map: THREE.Texture): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map, roughness: 0.38, metalness: 0.15 });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
@@ -625,7 +627,7 @@ interface Item {
 }
 
 /** One model (with its distance levels) drawn instanced, split into map chunks. */
-class Batch {
+export class Batch {
   items: Item[] = [];
   /**
    * @param levels geometry per level with the distance it starts at; null = hidden from there.
@@ -1310,32 +1312,36 @@ function bikeRack(withBike: boolean, seed: number): THREE.BufferGeometry {
   if (withBike) {
     const r = rng(seed);
     const col = new THREE.Color().setHSL(r(), 0.5, 0.35);
-    const x = 0.13 + 0.6 * Math.floor(r() * 2);
-    const wheel = new THREE.TorusGeometry(0.33, 0.022, 6, 28);
-    const rim = new THREE.TorusGeometry(0.3, 0.008, 4, 28);
-    const fz = 0.52;
-    const bz = -0.52;
-    for (const z of [fz, bz]) {
-      g.add(wheel, M(x, 0.34, z, 0, Math.PI / 2, 0), 0x161616, 0.8, 0);
-      g.add(rim, M(x, 0.34, z, 0, Math.PI / 2, 0), 0xb9bec2, 0.3, 0.9);
-      for (let k = 0; k < 6; k++) g.add(cyl(0.003, 0.003, 0.6, 3), M(x, 0.34, z, k * 0.5236, 0, 0), 0xb0b4b8, 0.3, 0.9);
-    }
-    // Diamond frame.
-    const BB = V(x, 0.3, -0.05);
-    const seat = V(x, 0.82, -0.2);
-    const head = V(x, 0.8, 0.38);
-    const frame = (a: V3, b: V3, rr = 0.016) => g.add(tube([a, b], () => rr, 6), I, col, 0.35, 0.5);
-    frame(BB, seat);
-    frame(BB, head, 0.018);
-    frame(seat.clone().add(V(0, -0.04, 0)), head.clone().add(V(0, -0.05, 0)));
-    frame(V(x, 0.34, bz), BB, 0.012);
-    frame(V(x, 0.34, bz), seat, 0.012);
-    frame(head, V(x, 0.34, fz), 0.014);
-    g.add(rbox(0.1, 0.04, 0.24, 0.015), M(x, 0.86, -0.22), 0x1a1a1a, 0.6, 0);
-    frame(head, V(x, 0.95, 0.34), 0.012);
-    g.add(cyl(0.012, 0.012, 0.52, 6), M(x, 0.95, 0.34, Math.PI / 2, 0, Math.PI / 2), 0x222222, 0.5, 0.4);
+    addBicycle(g, 0.13 + 0.6 * Math.floor(r() * 2), col);
   }
   return g.build();
+}
+
+/** A bicycle standing upright along Z at x (wheels on the ground, front wheel towards +Z). */
+export function addBicycle(g: Geo, x: number, col: THREE.Color): void {
+  const wheel = new THREE.TorusGeometry(0.33, 0.022, 6, 28);
+  const rim = new THREE.TorusGeometry(0.3, 0.008, 4, 28);
+  const fz = 0.52;
+  const bz = -0.52;
+  for (const z of [fz, bz]) {
+    g.add(wheel, M(x, 0.34, z, 0, Math.PI / 2, 0), 0x161616, 0.8, 0);
+    g.add(rim, M(x, 0.34, z, 0, Math.PI / 2, 0), 0xb9bec2, 0.3, 0.9);
+    for (let k = 0; k < 6; k++) g.add(cyl(0.003, 0.003, 0.6, 3), M(x, 0.34, z, k * 0.5236, 0, 0), 0xb0b4b8, 0.3, 0.9);
+  }
+  // Diamond frame.
+  const BB = V(x, 0.3, -0.05);
+  const seat = V(x, 0.82, -0.2);
+  const head = V(x, 0.8, 0.38);
+  const frame = (a: V3, b: V3, rr = 0.016) => g.add(tube([a, b], () => rr, 6), I, col, 0.35, 0.5);
+  frame(BB, seat);
+  frame(BB, head, 0.018);
+  frame(seat.clone().add(V(0, -0.04, 0)), head.clone().add(V(0, -0.05, 0)));
+  frame(V(x, 0.34, bz), BB, 0.012);
+  frame(V(x, 0.34, bz), seat, 0.012);
+  frame(head, V(x, 0.34, fz), 0.014);
+  g.add(rbox(0.1, 0.04, 0.24, 0.015), M(x, 0.86, -0.22), 0x1a1a1a, 0.6, 0);
+  frame(head, V(x, 0.95, 0.34), 0.012);
+  g.add(cyl(0.012, 0.012, 0.52, 6), M(x, 0.95, 0.34, Math.PI / 2, 0, Math.PI / 2), 0x222222, 0.5, 0.4);
 }
 
 function bench(): THREE.BufferGeometry {
@@ -1598,7 +1604,8 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   })(), 0], [null, 200]], signMat, true, 'aCell', 4);
   const pools: { x: number; y: number; z: number; tag: number; s: number }[] = [];
 
-  const trees = SPECIES.map((sp, i) => makeTree(sp, 101 + i * 37));
+  // Two growth forms per species, so a row of street trees is never a row of clones.
+  const trees = SPECIES.flatMap((sp, i) => [makeTree(sp, 101 + i * 37), makeTree(sp, 977 + i * 53)]);
   const treeWood = trees.map((t) => new Batch([[t.wood, 0], [t.woodLo, 140]], hard, true));
   const treeLeaves = trees.map((t) => new Batch([[t.leaves, 0], [t.leavesLo, 140]], leafMat, true));
   const palms = [makePalm('queen', 9), makePalm('date', 21)];
@@ -1643,6 +1650,27 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     return false;
   };
 
+  /** A street tree: random turn, a slight lean, crowns a little wider or narrower than the model. */
+  const treeMatrix = (x: number, y: number, z: number, k: number, s: number) => {
+    const lean = 0.012 + hash(k * 1.31) * 0.05;
+    const dir = hash(k * 2.17) * Math.PI * 2;
+    const wide = 0.86 + hash(k * 3.9) * 0.3;
+    return M(x, y, z, Math.cos(dir) * lean, hash(k * 4.3) * Math.PI * 2, Math.sin(dir) * lean, s * wide, s * (0.88 + hash(k * 6.1) * 0.24), s * wide * (0.92 + hash(k * 7.7) * 0.16));
+  };
+  // The extra street trees of the built-up districts (spots from streetDressing.ts), in grates.
+  for (const t of dressingTreeSpots(city)) {
+    const gy = city.groundHeight(t.x, t.z);
+    const k = 5000 + t.k;
+    const id = city.districtAt(t.x, t.z).id;
+    const sp = (id === 'heights' ? (hash(k) < 0.6 ? 2 : 0) : id === 'harbor' ? 1 : Math.floor(hash(k) * 3) % 3) * 2 + (hash(k * 5.3) < 0.5 ? 0 : 1);
+    const s = 0.62 + hash(k * 1.9) * 0.4;
+    const m = treeMatrix(t.x, gy, t.z, k, s);
+    treeWood[sp].add(m);
+    const turn = hash(k * 0.37) < 0.08;
+    treeLeaves[sp].add(m, turn ? new THREE.Color(1.25, 0.95, 0.45) : new THREE.Color(0.88 + hash(k * 2.1) * 0.24, 0.9 + hash(k * 2.9) * 0.18, 0.85 + hash(k * 2.3) * 0.2));
+    grate.add(trsY(t.x, gy + 0.025, t.z, 0));
+    if (hash(k * 8.3) < 0.6) litter.add(trsY(t.x + (hash(k * 3.3) - 0.5) * 1.6, gy + 0.03, t.z + (hash(k * 4.4) - 0.5) * 1.6, hash(k) * 6.28, 0.7 + hash(k * 5.5) * 0.5));
+  }
   const BIN_COLS = [0x2d3b33, 0x1f2326, 0x30353a, 0x3b4a3e];
   const NEWS_COLS = [0x1d4ed8, 0xc62828, 0xe8a317, 0x2e7d32, 0x37474f];
   const CANOPY = [0x8c1d24, 0x1f3f5c, 0x2f5d43, 0xd9cdb0, 0x5a2a3c, 0xc4581d];
@@ -1654,8 +1682,10 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     const at = trsY(p.x, gy, p.z, p.rot);
     if (p.kind === 'lamp') {
       const style = heritage(p.x, p.z) ? 2 : cobraDistrict(p.x, p.z) ? 1 : 0;
-      lampBatches[style].add(at, 0xffffff, pi);
-      lampLens[style].add(at, 0xffffff, pi);
+      // Posts are never quite plumb.
+      const lt = M(p.x, gy, p.z, (h1 - 0.5) * 0.016, p.rot, (h2 - 0.5) * 0.016);
+      lampBatches[style].add(lt, 0xffffff, pi);
+      lampLens[style].add(lt, 0xffffff, pi);
       const reach = lampModels[style].reach;
       const fx = Math.sin(p.rot);
       const fz = Math.cos(p.rot);
@@ -1668,9 +1698,9 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       }
     } else if (p.kind === 'palm' && !palmy(p.x, p.z)) {
       const id = city.districtAt(p.x, p.z).id;
-      const sp = id === 'westgate' ? (h1 < 0.75 ? 0 : 1) : id === 'canals' ? (h1 < 0.7 ? 1 : 0) : id === 'heights' ? (h1 < 0.6 ? 2 : 0) : Math.floor(h1 * 3) % 3;
-      const s = 0.85 + h2 * 0.4;
-      const m = trsY(p.x, gy, p.z, p.rot, s, s * (0.92 + hash(pi + 5) * 0.16));
+      const sp = (id === 'westgate' ? (h1 < 0.75 ? 0 : 1) : id === 'canals' ? (h1 < 0.7 ? 1 : 0) : id === 'heights' ? (h1 < 0.6 ? 2 : 0) : Math.floor(h1 * 3) % 3) * 2 + (hash(pi * 5.3) < 0.5 ? 0 : 1);
+      const s = 0.78 + h2 * 0.5;
+      const m = treeMatrix(p.x, gy, p.z, pi, s);
       treeWood[sp].add(m, 0xffffff, pi);
       // Leaf colour drifts a little tree to tree (one in twelve already turning).
       const turn = hash(pi * 0.37) < 0.08;
@@ -1678,6 +1708,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       treeLeaves[sp].add(m, lc, pi);
       if (onPaving(p.x, p.z)) grate.add(trsY(p.x, gy + 0.025, p.z, Math.round(p.rot / (Math.PI / 2)) * (Math.PI / 2)));
       litter.add(trsY(p.x + (h1 - 0.5) * 1.5, gy + 0.03, p.z + (h2 - 0.5) * 1.5, h1 * 6.28, 0.8 + h2 * 0.6));
+      if (hash(pi * 9.1) < 0.5) litter.add(trsY(p.x + (h2 - 0.5) * 3, gy + 0.031, p.z + (h1 - 0.5) * 3, h2 * 6.28, 0.6 + h1 * 0.5));
     } else if (p.kind === 'palm') {
       const k = h1 < 0.7 ? 0 : 1;
       const s = (k === 0 ? 0.8 : 0.85) + h2 * 0.4;
@@ -1688,7 +1719,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
       const yellow = city.districtAt(p.x, p.z).id === 'harbor' || h1 < 0.15;
       small.hydrant.add(trsY(p.x, gy, p.z, p.rot + (h2 - 0.5) * 0.6), yellow ? 0xd9a514 : 0xb5161b, pi);
     } else if (p.kind === 'bin') {
-      small.bin.add(trsY(p.x, gy, p.z, p.rot), BIN_COLS[Math.floor(h1 * BIN_COLS.length)], pi);
+      small.bin.add(trsY(p.x, gy, p.z, p.rot + (h2 - 0.5) * 0.5), new THREE.Color(BIN_COLS[Math.floor(h1 * BIN_COLS.length)]).multiplyScalar(0.75 + hash(pi * 3.7) * 0.45), pi);
     } else if (p.kind === 'newsbox') {
       small.newsbox.add(trsY(p.x, gy, p.z, p.rot + (h2 - 0.5) * 0.3), NEWS_COLS[Math.floor(h1 * NEWS_COLS.length)], pi);
     } else if (p.kind === 'mailbox') {
@@ -1707,7 +1738,11 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     } else if (p.kind === 'cart') {
       small.cart.add(at, [0xc62828, 0x1565c0, 0x2e7d32, 0xf9a825][Math.floor(h1 * 4)], pi);
     } else {
-      small.bench.add(at, WOOD_COLS[Math.floor(h1 * WOOD_COLS.length)], pi);
+      // Benches weather differently: fresh varnish, sun-bleached grey, darkened with grime.
+      const wood = new THREE.Color(WOOD_COLS[Math.floor(h1 * WOOD_COLS.length)]);
+      if (h2 < 0.3) wood.lerp(new THREE.Color(0x8a8780), 0.55);
+      wood.multiplyScalar(0.7 + hash(pi * 4.7) * 0.4);
+      small.bench.add(at, wood, pi);
     }
   });
   const all: Batch[] = [...lampBatches, ...lampLens, ...treeWood, ...treeLeaves, ...palmTrunk, ...palmFronds, ...Object.values(small), ...shrubs, flowers, signs];
@@ -1727,6 +1762,9 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   const poolBatch = new Batch([[new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), 0], [null, 600]], poolMat, false);
   for (const pl of pools) poolBatch.add(M(pl.x, pl.y + 0.06, pl.z, 0, 0, 0, pl.s, 1, pl.s), 0xffc27a, pl.tag);
   group.add(poolBatch.build(registry, city, 150, true));
+
+  // The lived-in layer: rubbish, bins, bikes, posters, scaffolding, road works, pigeons, lanterns.
+  group.add(buildStreetClutter(city, { hard, uNight, registry }));
 
   // Per frame: wind time, and the lamp glass lights up at dusk.
   const dayLens = new THREE.Color(0.36, 0.37, 0.36);

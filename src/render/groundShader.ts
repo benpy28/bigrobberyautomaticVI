@@ -68,6 +68,55 @@ function dataTex(data: Uint8Array | Float32Array, w: number, h: number): THREE.D
   return t;
 }
 
+/** District order for the ground shader (gDI.x). */
+const DISTRICT_INDEX: Record<DistrictId, number> = {
+  strip: 0, downtown: 1, heights: 2, harbor: 3, coral: 4, lantern: 5, canals: 6, westgate: 7, palmcrest: 8,
+};
+/** How worn the streets are per district (cracks, potholes, weeds, faded paint). */
+const DISTRICT_AGE: Record<DistrictId, number> = {
+  strip: 0.3, downtown: 0.35, heights: 0.5, harbor: 0.95, coral: 0.65, lantern: 0.85, canals: 0.8, westgate: 0.75, palmcrest: 0.1,
+};
+
+/**
+ * Road stencil atlas (4 x 2 cells, white on black): the words are drawn to fill each cell and stretched
+ * along the lane in the shader, like real elongated road lettering. Two-line words read bottom to top
+ * (the first word nearest the driver).
+ */
+function roadTextAtlas(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 512;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 1024, 512);
+  g.fillStyle = '#fff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const cells: string[][] = [['SLOW'], ['STOP'], ['BUS'], ['CLEAR', 'KEEP'], ['ONLY', 'BUS'], ['XING'], ['AHEAD', 'STOP'], ['ONLY', 'LOADING']];
+  cells.forEach((lines, k) => {
+    const cx = (k % 4) * 256;
+    const cy = Math.floor(k / 4) * 256;
+    const n = lines.length;
+    const lh = (256 - 24) / n;
+    lines.forEach((t, i) => {
+      g.save();
+      g.font = 'bold 100px "Arial Narrow", Arial, Helvetica, sans-serif';
+      const w = g.measureText(t).width;
+      g.translate(cx + 128, cy + 12 + lh * (i + 0.5));
+      // Fill the cell: squeeze the word to the cell width, stretch it to the line height.
+      g.scale((256 - 28) / w, (lh * 0.86) / 72);
+      g.fillText(t, 0, 4);
+      g.restore();
+    });
+  });
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.NoColorSpace;
+  t.anisotropy = 8;
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  return t;
+}
+
 const GLSL_COMMON = /* glsl */ `
 varying vec3 vGPos;
 uniform sampler2D uGMask;
@@ -85,6 +134,8 @@ uniform float uGNight;
 uniform sampler2D uGLamps;
 uniform vec4 uGLampGrid; // minX, minZ, 1/cell, unused
 uniform vec2 uGLampN;    // cells along x, z
+uniform sampler2D uGText;  // road stencil atlas, 4 x 2 cells
+uniform sampler2D uGDist;  // per block: district id, age, random, park
 
 float gHash(vec2 p) {
   uvec2 q = uvec2(ivec2(floor(p)) + ivec2(65536));
@@ -127,6 +178,54 @@ float gStripes(float x, float P, float D, float fw) {
 }
 // Joint lines of width w centred on multiples of P.
 float gJoints(float x, float P, float w, float fw) { return gStripes(x + 0.5 * w, P, w / P, fw); }
+// Road stencil text: uv inside the cell (u left to right for the reader, v = 0 nearest the junction).
+float gTextAt(float cell, vec2 uv, vec2 dUVx, vec2 dUVy) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
+  vec2 cc = vec2(mod(cell, 4.0), floor(cell / 4.0));
+  vec2 t = vec2((cc.x + uv.x) * 0.25, 1.0 - (cc.y + uv.y) * 0.5);
+  vec2 sc = vec2(0.25, -0.5);
+  return textureGrad(uGText, t, dUVx * sc, dUVy * sc).r;
+}
+// Fallen leaves: one leaf at most per 20 cm cell (dens = share of cells with a leaf). rgb colour, a coverage.
+vec4 gLeaves(vec2 p, float dens, float fw) {
+  if (fw > 0.03 || dens <= 0.0) return vec4(0.0);
+  vec2 lp = p * 5.0;
+  vec2 id = floor(lp);
+  vec2 hh = gHash2(id + 71.0);
+  if (hh.x > dens) return vec4(0.0);
+  vec2 f = fract(lp) - 0.5 - (gHash2(id + 13.0) - 0.5) * 0.35;
+  float a = hh.y * 6.283;
+  vec2 d = mat2(cos(a), sin(a), -sin(a), cos(a)) * f;
+  float sz = 0.17 + 0.15 * gHash(id + 5.0);
+  float leaf = 1.0 - smoothstep(0.75, 1.0, length(d / vec2(sz, sz * 0.5)));
+  float hc = gHash(id + 9.0);
+  vec3 col = mix(vec3(0.3, 0.13, 0.04), vec3(0.46, 0.3, 0.07), hc);
+  col = mix(col, vec3(0.16, 0.18, 0.06), step(0.82, gHash(id + 19.0)));
+  col *= 0.75 + 0.35 * smoothstep(-0.5, 0.5, d.x / sz);
+  return vec4(col, leaf * (1.0 - smoothstep(0.012, 0.03, fw)));
+}
+// Painted kerbs (American districts): red no-stopping kerb at some corners, yellow loading stretches.
+vec4 gKerbPaint(vec2 p, vec4 RX, vec4 RZ, float along, float fw) {
+  if (gDI.x > 5.5 && gDI.x < 7.5) return vec4(0.0);
+  vec2 qq = vec2(abs(p.x - RX.x) - RX.y * 0.5, abs(p.y - RZ.x) - RZ.y * 0.5);
+  float dJ = max(qq.x, qq.y);
+  vec2 corner = vec2(floor(RX.x) + sign(p.x - RX.x) * 0.25, floor(RZ.x) + sign(p.y - RZ.x) * 0.25);
+  float hcn = gHash(corner * 1.7 + vec2(qq.x > qq.y ? 3.0 : 5.0));
+  vec3 col = vec3(0.0);
+  float a = 0.0;
+  if (hcn < 0.5 && dJ < 5.5 + 5.0 * hcn) { col = vec3(0.42, 0.05, 0.035); a = 1.0; }
+  float cl = floor(along / 26.0);
+  vec2 lid = vec2(cl, floor((qq.x > qq.y ? RZ.x : RX.x)) + (qq.x > qq.y ? sign(p.y - RZ.x) : sign(p.x - RX.x)) * 0.5);
+  if (a == 0.0 && dJ > 10.0 && gHash(lid + 41.0) < 0.14) {
+    float ca = (cl + 0.3 + 0.2 * gHash(lid + 3.0)) * 26.0;
+    float ln = 6.0 + 6.0 * gHash(lid + 7.0);
+    if (along > ca && along < ca + ln) { col = vec3(0.47, 0.36, 0.08); a = 1.0; }
+  }
+  // Old paint: faded, flaking off the stone in patches.
+  float wear = gNoise(vec2(along * 3.0, dJ * 0.7)) * 0.6 + gNoiseAA(p * 25.0, fw * 25.0) * 0.4;
+  a *= smoothstep(0.25, 0.45, wear) * (0.75 + 0.25 * gNoise(vec2(along * 0.4, 9.0)));
+  return vec4(col, a);
+}
 // Cellular: x = F2 - F1 (0 on the cell borders), y = a per-cell random.
 vec2 gCell(vec2 p) {
   vec2 i = floor(p);
@@ -230,6 +329,18 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     if (R.w > 0.5) t1 = min(t1, min(abs(aa - 3.0), abs(aa - 9.4)));
     track = smoothstep(0.5, 0.15, abs(t1 - 0.85));
     float oil = smoothstep(0.55, 0.12, t1) * smoothstep(0.35, 0.75, gFbm(vec2(along * 0.12, across * 1.5), fw * 0.4));
+    // Cars queue at the lights: oil pools in the lane centre before the stop line, plus single drips.
+    float queue = smoothstep(18.0, 6.0, dEnd) * smoothstep(3.7, 4.8, dEnd) * step(0.0, across * side);
+    oil = max(oil, queue * smoothstep(0.8, 0.15, t1) * smoothstep(0.3, 0.62, gFbm(p * 1.3 + 7.0, fw * 1.3)));
+    if (fw < 0.03) {
+      vec2 dq = vec2(along * 2.2, across * 3.0);
+      vec2 did = floor(dq);
+      vec2 dh = gHash2(did + 211.0);
+      float dr = 0.12 + 0.25 * dh.y;
+      float drip = (1.0 - smoothstep(dr * 0.6, dr, length(fract(dq) - 0.5 - (gHash2(did + 5.0) - 0.5) * 0.4)))
+        * step(dh.x, 0.06 + 0.22 * queue) * smoothstep(1.0, 0.3, t1) * (1.0 - smoothstep(0.012, 0.03, fw));
+      oil = max(oil, drip * 0.9);
+    }
     c *= 1.0 + 0.07 * track;
     c = mix(c, vec3(0.028, 0.027, 0.03), oil * 0.6);
     r -= 0.26 * track + 0.2 * oil;
@@ -270,9 +381,54 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
       seal = max(seal, gBand(d, 0.03, fw));
       c = mix(c, c * 0.7, tin);
     }
+    // Utility trenches dug along the lane near the kerb (gas, water, fibre), filled with newer asphalt.
+    float cellL = floor(along / 70.0);
+    vec2 lid2 = vec2(cellL, rid + (across < 0.0 ? 401.0 : 402.0));
+    if (gHash(lid2) < 0.22 + 0.15 * gDI.y && dEnd > 2.0) {
+      float a0 = (cellL + 0.05 + 0.3 * gHash(lid2 + 1.0)) * 70.0;
+      float L = 10.0 + 35.0 * gHash(lid2 + 2.0);
+      float tw = 0.3 + 0.25 * gHash(lid2 + 3.0);
+      float tc = hw - 1.0 - 2.2 * gHash(lid2 + 4.0);
+      float d = max(abs(aa - tc + (gNoise(vec2(along * 0.3, rid)) - 0.5) * 0.04) - tw, abs(along - a0 - L * 0.5) - L * 0.5);
+      float tin = 1.0 - smoothstep(-0.5 * fw, 0.5 * fw, d);
+      patchIn = max(patchIn, tin);
+      seal = max(seal, gBand(d, 0.025, fw));
+      c = mix(c, c * (gHash(lid2 + 5.0) < 0.5 ? 0.72 : 1.18), tin);
+      dep += 0.12 * tin;
+    }
     c = mix(c, vec3(0.03), seal * 0.6);
     r = mix(r, 0.6, seal);
     h += 0.003 * seal + 0.004 * patchIn;
+  }
+
+  // Tar snakes: wandering bands of glossy crack sealer, mostly in the wheel paths and the lane joints,
+  // and a sealed block-crack network on the old surfaces. Wide enough to read from a car.
+  if (seg && fw < 0.15) {
+    float snake = 0.0;
+    float cs = floor(along / 23.0);
+    for (int k = 0; k < 2; k++) {
+      vec2 sid = vec2(cs * 2.0 + float(k), rid + (across < 0.0 ? 501.0 : 502.0));
+      float hs = gHash(sid);
+      if (hs < 0.45 + 0.3 * gDI.y) {
+        float s0 = (cs + gHash(sid + 1.0) * 0.6) * 23.0;
+        float sl = 4.0 + 16.0 * gHash(sid + 2.0);
+        float base = k == 0 ? R.z + (gHash(sid + 3.0) - 0.5) * 2.0 : (R.w > 0.5 ? hw * 0.5 : 0.25) + (gHash(sid + 3.0) - 0.5) * 0.6;
+        float wander = (gNoise(vec2(along * 0.35, sid.y + float(k) * 9.0)) - 0.5) * 0.9 + (gNoise(vec2(along * 2.1, sid.y)) - 0.5) * 0.12;
+        float d = aa - base - wander;
+        float inside = smoothstep(s0, s0 + 0.5, along) * (1.0 - smoothstep(s0 + sl - 0.5, s0 + sl, along));
+        snake = max(snake, gBand(d, 0.012 + 0.012 * gNoise(vec2(along * 3.0, sid.x)), fw) * inside);
+      }
+    }
+    if (gDI.y > 0.45 && patchIn < 0.5) {
+      vec2 wv = (vec2(gNoise(p * 0.9), gNoise(p * 0.9 + 9.0)) - 0.5) * 0.6;
+      vec2 cl = gCell(p * 0.55 + wv);
+      float net = gBand(cl.x / 0.55 * 0.5, 0.012, fw) * smoothstep(0.62, 0.76, gNoise(p * 0.12 + 3.0) + 0.25 * (gDI.y - 0.45));
+      snake = max(snake, net);
+    }
+    snake *= 1.0 - smoothstep(0.08, 0.15, fw);
+    c = mix(c, vec3(0.018, 0.018, 0.02), snake * 0.9);
+    r = mix(r, 0.38, snake);
+    h += 0.0025 * snake;
   }
 
   // Cracks: alligator cracking in the wheel paths of old surfaces, transverse cracks
@@ -311,11 +467,38 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     h += -0.012 * cr + 0.002 * sealant;
   }
 
+  // Potholes: ravelled edges, broken aggregate inside, they hold water. More of them in the old districts.
+  if (fw < 0.06) {
+    vec2 pc = floor(p / 7.0);
+    vec2 ph = gHash2(pc + 401.0);
+    if (ph.x < 0.008 + 0.03 * gDI.y) {
+      vec2 o = (pc + 0.2 + 0.6 * gHash2(pc + 31.0)) * 7.0;
+      vec2 dp = p - o;
+      float rad = 0.16 + 0.42 * ph.y * ph.y;
+      float ang = atan(dp.y, dp.x);
+      float edge = rad * (0.7 + 0.3 * gNoise(vec2(ang * 1.6 + pc.x, pc.y)) + 0.3 * gNoise(p * 9.0));
+      float dd = length(dp) - edge;
+      float hole = 1.0 - smoothstep(-0.5 * fw, 0.5 * fw, dd);
+      float ravel = (1.0 - smoothstep(0.0, 0.12 + rad * 0.3, dd)) * (1.0 - hole) * smoothstep(0.4, 0.7, gNoise(p * 30.0));
+      float depth = smoothstep(0.0, -0.08 - rad * 0.2, dd);
+      vec2 cl = gCell(p * 38.0);
+      vec3 inside = vec3(0.075, 0.07, 0.065) * (0.55 + 0.7 * cl.y) * mix(0.45, 1.0, smoothstep(0.0, 0.2, cl.x)) * mix(1.0, 0.55, depth);
+      c = mix(c, inside, hole);
+      c = mix(c, c * 1.25 + 0.012, ravel * 0.6);
+      r = mix(r, 0.95, hole);
+      h += -0.045 * depth * hole + 0.002 * (cl.x - 0.2) * hole - 0.004 * ravel;
+      dep += 0.9 * hole;
+    }
+  }
+
   // Resurfaced stretches, skid marks before the junctions, oil where cars park.
   if (seg) {
     float lc = floor((along + rid * 3.7) / 57.0);
     float tone = gHash(vec2(lc * 2.0 + (across < 0.0 ? 0.0 : 1.0), rid + 91.0));
     c *= 0.88 + 0.24 * tone;
+    // Freshly resurfaced stretches (the same ones with crisp paint) are blacker; old ones bleach grey.
+    float freshA = gHash(vec2(lc * 2.0 + 0.5, rid + 191.0));
+    c *= freshA > 0.78 ? 0.72 : 1.0 + 0.05 * gDI.y;
     if (dEnd > 3.0 && dEnd < 30.0) {
       vec2 kid = vec2(floor(along / 40.0), rid + (across < 0.0 ? 5.0 : 6.0));
       if (gHash(kid) < 0.35) {
@@ -352,19 +535,66 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     pw = max(pw, gBand(aa - (hw - 0.6), 0.06, fw));
     pw *= 1.0 - lines;
     py *= 1.0 - lines;
+    // Road text (SLOW / STOP / BUS / KEEP CLEAR) on some approaches, readable from the driver's seat.
+    if (dEnd > 4.0 && dEnd < 22.0 && across * side > 0.0 && fw < 0.2) {
+      vec2 aid = vec2(floor(RX.x) + floor(RZ.x) * 1.37, (inX ? 3.0 : 7.0) + side * 11.0);
+      float ha = gHash(aid);
+      float cell = -1.0;
+      float lc = R.z;
+      float W = 2.1;
+      float L = 3.3;
+      float d0 = 9.0;
+      if (R.w > 0.5) {
+        if (ha < 0.35) { cell = 2.0; lc = hw * 0.75; d0 = 7.5; }
+        else if (ha < 0.55) { cell = 0.0; lc = hw * 0.25; }
+      } else if (ha < 0.3) cell = 0.0;
+      else if (ha < 0.45) { cell = 1.0; d0 = 4.6; }
+      else if (ha < 0.56) { cell = 3.0; L = 6.0; d0 = 10.5; }
+      if (cell >= 0.0) {
+        vec2 uv = vec2((across * side - lc + W * 0.5) / W, (dEnd - d0) / L);
+        vec2 dA = inX ? vec2(gDpx.x, gDpy.x) : vec2(gDpx.y, gDpy.y);
+        float sgE = inX ? sign(p.y - RZ.x) : sign(p.x - RX.x);
+        vec2 dE = (inX ? vec2(gDpx.y, gDpy.y) : vec2(gDpx.x, gDpy.x)) * sgE;
+        float txt = gTextAt(cell, uv, vec2(side * dA.x / W, dE.x / L), vec2(side * dA.y / W, dE.y / L));
+        pw = max(pw, smoothstep(0.3, 0.6, txt) * (1.0 - lines));
+      }
+    }
+    // Parking bays along the kerb of the side streets, away from the junctions.
+    if (R.w < 0.5 && dEnd > 9.0 && gHash(vec2(floor(along / 48.0), rid + (across < 0.0 ? 61.0 : 62.0))) < 0.5) {
+      pw = max(pw, gBand(aa - (hw - 1.2), 0.6, fw) * gJoints(along, 6.0, 0.1, fw));
+    }
     float xs = across + hw - 1.0;
     float zebra = gStripes(xs, 1.3, 0.5, fw) * step(0.0, xs) * step(aa, hw - 0.5) * gBand(dEnd - 1.8, 1.3, fw);
     float stopL = gBand(dEnd - 3.6, 0.2, fw) * step(0.0, across * side) * step(aa, hw - 0.5);
     pw = max(pw, max(zebra, stopL));
     float wear = gNoise(p * vec2(1.3, 1.9)) * 0.6 + gNoiseAA(p * 8.0, fw * 8.0) * 0.4;
-    float keep = smoothstep(0.12, 0.45, wear + 0.2 - 0.38 * track);
+    // Each stretch was painted at a different time: some lines are fresh, most are tired.
+    float fresh = gHash(vec2(floor((along + rid * 3.7) / 57.0) * 2.0 + 0.5, rid + 191.0));
+    float keep = smoothstep(0.12, 0.45, wear + 0.2 - 0.38 * track + (fresh > 0.78 ? 0.3 : -0.14 * gDI.y - 0.06));
     float chips = 1.0 - 0.7 * smoothstep(0.55, 0.8, g1) * fa;
     float paint = keep * chips;
     vec3 pcol = mix(vec3(0.56, 0.56, 0.54), vec3(0.58, 0.38, 0.035), py / max(pw + py, 1e-3));
     float cov = max(pw, py) * paint;
-    c = mix(c, pcol * (0.85 + 0.15 * g2), cov);
+    c = mix(c, pcol * (0.85 + 0.15 * g2) * mix(1.0, 0.82, fresh < 0.78 ? gDI.y : 0.0), cov);
     r = mix(r, 0.62, cov);
     h += 0.0012 * cov;
+    // Ghost lines: the old marking, ground off and repainted half a metre over, still shows.
+    float gh = gHash(vec2(floor((along + rid * 3.7) / 57.0), rid + 313.0));
+    if (gh < 0.4 && dEnd > 3.5) {
+      float base = R.w > 0.5 ? hw * 0.5 * sign(across) : 0.0;
+      float off = base + (gh < 0.2 ? -1.0 : 1.0) * (0.35 + 0.5 * fract(gh * 7.0));
+      float ghost = gBand(across - off, 0.08, fw) * gStripes(along + 1.7 + 3.0 * gh, 6.0, 0.55, fw) * (1.0 - lines);
+      float scar = gBand(across - off, 0.17, fw) * (1.0 - lines);
+      c = mix(c, c * 1.12 + 0.012, scar * 0.5);
+      c = mix(c, vec3(0.3, 0.3, 0.29), ghost * 0.3 * smoothstep(0.2, 0.6, wear));
+      r = mix(r, 0.8, scar * 0.5);
+    }
+    // Double yellow lines along the kerb in Westgate.
+    if (abs(gDI.x - 7.0) < 0.5 && gk < 1.0 && gHash(vec2(floor(along / 34.0), rid + (across < 0.0 ? 71.0 : 72.0))) < 0.75) {
+      float dy = max(gBand(gk - 0.62, 0.045, fw), gBand(gk - 0.78, 0.045, fw)) * keep * chips;
+      c = mix(c, vec3(0.58, 0.4, 0.04) * (0.85 + 0.15 * g2), dy);
+      r = mix(r, 0.62, dy);
+    }
   }
 
   // Cable-car tracks: steel rails in a concrete strip with the cable slot between.
@@ -445,6 +675,35 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
       r = mix(r, 0.5, frame);
       s.metal = max(s.metal, 0.35 * frame * (1.0 - slots));
       h += -0.012 * slots - 0.002 * frame;
+    }
+  }
+
+  // Silt fans round the drains, litter washed into the gutter.
+  if (seg && dEnd > 5.0 && gk < 1.6) {
+    float cd = floor(along / 31.0);
+    vec2 did = vec2(cd, rid + (across < 0.0 ? 11.0 : 29.0));
+    float ca = (cd + 0.2 + 0.6 * gHash(did)) * 31.0;
+    float fan = 1.0 - smoothstep(0.3, 1.0, length(vec2((along - ca) * 0.55, gk * 0.9)) + (gNoise(p * 4.0) - 0.5) * 0.35);
+    fan *= smoothstep(0.45, 0.6, gHash(did + 9.0) + 0.3);
+    c = mix(c, vec3(0.085, 0.07, 0.05) * (0.7 + 0.6 * gNoiseAA(p * 18.0, fw * 18.0)), fan * 0.55);
+    r = mix(r, 0.95, fan * 0.4);
+    dep += 0.25 * fan;
+  }
+  if (gk < 0.5 && fw < 0.025) {
+    vec2 lq = vec2(along * 3.0, gk * 4.0);
+    vec2 lid = floor(lq);
+    vec2 lh = gHash2(lid + vec2(rid, 17.0));
+    if (lh.x < 0.05) {
+      vec2 f = fract(lq) - 0.5;
+      float a = lh.y * 6.283;
+      f = mat2(cos(a), sin(a), -sin(a), cos(a)) * f;
+      float kind = gHash(lid + 3.0);
+      vec2 sz = kind < 0.4 ? vec2(0.28, 0.2) : (kind < 0.75 ? vec2(0.2, 0.05) : vec2(0.16, 0.1));
+      float bit = (1.0 - smoothstep(0.85, 1.0, max(abs(f.x) / sz.x, abs(f.y) / sz.y))) * (1.0 - smoothstep(0.012, 0.025, fw));
+      vec3 lc = kind < 0.4 ? vec3(0.55, 0.53, 0.48) : (kind < 0.75 ? vec3(0.6, 0.55, 0.42) : mix(vec3(0.45, 0.05, 0.04), vec3(0.42, 0.42, 0.44), step(0.5, gHash(lid + 8.0))));
+      c = mix(c, lc * (0.6 + 0.4 * gNoise(p * 60.0)), bit * 0.9);
+      r = mix(r, kind > 0.75 ? 0.3 : 0.85, bit);
+      s.metal = max(s.metal, kind > 0.75 ? bit * 0.5 : 0.0);
     }
   }
 
@@ -546,12 +805,58 @@ GSurf gPave(vec2 p, float across, float along, vec2 blk, int style, vec3 tint, f
       s.metal = lidM * (hs2.x < 0.5 ? 0.4 : 0.0);
     }
   }
+  float old = gDI.y;
+  // Spills and stains: dark irregular blotches (drinks, oil, bin juice), worse by doorways.
+  {
+    vec2 sc = floor(p / 2.6);
+    vec2 sh = gHash2(sc + 77.0);
+    if (sh.x < 0.1 + 0.08 * old) {
+      vec2 so = (sc + 0.25 + 0.5 * gHash2(sc + 9.0)) * 2.6;
+      float sd = length((p - so) / vec2(1.0, 0.7 + 0.6 * sh.y)) - (0.25 + 0.55 * sh.y) + (gFbm(p * 2.2, fw * 2.2) - 0.5) * 0.5;
+      float st = (1.0 - smoothstep(-0.15, 0.05, sd));
+      vec3 scol = sh.y < 0.5 ? vec3(0.1, 0.085, 0.07) : vec3(0.16, 0.13, 0.09);
+      c = mix(c, c * scol / 0.2, st * 0.35);
+    }
+  }
+  // Asphalt patches where a utility dug up the slabs; slabs lifted by roots (darker, wider joints).
+  float tar = 0.0;
+  if (style != 1 && style != 4) {
+    vec2 tc = vec2(floor(along / 6.0), floor(across / 3.0)) + blk * 300.0;
+    vec2 th = gHash2(tc + 5.0);
+    if (th.x < 0.035 + 0.06 * old) {
+      float ta0 = (floor(along / 6.0) + 0.1 + 0.4 * th.y) * 6.0;
+      float tl = 1.2 + 2.5 * gHash(tc + 2.0);
+      float tw = 0.8 + 1.6 * gHash(tc + 3.0);
+      float tx0 = floor(across / 3.0) * 3.0 + 0.2;
+      float d = max(abs(along - ta0 - tl * 0.5) - tl * 0.5, abs(across - tx0 - tw * 0.5) - tw * 0.5) + (gNoise(p * 6.0) - 0.5) * 0.04;
+      tar = 1.0 - smoothstep(-0.5 * fw, 0.5 * fw, d);
+      vec3 tcol = vec3(0.075, 0.073, 0.072) * (0.8 + 0.4 * gNoiseAA(p * 30.0, fw * 30.0)) * (0.85 + 0.3 * th.y);
+      c = mix(c, tcol, tar);
+      c *= 1.0 - 0.5 * gBand(d, 0.012, fw);
+    }
+  }
+  bool heave = hs2.x > 0.955 - 0.03 * old && style != 1 && style != 5 && tar == 0.0;
+  if (heave) c *= 0.93;
+  // Weeds and moss in the joints and along the building line, in the older districts.
+  float weed = 0.0;
+  if (old > 0.5 && fw < 0.06) {
+    float wn = gNoise(p * 1.6 + 5.0) * 0.6 + gNoise(p * 7.0) * 0.4;
+    float wall = smoothstep(4.55, 4.85, across) * step(across, 5.6);
+    // Tufts, not lines: broken up along the joint.
+    float tuft = smoothstep(0.45, 0.75, gNoise(p * 9.0 + 3.0) * 0.7 + gNoise(p * 23.0) * 0.3);
+    weed = max(soft * 1.4, wall) * smoothstep(0.7, 0.86, wn + 0.25 * old + 0.2 * wall) * tuft;
+    weed *= 1.0 - smoothstep(0.03, 0.06, fw);
+    weed = clamp(weed, 0.0, 1.0);
+    vec3 wc = mix(vec3(0.05, 0.085, 0.02), vec3(0.1, 0.12, 0.035), gNoiseAA(p * 25.0, fw * 25.0));
+    c = mix(c, wc, weed * (1.0 - tar));
+  }
   s.col = c;
   s.rough = mix(0.82, 0.9, hs) - 0.15 * gum - 0.3 * lidM * step(hs2.x, 0.5);
   if (style == 1) s.rough = 0.8;
+  s.rough = mix(s.rough, 0.88, max(tar, weed));
   float tiltAmt = style == 1 ? 0.05 : (style == 5 ? 0.008 : 0.025);
-  s.tilt = (hs2 - 0.5) * tiltAmt;
-  s.h = -0.012 * soft - 0.006 * joint + (n1 - 0.5) * 0.0016 - 0.008 * crk - 0.003 * lidM;
+  s.tilt = (hs2 - 0.5) * tiltAmt * (heave ? 5.0 : 1.0) * (1.0 - tar);
+  s.h = -0.012 * soft - 0.006 * joint + (n1 - 0.5) * 0.0016 - 0.008 * crk - 0.003 * lidM + 0.003 * weed;
   s.pud = hs * 0.16 + 0.05 * soft;
   // Rain: concrete darkens less than asphalt; bricks a lot.
   s.col *= mix(1.0, style == 1 ? 0.55 : 0.62, uWet);
@@ -636,6 +941,9 @@ GSurf gGround(vec3 baseMap, float fw) {
   vec4 RX = texelFetch(uGRoads, ivec2(ix, 0), 0);
   vec4 RZ = texelFetch(uGRoads, ivec2(iz, 1), 0);
   vec2 q = vec2(abs(wp.x - RX.x) - RX.y * 0.5, abs(wp.y - RZ.x) - RZ.y * 0.5);
+  // District of the block on this side (x: id, y: age 0..1, z: random, w: park).
+  gDI = texelFetch(uGDist, ivec2(clamp(wp.x > RX.x ? ix : ix - 1, 0, int(uGN.y) - 1), clamp(wp.y > RZ.x ? iz : iz - 1, 0, int(uGN.y) - 1)), 0);
+  gDI.x = floor(gDI.x * 255.0 + 0.5);
   vec2 anchor = (q.x < 0.0 && q.y >= 0.0) ? vec2(RX.x, wp.y) : ((q.y < 0.0 && q.x >= 0.0) ? vec2(wp.x, RZ.x) : vec2(RX.x, RZ.x));
   float open = step(0.5, texture2D(uGMask, gUv(anchor)).r);
   bool inCity = wp.x > uGCity.x && wp.x < uGBeach.x && wp.y > uGCity.z && wp.y < uGCity.w;
@@ -671,6 +979,10 @@ GSurf gGround(vec3 baseMap, float fw) {
     c *= mix(0.3, 1.0, smoothstep(0.0, 0.09, y));
     c = mix(c, c * 1.45, smoothstep(H - 0.025, H - 0.006, y));
     c *= 1.0 - 0.7 * gJoints(along, 1.0, 0.008, fw);
+    // Stained by the gutter water, chipped by tyres, painted in places.
+    c *= mix(0.7, 1.0, smoothstep(0.0, 0.08, y + (gNoise(vec2(along * 2.0, 3.0)) - 0.5) * 0.06));
+    vec4 kp = gKerbPaint(wp, RX, RZ, along, fw);
+    c = mix(c, kp.rgb * (0.8 + 0.3 * gNoise(vec2(along * 9.0, y * 30.0))), kp.a * smoothstep(0.01, 0.04, y));
     f.col = c * mix(1.0, 0.6, uWet);
     f.rough = mix(0.72, 0.35, uWet);
     gAdd(s, f, wFace);
@@ -712,12 +1024,44 @@ GSurf gGround(vec3 baseMap, float fw) {
       int st = style == 3 ? 0 : style;
       GSurf pv = gPave(p, inBand ? p.x : across, inBand ? p.y : along, vec2(float(bx), float(bz)), st, style == 3 ? tint * 1.05 : tint, fw);
       if (style == 3 && !inBand) pv.col = mix(pv.col, pv.col * 0.9, gJoints(along, 1.5, 0.006, fw));
+      // Tactile paving where the crossings meet the kerb.
+      if (open > 0.5 && !inBand) {
+        float other = max(qP.x, qP.y);
+        float tac = smoothstep(0.28 - 0.5 * fw, 0.28 + 0.5 * fw, sdR) * (1.0 - smoothstep(1.1 - 0.5 * fw, 1.1 + 0.5 * fw, sdR))
+          * smoothstep(0.6 - 0.5 * fw, 0.6 + 0.5 * fw, other) * (1.0 - smoothstep(3.0 - 0.5 * fw, 3.0 + 0.5 * fw, other));
+        if (tac > 0.0) {
+          vec3 tc = gDI.x > 6.5 && gDI.x < 7.5 ? vec3(0.4, 0.3, 0.2) : (gDI.x > 5.5 && gDI.x < 6.5 ? vec3(0.32, 0.31, 0.3) : vec3(0.52, 0.38, 0.05));
+          vec2 dg = fract(p / 0.066) - 0.5;
+          float dome = (1.0 - smoothstep(0.18, 0.3, length(dg))) * (1.0 - smoothstep(0.01, 0.025, fw));
+          tc *= (0.82 + 0.25 * gNoiseAA(p * 3.0, fw * 3.0)) * (1.0 - 0.25 * gNoiseAA(p * 0.9, fw * 0.9));
+          tc *= 1.0 - 0.5 * max(gJoints(p.x, 0.4, 0.008, fw), gJoints(p.y, 0.4, 0.008, fw));
+          pv.col = mix(pv.col, tc * (1.0 + 0.15 * dome), tac);
+          pv.h += 0.004 * dome * tac;
+          pv.rough = mix(pv.rough, 0.7, tac);
+        }
+      }
+      // Fallen leaves: everywhere in Palm Crest, by the park railings.
+      float leafD = style == 3 ? 0.18 : (gDI.w > 0.5 ? 0.12 : 0.025 * gDI.y);
+      leafD *= smoothstep(0.3, 0.7, gNoise(p * 0.25 + 4.0) + 0.2);
+      vec4 lf = gLeaves(p, leafD, fw);
+      pv.col = mix(pv.col, lf.rgb * mix(1.0, 0.6, uWet), lf.a);
+      pv.rough = mix(pv.rough, 0.7, lf.a);
+      pv.h += lf.a * 0.0015;
       gAdd(s, pv, wP * wRaised);
     }
     if (kerbTop > 0.001) {
       GSurf k;
       k.metal = 0.0; k.pud = 0.0;
       vec3 c = gGranite(vec2(along, across * 2.0), fw);
+      // Some stones replaced with plain concrete; chips knocked out of the arris; oil and rust stains.
+      float stone = floor(along);
+      float hst = gHash(vec2(stone, floor(across * 0.1) + float(ix) * 3.0 + float(iz) * 7.0));
+      if (hst < 0.12) c = vec3(0.3, 0.295, 0.28) * (0.88 + 0.2 * gNoiseAA(p * 12.0, fw * 12.0));
+      float chip = (1.0 - smoothstep(0.02, 0.07, sdR)) * smoothstep(0.62, 0.75, gNoise(vec2(along * 6.0, 1.0)));
+      c *= 1.0 - 0.45 * chip;
+      c = mix(c, vec3(0.06, 0.05, 0.045), smoothstep(0.7, 0.85, gFbm(p * 1.7 + 3.0, fw * 1.7)) * 0.5);
+      vec4 kp = gKerbPaint(p, RX, RZ, along, fw);
+      c = mix(c, kp.rgb * (0.8 + 0.3 * gNoiseAA(p * 20.0, fw * 20.0)), kp.a * (1.0 - smoothstep(0.18, 0.26, sdR)));
       c *= 1.0 - 0.7 * gJoints(along, 1.0, 0.008, fw);
       c *= 1.0 - 0.5 * gBand(across - 0.3, 0.008, fw);
       k.col = c * mix(1.0, 0.6, uWet);
@@ -731,7 +1075,11 @@ GSurf gGround(vec3 baseMap, float fw) {
     if (wG > 0.001) {
       float outside = max(max(uGCity.x - wp.x, wp.x - uGBeach.x), max(uGCity.z - wp.y, wp.y - uGCity.w));
       float dry = smoothstep(-10.0, 30.0, outside + (gFbm(wp * 0.02, fw * 0.02) - 0.5) * 60.0);
-      gAdd(s, gGrass(wp, fw, dry), wG * wRaised);
+      GSurf gr = gGrass(wp, fw, dry);
+      float leafG = (style == 3 || gDI.w > 0.5) ? 0.12 * smoothstep(0.35, 0.75, gNoise(wp * 0.2 + 9.0) + 0.15) : 0.0;
+      vec4 lfg = gLeaves(wp, leafG, fw);
+      gr.col = mix(gr.col, lfg.rgb * mix(1.0, 0.6, uWet), lfg.a);
+      gAdd(s, gr, wG * wRaised);
     }
     if (wS > 0.001) gAdd(s, gSand(wp, baseMap, fw), wS * wRaised);
   }
@@ -740,7 +1088,8 @@ GSurf gGround(vec3 baseMap, float fw) {
   float wet = uWet;
   if (wet > 0.01) {
     float field = gFbm(wp * 0.16 + 3.7, fw * 0.16) + s.pud;
-    float pud = smoothstep(0.58, 0.65, field) * smoothstep(0.25, 0.75, wet) * (1.0 - wFace);
+    // Puddles shrink back into the deepest dips as the street dries (they outlast the rain).
+    float pud = smoothstep(0.58, 0.65, field + (wet - 1.0) * 0.14) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace);
     s.col *= mix(1.0, 0.45, pud);
     s.rough = mix(s.rough, 0.16, pud);
     s.h *= 1.0 - pud;
@@ -765,7 +1114,7 @@ GSurf gGround(vec3 baseMap, float fw) {
 `;
 
 /** Prepend globals that gGround writes (the face weight/normal) before the functions. */
-const GLSL_HEAD = 'float gFaceW = 0.0;\nvec3 gFaceN = vec3(0.0, 1.0, 0.0);\n';
+const GLSL_HEAD = 'float gFaceW = 0.0;\nvec3 gFaceN = vec3(0.0, 1.0, 0.0);\nvec2 gDpx = vec2(0.0);\nvec2 gDpy = vec2(0.0);\nvec4 gDI = vec4(0.0);\n';
 
 export function groundMaterialHD(
   city: City,
@@ -797,6 +1146,15 @@ export function groundMaterialHD(
     blocks[o + 1] = Math.round(Math.min(1, base.g) * 255);
     blocks[o + 2] = Math.round(Math.min(1, base.b) * 255);
     blocks[o + 3] = style;
+  }
+  // District info per block: id, age, a random, park.
+  const dist = new Uint8Array(BLOCKS * BLOCKS * 4);
+  for (const k of city.blocks) {
+    const o = (k.bz * BLOCKS + k.bx) * 4;
+    dist[o] = DISTRICT_INDEX[k.district];
+    dist[o + 1] = Math.round(DISTRICT_AGE[k.district] * 255);
+    dist[o + 2] = (k.bx * 73 + k.bz * 151) & 255;
+    dist[o + 3] = k.park || k.lake ? 255 : 0;
   }
   const cr = city.roadsX[CABLE_CAR_ROAD];
   // Street lamps: a grid of cells, each listing the nearest LAMP_K bulbs (x, y, z, intensity).
@@ -857,6 +1215,8 @@ export function groundMaterialHD(
     uGRoadIdx: { value: dataTex(idx, IDX_N, 2) },
     uGRoads: { value: dataTex(roads, RN, 2) },
     uGBlocks: { value: dataTex(blocks, BLOCKS, BLOCKS) },
+    uGDist: { value: dataTex(dist, BLOCKS, BLOCKS) },
+    uGText: { value: roadTextAtlas() },
     uGExt: { value: new THREE.Vector4(ext.minX, ext.minZ, 1 / W, 1 / D) },
     uGCity: { value: new THREE.Vector4(city.bounds.minX, city.bounds.maxX, city.bounds.minZ, city.bounds.maxZ) },
     uGBeach: { value: new THREE.Vector4(city.beach.minX, city.beach.maxX, 0, 0) },
@@ -878,6 +1238,8 @@ export function groundMaterialHD(
         '#include <map_fragment>',
         `#include <map_fragment>
         float gFw = max(max(fwidth(vGPos.x), fwidth(vGPos.z)), 1e-4);
+        gDpx = dFdx(vGPos.xz);
+        gDpy = dFdy(vGPos.xz);
         GSurf gS = gGround(diffuseColor.rgb, gFw);
         diffuseColor.rgb = gS.col;`,
       )
@@ -929,7 +1291,8 @@ export function groundMaterialHD(
           // Low reflected rays see the walls across the street, not open sky.
           vec3 gRW = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
           float gCanyon = mix(0.42, 1.0, smoothstep(0.12, 0.7, gRW.y));
-          radiance *= (1.0 + gS.pud * 0.4 + uWet * 0.15) * mix(1.0, gCanyon, max(gS.pud, uWet * 0.7));
+          // No extra boost: the Ultra screen-space reflection pass does the mirror work on wet ground.
+          radiance *= mix(1.0, gCanyon, max(gS.pud, uWet * 0.7));
         #endif`,
       );
   };
