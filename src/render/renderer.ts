@@ -9,6 +9,7 @@ import type { FallenProp } from '../world/knockdown';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
+import { easeLift, gridHeight, groundLiftNeeded } from '../core/cameraGround';
 import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
 import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { doorShown, newDoor, stepDoor } from './carDoor';
@@ -561,6 +562,42 @@ export class GameRenderer {
 
   /** How much the collision has shortened the boom (m), eased so it lets out gently. */
   private armPull = 0;
+  /** How far the camera is raised to keep its near plane above the drawn ground (eased). */
+  private groundLift = 0;
+  private readonly groundFn = (x: number, z: number): number => {
+    const city = this.sim.city;
+    if (city.buildingAt(x, z) >= 0) return NaN; // the ground is cut away under floors
+    const h = gridHeight(this.cityView.terrain.grid, x, z);
+    return Number.isNaN(h) ? city.terrain(x, z) : h;
+  };
+
+  /**
+   * The near plane's corners hang below and beside the camera, and between its 4 m vertices the drawn
+   * ground can sit above the analytic terrain: check the drawn triangles under all of them and raise
+   * the camera (eased) so the frame never shows the hillside from underneath.
+   */
+  private liftOffGround(dt: number): void {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    const e = cam.matrixWorld.elements;
+    const need = groundLiftNeeded(
+      {
+        pos: { x: cam.position.x, y: cam.position.y, z: cam.position.z },
+        right: { x: e[0], y: e[1], z: e[2] },
+        up: { x: e[4], y: e[5], z: e[6] },
+        forward: { x: -e[8], y: -e[9], z: -e[10] },
+        near: cam.near,
+        fovY: THREE.MathUtils.degToRad(cam.fov),
+        aspect: cam.aspect,
+      },
+      this.groundFn,
+    );
+    this.groundLift = easeLift(this.groundLift, need, dt);
+    if (this.groundLift > 0) {
+      cam.position.y += this.groundLift;
+      cam.updateMatrixWorld();
+    }
+  }
 
   private updateCamera(dt: number, aiming: boolean): void {
     const sim = this.sim;
@@ -646,6 +683,7 @@ export class GameRenderer {
     this.recoil = damp(this.recoil, 0, 10, dt);
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();
+    this.liftOffGround(dt);
 
     // Aim solution: what is under the crosshair? Fire from the player's hand towards it.
     const look = this.lookV.set(0, 0, -1).applyQuaternion(this.camera.quaternion);

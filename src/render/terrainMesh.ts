@@ -12,6 +12,7 @@ import type { WaterLampUniforms } from './water';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { WALL } from '../world/interiors';
 import { cutRooms } from './terrainCut';
+import type { GroundGrid } from '../core/cameraGround';
 
 export interface TerrainView {
   mesh: THREE.Mesh;
@@ -20,6 +21,8 @@ export interface TerrainView {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** The drawn ground's vertex heights (before rooms are cut out), for the camera's ground check. */
+  grid: GroundGrid;
   /** Ultra only: the ground shader's live inputs (wetness 0..1 and a clock for rain ripples). */
   uniforms?: GroundUniforms;
   /** Ultra only: street-lamp light baked into the ground shader. */
@@ -44,7 +47,9 @@ export function buildTerrain(city: City, hd = false): TerrainView {
   const W = maxX - minX;
   const D = maxZ - minZ;
   const step = 4;
-  const geo = new THREE.PlaneGeometry(W, D, Math.round(W / step), Math.round(D / step));
+  const nx = Math.round(W / step);
+  const nz = Math.round(D / step);
+  const geo = new THREE.PlaneGeometry(W, D, nx, nz);
   geo.rotateX(-Math.PI / 2);
   geo.translate(minX + W / 2, 0, minZ + D / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -59,6 +64,10 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     if (w) h = Math.min(h, w.level - 1.4);
     pos.setY(i, h);
   }
+  // The drawn heights, before the rooms are cut out (rows run along +z: vertex ix + iz * (nx + 1)).
+  const heights = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) heights[i] = pos.getY(i);
+  const grid: GroundGrid = { minX, minZ, cellX: W / nx, cellZ: D / nz, nx, nz, heights };
   geo.computeVertexNormals();
   // Keep the ground under building floors: triangles reaching into a room are split along its walls
   // and the inside lowered (lowering only the grid vertices left slopes rising through the floor).
@@ -86,7 +95,7 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;
     return {
-      mesh, minX, maxX, minZ, maxZ, uniforms, lamps, lampUniforms,
+      mesh, minX, maxX, minZ, maxZ, grid, uniforms, lamps, lampUniforms,
       update(wet: number, time: number, night = 0, fallen?: ReadonlyMap<number, unknown>) {
         uniforms.uWet.value = wet;
         uniforms.uGTime.value = time;
@@ -101,7 +110,7 @@ export function buildTerrain(city: City, hd = false): TerrainView {
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
-  return { mesh, minX, maxX, minZ, maxZ, update() {} };
+  return { mesh, minX, maxX, minZ, maxZ, grid, update() {} };
 }
 
 /**

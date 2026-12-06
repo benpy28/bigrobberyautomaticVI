@@ -138,6 +138,10 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   with spring arm. Camera collision is `src/core/cameraClear.ts` (pure, tested): a sphere the size of the
   near plane's corners swept from the target, so the frame never shows through a wall; it pulls in at once
   and eases back out (`easePull`), and the lagging chase cam is re-checked against walls each frame.
+  Ground: `src/core/cameraGround.ts` (pure, tested) keeps the near plane's corners, edges and centre 0.25 m above
+  the DRAWN ground (the terrain mesh's own 4 m triangles, `TerrainView.grid`; skipped inside buildings): the
+  renderer lifts the final camera (after the chase lag and shake) by `groundLiftNeeded`, eased by `easeLift`
+  (fast up, slow down, never left with the near plane under the surface).
 - `tests/` — Vitest: wanted escalation/decay, detection fairness, enter/exit state machine, traffic
   routing & lights, vehicle physics, city generation (walk-in doors), end-to-end simulation.
 
