@@ -21,6 +21,7 @@ import type { VehicleModel } from './vehicleModel';
 import { isLampMesh } from './carLamps';
 import { prof } from './frameProfiler';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
+import { farGeometry } from './vehicleHD';
 
 export const LOD_MID = 38;
 export const LOD_FAR = 95;
@@ -48,6 +49,14 @@ const HYST = 8;
 
 interface Slot {
   geo: THREE.BufferGeometry;
+  /** Vertices (kept: the arrays are freed on upload). */
+  count: number;
+  /**
+   * Window panes: the glass shader reads each car's dirt and tint from a constant `gcar` attribute
+   * (vehicleHD.ts glassFor), so each car gets a copy sharing every buffer but that one.
+   */
+  gcar: boolean;
+  variants?: Map<string, THREE.BufferGeometry>;
   /** Index (in traversal order of the model's meshes) of a mesh that supplies this slot's material. */
   src: number;
   /** A shared material instead (baked plain parts). */
@@ -154,7 +163,8 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
       if (!p.visible) return;
       p = p.parent;
     }
-    const g = mesh.geometry;
+    // Wheels have a coarser stand-in for the merged copy (vehicleHD.ts: same outline, far fewer triangles).
+    const g = farGeometry(mesh.geometry) ?? mesh.geometry;
     if (!g.attributes.position || g.morphAttributes.position) return;
     const mt = mesh.material as THREE.Material;
     if (!g.boundingSphere) g.computeBoundingSphere();
@@ -192,7 +202,7 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
       if (!a || (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
       (a as THREE.BufferAttribute).onUpload(freeArray);
     }
-    slots.push({ geo: merged, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared });
+    slots.push({ geo: merged, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared });
   }
   return { meshCount: meshes.length, slotOf, slots };
 }
@@ -301,7 +311,7 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     st.proxy = new THREE.Group();
     st.proxy.name = 'lod';
     for (const s of t.slots) {
-      const pm = new THREE.Mesh(s.geo, s.shared ?? st.meshes[s.src].material);
+      const pm = new THREE.Mesh(slotGeometry(s, st.meshes[s.src]), s.shared ?? st.meshes[s.src].material);
       pm.name = 'lod-part';
       pm.receiveShadow = true;
       pm.matrixAutoUpdate = false;
@@ -348,6 +358,30 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
   const holes = (m.body.userData.holes as THREE.Mesh[] | undefined) ?? [];
   for (const h of holes) if (h.visible) (h.visible = false), st.hidden.push(h);
   return true;
+}
+
+/** The slot's merged geometry for this car: window panes with the car's own dirt and tint (`gcar`). */
+function slotGeometry(s: Slot, src: THREE.Mesh): THREE.BufferGeometry {
+  if (!s.gcar) return s.geo;
+  const own = src.geometry.attributes.gcar as THREE.BufferAttribute | undefined;
+  const dirt = own && own.array.length ? own.array[0] : 0;
+  const tint = own && own.array.length ? own.array[1] : 0;
+  const key = `${dirt}|${tint}`;
+  s.variants ??= new Map();
+  let g = s.variants.get(key);
+  if (g) return g;
+  g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(s.geo.attributes)) if (name !== 'gcar') g.setAttribute(name, a);
+  if (s.geo.index) g.setIndex(s.geo.index);
+  const arr = new Float32Array(s.count * 2);
+  for (let i = 0; i < s.count; i++) {
+    arr[i * 2] = dirt;
+    arr[i * 2 + 1] = tint;
+  }
+  g.setAttribute('gcar', new THREE.BufferAttribute(arr, 2));
+  g.boundingSphere = s.geo.boundingSphere;
+  s.variants.set(key, g);
+  return g;
 }
 
 /** Time (ms) per frame for building the models of cars that just appeared. */

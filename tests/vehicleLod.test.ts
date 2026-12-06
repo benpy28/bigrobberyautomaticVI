@@ -117,3 +117,61 @@ describe('level by distance', () => {
     expect(st.proxyMeshes.every((p) => p.layers.mask === 1)).toBe(true);
   });
 });
+
+describe('glass on the merged copy', () => {
+  it("each car's panes keep its own dirt and tint (not the template car's)", () => {
+    const spec = SPECS.van;
+    const seen = new Set<string>();
+    for (let i = 0; i < 30; i++) {
+      const m = buildVehicle(spec, spec.colors[i % spec.colors.length], true);
+      let live: number[] | null = null;
+      m.root.traverse((o) => {
+        const a = (o as import('three').Mesh).geometry?.attributes?.gcar;
+        if (a && !live) live = [a.array[0], a.array[1]];
+      });
+      expect(live).not.toBeNull();
+      const st = L.newLodState();
+      L.lodFrame();
+      L.applyLod(spec, m, st, 1, false);
+      const panes = st.proxyMeshes.filter((p) => p.geometry.attributes.gcar);
+      expect(panes.length).toBeGreaterThan(0);
+      for (const p of panes) {
+        const a = p.geometry.attributes.gcar;
+        expect([a.array[0], a.array[1]]).toEqual(live);
+        expect(a.count).toBe(p.geometry.attributes.position.count);
+      }
+      seen.add(String(live));
+    }
+    expect(seen.size).toBeGreaterThan(1); // the cars really differ
+  });
+});
+
+describe('wheels on the merged far copy', () => {
+  it('rims and tyres have a coarse stand-in of the same size with a fraction of the triangles', async () => {
+    const THREE = await import('three');
+    const { farGeometry } = await import('../src/render/vehicleHD');
+    const tris = (g: import('three').BufferGeometry) => (g.index ? g.index.count : g.attributes.position.count) / 3;
+    for (const kind of ['sedan', 'hatch', 'sports'] as VehicleKind[]) {
+      const spec = SPECS[kind];
+      const m = buildVehicle(spec, spec.colors[0], true);
+      let full = 0;
+      let coarse = 0;
+      let n = 0;
+      m.root.traverse((o) => {
+        const g = (o as import('three').Mesh).geometry;
+        const f = g && farGeometry(g);
+        if (!f) return;
+        n++;
+        full += tris(g);
+        coarse += tris(f);
+        g.computeBoundingBox();
+        f.computeBoundingBox();
+        const a = g.boundingBox!.getSize(new THREE.Vector3());
+        const b = f.boundingBox!.getSize(new THREE.Vector3());
+        expect(a.distanceTo(b)).toBeLessThan(0.03); // the same outline (a unit wheel)
+      });
+      expect(n).toBeGreaterThanOrEqual(8); // four tyres and four rims at least
+      expect(coarse).toBeLessThan(full * 0.5);
+    }
+  });
+});

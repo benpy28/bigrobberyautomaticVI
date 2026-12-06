@@ -2633,6 +2633,18 @@ const TIRE_GEO = (() => {
   // Lathe v runs evenly by point index; remap to the bump map's bands (sidewall / tread).
   return g;
 })();
+
+/**
+ * Coarser stand-ins for the wheel parts, used only by the merged far copy of a car (vehicleLod.ts:
+ * from ~38 m, where a wheel is a few dozen pixels). The full rims are ~17k triangles each for the
+ * pressed-steel and trim designs (curved holes at 32 segments): four of them were most of a far car.
+ */
+const farGeos = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+/** The coarse stand-in of a wheel geometry (same shape and size), if it has one. */
+export function farGeometry(g: THREE.BufferGeometry): THREE.BufferGeometry | undefined {
+  return farGeos.get(g);
+}
+farGeos.set(TIRE_GEO, new THREE.LatheGeometry(TYRE_PROFILE.map(([r, y]) => new THREE.Vector2(r, y)), 28).rotateZ(Math.PI / 2));
 let tireMat: THREE.MeshStandardMaterial | null = null;
 function tyreMaterial(): THREE.MeshStandardMaterial {
   tireMat ??= new THREE.MeshStandardMaterial({ color: 0x121212, roughness: 0.82, bumpMap: tyreBumpMap(), bumpScale: 3 });
@@ -2640,6 +2652,8 @@ function tyreMaterial(): THREE.MeshStandardMaterial {
 }
 const DISC = new THREE.CylinderGeometry(1, 1, 1, 32).rotateZ(Math.PI / 2);
 const BARREL = new THREE.CylinderGeometry(1, 1, 1, 32, 1, true).rotateZ(Math.PI / 2);
+farGeos.set(DISC, new THREE.CylinderGeometry(1, 1, 1, 16).rotateZ(Math.PI / 2));
+farGeos.set(BARREL, new THREE.CylinderGeometry(1, 1, 1, 16, 1, true).rotateZ(Math.PI / 2));
 const RIM_DARK = new THREE.MeshStandardMaterial({ color: 0x1a1b1e, roughness: 0.6, metalness: 0.5, side: THREE.DoubleSide });
 const BRAKE_DISC = new THREE.MeshStandardMaterial({ color: 0x6d6f73, roughness: 0.42, metalness: 0.85 });
 const CALIPER = new THREE.MeshStandardMaterial({ color: 0xb3202a, roughness: 0.35, metalness: 0.3 });
@@ -2649,10 +2663,16 @@ const RIM_STEEL = new THREE.MeshStandardMaterial({ color: 0x24262a, roughness: 0
 
 const rimCache = new Map<string, THREE.BufferGeometry>();
 
-/** One merged rim face per design (unit wheel: radius 1, width 1, outer face towards +x). */
-function rimGeometry(design: RimDesign): THREE.BufferGeometry {
-  let g = rimCache.get(design);
+/**
+ * One merged rim face per design (unit wheel: radius 1, width 1, outer face towards +x). `coarse`: the
+ * far copy's version (fewer curve and bevel segments; same outline).
+ */
+function rimGeometry(design: RimDesign, coarse = false): THREE.BufferGeometry {
+  const ck = coarse ? design + '~' : design;
+  let g = rimCache.get(ck);
   if (g) return g;
+  const curve = (n: number) => (coarse ? Math.max(4, Math.round(n / 4)) : n);
+  const bevelSegments = coarse ? 1 : 2;
   const parts: THREE.BufferGeometry[] = [];
   const put = (geo: THREE.BufferGeometry, m: THREE.Matrix4) => {
     const c = (geo.index ? geo.toNonIndexed() : geo.clone()).applyMatrix4(m);
@@ -2662,7 +2682,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
   };
   const R = 0.64; // rim radius (tyre bead)
   // Lip.
-  put(new THREE.TorusGeometry(R - 0.01, 0.035, 8, 48), xf(0.34, 0, 0, 1, 1, 1, 0, Math.PI / 2));
+  put(new THREE.TorusGeometry(R - 0.01, 0.035, coarse ? 4 : 8, curve(48)), xf(0.34, 0, 0, 1, 1, 1, 0, Math.PI / 2));
   // Valve stem near the lip.
   put(new THREE.CylinderGeometry(1, 1, 1, 8).rotateZ(Math.PI / 2), xf(0.34, R - 0.08, 0.05, 0.09, 0.016, 0.016));
   put(new THREE.CylinderGeometry(1, 1, 1, 8).rotateZ(Math.PI / 2), xf(0.39, R - 0.08, 0.05, 0.03, 0.024, 0.024));
@@ -2674,7 +2694,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
     s.lineTo(r1, w1 / 2);
     s.lineTo(r0, w0 / 2);
     s.closePath();
-    const eg = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelSize: Math.min(w1, thick) * 0.3, bevelThickness: Math.min(w1, thick) * 0.3, bevelSegments: 2 });
+    const eg = new THREE.ExtrudeGeometry(s, { depth: thick, bevelEnabled: true, bevelSize: Math.min(w1, thick) * 0.3, bevelThickness: Math.min(w1, thick) * 0.3, bevelSegments });
     // Shape xy -> wheel (radial, tangential); extrusion -> x (axial).
     const pos = eg.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < pos.count; i++) {
@@ -2689,7 +2709,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
   };
   const hub = (r: number, lugs: number) => {
     put(DISC, xf(0.33, 0, 0, 0.08, r, r));
-    put(new THREE.SphereGeometry(1, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), xf(0.37, 0, 0, r * 0.55, r * 0.6, r * 0.6, 0, 0, -Math.PI / 2));
+    put(new THREE.SphereGeometry(1, curve(16), coarse ? 3 : 8, 0, Math.PI * 2, 0, Math.PI / 2), xf(0.37, 0, 0, r * 0.55, r * 0.6, r * 0.6, 0, 0, -Math.PI / 2));
     for (let i = 0; i < lugs; i++) {
       const a = (i / lugs) * Math.PI * 2;
       put(new THREE.CylinderGeometry(1, 1, 1, 6).rotateZ(Math.PI / 2), xf(0.37, Math.cos(a) * r * 0.72, Math.sin(a) * r * 0.72, 0.05, 0.035, 0.035));
@@ -2719,7 +2739,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
         h.absarc(0, 0, 0.3, a + 0.6, a, true);
         s.holes.push(h);
       }
-      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.05, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments: 2, curveSegments: 24 });
+      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.05, bevelEnabled: true, bevelSize: 0.015, bevelThickness: 0.015, bevelSegments, curveSegments: curve(24) });
       put(eg, xf(0.3, 0, 0, 1, 1, 1, 0, Math.PI / 2));
       hub(0.16, 5);
       break;
@@ -2736,7 +2756,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
         h.absellipse(Math.cos(a) * 0.45, Math.sin(a) * 0.45, 0.07, 0.07, 0, Math.PI * 2, true, 0);
         s.holes.push(h);
       }
-      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 2, curveSegments: 32 });
+      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments, curveSegments: curve(32) });
       put(eg, xf(design === 'truck' ? 0.1 : 0.27, 0, 0, 1, 1, 1, 0, Math.PI / 2));
       hub(design === 'truck' ? 0.3 : 0.22, design === 'truck' ? 10 : 5);
       break;
@@ -2752,7 +2772,7 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
         h.absarc(0, 0, 0.3, a + 0.12, a - 0.12, true);
         s.holes.push(h);
       }
-      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.03, bevelSegments: 2, curveSegments: 32 });
+      const eg = new THREE.ExtrudeGeometry(s, { depth: 0.04, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.03, bevelSegments, curveSegments: curve(32) });
       // Dome it: the centre sits further out than the rim.
       const pos = eg.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pos.count; i++) {
@@ -2770,14 +2790,15 @@ function rimGeometry(design: RimDesign): THREE.BufferGeometry {
         const tilt = i % 2 ? 0.35 : -0.35;
         put(new THREE.CylinderGeometry(1, 1, 1, 4), xf(0.3 - (i % 2) * 0.06, Math.cos(a + tilt * 0.3) * 0.38, Math.sin(a + tilt * 0.3) * 0.38, 0.008, 0.48, 0.008, a - Math.PI / 2 + tilt, 0, 0));
       }
-      put(new THREE.CylinderGeometry(1, 0.8, 1, 24).rotateZ(-Math.PI / 2), xf(0.36, 0, 0, 0.12, 0.2, 0.2));
+      put(new THREE.CylinderGeometry(1, 0.8, 1, curve(24)).rotateZ(-Math.PI / 2), xf(0.36, 0, 0, 0.12, 0.2, 0.2));
       put(new THREE.CylinderGeometry(1, 1, 1, 6).rotateZ(Math.PI / 2), xf(0.44, 0, 0, 0.06, 0.12, 0.12));
       break;
   }
   // Normalise attributes so they merge.
   for (const p of parts) for (const n of Object.keys(p.attributes)) if (n !== 'position' && n !== 'normal') p.deleteAttribute(n);
   g = mergeGeoms(parts);
-  rimCache.set(design, g);
+  rimCache.set(ck, g);
+  if (!coarse) farGeos.set(g, rimGeometry(design, true));
   return g;
 }
 
