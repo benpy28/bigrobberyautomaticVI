@@ -390,6 +390,9 @@ export class Simulation {
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
     this.populate(true);
+    // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
+    // second of play (it was a 30-50 ms step).
+    this.curb = curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...this.pumps]);
   }
 
   private spawnClerk(b: import('../world/city').Building): PedState | null {
@@ -4273,7 +4276,7 @@ export class Simulation {
   hotwire: { vehicleId: number; t: number; need: number } | null = null;
   /** In a car at a pump (for the HUD prompt). */
   nearPump = false;
-  private curb: CurbSpot[] | null = null;
+  private curb: CurbSpot[] | null = null; // set at the end of the constructor
 
   /** The local news feed, newest first. */
   news: Headline[] = [];
