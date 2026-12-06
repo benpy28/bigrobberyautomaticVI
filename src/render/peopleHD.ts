@@ -1210,15 +1210,22 @@ export class PeopleRendererHD {
     if (fists && pose === 'punch' && st.t === 0) st.punchSide = -st.punchSide;
     const fid = idleNow && st.go.amt < 0.25 ? fk : Fidget.None;
     if (hands && pose !== 'aim') {
-      // held up at gunpoint: hands up and open, palms out, elbows bent; a tremble; eyes on the gun
-      const tw = Math.sin(t * 29) * 0.006 + Math.sin(t * 17) * 0.004;
-      for (const s of SIDES) armIK(s, chestLocal(s * 0.29, 0.43 + tw, 0.1), chestLocal(s, -0.6, -0.4), chestLocal(s * 0.08, 1, 0.12), chestLocal(-s, 0, 0.15));
-      fist(1, 0.12);
-      fist(-1, 0.12);
-      this.addR(B.spine, -0.06, 0, 0);
-      this.addR(B.neck, 0.12, 0, 0);
-      this.addR(B.head, 0.08, 0, 0);
-      pelY -= 0.02;
+      // held up at gunpoint: hands up by the head, open, palms to the gunman, elbows only half bent;
+      // shoulders hunched, chin down, the face turned a little away; fast shallow breathing, a tremble
+      const tw = Math.sin(t * 29) * 0.008 + Math.sin(t * 17.3) * 0.006;
+      const br = Math.sin(t * 2 * Math.PI * 0.55);
+      const away = tr.seed < 0.5 ? 1 : -1;
+      // now and then the hands jerk a little higher ("don't shoot")
+      const jerk = Math.pow(Math.max(0, Math.sin(t * 1.3 + tr.seed * 9)), 12);
+      for (const s of SIDES) armIK(s, chestLocal(s * 0.36, 0.34 + tw * s + br * 0.008 + jerk * 0.06, 0.2 + jerk * 0.03), chestLocal(s, -0.9, -0.25), chestLocal(s * 0.12, 1, 0.08), chestLocal(-s, 0, 0.15));
+      fist(1, 0.05);
+      fist(-1, 0.05);
+      this.addR(B.spine, -0.04 + br * 0.015, 0, 0);
+      this.addR(B.chest, 0.08 + br * 0.012, 0, 0);
+      this.addR(B.neck, 0.2, away * 0.12, 0);
+      this.addR(B.head, 0.1 + tw * 2, away * 0.22, away * 0.05);
+      pelY -= 0.025;
+      pelZ -= 0.03;
     } else if (pose === 'aim' && hm) {
       holdGun(hm, 'aim');
     } else if (pose === 'aim') {
@@ -1348,17 +1355,24 @@ export class PeopleRendererHD {
     if (hm && pose !== 'aim') fist(-1, 0.8);
 
     if (pose === 'cower') {
-      // crouched (the gait bends the knees over planted feet), curled over, hands over the head; shaking
-      const sh = Math.sin(t * 23) * 0.012 + Math.sin(t * 13.7) * 0.008;
+      // crouched (the gait bends the knees over planted feet), curled over, hands over the head;
+      // shaking hard, breathing fast, weight rocking; every few seconds the head comes up to peek
+      // (the hands open off the head) and ducks back down
+      const sh = Math.sin(t * 23) * 0.02 + Math.sin(t * 13.7) * 0.014 + Math.sin(t * 31.3) * 0.008;
+      const br = Math.sin(t * 2 * Math.PI * 0.7);
       const c = st.crouch;
-      this.setR(B.pelvis, 0.25 * c, go.yaw * (1 - c), go.roll * (1 - c));
-      this.setR(B.spine, 0.35 * c + sh, 0, 0);
-      this.setR(B.chest, 0.3 * c, 0, sh);
-      this.setR(B.neck, 0.25 * c, 0, 0);
-      this.setR(B.head, 0.25 * c + sh, 0, 0);
-      armIK(1, chestLocal(0.06, 0.44, 0.14 + sh), chestLocal(1, 0.2, 0.8), chestLocal(-0.6, 0.4, -0.2), chestLocal(0, 1, 0));
-      armIK(-1, chestLocal(-0.06, 0.44, 0.14 - sh), chestLocal(-1, 0.2, 0.8), chestLocal(0.6, 0.4, -0.2), chestLocal(0, 1, 0));
+      const pk = Math.pow(Math.max(0, Math.sin(t * 1.45 + tr.seed * 7)), 6);
+      const rock = Math.sin(t * 0.9 + tr.seed * 4);
+      this.setR(B.pelvis, 0.25 * c, go.yaw * (1 - c), go.roll * (1 - c) + rock * 0.05 * c);
+      this.setR(B.spine, 0.35 * c + sh + br * 0.04 - pk * 0.15, 0, 0);
+      this.setR(B.chest, 0.3 * c + br * 0.03, 0, sh - rock * 0.04);
+      this.setR(B.neck, 0.25 * c - pk * 0.35, pk * 0.25 * (tr.seed < 0.5 ? 1 : -1), 0);
+      this.setR(B.head, 0.25 * c + sh * 1.5 - pk * 0.4, pk * 0.2 * (tr.seed < 0.5 ? 1 : -1), 0);
+      armIK(1, chestLocal(0.06 + pk * 0.08, 0.44 - pk * 0.05, 0.14 + sh + pk * 0.12), chestLocal(1, 0.2, 0.8), chestLocal(-0.6, 0.4, -0.2), chestLocal(0, 1, 0));
+      armIK(-1, chestLocal(-0.06 - pk * 0.08, 0.44 - pk * 0.05, 0.14 - sh + pk * 0.12), chestLocal(-1, 0.2, 0.8), chestLocal(0.6, 0.4, -0.2), chestLocal(0, 1, 0));
       pelZ = -0.06 * c;
+      pelX += rock * 0.03 * c;
+      pelY += br * 0.006;
     }
     const te = this.anim.time - st.ejectT;
     if (te >= 0 && te < 1.4) {
