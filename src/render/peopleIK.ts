@@ -10,6 +10,11 @@
  * Matrices are 3x3, column-major (columns X, Y, Z), the same layout as THREE.Matrix3.elements.
  */
 
+/** sqrt(a² + b² + c²). */
+function len3(a: number, b: number, c: number): number {
+  return Math.sqrt(a * a + b * b + c * c);
+}
+
 export interface LimbSolution {
   /** Knee / elbow position. */
   knee: Float64Array;
@@ -42,7 +47,7 @@ const ax0 = new Float64Array([1, 0, 0]);
 const az0 = new Float64Array([0, 0, 1]);
 
 function norm(v: Float64Array): number {
-  const l = Math.hypot(v[0], v[1], v[2]);
+  const l = len3(v[0], v[1], v[2]);
   if (l > 1e-12) {
     v[0] /= l;
     v[1] /= l;

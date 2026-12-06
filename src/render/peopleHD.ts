@@ -32,6 +32,15 @@ import { newLimb, solveLimb } from './peopleIK';
 import { collapse, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
 import { Fidget, stepFidget } from './peopleMotion';
 
+/** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
+function len2(a: number, b: number): number {
+  return Math.sqrt(a * a + b * b);
+}
+/** sqrt(a² + b² + c²). */
+function len3(a: number, b: number, c: number): number {
+  return Math.sqrt(a * a + b * b + c * c);
+}
+
 function bits(seed: number): number {
   let h = (seed * 2654435761) >>> 0;
   h ^= h >>> 15;
@@ -156,6 +165,8 @@ interface Traits {
   watch: number; // 0 crossed, 1 hands on hips
   outfit: Float32Array; // 32 floats
   key: string;
+  /** shirt, pants, hat (-1 none), skin: what the traits were made from. */
+  cols: [number, number, number, number];
   /** Proportions, walk, gear... (peopleLook). */
   look?: Look;
 }
@@ -341,6 +352,7 @@ function makeTraits(p: PersonDraw): Traits {
     watch: (b3 >>> 29) & 1,
     outfit: Float32Array.from(o),
     key: `${p.shirt}|${p.pants}|${p.hat}|${p.skin}`,
+    cols: [p.shirt, p.pants, p.hat ?? -1, p.skin],
   };
 }
 
@@ -441,6 +453,9 @@ function legacyWeapon(size: number): HeldId {
 }
 
 const NEAR = 10;
+/** Animation level of detail: posed every frame within LOD_FULL m, every 3rd frame past LOD_THIRD m. */
+const LOD_FULL = 30;
+const LOD_THIRD = 65;
 const MID = 48;
 
 export class PeopleRendererHD {
@@ -628,8 +643,9 @@ export class PeopleRendererHD {
   add(p: PersonDraw): void {
     const face = p.face ?? 7;
     let tr = this.traits.get(face);
-    const key = `${p.shirt}|${p.pants}|${p.hat}|${p.skin}`;
-    if (!tr || tr.key !== key) {
+    // the colours this person was built with (compared as numbers: no string per person per frame)
+    const hat = p.hat ?? -1;
+    if (!tr || tr.cols[0] !== p.shirt || tr.cols[1] !== p.pants || tr.cols[2] !== hat || tr.cols[3] !== p.skin) {
       tr = makeTraits(p);
       refineLook(tr, face);
       this.traits.set(face, tr);
@@ -669,7 +685,7 @@ export class PeopleRendererHD {
     lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
     this.lv = lv;
 
-    this.pose(p, tr, dist);
+    this.poseLod(p, tr, dist, face);
     // outfit after the bones
     this.block.set(tr.outfit, NBONES * 16);
     crowd[lod].push(this.block);
@@ -791,7 +807,7 @@ export class PeopleRendererHD {
     const e = G.elements;
     const mz = this.v.set(m.muzzle[0], m.muzzle[1], m.muzzle[2]).applyMatrix4(G);
     const ej = m.eject ? this.s.set(m.eject[0], m.eject[1], m.eject[2]).applyMatrix4(G) : mz;
-    const sc = 1 / Math.hypot(e[8], e[9], e[10]);
+    const sc = 1 / len3(e[8], e[9], e[10]);
     heldGuns.push({
       id: m.id, mx: mz.x, my: mz.y, mz: mz.z,
       fx: e[8] * sc, fy: e[9] * sc, fz: e[10] * sc,
@@ -855,6 +871,53 @@ export class PeopleRendererHD {
     return m.invert();
   }
 
+  /**
+   * Level of detail for the animation: within LOD_FULL m everyone is posed every frame; further out
+   * every 2nd frame (every 3rd past LOD_THIRD m), staggered across people. In between, the last
+   * pose's world bone matrices are carried along rigidly with the body (moved and turned with it),
+   * which at that distance can't be told apart from a fresh pose.
+   */
+  private poseLod(p: PersonDraw, tr: Traits, dist: number, face: number): void {
+    const every = face === 424242 || dist < LOD_FULL ? 1 : dist < LOD_THIRD ? 2 : 3;
+    const st = this.anim.peek(face);
+    const lodKey = p.pose + (p.gun ? 'g' : '') + ((p.mugged ?? 0) > 0 ? 'H' : '') + (p.act ?? '') + (p.mode ?? '');
+    const W = this.W;
+    if (st && st.local && every > 1 && st.skip > 0 && st.lodKey === lodKey && this.anim.time - st.seen < 0.2) {
+      st.skip--;
+      st.skipDt += this.dt;
+      const R = st.lodRoot;
+      const dh = p.heading - R[3];
+      const c = Math.cos(dh), sn = Math.sin(dh);
+      const D = this.lodD.makeRotationY(dh);
+      D.setPosition(p.x - (c * R[0] + sn * R[2]), p.y - R[1], p.z - (-sn * R[0] + c * R[2]));
+      for (let b = 0; b < NBONES; b++) W[b].fromArray(st.local, b * 16).premultiply(D);
+      this.writeBlock(this.types[tr.sex], tr);
+      return;
+    }
+    // a full update covers the frames skipped since the last one
+    const extra = st ? st.skipDt : 0;
+    this.dt += extra;
+    this.pose(p, tr, dist);
+    this.dt -= extra;
+    const s2 = st ?? this.anim.peek(face);
+    if (!s2) return;
+    s2.skipDt = 0;
+    s2.lodKey = lodKey;
+    if (every === 1) {
+      s2.skip = 0;
+      return;
+    }
+    // first time out here: stagger people so their full updates fall on different frames
+    s2.skip = s2.local ? every - 1 : face % every;
+    const loc = (s2.local ??= new Float32Array(NBONES * 16));
+    for (let b = 0; b < NBONES; b++) W[b].toArray(loc, b * 16);
+    s2.lodRoot[0] = p.x;
+    s2.lodRoot[1] = p.y;
+    s2.lodRoot[2] = p.z;
+    s2.lodRoot[3] = p.heading;
+  }
+  private lodD = new THREE.Matrix4();
+
   private pose(p: PersonDraw, tr: Traits, dist: number): void {
     const bt = this.types[tr.sex];
     const J = bt.joints;
@@ -905,21 +968,21 @@ export class PeopleRendererHD {
       this.anim.kick(0.7, true);
     }
     // a driver dragged out of a car: stumbles out, arms flung out, catching their balance
-    if (!st.has && this.anim.time - this.ejT < 1 && Math.hypot(p.x - this.ejX, p.z - this.ejZ) < 2.5) st.ejectT = this.anim.time;
+    if (!st.has && this.anim.time - this.ejT < 1 && len2(p.x - this.ejX, p.z - this.ejZ) < 2.5) st.ejectT = this.anim.time;
     // reactions: a health drop the sim didn't announce is a hit from the player's side (or unseen)
     if (p.health !== undefined) {
       if (st.health >= 0 && p.health < st.health - 0.5 && this.anim.time - st.hitT > 0.25) {
         const pl = this.anim.player;
         const dx = p.x - pl.x, dz = p.z - pl.z;
-        this.anim.hit(face, 'torso', this.anim.havePlayer && Math.hypot(dx, dz) < 60 ? dx : -Math.sin(p.heading), this.anim.havePlayer && Math.hypot(dx, dz) < 60 ? dz : -Math.cos(p.heading));
+        this.anim.hit(face, 'torso', this.anim.havePlayer && len2(dx, dz) < 60 ? dx : -Math.sin(p.heading), this.anim.havePlayer && len2(dx, dz) < 60 ? dz : -Math.cos(p.heading));
       }
       st.health = p.health;
     }
     // ---- gait: feet planted in the world, legs solved to them after the pelvis is placed
     const h = tr.height;
     const bd = this.bd;
-    const thigh = Math.hypot(off[B.kneeL * 3], off[B.kneeL * 3 + 1], off[B.kneeL * 3 + 2]);
-    const shin = Math.hypot(off[B.ankL * 3], off[B.ankL * 3 + 1], off[B.ankL * 3 + 2]);
+    const thigh = len3(off[B.kneeL * 3], off[B.kneeL * 3 + 1], off[B.kneeL * 3 + 2]);
+    const shin = len3(off[B.ankL * 3], off[B.ankL * 3 + 1], off[B.ankL * 3 + 2]);
     const old = clamp((age - 0.7) / 0.3, 0, 1);
     bd.thigh = thigh * h;
     bd.shin = shin * h;
@@ -1336,7 +1399,7 @@ export class PeopleRendererHD {
 
   private reactOut = { drop: 0 };
   private camDist(p: PersonDraw): number {
-    return this.anim.havePlayer ? Math.hypot(p.x - this.anim.player.x, p.z - this.anim.player.z) : 99;
+    return this.anim.havePlayer ? len2(p.x - this.anim.player.x, p.z - this.anim.player.z) : 99;
   }
 
   private writeBlock(bt: BodyType, tr: Traits): void {
@@ -1359,6 +1422,7 @@ export class PeopleRendererHD {
   private groundFn = (x: number, z: number, y: number): number => (this.ground ? this.ground(x, z, y) : this.flatY);
   private limb = newLimb();
   private hipP = new Float64Array(6);
+  private hipV = [this.hipP.subarray(0, 3), this.hipP.subarray(3, 6)];
   private tgt = new Float64Array(3);
   private pole = new Float64Array(3);
   private restU = new Float64Array(3);
@@ -1380,7 +1444,7 @@ export class PeopleRendererHD {
       this.hipP[k * 3] = this.v.x;
       this.hipP[k * 3 + 1] = this.v.y;
       this.hipP[k * 3 + 2] = this.v.z;
-      const L = (Math.hypot(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]) + Math.hypot(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2])) * h * 0.9995;
+      const L = (len3(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]) + len3(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2])) * h * 0.9995;
       const dx = go.ankle[k * 3] - this.v.x, dz = go.ankle[k * 3 + 2] - this.v.z;
       const maxY = go.ankle[k * 3 + 1] + Math.sqrt(Math.max(0, L * L - dx * dx - dz * dz));
       // only a foot on the ground holds the pelvis down; a swinging leg just straightens
@@ -1396,8 +1460,8 @@ export class PeopleRendererHD {
     for (let k = 0; k < 2; k++) {
       const hb = k === 0 ? B.hipL : B.hipR;
       const kb = hb + 1, ab = hb + 2, tb = hb + 3;
-      const a = Math.hypot(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]);
-      const b = Math.hypot(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2]);
+      const a = len3(off[kb * 3], off[kb * 3 + 1], off[kb * 3 + 2]);
+      const b = len3(off[ab * 3], off[ab * 3 + 1], off[ab * 3 + 2]);
       this.restU[0] = off[kb * 3] / a;
       this.restU[1] = off[kb * 3 + 1] / a;
       this.restU[2] = off[kb * 3 + 2] / a;
@@ -1414,7 +1478,7 @@ export class PeopleRendererHD {
       this.pole[0] = Math.sin(fy) + Math.cos(hd) * s * 0.12;
       this.pole[1] = 0.05;
       this.pole[2] = Math.cos(fy) - Math.sin(hd) * s * 0.12;
-      const hip = this.hipP.subarray(k * 3, k * 3 + 3);
+      const hip = this.hipV[k];
       const sol = solveLimb(hip, this.tgt, this.pole, a * h, b * h, this.restU, this.restL, this.limb);
       // world rotations -> local: hip = pelvis^-1 * U, knee = U^-1 * L, ankle = L^-1 * foot
       const U = sol.upper, Lw = sol.lower;
@@ -1584,7 +1648,7 @@ export class PeopleRendererHD {
       n[0] = u[1] * w[2] - u[2] * w[1];
       n[1] = u[2] * w[0] - u[0] * w[2];
       n[2] = u[0] * w[1] - u[1] * w[0];
-      const nl = Math.hypot(n[0], n[1], n[2]);
+      const nl = len3(n[0], n[1], n[2]);
       const side = n[0] * lat[0] + n[1] * lat[1] + n[2] * lat[2] < 0 ? -1 : 1;
       for (let k = 0; k < 3; k++) n[k] *= side;
       align(eb, d(V[4], pw, pe), nl > 1e-3 ? n : lat, rd(V[5], wb, eb), rlat);
@@ -1630,11 +1694,11 @@ const JOINT_B = [B.pelvis, B.chest, B.neck, B.head, B.shL, B.elL, B.wrL, B.shR, 
 
 /** Orthonormal frame from a primary (Y) and a secondary (X) direction: columns X, Y, Z. */
 function frame2(y: number[], x: number[], o: Float64Array): void {
-  let l = Math.hypot(y[0], y[1], y[2]) || 1;
+  let l = len3(y[0], y[1], y[2]) || 1;
   const y0 = y[0] / l, y1 = y[1] / l, y2 = y[2] / l;
   const dd = x[0] * y0 + x[1] * y1 + x[2] * y2;
   let x0 = x[0] - y0 * dd, x1 = x[1] - y1 * dd, x2 = x[2] - y2 * dd;
-  l = Math.hypot(x0, x1, x2);
+  l = len3(x0, x1, x2);
   if (l < 1e-6) {
     x0 = Math.abs(y0) < 0.9 ? 1 : 0;
     x1 = 0;
@@ -1643,7 +1707,7 @@ function frame2(y: number[], x: number[], o: Float64Array): void {
     x0 -= y0 * d2;
     x1 -= y1 * d2;
     x2 -= y2 * d2;
-    l = Math.hypot(x0, x1, x2) || 1;
+    l = len3(x0, x1, x2) || 1;
   }
   x0 /= l;
   x1 /= l;

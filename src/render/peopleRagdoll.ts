@@ -11,6 +11,11 @@
  * Once nothing has moved for a moment it sleeps: the body then stays exactly where it lies.
  */
 
+/** sqrt(a² + b² + c²). */
+function len3(a: number, b: number, c: number): number {
+  return Math.sqrt(a * a + b * b + c * c);
+}
+
 export const RP = {
   pelvis: 0, chest: 1, neck: 2, head: 3,
   shL: 4, elL: 5, wrL: 6, shR: 7, elR: 8, wrR: 9,
@@ -73,7 +78,7 @@ export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dt
   const rest = new Float64Array(LINKS.length);
   for (let i = 0; i < LINKS.length; i++) {
     const [a, b] = LINKS[i];
-    rest[i] = Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
+    rest[i] = len3(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
   }
   return { p, q, rest, asleep: false, landed: -1, still: 0, t: 0, acc: 0 };
 }
@@ -228,7 +233,7 @@ function substep(r: Ragdoll, ground: RagGround): void {
 function dist(p: Float64Array, a: number, b: number, lo: number, hi: number, k: number): void {
   const oa = a * 3, ob = b * 3;
   const dx = p[ob] - p[oa], dy = p[ob + 1] - p[oa + 1], dz = p[ob + 2] - p[oa + 2];
-  const d = Math.hypot(dx, dy, dz) || 1e-6;
+  const d = len3(dx, dy, dz) || 1e-6;
   const want = d < lo ? lo : d > hi ? hi : d;
   if (want === d) return;
   const wa = 1 / MASS[a], wb = 1 / MASS[b];
@@ -253,7 +258,7 @@ function torsoForward(p: Float64Array, l: number, r: number, lo: number, hi: num
   out[0] = ly * uz - lz * uy;
   out[1] = lz * ux - lx * uz;
   out[2] = lx * uy - ly * ux;
-  const n = Math.hypot(out[0], out[1], out[2]) || 1;
+  const n = len3(out[0], out[1], out[2]) || 1;
   out[0] /= n;
   out[1] /= n;
   out[2] /= n;
@@ -267,7 +272,7 @@ function torsoForward(p: Float64Array, l: number, r: number, lo: number, hi: num
 function limits(p: Float64Array, down: boolean): void {
   torsoForward(p, RP.hipL, RP.hipR, RP.pelvis, RP.chest, fw);
   const ux = p[RP.chest * 3] - p[0], uy = p[RP.chest * 3 + 1] - p[1], uz = p[RP.chest * 3 + 2] - p[2];
-  const ul = Math.hypot(ux, uy, uz) || 1;
+  const ul = len3(ux, uy, uz) || 1;
   up[0] = ux / ul;
   up[1] = uy / ul;
   up[2] = uz / ul;
@@ -277,7 +282,7 @@ function limits(p: Float64Array, down: boolean): void {
       // hip flexion: the thigh's rise along the trunk axis is capped
       const o = k * 3, oh = h * 3;
       const tx = p[o] - p[oh], ty = p[o + 1] - p[oh + 1], tz = p[o + 2] - p[oh + 2];
-      const tl = Math.hypot(tx, ty, tz) || 1;
+      const tl = len3(tx, ty, tz) || 1;
       const along = (tx * up[0] + ty * up[1] + tz * up[2]) / tl;
       if (along > maxUp) {
         const c = (along - maxUp) * tl * 0.5;
@@ -309,10 +314,10 @@ function limits(p: Float64Array, down: boolean): void {
   // the head can't drop behind / through the chest: keep it on the neck's side of the shoulders
   const n = RP.neck * 3, h = RP.head * 3, c = RP.chest * 3;
   const nx2 = p[n] - p[c], ny2 = p[n + 1] - p[c + 1], nz2 = p[n + 2] - p[c + 2];
-  const nl2 = Math.hypot(nx2, ny2, nz2) || 1;
+  const nl2 = len3(nx2, ny2, nz2) || 1;
   const hx = p[h] - p[n], hy = p[h + 1] - p[n + 1], hz = p[h + 2] - p[n + 2];
   const along = (hx * nx2 + hy * ny2 + hz * nz2) / nl2;
-  const hl = Math.hypot(hx, hy, hz) || 1;
+  const hl = len3(hx, hy, hz) || 1;
   if (along < 0.35 * hl) {
     const k = ((0.35 * hl - along) / nl2) * 0.5;
     p[h] += nx2 * k;
@@ -322,7 +327,7 @@ function limits(p: Float64Array, down: boolean): void {
 }
 
 function len(p: Float64Array, a: number, b: number): number {
-  return Math.hypot(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
+  return len3(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
 }
 
 /** Keep the middle joint on one side (dir = +1: in front of the root-end line, -1: behind). */

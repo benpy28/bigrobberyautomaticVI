@@ -20,6 +20,11 @@
  * shuffles). Starting off, the foot that's furthest from where it wants to be lifts first.
  */
 
+/** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
+function len2(a: number, b: number): number {
+  return Math.sqrt(a * a + b * b);
+}
+
 export const GRAV = 9.81;
 
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
@@ -339,7 +344,7 @@ function restOf(g: GaitState, bd: GaitBody, s: number, x: number, z: number, h: 
 export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Ground, out: GaitOut): void {
   const dt = Math.max(1e-4, inp.dt);
   const L = bd.thigh + bd.shin;
-  if (!g.init || Math.hypot(inp.x - g.px, inp.z - g.pz) > 3) resetGait(g, bd, inp.x, inp.y, inp.z, inp.heading, ground);
+  if (!g.init || len2(inp.x - g.px, inp.z - g.pz) > 3) resetGait(g, bd, inp.x, inp.y, inp.z, inp.heading, ground);
   // ---- heading: a critically damped spring towards the sim's (the player's follows at once)
   const prevH = g.h;
   if (inp.quick) {
@@ -366,7 +371,7 @@ export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Gro
   g.vz += (mvz - g.vz) * kv;
   const fx = Math.sin(g.h), fz = Math.cos(g.h);
   const lx = fz, lz = -fx;
-  let sp = Math.hypot(g.vx, g.vz);
+  let sp = len2(g.vx, g.vz);
   if (sp < 0.02) sp = 0;
   const fwdV = g.vx * fx + g.vz * fz;
   const sideV = g.vx * lx + g.vz * lz;
@@ -530,7 +535,7 @@ export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Gro
       if (!ft.planted || ft.since < 0.1) continue;
       const s = k === 0 ? 1 : -1;
       restOf(g, bd, s, inp.x, inp.z, g.h, rest);
-      const ep = Math.hypot(ft.x - rest[0], ft.z - rest[1]);
+      const ep = len2(ft.x - rest[0], ft.z - rest[1]);
       const ey = Math.abs(wrapAngle(ft.yaw - rest[2]));
       const e = Math.max(ep / 0.17, ey / 0.6) * (1 + (k === 0 ? 0.01 : 0));
       // a foot left far behind (the body was pushed, or slid) steps even if the other is moving
@@ -674,7 +679,7 @@ function swingTo(ft: Foot, u: number, run: number, L: number, sp: number, pitch:
   // comes through low and reaches forward for the landing
   // (in the world the foot leaves at rest and whips through fast, then slows to land: it must not
   // trail far behind the hip while the body flies on)
-  const s = run > 0 ? lerp(smooth01(u), 1 - (1 - u) * (1 - u), run * 0.65) : smooth01(u);
+  const s = run > 0 ? lerp(smooth01(u), 1 - (1 - u) * (1 - u), run * 0.35) : smooth01(u);
   ft.x = lerp(ft.sx, ft.tx, s);
   ft.z = lerp(ft.sz, ft.tz, s);
   const dy = wrapAngle(ft.tyaw - ft.syaw);

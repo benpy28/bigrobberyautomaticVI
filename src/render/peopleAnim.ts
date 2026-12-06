@@ -23,6 +23,11 @@ import type { FidgetState, Gaze } from './peopleMotion';
 import type { Ragdoll } from './peopleRagdoll';
 import { NRP } from './peopleRagdoll';
 
+/** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
+function len2(a: number, b: number): number {
+  return Math.sqrt(a * a + b * b);
+}
+
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 function wrap(a: number): number {
@@ -83,9 +88,15 @@ export interface AnimState {
   /** Get-up from a ragdoll: the root it left, time since. */
   upT: number;
   upRoot: THREE.Matrix4 | null;
-  /** Level of detail: frames until the next full update, cached root-local bone matrices. */
+  /**
+   * Level of detail (far people are posed every 2nd / 3rd frame): frames until the next full update,
+   * the world bone matrices from it and where the root was (x, y, z, heading), time skipped since.
+   */
   skip: number;
   local: Float32Array | null;
+  lodRoot: Float64Array;
+  lodKey: string;
+  skipDt: number;
   acc: number;
   punch: number;
   punchSide: number;
@@ -102,7 +113,7 @@ function newState(key: string, seed: number, time: number): AnimState {
     lookBackT: 1 + seed * 2, lookBack: 0,
     jp: new Float64Array(NRP * 3), jpPrev: new Float64Array(NRP * 3), jpT: -9, jpPrevT: -9, jpOk: false,
     rag: null, ragX: 0, ragZ: 0, ragY: 0, upT: 9, upRoot: null,
-    skip: 0, local: null, acc: 0, punch: 0, punchSide: 1, legsToo: false,
+    skip: 0, local: null, lodRoot: new Float64Array(4), lodKey: '', skipDt: 0, acc: 0, punch: 0, punchSide: 1, legsToo: false,
   };
 }
 
@@ -210,7 +221,7 @@ export class PeopleAnim {
   hit(face: number, part: string, dx: number, dz: number): void {
     const s = this.st.get(face);
     if (!s) return;
-    const l = Math.hypot(dx, dz) || 1;
+    const l = len2(dx, dz) || 1;
     s.hitT = this.time;
     s.hitPart = part;
     s.hitX = dx / l;
@@ -377,7 +388,7 @@ export class PeopleAnim {
     let pYaw = 0, pPitch = 0, want = 0;
     if (this.havePlayer) {
       const dx = this.player.x - x, dz = this.player.z - z;
-      const d = Math.hypot(dx, dz);
+      const d = len2(dx, dz);
       const shot = this.time - this.playerShotT < 3 && d < 32;
       const range = shot ? 32 : this.playerGun ? 16 : 7.5;
       if (d > 0.4 && d < range) {
@@ -396,7 +407,7 @@ export class PeopleAnim {
       if (pick < this.crowdN && pick % 3 === 0) {
         const cx = this.crowd[pick * 3], cz = this.crowd[pick * 3 + 2];
         const dx = cx - x, dz = cz - z;
-        const d = Math.hypot(dx, dz);
+        const d = len2(dx, dz);
         if (d > 0.6 && d < 9) {
           const rel = wrap(Math.atan2(dx, dz) - heading);
           if (Math.abs(rel) < 1.4) {
