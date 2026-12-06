@@ -117,6 +117,39 @@ function parkBushes(city: City): FoliageItem[] {
   return out;
 }
 
+/**
+ * Where an item meets the ground: the height at each end along its axis (bushes: both the
+ * same), each the lowest point across its width there, and never above the ground in the
+ * middle either. The renderer runs the base in a straight line from one end to the other and
+ * sinks it a little more, so nothing floats on a slope and nothing is buried more than a hand.
+ */
+export function footing(it: FoliageItem, ground: (x: number, z: number) => number): { y0: number; y1: number } {
+  const cx = it.az;
+  const cz = -it.ax;
+  const low = (t: number) => {
+    const x = it.x + it.ax * t;
+    const z = it.z + it.az * t;
+    return Math.min(ground(x, z), ground(x + cx * it.hw, z + cz * it.hw), ground(x - cx * it.hw, z - cz * it.hw));
+  };
+  if (it.kind === 'bush') {
+    const r = it.hl * 0.7;
+    const y = Math.min(low(0), low(r), low(-r));
+    return { y0: y, y1: y };
+  }
+  let y0 = low(-it.hl);
+  let y1 = low(it.hl);
+  // Ground that dips between the ends: drop the line to it.
+  let sag = 0;
+  for (let k = -10; k <= 10; k++) {
+    const f = k / 10;
+    const line = y0 + ((y1 - y0) * (f + 1)) / 2;
+    sag = Math.max(sag, line - low(f * it.hl));
+  }
+  y0 -= sag;
+  y1 -= sag;
+  return { y0, y1 };
+}
+
 const CELL = 8;
 
 function key(x: number, z: number): number {
@@ -208,6 +241,132 @@ export class Foliage {
       v.vz *= k;
     }
     return out;
+  }
+
+  /** Standing items near a point (flattened ones can be stepped over). */
+  private standing(x: number, z: number, r: number, fn: (i: number, p: FoliageItem) => void): void {
+    const seen = new Set<number>();
+    for (let gx = Math.floor((x - r) / CELL); gx <= Math.floor((x + r) / CELL); gx++) {
+      for (let gz = Math.floor((z - r) / CELL); gz <= Math.floor((z + r) / CELL); gz++) {
+        const list = this.grid.get(key(gx, gz));
+        if (!list) continue;
+        for (const i of list) {
+          if (seen.has(i) || this.flat.has(i)) continue;
+          seen.add(i);
+          fn(i, this.items[i]);
+        }
+      }
+    }
+  }
+
+  /** Point in an item's local frame: distance along its axis and across it. */
+  private static local(p: FoliageItem, x: number, z: number): { u: number; w: number } {
+    const dx = x - p.x;
+    const dz = z - p.z;
+    return { u: dx * p.ax + dz * p.az, w: dx * p.az - dz * p.ax };
+  }
+
+  /**
+   * Someone on foot (radius r) at (x, z): pushed back out of any standing hedge or bush
+   * (hedges are boxes, bushes round). Flattened ones can be walked over.
+   */
+  pushOut(x: number, z: number, r: number): { x: number; z: number } {
+    this.standing(x, z, r + 3, (_i, p) => {
+      if (p.kind === 'bush') {
+        const dx = x - p.x;
+        const dz = z - p.z;
+        const d = Math.hypot(dx, dz);
+        const min = r + p.hw * 0.85;
+        if (d >= min) return;
+        const nx = d > 1e-6 ? dx / d : 1;
+        const nz = d > 1e-6 ? dz / d : 0;
+        x = p.x + nx * min;
+        z = p.z + nz * min;
+        return;
+      }
+      const { u, w } = Foliage.local(p, x, z);
+      const ou = p.hl + r - Math.abs(u);
+      const ow = p.hw + r - Math.abs(w);
+      if (ou <= 0 || ow <= 0) return;
+      // Out the shorter way: through the side (or past the end of the run).
+      if (ow < ou) {
+        const s = (w >= 0 ? 1 : -1) * ow;
+        x += p.az * s;
+        z += -p.ax * s;
+      } else {
+        const s = (u >= 0 ? 1 : -1) * ou;
+        x += p.ax * s;
+        z += p.az * s;
+      }
+    });
+    return { x, z };
+  }
+
+  /** Does a straight walk / drive from a to b (half width hw) cross a standing hedge or bush? (AI shortcuts.) */
+  blocksPath(ax: number, az: number, bx: number, bz: number, hw: number): boolean {
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.01) return false;
+    let hit = false;
+    const n = Math.ceil(len / 0.5);
+    this.standing((ax + bx) / 2, (az + bz) / 2, len / 2 + hw + 3, (_i, p) => {
+      if (hit) return;
+      for (let k = 0; k <= n && !hit; k++) {
+        const x = ax + ((bx - ax) * k) / n;
+        const z = az + ((bz - az) * k) / n;
+        if (p.kind === 'bush') hit = Math.hypot(x - p.x, z - p.z) < p.hw * 0.85 + hw;
+        else {
+          const { u, w } = Foliage.local(p, x, z);
+          hit = Math.abs(u) < p.hl + hw && Math.abs(w) < p.hw + hw;
+        }
+      }
+    });
+    return hit;
+  }
+
+  /**
+   * How far a round from (ox, oy, oz) along (dx, dy, dz) gets before a standing hedge stops it
+   * (dense clipped privet; loose shrubs let it through). `ground` gives each hedge's base.
+   * Returns the ray parameter, or `max` if nothing stops it.
+   */
+  stopsRound(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number, ground: (x: number, z: number) => number): number {
+    let best = max;
+    const ex = ox + dx * max;
+    const ez = oz + dz * max;
+    const seen = new Set<number>();
+    const steps = Math.ceil((Math.hypot(ex - ox, ez - oz) || 1) / CELL) + 1;
+    for (let s = 0; s <= steps; s++) {
+      const x = ox + ((ex - ox) * s) / steps;
+      const z = oz + ((ez - oz) * s) / steps;
+      const list = this.grid.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
+      if (!list) continue;
+      for (const i of list) {
+        if (seen.has(i) || this.flat.has(i)) continue;
+        seen.add(i);
+        const p = this.items[i];
+        if (p.kind !== 'hedge') continue;
+        // Slab test in the hedge's frame (it stands from its base to base + h).
+        const lu = (ox - p.x) * p.ax + (oz - p.z) * p.az;
+        const lw = (ox - p.x) * p.az - (oz - p.z) * p.ax;
+        const du = dx * p.ax + dz * p.az;
+        const dw = dx * p.az - dz * p.ax;
+        let t0 = 0;
+        let t1 = best;
+        const slab = (o: number, d: number, h: number) => {
+          if (Math.abs(d) < 1e-9) return Math.abs(o) <= h;
+          let a = (-h - o) / d;
+          let b = (h - o) / d;
+          if (a > b) [a, b] = [b, a];
+          t0 = Math.max(t0, a);
+          t1 = Math.min(t1, b);
+          return t0 <= t1;
+        };
+        if (!slab(lu, du, p.hl) || !slab(lw, dw, p.hw)) continue;
+        const y = oy + dy * t0;
+        const base = ground(ox + dx * t0, oz + dz * t0);
+        if (y < base + p.h && t0 < best) best = t0;
+      }
+    }
+    return best;
   }
 
   /** Grow it all back once nobody's around to see it. */

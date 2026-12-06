@@ -307,7 +307,8 @@ export class Simulation {
     this.fireEscapes = fireEscapes(this.city);
     this.streetProps = new StreetProps(this.city);
     this.foliage = new Foliage(this.city);
-    this.city.streetBlocks = (ax, az, bx, bz, hw) => this.streetProps.blocksPath(ax, az, bx, bz, hw);
+    // AI shortcuts go round poles, trees, hedges and bushes.
+    this.city.streetBlocks = (ax, az, bx, bz, hw) => this.streetProps.blocksPath(ax, az, bx, bz, hw) || this.foliage.blocksPath(ax, az, bx, bz, hw);
     this.metroStations = metroStations(this.city);
     this.wanted = new WantedSystem({
       onStarsChanged: (stars, previous) => {
@@ -1407,6 +1408,8 @@ export class Simulation {
         break;
       }
     }
+    // A thick hedge stops a round (foliage.ts); shrubs don't.
+    tMax = this.foliage.stopsRound(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax, (x, z) => this.city.groundHeight(x, z));
     const h = Math.hypot(s.dx, s.dz) || 1e-6;
     const hx = s.dx / h;
     const hz = s.dz / h;
@@ -1875,11 +1878,19 @@ export class Simulation {
 
   private inputs = new Map<number, VehicleInput>();
 
+  /** A standing hedge between a shooter and you takes the round (foliage.ts). */
+  private hedgeCover(x: number, y: number, z: number, ty: number): boolean {
+    const dx = this.px - x;
+    const dy = ty - y;
+    const dz = this.pz - z;
+    return this.foliage.stopsRound(x, y, z, dx, dy, dz, 1, (gx, gz) => this.city.groundHeight(gx, gz)) < 0.98;
+  }
+
   private policeShot(x: number, y: number, z: number, chance: number): void {
     if (this.death) return;
     this.counters.copShots++;
-    const hit = this.rng.next() < chance;
     const ty = this.player.y + 1.1;
+    const hit = this.rng.next() < chance && !this.hedgeCover(x, y, z, ty);
     const ox = hit ? 0 : this.rng.range(-2.5, 2.5);
     const oz = hit ? 0 : this.rng.range(-2.5, 2.5);
     this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
@@ -1949,7 +1960,9 @@ export class Simulation {
   /** People on foot walk round lamp posts, signal poles and trees, not through them. */
   private keepOffPoles(p: { x: number; z: number; y: number; vx: number; vz: number }, r: number): void {
     if (p.y > this.city.groundHeight(p.x, p.z) + 1.5) return;
-    const q = this.streetProps.pushOut(p.x, p.z, r);
+    // Poles and trees, then hedges and bushes (nobody walks through a hedge).
+    const q0 = this.streetProps.pushOut(p.x, p.z, r);
+    const q = this.foliage.pushOut(q0.x, q0.z, r);
     if (q.x === p.x && q.z === p.z) return;
     const nx = q.x - p.x;
     const nz = q.z - p.z;
@@ -4636,7 +4649,7 @@ export class Simulation {
   private npcShotAtPlayer(x: number, z: number, chance: number): void {
     if (this.death) return;
     this.counters.copShots++;
-    const hit = this.rng.next() < chance;
+    const hit = this.rng.next() < chance && !this.hedgeCover(x, this.city.groundHeight(x, z) + 1.4, z, this.player.y + 1.1);
     const o = hit ? 0 : this.rng.range(-2, 2);
     this.tracers.push({ ax: x, ay: this.city.groundHeight(x, z) + 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
     if (!hit) return;

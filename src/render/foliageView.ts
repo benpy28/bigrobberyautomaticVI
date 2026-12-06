@@ -1,37 +1,141 @@
 /**
  * Bushes and hedges (world/foliage.ts) as two instanced meshes (two draw calls for the
- * whole city). Anything a car has driven through is squashed and tipped over the way the
- * car went, with a shake that dies away; it pops back when the sim grows it back (only
- * once you're far away). Renderer only: reads `sim.foliage`, never writes it.
+ * whole city). Each is seated on the ground along its whole length (foliage.ts `footing`:
+ * the base follows the slope and sinks in a little, so it never floats), and drawn organic
+ * by one shader: the shell is lumped by world-space noise (rounded top, irregular ends, no
+ * two segments alike and no seams between them), leaf-scale bump and colour variation come
+ * from the same noise (no texture, so nothing tiles), with a dark soil skirt at the root.
+ * Anything a car has driven through is squashed and tipped over the way the car went, with a
+ * shake that dies away; it pops back when the sim grows it back (only once you're far away).
+ * Renderer only: reads `sim.foliage`, never writes it.
  */
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { City } from '../world/city';
-import type { Foliage, FoliageItem } from '../world/foliage';
-import { hedgeMaterial } from './landmarks';
+import { footing, type Foliage, type FoliageItem } from '../world/foliage';
 
-/** A lumpy unit ball for shrubs (deterministic jitter, radius ~1, sits on y = 0). */
-function bushGeometry(): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(1, 2);
+/** Unit hedge block (x -0.5..0.5, y 0..1, z -0.5..0.5), rounded over the top, welded so it can be lumped. */
+function hedgeGeometry(): THREE.BufferGeometry {
+  let g: THREE.BufferGeometry = new THREE.BoxGeometry(1, 1, 1, 4, 6, 10).translate(0, 0.5, 0);
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  g = mergeVertices(g);
   const pos = g.getAttribute('position') as THREE.BufferAttribute;
-  const v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    v.fromBufferAttribute(pos, i);
-    const n = Math.sin(v.x * 5.1 + v.y * 3.7) * Math.cos(v.z * 4.3 - v.y * 2.1);
-    v.multiplyScalar(1 + n * 0.12);
-    if (v.y < 0) v.y *= 0.35; // flat-ish underneath
-    pos.setXYZ(i, v.x, v.y + 0.35, v.z);
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Clipped privet: a little fuller in the middle, rounded over the top.
+    x *= 1 + 0.06 * Math.sin(Math.PI * y);
+    if (y > 0.6) {
+      const t = (y - 0.6) / 0.4;
+      x *= Math.sqrt(Math.max(0.05, 1 - 0.55 * t * t));
+    }
+    if (y > 0.99) y -= 0.08 * (2 * Math.abs(x)) ** 2;
+    pos.setXYZ(i, x, y, z * (1 - 0.04 * Math.max(0, y - 0.7)));
   }
   g.computeVertexNormals();
   return g;
 }
 
+/** A lumpy unit shrub (radius ~1, sits on y = 0), welded. */
+function bushGeometry(): THREE.BufferGeometry {
+  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 3);
+  g.deleteAttribute('normal');
+  g.deleteAttribute('uv');
+  g = mergeVertices(g);
+  const pos = g.getAttribute('position') as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    if (v.y < 0) v.y *= 0.3; // flat-ish underneath
+    pos.setXYZ(i, v.x, v.y + 0.3, v.z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+const NOISE = /* glsl */ `
+float folHash(vec3 p) {
+  p = fract(p * 0.3183099 + 0.1);
+  p *= 17.0;
+  return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float folNoise(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(folHash(i), folHash(i + vec3(1, 0, 0)), f.x), mix(folHash(i + vec3(0, 1, 0)), folHash(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(folHash(i + vec3(0, 0, 1)), folHash(i + vec3(1, 0, 1)), f.x), mix(folHash(i + vec3(0, 1, 1)), folHash(i + vec3(1, 1, 1)), f.x), f.y), f.z) * 2.0 - 1.0;
+}
+`;
+
+/** One leafy material for hedges and shrubs (one program; instance colours tint it). */
+function leafMaterial(lump: number): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0 });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uLump = { value: lump };
+    sh.vertexShader = sh.vertexShader
+      .replace('void main() {', `uniform float uLump;\nvarying vec3 vFolW;\nvarying float vFolH;\n${NOISE}\nvoid main() {`)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  vec3 folS = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+  vec4 folW = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+#else
+  vec3 folS = vec3(1.0);
+  vec4 folW = modelMatrix * vec4(transformed, 1.0);
+#endif
+  // Lumps from world-space noise: every segment differs, neighbours meet without a seam; the root stays put.
+  float folN = folNoise(folW.xyz * 1.3) * 0.65 + folNoise(folW.xyz * 3.1) * 0.35;
+  float folRoot = smoothstep(0.0, 0.3, position.y * folS.y);
+  transformed += objectNormal * (folN * uLump * folRoot) / max(folS, vec3(0.05));
+  vFolW = folW.xyz;
+  vFolH = position.y * folS.y;`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', `varying vec3 vFolW;\nvarying float vFolH;\n${NOISE}\nvoid main() {`)
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+  float folLeaf = folNoise(vFolW * 9.0) * 0.6 + folNoise(vFolW * 21.0) * 0.4;
+  float folPatch = folNoise(vFolW * 0.45);
+  // Patches of fresher and older growth, darker gaps between the leaves, a soil-dark root.
+  diffuseColor.rgb *= mix(vec3(0.82, 0.86, 0.78), vec3(1.16, 1.12, 0.86), 0.5 + 0.5 * folPatch);
+  diffuseColor.rgb *= 0.78 + 0.32 * smoothstep(-0.6, 0.7, folLeaf);
+  diffuseColor.rgb = mix(diffuseColor.rgb * 0.5, diffuseColor.rgb, smoothstep(0.02, 0.45, vFolH));
+  diffuseColor.rgb = mix(vec3(0.16, 0.12, 0.08), diffuseColor.rgb, smoothstep(0.03, 0.14, vFolH));`,
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+  {
+    // Leafy surface: lean the smooth normal towards the faceted one, then bump it with the leaf noise.
+    vec3 fdx = dFdx(vViewPosition);
+    vec3 fdy = dFdy(vViewPosition);
+    vec3 facet = normalize(cross(fdx, fdy));
+    if (dot(facet, normal) < 0.0) facet = -facet;
+    normal = normalize(mix(normal, facet, 0.45));
+    float h = folNoise(vFolW * 9.0) * 0.6 + folNoise(vFolW * 21.0) * 0.4;
+    vec3 sx = dFdx(-vViewPosition);
+    vec3 sy = dFdy(-vViewPosition);
+    vec3 r1 = cross(sy, normal);
+    vec3 r2 = cross(normal, sx);
+    float det = dot(sx, r1);
+    vec3 grad = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+    normal = normalize(abs(det) * normal - grad * 0.06);
+  }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'foliage-leaf';
+  return m;
+}
+
 const _m = new THREE.Matrix4();
+const _t = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
-const _q2 = new THREE.Quaternion();
-const _p = new THREE.Vector3();
-const _s = new THREE.Vector3();
 const _axis = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
 const _c = new THREE.Color();
 
 export class FoliageView {
@@ -40,29 +144,29 @@ export class FoliageView {
   private bushes: THREE.InstancedMesh;
   /** item index → [mesh, instance]. */
   private slot: { mesh: THREE.InstancedMesh; k: number }[] = [];
-  private base: number[] = [];
+  private foot: { y0: number; y1: number }[] = [];
   private shown = new Set<number>();
 
   constructor(private readonly foliage: Foliage, city: City, ultra: boolean) {
     const items = foliage.items;
     const nh = items.filter((i) => i.kind === 'hedge').length;
     const nb = items.length - nh;
-    const leaf = ultra ? hedgeMaterial() : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-    this.hedges = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), leaf, Math.max(1, nh));
-    this.bushes = new THREE.InstancedMesh(bushGeometry(), leaf, Math.max(1, nb));
+    this.hedges = new THREE.InstancedMesh(hedgeGeometry(), leafMaterial(0.11), Math.max(1, nh));
+    this.bushes = new THREE.InstancedMesh(bushGeometry(), leafMaterial(0.14), Math.max(1, nb));
     for (const m of [this.hedges, this.bushes]) {
       m.castShadow = true;
       m.receiveShadow = true;
       m.count = 0;
       this.group.add(m);
     }
+    const ground = (x: number, z: number) => city.terrain(x, z);
     items.forEach((it, i) => {
       const mesh = it.kind === 'hedge' ? this.hedges : this.bushes;
       const k = mesh.count++;
       this.slot[i] = { mesh, k };
-      this.base[i] = city.terrain(it.x, it.z);
+      this.foot[i] = footing(it, ground);
       this.place(i, it, 0, 0, 0);
-      const col = it.kind === 'hedge' ? (ultra ? 0x2f4a26 : 0x2d6a4f) : [0x3d6b2c, 0x4f7a34, 0x355e2a, 0x5d8c3a][Math.floor(it.seed * 4)];
+      const col = it.kind === 'hedge' ? (ultra ? 0x37552b : 0x356b3e) : [0x3d6b2c, 0x4f7a34, 0x355e2a, 0x5d8c3a][Math.floor(it.seed * 4)];
       mesh.setColorAt(k, _c.setHex(col).multiplyScalar(0.9 + it.seed * 0.2));
     });
     for (const m of [this.hedges, this.bushes]) {
@@ -72,23 +176,39 @@ export class FoliageView {
     }
   }
 
-  /** Put an item's instance: `flat` 0..1 squashed, tipped by `tilt` (rad) towards (dx, dz). */
+  /**
+   * Put an item's instance: its base sheared to follow the ground from one end to the other,
+   * `flat` 0..1 squashed, tipped by `tilt` (rad) towards (dx, dz).
+   */
   private place(i: number, it: FoliageItem, flat: number, tilt: number, shake: number, dx = 0, dz = 1): void {
     const { mesh, k } = this.slot[i];
-    const yaw = Math.atan2(it.ax, it.az);
-    _q.setFromAxisAngle(_up, yaw);
-    if (tilt !== 0 || shake !== 0) {
-      // Tip over about the horizontal axis across the push, plus a wobble.
-      _axis.set(dz, 0, -dx).normalize();
-      _q2.setFromAxisAngle(_axis, tilt + shake);
-      _q.premultiply(_q2);
-    }
+    const { y0, y1 } = this.foot[i];
     const sq = 1 - flat * (it.kind === 'hedge' ? 0.7 : 0.62);
     const spread = 1 + flat * 0.25;
-    if (it.kind === 'hedge') _s.set(it.hw * 2 * spread, it.h * sq, it.hl * 2);
-    else _s.set(it.hw * spread, it.h * 0.75 * sq, it.hl * spread);
-    _p.set(it.x, this.base[i] - (it.kind === 'hedge' ? 0 : 0.05), it.z);
-    _m.compose(_p, _q, _s);
+    const len = it.hl * 2;
+    // Local x across, y up, z along the axis; the rise from end to end goes into the z column.
+    const cx = it.az;
+    const cz = -it.ax;
+    const sx = it.kind === 'hedge' ? it.hw * 2 * spread : it.hw * spread;
+    const sy = (it.kind === 'hedge' ? it.h : it.h * 0.75) * sq + FOOT_SINK;
+    const sz = it.kind === 'hedge' ? len : it.hl * spread;
+    const rise = it.kind === 'hedge' ? y1 - y0 : 0;
+    const by = (y0 + y1) / 2 - FOOT_SINK;
+    _m.set(
+      cx * sx, 0, it.ax * sz, it.x,
+      0, sy, rise, by,
+      cz * sx, 0, it.az * sz, it.z,
+      0, 0, 0, 1,
+    );
+    if (tilt !== 0 || shake !== 0) {
+      // Tip over about the horizontal axis across the push (at the root), plus a wobble.
+      _axis.set(dz, 0, -dx).normalize();
+      _q.setFromAxisAngle(_axis, tilt + shake);
+      _t.makeTranslation(-it.x, -by, -it.z);
+      _m.premultiply(_t);
+      _m.premultiply(_t.makeRotationFromQuaternion(_q));
+      _m.premultiply(_t.makeTranslation(it.x, by, it.z));
+    }
     mesh.setMatrixAt(k, _m);
   }
 
@@ -121,3 +241,6 @@ export class FoliageView {
     }
   }
 }
+
+/** How far the root is sunk into the ground (m); the height grows by as much so the top stays put. */
+const FOOT_SINK = 0.12;

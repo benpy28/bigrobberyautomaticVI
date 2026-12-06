@@ -268,7 +268,12 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   roost, grass / mud clumps, spray; instanced ruts) and skid colour per surface; `audio.ts` `groundAt` reads `surfaceKind` for tyre scrub and footsteps; kerbs thump (`updateKerbs`).
 - **Foliage** (`src/world/foliage.ts`): Palm Crest hedges (2.4 m segments) and park bushes can be driven through. The
   car loses speed by the bush's mass against its own and its speed, the bush flattens (leaf burst, `foliageView.ts`) and
-  stands back up after a while once you're 260 m away. AI cars barely slow; a tank ignores them.
+  stands back up after a while once you're 260 m away. AI cars barely slow; a tank ignores them. On foot they're solid
+  (`Foliage.pushOut` in `keepOffPoles`; flattened ones can be stepped over), AI shortcuts go round them
+  (`blocksPath` via `city.streetBlocks`), a standing hedge stops rounds (`stopsRound`: your hitscan, and police /
+  civilian fire at you through one misses); shrubs don't. The camera ignores them. Drawn seated on the slope
+  (`footing`: base runs end to end at the lowest ground, sunk 12 cm) with one leaf shader (world-noise lumps, leaf
+  bump, colour patches, soil-dark root; no texture, no tiling).
 - **Body parts** (`src/vehicle/parts.ts`): bumpers, bonnet, boot, 4 doors, mirrors, hubcaps and lamps each go intact ->
   dented -> hanging loose (0.45) -> fall off; crashes hit the parts near the contact point, bullets only knock off
   mirrors and lamps (panels capped at `BULLET_PANEL_CAP`). Fallen parts are debris on the road (`DebrisField`, max 30,
