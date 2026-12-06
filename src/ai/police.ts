@@ -233,7 +233,7 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
   let cap = Infinity;
   let nudge = 0;
   // People: anyone in (or stepping into) the path ahead.
-  const reach = halfL + 5 + vf * (0.9 + caution * 0.5) + (vf * vf) / (2 * brake);
+  const reach = halfL + 5 + vf * (0.9 + caution * 0.5) + (vf * vf) / (2 * brake * 0.75);
   for (const p of ctx.peds) {
     if (!p.alive) continue;
     const rx0 = p.x - v.x;
@@ -270,8 +270,9 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
     const lat0 = rx0 * r.x + rz0 * r.z;
     const half = v.spec.width / 2 + 0.9 + caution * 0.5;
     if (Math.abs(lat) > half && Math.abs(lat0) > half) continue;
-    const gap = Math.min(ax, ax0) - halfL - 1.8;
-    cap = Math.min(cap, Math.sqrt(2 * brake * Math.max(0, gap)));
+    // Plan to stop well short (people get a bigger margin than cars).
+    const gap = Math.min(ax, ax0) - halfL - 2.4;
+    cap = Math.min(cap, Math.sqrt(2 * brake * 0.75 * Math.max(0, gap)));
     if (Math.abs(lat0) > 0.5 && ax0 > halfL + 3) nudge -= Math.sign(lat0) * 0.3;
   }
   // Cars ahead in our path.
