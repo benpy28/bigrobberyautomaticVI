@@ -8,6 +8,7 @@
 import { wallColor } from './wallColor';
 import * as THREE from 'three';
 import type { City } from '../world/city';
+import { SIDEWALK } from '../world/city';
 import { forward, right } from '../core/math';
 import { BOX, CYL, glow, litFromInside, mat, nightGlow, SPHERE, textTexture } from './materials';
 import { waterMaterial } from './water';
@@ -468,6 +469,57 @@ export function buildLandmarks(city: City, fx?: LandmarkFx): THREE.Group {
         }
       }
     }
+  }
+  // Ultra: overhead wires slung across the streets of the older working districts (phone, power, trolley
+  // feeders), wall to wall between buildings that face each other. Render-only, nothing to collide with.
+  if (fx) {
+    const wired = new Set(['coral', 'harbor', 'heights', 'lantern']);
+    const near = (x: number, z: number) => city.buildings.find((b) => x > b.box.minX - 2.5 && x < b.box.maxX + 2.5 && z > b.box.minZ + 0.5 && z < b.box.maxZ - 0.5);
+    const nearZ = (x: number, z: number) => city.buildings.find((b) => z > b.box.minZ - 2.5 && z < b.box.maxZ + 2.5 && x > b.box.minX + 0.5 && x < b.box.maxX - 0.5);
+    // Drawn as hairlines: a real 2 cm wire is under a pixel wide from the street, and a mesh that thin vanishes.
+    const pts: number[] = [];
+    const wire = (ax: number, az: number, bx2: number, bz2: number, y0: number, sag: number): void => {
+      const n = 12;
+      for (let i = 0; i < n; i++) {
+        const t0 = i / n;
+        const t1 = (i + 1) / n;
+        pts.push(ax + (bx2 - ax) * t0, y0 - sag * 4 * t0 * (1 - t0), az + (bz2 - az) * t0);
+        pts.push(ax + (bx2 - ax) * t1, y0 - sag * 4 * t1 * (1 - t1), az + (bz2 - az) * t1);
+      }
+    };
+    let k = 0;
+    for (const blk of city.blocks) {
+      if (!wired.has(blk.district) || blk.park) continue;
+      const roadX = city.roadsX.find((r) => Math.abs(r.c - r.width / 2 - blk.box.maxX) < 1);
+      const roadZ = city.roadsZ.find((r) => Math.abs(r.c - r.width / 2 - blk.box.maxZ) < 1);
+      for (let z = blk.box.minZ + 12; roadX && z < blk.box.maxZ - 8; z += 17) {
+        if (((k++ * 2654435761) >>> 0) % 5 < 2) continue;
+        const ba = near(blk.box.maxX - SIDEWALK - 1, z);
+        const bb = near(roadX.c + roadX.width / 2 + SIDEWALK + 1, z);
+        if (!ba || !bb) continue;
+        const xa = ba.box.maxX + 0.05;
+        const xb = bb.box.minX - 0.05;
+        const y = Math.min(ba.base + ba.height, bb.base + bb.height, city.terrain(xa, z) + 8.5) - 1.2;
+        if (y < city.terrain(xa, z) + 5.5) continue;
+        for (let w = 0; w < 1 + (k % 3); w++) wire(xa, z + w * 0.35, xb, z + w * 0.35 + (w - 1) * 0.6, y - w * 0.3, 0.7 + 0.25 * w);
+      }
+      for (let x = blk.box.minX + 12; roadZ && x < blk.box.maxX - 8; x += 19) {
+        if (((k++ * 2654435761) >>> 0) % 5 < 2) continue;
+        const ba = nearZ(x, blk.box.maxZ - SIDEWALK - 1);
+        const bb = nearZ(x, roadZ.c + roadZ.width / 2 + SIDEWALK + 1);
+        if (!ba || !bb) continue;
+        const za = ba.box.maxZ + 0.05;
+        const zb = bb.box.minZ - 0.05;
+        const y = Math.min(ba.base + ba.height, bb.base + bb.height, city.terrain(x, za) + 8.5) - 1.2;
+        if (y < city.terrain(x, za) + 5.5) continue;
+        for (let w = 0; w < 1 + (k % 3); w++) wire(x + w * 0.35, za, x + w * 0.35 + (w - 1) * 0.6, zb, y - w * 0.3, 0.7 + 0.25 * w);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x0c0c0c, transparent: true, opacity: 0.85 }));
+    lines.frustumCulled = false;
+    group.add(lines);
   }
   // Ultra: paper lanterns (lit by the sun by day, glowing at night) on a wire, not flat glowing balls.
   group.add(lanterns.build(SPHERE, fx ? litFromInside(fx.uNight, 0.03, 1.6, 0.8) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), !!fx));
