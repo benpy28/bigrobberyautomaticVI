@@ -14,6 +14,7 @@ import { FullMap } from './fullmap';
 import { PLAYER_MAX_HEALTH } from '../player/player';
 import { ARMOR_AMOUNT } from '../world/locations';
 import { HitFeedback } from './hitFeedback';
+import { statusIconHtml, type StatusIconKind } from './statusIcons';
 
 export interface Projector {
   project(x: number, y: number, z: number): { x: number; y: number } | null;
@@ -123,6 +124,11 @@ export class Hud {
     this.displayedCash = sim.cash;
   }
 
+  /** A notice with a drawn icon (e.g. the radio station). */
+  notice(text: string, icon: StatusIconKind): void {
+    this.toast(statusIconHtml(icon, esc(text)));
+  }
+
   private toast(text: string): void {
     const t = el('div', 'toast', this.feed, text);
     setTimeout(() => t.classList.add('out'), 3800);
@@ -185,15 +191,16 @@ export class Hud {
     this.health.parentElement!.classList.toggle('low', p.health < 30);
     const b = p.buffs;
     const bl: string[] = [];
-    if (b.speed > 0) bl.push(`⚡ ${Math.ceil(b.speed)}s`);
-    if (b.jump > 0) bl.push(`🦘 ${Math.ceil(b.jump)}s`);
-    if (b.disguise > 0) bl.push(`🕶 ${Math.ceil(b.disguise)}s`);
-    if (b.damage > 0) bl.push(`💉 ${Math.ceil(b.damage)}s`);
-    if (p.scanner) bl.push('📡');
+    // Drawn icons (statusIcons.ts, the minimap's style), not emoji.
+    if (b.speed > 0) bl.push(statusIconHtml('speed', `${Math.ceil(b.speed)}s`));
+    if (b.jump > 0) bl.push(statusIconHtml('jump', `${Math.ceil(b.jump)}s`));
+    if (b.disguise > 0) bl.push(statusIconHtml('disguise', `${Math.ceil(b.disguise)}s`));
+    if (b.damage > 0) bl.push(statusIconHtml('adrenaline', `${Math.ceil(b.damage)}s`));
+    if (p.scanner) bl.push(statusIconHtml('scanner'));
     // Needs only show up when they matter.
-    if (p.hunger < 30) bl.push(p.hunger <= 0 ? '🍔 starving (slower)' : '🍔 hungry');
-    if (p.energy < 25) bl.push(p.energy <= 12 ? '😴 exhausted' : '😴 tired');
-    setText(this.buffs, bl.join('  '));
+    if (p.hunger < 30) bl.push(statusIconHtml('hunger', p.hunger <= 0 ? 'starving (slower)' : 'hungry'));
+    if (p.energy < 25) bl.push(statusIconHtml('tired', p.energy <= 12 ? 'exhausted' : 'tired'));
+    setHtml(this.buffs, bl.join(''));
 
     // Weapon / vehicle.
     const v = sim.playerVehicle;

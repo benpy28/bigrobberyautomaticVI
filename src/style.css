@@ -55,6 +55,9 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .bar.health.low .fill { background: #ff3355; animation: pulse 0.6s infinite; }
 .bar.armor .fill { background: linear-gradient(90deg, #2563eb, #37b6ff); }
 .buffs { margin-top: 6px; font: 700 13px var(--font); text-shadow: 0 1px 2px #000; }
+.si-row { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; white-space: nowrap; }
+.si { width: 16px; height: 16px; flex: none; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.7)); }
+.toast .si { width: 18px; height: 18px; }
 
 .bottom-right { position: absolute; right: 24px; bottom: 22px; text-align: right; }
 .weapon .wname { font: 900 22px var(--font); text-shadow: 0 0 10px rgba(255, 47, 168, 0.8), 0 2px 0 #000; }

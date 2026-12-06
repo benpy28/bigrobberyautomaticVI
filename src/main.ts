@@ -268,7 +268,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     view.look(m.dx, m.dy);
     if (input.consumePressed('KeyN')) audio.toggleMute();
     if (input.consumePressed('KeyP')) phone.toggle();
-    if (input.consumePressed('KeyR') && sim.playerVehicle) sim.bus.emit('notify', { text: `📻 ${audio.cycleStation()}` });
+    if (input.consumePressed('KeyR') && sim.playerVehicle) hud.notice(audio.cycleStation(), 'radio');
     input.phoneOpen = phone.open;
     prof.mark('sim');
     alpha = stepper.advance(frameDt);
