@@ -209,7 +209,7 @@ describe('vehicle physics', () => {
   it('wet roads cut grip: a sideways slide scrubs speed more slowly', () => {
     // A flat, empty stand-in for the city with rain-wet roads (grip 0.75).
     const stub = {
-      grip: 0.75, gradient: () => ({ gx: 0, gz: 0 }), groundHeight: () => 0,
+      grip: 0.75, wetness: 0.5, surfaceKind: () => 'asphalt', gradient: () => ({ gx: 0, gz: 0 }), groundHeight: () => 0,
       clampToBounds: (x: number, z: number) => ({ x, z, hitX: false, hitZ: false }), forEachSolidNear: () => {},
     } as unknown as City;
     const v = createVehicle(1, 'sedan', 0, 0, Math.PI / 2);

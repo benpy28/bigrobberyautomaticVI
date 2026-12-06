@@ -545,13 +545,11 @@ export class AudioFx {
   private groundAt(x: number, z: number): Ground {
     const city = this.sim.city;
     if (city.buildingAt(x, z) >= 0) return 'floor';
-    const kind = (city as unknown as { surfaceKind?: (x: number, z: number) => string }).surfaceKind?.(x, z);
-    if (kind) {
-      if (kind === 'grass' || kind === 'lawn' || kind === 'dirt' || kind === 'mud' || kind === 'gravel') return 'soft';
-      if (kind === 'sand' || kind === 'beach') return 'sand';
-      return 'hard';
-    }
-    return x > city.shoreX ? 'sand' : 'hard';
+    // The world's own surface map (world/surface.ts): the same ground the tyres grip on.
+    const kind = city.surfaceKind(x, z);
+    if (kind === 'grass' || kind === 'dirt' || kind === 'mud' || kind === 'water') return 'soft';
+    if (kind === 'sand') return 'sand';
+    return 'hard';
   }
 
   // ------------------------------------------------------------------ per frame / per step

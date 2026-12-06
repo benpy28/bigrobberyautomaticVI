@@ -18,6 +18,7 @@ import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, Inte
 import { Camera, GameLocation, placeLocations } from './locations';
 import { terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
+import { wetSurface, type SurfaceKind } from './surface';
 
 export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
@@ -286,6 +287,8 @@ export const CURB_HEIGHT = 0.18;
 export class City {
   /** Tyre grip multiplier from the weather (1 = dry). Set by the simulation each step. */
   grip = 1;
+  /** How soaked the ground is, 0..1 (set by the simulation with `grip`): wet dirt and lawns turn to mud. */
+  wetness = 0;
   /**
    * Standing street poles and trees in the way of a straight drive (set by the simulation
    * from its StreetProps), so AI shortcuts don't cut through them. Null: none known.
@@ -1104,6 +1107,65 @@ export class City {
     const b = this.buildingAt(x, z);
     if (b >= 0) return this.buildings[b].base;
     return this.terrain(x, z);
+  }
+
+  /** What the ground is made of here, with the weather (surface.ts gives each kind its grip, drag and bumps). */
+  surfaceKind(x: number, z: number): SurfaceKind {
+    return wetSurface(this.groundKind(x, z), this.wetness);
+  }
+
+  private closedBoxes: { box: AABB; kind: ClosedKind }[] | null = null;
+
+  /**
+   * The dry ground at a point, matching what the ground is painted as: asphalt on open roads
+   * (a steel deck on the river bridges), concrete or brick paving on pavements and plazas,
+   * lawns with gravel paths in the parks and on Palm Crest lots, sand on the beach, water in
+   * the shallows.
+   */
+  groundKind(x: number, z: number): SurfaceKind {
+    const bd = this.bounds;
+    if (x >= this.beach.minX) {
+      if (x > this.beach.maxX - 2.5 || this.waterAt(x, z)) return 'water';
+      return 'sand';
+    }
+    if (x < bd.minX || z < bd.minZ || z > bd.maxZ) return 'grass';
+    const w = this.waterAt(x, z);
+    const bridge = !!w && this.isBridge(x, z);
+    if (w && !bridge) return 'water';
+    if (this.isOnRoad(x, z)) return bridge && w!.kind === 'river' ? 'metal' : 'asphalt';
+    if (roadAt(this.roadsX, x) >= 0 || roadAt(this.roadsZ, z) >= 0) {
+      // A closed stretch of street: paving, or a lawn with a gravel path down the middle.
+      this.closedBoxes ??= this.closedAreas();
+      for (const a of this.closedBoxes) {
+        const b = a.box;
+        if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+        if (a.kind === 'plaza') return 'cobbles';
+        const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
+        const off = alongZ ? Math.abs(x - (b.minX + b.maxX) / 2) : Math.abs(z - (b.minZ + b.maxZ) / 2);
+        return off < 1.4 ? 'dirt' : 'grass';
+      }
+      return 'asphalt';
+    }
+    const blk = this.blocks[segAt(this.roadsX, x) * BLOCKS + segAt(this.roadsZ, z)];
+    if (!blk) return 'concrete';
+    const pave: SurfaceKind = blk.district === 'lantern' || blk.district === 'canals' ? 'cobbles' : 'concrete';
+    if (this.buildingAt(x, z) >= 0) return 'concrete';
+    const b = blk.box;
+    const edge = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
+    if (blk.park) {
+      if (edge < 3) return pave;
+      // Gravel paths corner to corner.
+      const w2 = b.maxX - b.minX - 6;
+      const h2 = b.maxZ - b.minZ - 6;
+      const len = Math.hypot(w2, h2);
+      const u = x - b.minX - 3;
+      const v = z - b.minZ - 3;
+      const d1 = Math.abs(u * h2 - v * w2) / len;
+      const d2 = Math.abs(u * h2 - (h2 - v) * w2) / len;
+      return Math.min(d1, d2) < 1.1 ? 'dirt' : 'grass';
+    }
+    if (blk.district === 'palmcrest' && !blk.lake && edge >= SIDEWALK) return 'grass';
+    return pave;
   }
 
   /** Is the point on a road surface (not sidewalk / block / beach)? */

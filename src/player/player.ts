@@ -7,6 +7,7 @@ import { circleVsAABB, clamp, damp, forward, right, wrapAngle } from '../core/ma
 import type { InputFrame } from '../core/input';
 import type { City } from '../world/city';
 import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_DRAIN, SWIM_SPRINT_SPEED, swimSurfaceAt } from './swim';
+import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
@@ -104,6 +105,8 @@ export interface PlayerState {
   energy: number;
   /** In the water (canal, river, lake or the bay): slow, no guns, head at the surface. */
   swimming: boolean;
+  /** Legs burning from sprinting on soft ground (sand, mud), 0..1: at 1 the sprint is down to a jog. */
+  softTire?: number;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
@@ -170,7 +173,15 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   p.sprinting = input.sprint && mag > 0.1 && p.energy > 12;
   const buff = (p.buffs.speed > 0 ? 1.3 : 1) * WEAPONS[p.weapon].mobility;
   // Starving: sprinting is 20% slower (no damage).
-  const spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff;
+  let spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff;
+  // Sand and mud: slower going, and a sprint fades to a jog after a few seconds (surface.ts).
+  const ground = city && p.onGround && p.y < city.groundHeight(p.x, p.z) + 0.3 ? city.surfaceKind(p.x, p.z) : 'concrete';
+  const foot = footSpeed(ground);
+  const soft = isSoftFooting(ground);
+  const tire = p.softTire ?? 0;
+  p.softTire = soft && p.sprinting && mag > 0.1 ? Math.min(1, tire + dt / SOFT_SPRINT) : Math.max(0, tire - dt / (soft ? 8 : 4));
+  if (p.sprinting) spd *= foot.sprint * (1 - 0.3 * (soft ? p.softTire : 0));
+  else spd *= foot.walk;
   const accel = p.onGround ? 14 : 3;
   p.vx = damp(p.vx, mx * spd, accel, dt);
   p.vz = damp(p.vz, mz * spd, accel, dt);

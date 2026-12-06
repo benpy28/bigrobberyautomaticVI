@@ -315,4 +315,4 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 // Exposed for debugging in the browser console.
-(window as unknown as { game: unknown }).game = { sim, view, phone };
+(window as unknown as { game: unknown }).game = { sim, view, phone, input };

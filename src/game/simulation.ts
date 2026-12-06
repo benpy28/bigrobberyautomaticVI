@@ -851,6 +851,7 @@ export class Simulation {
       this.pushNews(ambientHeadline(this.newsRng), false);
     }
     this.city.grip = roadGrip(this.weather);
+    this.city.wetness = this.weather.wetness;
     this.stepFuel(input, dt);
     this.stepParking(dt);
     this.stepJobs(input, dt);
@@ -1911,6 +1912,7 @@ export class Simulation {
       else {
         stepVehicle(v, input, dt, this.city);
         this.knockProps(v);
+        if (v.toppled) this.bikeWentOver(v);
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
@@ -2344,6 +2346,34 @@ export class Simulation {
         if (!cop) this.recentlyHit.set(p.id, this.time);
         this.crime(cop ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
       }
+    }
+  }
+
+  /**
+   * A bike crawling through the sand dug in and went over (vehicle.ts roughGround): the rider
+   * is put down beside it, a little bruised. Nobody's fault, no crime.
+   */
+  private bikeWentOver(v: VehicleState): void {
+    const r = right(v.heading);
+    if (v === this.playerVehicle && !this.death) {
+      const p = this.player;
+      v.driver = 'none';
+      this.mode = initialModeState();
+      p.x = v.x + r.x * 1.0;
+      p.z = v.z + r.z * 1.0;
+      p.y = v.y + 0.4;
+      knockDown(p, r.x * 1.5, r.z * 1.5, 1.5, 1.2);
+      this.hurtPlayer(3);
+      this.notify('The bike went over in the sand');
+    } else if (v.driver === 'npc' || v.driver === 'police') {
+      this.traffic.delete(v.id);
+      this.police.delete(v.id);
+      const cop = v.driver === 'police';
+      v.driver = 'none';
+      v.siren = false;
+      this.keyed.add(v.id);
+      const ped = this.spawnPed(v.x + r.x * 1.0, v.z + r.z * 1.0, cop ? 'cop' : 'civ');
+      ped.armed = false;
     }
   }
 

@@ -728,7 +728,7 @@ export class GameRenderer {
     this.drawHeli();
     this.drawPickups();
     this.drawCameras();
-    this.effects.update(sim, frameDt, this.camera.position);
+    this.effects.update(sim, frameDt, this.camera.position, this.sky.night);
 
     // Job beam: a soft column of light where the job wants you.
     const jm = sim.jobMarker();
@@ -1184,6 +1184,8 @@ export class GameRenderer {
       m.root.rotation.x = -Math.atan(v.slopeF);
       m.root.rotation.z = -Math.atan(v.slopeR);
       m.body.rotation.x = v.pitch;
+      // Rough ground (cobbles, gravel, sand): a little ride jitter from the sim.
+      m.body.position.y = v.bump;
       m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
       for (const w of m.wheels) for (const c of w.children) c.rotation.x = v.wheelSpin;
       // Burst tyres sag (wheels are built front then rear, right side (-x) then left).

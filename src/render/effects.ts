@@ -5,6 +5,7 @@ import type { Simulation } from '../game/simulation';
 import { BOX, SPHERE } from './materials';
 import { GunEffectsHD } from './effectsHD';
 import { EffectsHD } from './fxHD';
+import { GroundFx, MARK_COLOR } from './groundFx';
 
 function softTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -57,6 +58,9 @@ export class Effects {
   private gunfx: GunEffectsHD | null = null;
   /** Ultra: photoreal explosions, fire, smoke, weather and skid marks (fxHD.ts) replace the simple ones. */
   private hd: EffectsHD | null = null;
+  /** Dust, sand, clumps, spray, leaves, scrape sparks and ruts (groundFx.ts). */
+  readonly ground = new GroundFx();
+  private skidColor = new THREE.Color();
 
   constructor() {
     this.tracerGeo.setAttribute('position', new THREE.BufferAttribute(this.tracerPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -75,11 +79,15 @@ export class Effects {
     this.sparks.frustumCulled = false;
     this.group.add(this.sparks);
     const skidGeo = new THREE.PlaneGeometry(0.32, 0.9).rotateX(-Math.PI / 2);
-    this.skids = new THREE.InstancedMesh(skidGeo, new THREE.MeshBasicMaterial({ color: 0x0a0a0a, transparent: true, opacity: 0.55, depthWrite: false }), 3000);
+    this.skids = new THREE.InstancedMesh(skidGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }), 3000);
     this.skids.frustumCulled = false;
     const hide = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (let i = 0; i < 3000; i++) this.skids.setMatrixAt(i, hide);
+    for (let i = 0; i < 3000; i++) {
+      this.skids.setMatrixAt(i, hide);
+      this.skids.setColorAt(i, this.skidColor.setHex(MARK_COLOR.asphalt));
+    }
     this.group.add(this.skids);
+    this.group.add(this.ground.group);
     const tex = softTexture();
     this.smokeMat = new THREE.SpriteMaterial({ map: tex, color: 0x555560, transparent: true, depthWrite: false, opacity: 0.6 });
     this.fireMat = new THREE.SpriteMaterial({ map: tex, color: 0xff8a30, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
@@ -107,7 +115,7 @@ export class Effects {
     this.particles.push({ sprite: s, vx, vy, vz, life, max: life, grow: water ? 0.9 : fire ? 0.5 : 1.6, fade: water ? 0.8 : fire ? 1 : 0.6, g: water ? 9.8 : 0 });
   }
 
-  update(sim: Simulation, dt: number, camPos: THREE.Vector3): void {
+  update(sim: Simulation, dt: number, camPos: THREE.Vector3, night = 0): void {
     // Tracers.
     let n = 0;
     const c = new THREE.Color();
@@ -186,13 +194,15 @@ export class Effects {
 
     // Skid marks at rear wheels + damaged-car smoke and fire.
     for (const v of sim.vehicles) {
-      if (v.skidding && !v.airborne) {
+      // Soft ground keeps its own ruts (groundFx); water leaves nothing.
+      if (v.skidding && !v.airborne && v.surface !== 'water' && v.surface !== 'sand') {
         const last = this.lastSkid.get(v.id);
         if (!last || Math.hypot(last.x - v.x, last.z - v.z) > 0.45) {
           const f = forward(v.heading);
           const r = right(v.heading);
           const back = -v.spec.wheelBase / 2;
           const sides = v.spec.body === 'bike' ? [0] : [-1, 1];
+          this.skidColor.setHex(MARK_COLOR[v.surface]);
           for (const s of sides) {
             const x = v.x + f.x * back + r.x * s * (v.spec.width / 2 - 0.15);
             const z = v.z + f.z * back + r.z * s * (v.spec.width / 2 - 0.15);
@@ -207,11 +217,13 @@ export class Effects {
             m.makeRotationFromEuler(this.skidEuler);
             m.setPosition(x, (flat ? v.y : (y0 + y1) / 2) + 0.02, z);
             this.skids.setMatrixAt(this.skidIndex, m);
+            this.skids.setColorAt(this.skidIndex, this.skidColor);
             this.skidIndex = (this.skidIndex + 1) % 3000;
           }
           this.skids.instanceMatrix.needsUpdate = true;
+          if (this.skids.instanceColor) this.skids.instanceColor.needsUpdate = true;
           this.lastSkid.set(v.id, { x: v.x, z: v.z });
-          if (Math.random() < 0.3) this.emit(false, v.x + f.x * back, v.y + 0.3, v.z + f.z * back, 0, 0.6, 0, 1.2, 1.4);
+          if (Math.random() < 0.3 && (v.surface === 'asphalt' || v.surface === 'concrete' || v.surface === 'cobbles' || v.surface === 'metal')) this.emit(false, v.x + f.x * back, v.y + 0.3, v.z + f.z * back, 0, 0.6, 0, 1.2, 1.4);
         }
       } else this.lastSkid.delete(v.id);
       const hp = v.health / v.spec.maxHealth;
@@ -242,6 +254,8 @@ export class Effects {
           (Math.random() - 0.5) * 1.6, 8 + Math.random() * 4, (Math.random() - 0.5) * 1.6, 1.4 + Math.random() * 0.5, 0.6);
       }
     }
+
+    this.ground.update(sim, dt, camPos, night);
 
     // Particles.
     this.particles = this.particles.filter((q) => {

@@ -27,6 +27,7 @@ import { fuelBurn, usesFuel } from './fuel';
 import { AABB, circleVsAABB, clamp, damp, forward, moveTowards, right, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
+import { surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
 /** Extra gravity used only for airtime so jumps feel weighty rather than floaty. */
@@ -129,6 +130,16 @@ export interface VehicleState {
   leak: number;
   /** Rear wheels locked by the handbrake, 0..1 (eases off after release so grip returns progressively). */
   rearLock: number;
+  /** What the wheels are on this step (world/surface.ts). */
+  surface: SurfaceKind;
+  /** Ride jitter (m) from a rough surface, for the renderer (deterministic, from the position). */
+  bump: number;
+  /** Bikes on soft ground at a crawl: how close to going over, 0..1. */
+  wobble: number;
+  /** Set for one step when a bike goes over in the sand (the simulation puts the rider down). */
+  toppled: boolean;
+  /** Extra rolling resistance (x g) from bodywork dragging on the road (a hanging bumper). */
+  dragging: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -139,7 +150,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
-    glass: 0, holes: [], leak: 0, rearLock: 0,
+    glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0,
   };
 }
 
@@ -279,9 +290,15 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
     v.slopeF = 0;
     v.slopeR = 0;
   }
+  // What the tyres are on: grip, drag and roughness (world/surface.ts).
+  v.toppled = false;
+  if (city && !v.airborne) v.surface = city.surfaceKind(v.x, v.z);
+  else if (!city) v.surface = 'asphalt';
+  const sg = surfaceFor(v.surface, s, city ? city.wetness : 0, city ? city.grip : 1);
   if (!v.airborne) {
     const h = dt / SUBSTEPS;
-    for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost, city ? city.grip : 1);
+    for (let i = 0; i < SUBSTEPS; i++) tyreStep(v, h, boost, sg);
+    roughGround(v, sg, dt);
   } else {
     v.yawRate *= Math.exp(-0.3 * dt);
     v.heading = wrapAngle(v.heading + v.yawRate * dt);
@@ -323,6 +340,11 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   const latAcc = v.yawRate * fs;
   v.pitch = damp(v.pitch, clamp(-v.ax * 0.008, -0.08, 0.08) + (v.airborne ? clamp(-v.vy * 0.012, -0.3, 0.3) : 0), 7, dt);
   v.roll = damp(v.roll, clamp(-latAcc * 0.008, -0.09, 0.09), 7, dt);
+  if (v.bump !== 0) {
+    // Rough ground rocks the body a little (deterministic, from the position).
+    v.pitch += v.bump * 0.9 * surfaceNoise(v.x * 1.7 + 3.1, v.z * 1.7, 11);
+    v.roll += v.bump * 1.2 * surfaceNoise(v.x * 1.7, v.z * 1.7 + 5.3, 12);
+  }
 
   // Fire: heavily damaged cars start burning and eventually go up.
   if (v.health <= s.maxHealth * 0.15) v.burning += dt;
@@ -334,12 +356,12 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
  * tyre keeps most of its grip (SLIDE_GRIP of the peak once well past it), so a
  * big slide scrubs speed smoothly instead of grabbing or letting go.
  */
-function lateralForce(C: number, alpha: number, max: number): number {
+function lateralForce(C: number, alpha: number, max: number, slide = SLIDE_GRIP): number {
   const lin = -C * alpha;
   if (Math.abs(lin) <= max) return lin;
   const peak = max / Math.max(1e-6, C);
   const over = clamp((Math.abs(alpha) - peak) / SLIDE_SPAN, 0, 1);
-  return -Math.sign(alpha) * max * (1 - (1 - SLIDE_GRIP) * over);
+  return -Math.sign(alpha) * max * (1 - (1 - slide) * over);
 }
 
 /**
@@ -361,14 +383,14 @@ function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta
 }
 
 /** One tyre-model integration sub-step. */
-function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): void {
+function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): void {
   const s = v.spec;
   const m = s.mass;
   const L = s.wheelBase;
   const a = L * 0.5; // CG to front axle
   const b = L * 0.5; // CG to rear axle
   const cgH = Math.max(0.45, s.height * 0.38);
-  const mu = tireMu(s) * grip;
+  const mu = tireMu(s) * sg.mu;
   const f = forward(v.heading);
   const r = right(v.heading);
   let vF = v.vx * f.x + v.vz * f.z;
@@ -470,8 +492,8 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
     const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF)) * (1 - 0.32 * flatF);
     let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR)) * (1 - 0.32 * flatR);
     if (wheelspin && dt !== 'fwd') maxR *= 0.55;
-    FyF = lateralForce(Cf, af, maxF);
-    FyR = lateralForce(Cr, ar, maxR);
+    FyF = lateralForce(Cf, af, maxF, sg.slide);
+    FyR = lateralForce(Cr, ar, maxR, sg.slide);
     if (lock > 0 && !parked) FyR += (((-LOCK_LAT * mu * Nr * vrL) / vr) * (1 - 0.32 * flatR) - FyR) * lock;
     FyF *= 1 - kin;
     FyR *= 1 - kin;
@@ -486,7 +508,11 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   // ---- Resistances.
   const drag = dragPerKg(s) * m;
   const nFlat = (v.flats & 1 ? 1 : 0) + (v.flats & 2 ? 1 : 0) + (v.flats & 4 ? 1 : 0) + (v.flats & 8 ? 1 : 0);
-  const Fres = -drag * vF * Math.abs(vF) - (ROLLING + 0.07 * nFlat) * m * GRAVITY * Math.sign(vF) * Math.min(1, Math.abs(vF));
+  // Soft ground: more rolling resistance, and the wheels sink in and plough (sand eats top speed).
+  const Fres = -drag * vF * Math.abs(vF) - (ROLLING + 0.07 * nFlat + sg.roll + v.dragging) * m * GRAVITY * Math.sign(vF) * Math.min(1, Math.abs(vF)) - sg.soft * m * vF;
+  if (sg.soft > 0) vL -= vL * Math.min(1, sg.soft * 2 * h);
+  // The car squirms on loose ground (deterministic noise from the position).
+  if (sg.wander > 0 && spd > 1) w += sg.wander * surfaceNoise(v.x * 0.6 + 7.7, v.z * 0.6, 21) * Math.min(1.5, spd / 8) * h * 2;
   // A flat on one side drags the car towards it.
   const flatPull = (v.flats & 1 ? 1 : 0) + (v.flats & 4 ? 0.5 : 0) - (v.flats & 2 ? 1 : 0) - (v.flats & 8 ? 0.5 : 0);
   if (flatPull !== 0) w += flatPull * 0.35 * Math.min(1, Math.abs(vF) / 12) * Math.sign(vF) * h;
@@ -518,6 +544,32 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   v.wheelspin = wheelspin;
   v.skidding = Math.abs(vL) > 2.2 || (v.handbrake && spd > 4) || (wheelspin && Math.abs(vF) < 15) || (Fbrake > 0 && Math.abs(vF) > 12 && Fbrake > mu * (Nf + Nr) * 0.95);
 }
+
+/**
+ * Rough ground: a deterministic ride jitter for the renderer, and bikes wobbling in soft
+ * ground: crawl through sand (or mud) and the front wheel digs in; keep it up and you go over.
+ */
+function roughGround(v: VehicleState, sg: SurfaceGrip, dt: number): void {
+  const sp = speed(v);
+  v.bump = sg.bump > 0 ? sg.bump * surfaceNoise(v.x * 2.3, v.z * 2.3, 7) * Math.min(1, sp / 8) : 0;
+  if (v.spec.body !== 'bike') return;
+  const soft = v.surface === 'sand' || v.surface === 'mud' || v.surface === 'water';
+  if (soft && sp > 0.4 && sp < BIKE_SAND_SAFE) {
+    // The slower you go the worse it gets; steering hard makes it worse.
+    v.wobble += dt * (0.32 * (1 - sp / BIKE_SAND_SAFE) + Math.abs(v.steer) * 0.12);
+    // The bars shake.
+    v.yawRate += surfaceNoise(v.x * 3, v.z * 3, 31) * v.wobble * 2.5 * dt;
+    if (v.wobble >= 1) {
+      v.wobble = 0;
+      v.toppled = true;
+      v.vx *= 0.3;
+      v.vz *= 0.3;
+    }
+  } else v.wobble = Math.max(0, v.wobble - dt * (soft ? 0.25 : 0.8));
+}
+
+/** Bikes in sand are safe above this speed (m/s); slower, they wobble and can go over. */
+export const BIKE_SAND_SAFE = 6;
 
 /** Ground following, crests (airtime) and hard landings. */
 function vertical(v: VehicleState, dt: number, city: City): void {
