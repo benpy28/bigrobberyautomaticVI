@@ -2425,10 +2425,10 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     const want = chunks
       .map((c) => ({ c, d: Math.hypot(c.cx - cx, c.cz - cz) }))
       .sort((a, b) => a.d - b.d);
-    // A few milliseconds a frame for streaming; the chunk you're standing in (after a teleport) at once.
+    // A few milliseconds a frame for streaming; a little more when a chunk close by is still missing (never a long stall).
     const now = performance.now();
     const urgent = want.some(({ c, d }) => !c.built && d < 70);
-    const deadline = now + (urgent ? 400 : 5);
+    const deadline = now + (urgent ? 30 : 5);
     for (const { c, d } of want) {
       if (!c.built && d < BUILD_R) {
         if (performance.now() < deadline) buildChunk(c, deadline);
