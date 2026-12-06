@@ -44,6 +44,7 @@ export class Effects {
   private sparks: THREE.InstancedMesh;
   private skids: THREE.InstancedMesh;
   private skidIndex = 0;
+  private skidEuler = new THREE.Euler();
   private lastSkid = new Map<number, { x: number; z: number }>();
   private particles: Particle[] = [];
   private smokeMat: THREE.SpriteMaterial;
@@ -195,26 +196,34 @@ export class Effects {
           for (const s of sides) {
             const x = v.x + f.x * back + r.x * s * (v.spec.width / 2 - 0.15);
             const z = v.z + f.z * back + r.z * s * (v.spec.width / 2 - 0.15);
-            m.makeRotationY(Math.atan2(v.vx, v.vz));
-            m.setPosition(x, v.y + 0.03, z);
+            // Lie on the road: tilt the mark to the slope under it, 2 cm up.
+            const yaw = Math.atan2(v.vx, v.vz);
+            const ux = Math.sin(yaw) * 0.45;
+            const uz = Math.cos(yaw) * 0.45;
+            const y0 = sim.city.groundHeight(x - ux, z - uz);
+            const y1 = sim.city.groundHeight(x + ux, z + uz);
+            const flat = Math.abs(y1 - y0) > 0.5 || Math.abs((y0 + y1) / 2 - v.y) > 0.6;
+            this.skidEuler.set(flat ? 0 : -Math.atan2(y1 - y0, 0.9), yaw, 0, 'YXZ');
+            m.makeRotationFromEuler(this.skidEuler);
+            m.setPosition(x, (flat ? v.y : (y0 + y1) / 2) + 0.02, z);
             this.skids.setMatrixAt(this.skidIndex, m);
             this.skidIndex = (this.skidIndex + 1) % 3000;
           }
           this.skids.instanceMatrix.needsUpdate = true;
           this.lastSkid.set(v.id, { x: v.x, z: v.z });
-          if (Math.random() < 0.3) this.emit(false, v.x + f.x * back, 0.3, v.z + f.z * back, 0, 0.6, 0, 1.2, 1.4);
+          if (Math.random() < 0.3) this.emit(false, v.x + f.x * back, v.y + 0.3, v.z + f.z * back, 0, 0.6, 0, 1.2, 1.4);
         }
       } else this.lastSkid.delete(v.id);
       const hp = v.health / v.spec.maxHealth;
-      if ((hp < 0.45 || !v.alive) && Math.random() < (v.alive ? (0.5 - hp) * 0.6 : 0.25)) {
+      if ((hp < 0.45 || !v.alive) && Math.random() < (v.alive ? (0.5 - hp) * 0.6 : 0.25) * dt * 60) {
         const f = forward(v.heading);
         this.emit(false, v.x + f.x * v.spec.length * 0.35, v.y + v.spec.height, v.z + f.z * v.spec.length * 0.35, 0, 1.5, 0, 2, 1.2);
       }
-      if (v.burning > 0 && v.alive && Math.random() < 0.6) {
+      if (v.burning > 0 && v.alive && Math.random() < 0.6 * dt * 60) {
         const f = forward(v.heading);
         this.emit(true, v.x + f.x * v.spec.length * 0.35, v.y + v.spec.height * 0.8, v.z + f.z * v.spec.length * 0.35, 0, 2, 0, 0.5, 1);
       }
-      if (v.boosting && Math.random() < 0.7) {
+      if (v.boosting && Math.random() < 0.7 * dt * 60) {
         const f = forward(v.heading);
         this.emit(true, v.x - f.x * v.spec.length * 0.55, v.y + 0.45, v.z - f.z * v.spec.length * 0.55, -f.x * 4, 0.2, -f.z * 4, 0.25, 0.7);
       }

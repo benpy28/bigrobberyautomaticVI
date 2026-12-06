@@ -598,6 +598,41 @@ void main() {
 }
 `;
 
+/** Wake foam: grows as it ages (the wake spreading), frays into streaks and fades over ~9 s. */
+const FOAM_VERT = /* glsl */ `
+attribute vec3 iFoam;
+uniform float uTime;
+varying vec2 vUv;
+varying vec3 vF;
+varying float vAge;
+void main() {
+  vUv = uv * 2.0 - 1.0;
+  vF = iFoam;
+  vAge = uTime - iFoam.x;
+  float grow = 1.0 + min(vAge, 9.0) * 0.35;
+  vec3 p = position * vec3(grow, 1.0, grow);
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * instanceMatrix * vec4(p, 1.0);
+}
+`;
+const FOAM_FRAG = /* glsl */ `
+uniform sampler2D uNoise;
+uniform vec3 uSkyCol, uSunCol, uSunDir;
+varying vec2 vUv;
+varying vec3 vF;
+varying float vAge;
+void main() {
+  float r = length(vUv);
+  vec4 n = texture2D(uNoise, vUv * 0.35 + vF.z * 17.0 + vAge * 0.01);
+  float m = 1.0 - smoothstep(0.3, 1.0, r + (n.r - 0.5) * 0.6);
+  // Bubbles burst: the patch thins to a lace of streaks.
+  float lace = smoothstep(0.35 + vAge * 0.045, 0.55 + vAge * 0.045, n.g * 0.7 + n.a * 0.3 + (1.0 - r) * 0.25);
+  float a = m * lace * vF.y * (1.0 - smoothstep(4.0, 9.0, vAge)) * 0.85;
+  if (a < 0.004) discard;
+  vec3 col = vec3(0.85, 0.88, 0.9) * (uSkyCol * 1.2 + uSunCol * max(uSunDir.y, 0.0) * 0.3183);
+  gl_FragColor = vec4(col, a);
+}
+`;
+
 interface Chunk {
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
@@ -647,6 +682,10 @@ export class EffectsHD {
   private scorchA: THREE.InstancedBufferAttribute;
   private scorchI = 0;
   private debris: THREE.InstancedMesh;
+  private foam: THREE.InstancedMesh;
+  private foamA: THREE.InstancedBufferAttribute;
+  private foamI = 0;
+  private lastWake = new Map<number, { x: number; z: number }>();
   private chunks: Chunk[] = [];
   private shocks: Shock[] = [];
   private columns: Column[] = [];
@@ -732,6 +771,25 @@ export class EffectsHD {
     this.scorch.frustumCulled = false;
     this.scorch.renderOrder = 2;
     this.group.add(this.scorch);
+
+    // Boat wakes: foam patches on the water that spread out and break up as they fade.
+    const FO = 1200;
+    const fg = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    this.foamA = new THREE.InstancedBufferAttribute(new Float32Array(FO * 3).fill(-1e4), 3).setUsage(THREE.DynamicDrawUsage);
+    fg.setAttribute('iFoam', this.foamA);
+    this.foam = new THREE.InstancedMesh(
+      fg,
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: U.uTime, uNoise: U.uNoise, uSkyCol: U.uSkyCol, uSunCol: U.uSunCol, uSunDir: U.uSunDir },
+        vertexShader: FOAM_VERT, fragmentShader: FOAM_FRAG,
+        transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+      }),
+      FO,
+    );
+    for (let i = 0; i < FO; i++) this.foam.setMatrixAt(i, hide);
+    this.foam.frustumCulled = false;
+    this.foam.renderOrder = 3;
+    this.group.add(this.foam);
 
     // Debris: charred, twisted bits.
     this.debris = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75, metalness: 0.35 }), 160);
@@ -977,7 +1035,7 @@ export class EffectsHD {
     const i = this.scorchI;
     this.scorchI = (i + 1) % this.scorch.count;
     if (normal) this.q.setFromUnitVectors(this.up, normal).multiply(this.q2.setFromAxisAngle(this.up, Math.random() * 6.28));
-    else this.q.setFromEuler(this.e.set(0, Math.random() * 6.28, 0));
+    else this.q.setFromEuler(this.e.set(0, Math.random() * 6.28, 0, 'XYZ'));
     this.m.compose(this.v3.set(x, normal ? y : y + 0.03, z), this.q, this.s3.set(size, 1, size));
     this.scorch.setMatrixAt(i, this.m);
     this.scorch.instanceMatrix.needsUpdate = true;
@@ -1040,7 +1098,7 @@ export class EffectsHD {
         if (Math.random() < dt * 10) this.smoke.add({ x: c.x, y: c.y + 0.3, z: c.z, vy: 1.2, life: rnd(2, 3.5), s0: 0.4, s1: 2, alpha: 0.45, drag: 1, buoy: 1.5, gy: c.gy, r: 0.06, wind: 1 });
       }
       const shrink = Math.min(1, (c.life - c.age) / 2);
-      this.m.compose(this.v3.set(c.x, c.y, c.z), this.q.setFromEuler(this.e.set(c.rx, c.ry, c.rz)), this.s3.set(c.sx * shrink, c.sy * shrink, c.sz * shrink));
+      this.m.compose(this.v3.set(c.x, c.y, c.z), this.q.setFromEuler(this.e.set(c.rx, c.ry, c.rz, 'XYZ')), this.s3.set(c.sx * shrink, c.sy * shrink, c.sz * shrink));
       d.setMatrixAt(n++, this.m);
     }
     d.count = n;
@@ -1144,7 +1202,11 @@ export class EffectsHD {
       const g0 = this.glassSeen.get(v.id);
       if (g0 !== undefined && (v.glass & ~g0) && d2 < 80 * 80) this.glassBurst(v, v.glass & ~g0);
       this.glassSeen.set(v.id, v.glass);
-      if (boat || sp.body === 'cablecar') continue;
+      if (boat) {
+        this.boatWake(sim, v, f, r, dt, d2);
+        continue;
+      }
+      if (sp.body === 'cablecar') continue;
 
       // Skids, tyre smoke and spray at the wheels.
       const speed = Math.hypot(v.vx, v.vz);
@@ -1164,7 +1226,13 @@ export class EffectsHD {
           else {
             const seg = Math.hypot(wx - last.x, wz - last.z);
             if (seg > 0.4) {
-              if (seg < 4) this.addSkid(last.x, last.z, wx, wz, v.y + 0.02, sp.body === 'bike' ? 0.12 : 0.26, (0.45 + 0.55 * slipK) * (1 - wet * 0.6));
+              if (seg < 4) {
+                // On the road surface under each end (2 cm up), not at the car's height.
+                let ya = sim.city.groundHeight(last.x, last.z);
+                let yb = sim.city.groundHeight(wx, wz);
+                if (Math.abs(ya - v.y) > 0.6 || Math.abs(yb - v.y) > 0.6) ya = yb = v.y;
+                this.addSkid(last.x, last.z, ya, wx, wz, yb, sp.body === 'bike' ? 0.12 : 0.26, (0.45 + 0.55 * slipK) * (1 - wet * 0.6));
+              }
               last.x = wx;
               last.z = wz;
             }
@@ -1280,17 +1348,72 @@ export class EffectsHD {
     return glow > best ? 30 + 70 * strength : best;
   }
 
-  private addSkid(ax: number, az: number, bx: number, bz: number, y: number, width: number, strength: number): void {
+  private addSkid(ax: number, az: number, ya: number, bx: number, bz: number, yb: number, width: number, strength: number): void {
     const i = this.skidI;
     this.skidI = (i + 1) % this.skids.count;
-    const len = Math.hypot(bx - ax, bz - az) + 0.06;
-    this.m.compose(this.v3.set((ax + bx) / 2, y, (az + bz) / 2), this.q.setFromEuler(this.e.set(0, Math.atan2(bx - ax, bz - az), 0)), this.s3.set(width, 1, len));
+    const flat = Math.hypot(bx - ax, bz - az);
+    const len = Math.hypot(flat, yb - ya) + 0.06;
+    this.q.setFromEuler(this.e.set(-Math.atan2(yb - ya, flat), Math.atan2(bx - ax, bz - az), 0, 'YXZ'));
+    this.m.compose(this.v3.set((ax + bx) / 2, (ya + yb) / 2 + 0.02, (az + bz) / 2), this.q, this.s3.set(width, 1, len));
     this.skids.setMatrixAt(i, this.m);
     this.skids.instanceMatrix.needsUpdate = true;
     const a = this.skidBorn.array as Float32Array;
     a[i * 2] = this.time;
     a[i * 2 + 1] = strength;
     this.skidBorn.needsUpdate = true;
+  }
+
+  /** A boat under way: a widening foam trail from the stern and spray off the bow. */
+  private boatWake(sim: Simulation, v: VehicleState, f: { x: number; z: number }, r: { x: number; z: number }, dt: number, d2: number): void {
+    const speed = Math.hypot(v.vx, v.vz);
+    if (speed < 1.5 || d2 > 200 * 200 || v.airborne) {
+      this.lastWake.delete(v.id);
+      return;
+    }
+    const level = sim.city.waterLevelAt(v.x, v.z);
+    if (level === null) return;
+    const len = v.spec.length;
+    const k = Math.min(1, speed / 16);
+    const sx = v.x - f.x * len * 0.5;
+    const sz = v.z - f.z * len * 0.5;
+    const last = this.lastWake.get(v.id);
+    if (!last || Math.hypot(sx - last.x, sz - last.z) > 0.7) {
+      // Churned water behind the stern, and the two arms of the V spreading out from the hull.
+      this.addFoam(sx, level, sz, v.spec.width * (0.8 + k * 0.6), 0.5 + 0.5 * k);
+      for (const side of [-1, 1]) this.addFoam(v.x + r.x * side * v.spec.width * 0.55, level, v.z + r.z * side * v.spec.width * 0.55, 0.6 + k * 0.6, 0.35 * k);
+      this.lastWake.set(v.id, { x: sx, z: sz });
+    }
+    if (speed > 5 && d2 < 120 * 120) {
+      // Bow spray: sheets of droplets thrown up and out on both sides, and a little mist.
+      const n = poisson(dt * 120 * k);
+      for (let i = 0; i < n; i++) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const bx = v.x + f.x * len * 0.3 + r.x * side * v.spec.width * 0.45;
+        const bz = v.z + f.z * len * 0.3 + r.z * side * v.spec.width * 0.45;
+        const out = rnd(1.5, 4) * k;
+        this.drops.add({
+          x: bx, y: level + 0.15, z: bz, vx: v.vx * 0.6 + r.x * side * out, vy: rnd(1.5, 4) * k + 0.5, vz: v.vz * 0.6 + r.z * side * out,
+          life: rnd(0.4, 0.8), s0: 0.01, alpha: 0.7, drag: 0.4, buoy: -9.8, gy: level, r: 1.2, stretch: 0.035, wind: 0.2,
+        });
+      }
+      if (Math.random() < dt * 14 * k) {
+        const g = rnd(0.8, 0.9);
+        this.smoke.add({ x: sx, y: level + 0.4, z: sz, vx: v.vx * 0.3, vy: 0.3, vz: v.vz * 0.3, life: rnd(1, 1.8), s0: 0.6, s1: rnd(2.5, 3.5), alpha: 0.18 * k, drag: 1.5, gy: level, r: g, g, b: g * 1.02, wind: 0.8 });
+      }
+    }
+  }
+
+  private addFoam(x: number, y: number, z: number, size: number, strength: number): void {
+    const i = this.foamI;
+    this.foamI = (i + 1) % this.foam.count;
+    this.m.compose(this.v3.set(x, y + 0.03, z), this.q.setFromEuler(this.e.set(0, Math.random() * 6.28, 0, 'XYZ')), this.s3.set(size, 1, size));
+    this.foam.setMatrixAt(i, this.m);
+    this.foam.instanceMatrix.needsUpdate = true;
+    const a = this.foamA.array as Float32Array;
+    a[i * 3] = this.time;
+    a[i * 3 + 1] = strength;
+    a[i * 3 + 2] = Math.random();
+    this.foamA.needsUpdate = true;
   }
 
   // ---------------------------------------------------------------- weather
