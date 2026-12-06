@@ -740,7 +740,7 @@ GSurf gGround(vec3 baseMap, float fw) {
   float wet = uWet;
   if (wet > 0.01) {
     float field = gFbm(wp * 0.16 + 3.7, fw * 0.16) + s.pud;
-    float pud = smoothstep(0.6, 0.63, field) * smoothstep(0.25, 0.75, wet) * (1.0 - wFace);
+    float pud = smoothstep(0.58, 0.65, field) * smoothstep(0.25, 0.75, wet) * (1.0 - wFace);
     s.col *= mix(1.0, 0.45, pud);
     s.rough = mix(s.rough, 0.16, pud);
     s.h *= 1.0 - pud;
@@ -925,7 +925,11 @@ export function groundMaterialHD(
         '#include <lights_fragment_maps>',
         `#include <lights_fragment_maps>
         #ifdef USE_ENVMAP
-          radiance *= 1.0 + gS.pud * 5.0 + uWet * 0.8;
+          // Puddles mirror the sky, but in a street most of what they see is buildings: no boost.
+          // Low reflected rays see the walls across the street, not open sky.
+          vec3 gRW = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix);
+          float gCanyon = mix(0.42, 1.0, smoothstep(0.12, 0.7, gRW.y));
+          radiance *= (1.0 + gS.pud * 0.4 + uWet * 0.15) * mix(1.0, gCanyon, max(gS.pud, uWet * 0.7));
         #endif`,
       );
   };
