@@ -30,6 +30,7 @@ import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } fro
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { StreetProps } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
+import { Foliage } from '../world/foliage';
 import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
@@ -304,6 +305,7 @@ export class Simulation {
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
     this.streetProps = new StreetProps(this.city);
+    this.foliage = new Foliage(this.city);
     this.city.streetBlocks = (ax, az, bx, bz, hw) => this.streetProps.blocksPath(ax, az, bx, bz, hw);
     this.metroStations = metroStations(this.city);
     this.wanted = new WantedSystem({
@@ -1912,13 +1914,17 @@ export class Simulation {
       else {
         stepVehicle(v, input, dt, this.city);
         this.knockProps(v);
+        if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
     }
     this.stepBlastAftermath();
-    if (Math.floor(this.time) !== Math.floor(this.time - dt)) this.streetProps.tidy(this.px, this.pz, this.time);
+    if (Math.floor(this.time) !== Math.floor(this.time - dt)) {
+      this.streetProps.tidy(this.px, this.pz, this.time);
+      this.foliage.tidy(this.px, this.pz, this.time);
+    }
   }
 
   /**
@@ -1927,6 +1933,8 @@ export class Simulation {
    * the like are knocked flying; a tank flattens the lot.
    */
   readonly streetProps: StreetProps;
+  /** Bushes and hedges a car can drive through (foliage.ts). */
+  readonly foliage: Foliage;
 
   /** People on foot walk round lamp posts, signal poles and trees, not through them. */
   private keepOffPoles(p: { x: number; z: number; y: number; vx: number; vz: number }, r: number): void {

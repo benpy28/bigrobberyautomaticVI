@@ -25,6 +25,7 @@ import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel'
 import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
 import { RainFx } from './rain';
 import { Effects } from './effects';
+import { FoliageView } from './foliageView';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER } from './cityShadow';
@@ -65,6 +66,7 @@ export class GameRenderer {
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
   private effects = new Effects();
+  private foliageView: FoliageView;
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
   private heliTail: THREE.Mesh;
@@ -214,7 +216,9 @@ export class GameRenderer {
     this.scene.add(this.rainFx.group);
     this.people.group.name ||= 'people';
     this.effects.group.name ||= 'effects';
-    this.scene.add(this.cityView.group, this.people.group, this.effects.group);
+    this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra);
+    this.foliageView.group.name ||= 'foliage';
+    this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     for (const g of [this.people.group, this.effects.group, ...(this.gunWall ? [this.gunWall] : [])]) keepGeometries(g);
     freezeStatic(this.cityView.group);
@@ -723,6 +727,7 @@ export class GameRenderer {
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
     this.cityView.streamInteriors?.(this.camera, frameDt);
     this.drawFallenProps();
+    this.foliageView.update(sim.time);
     this.drawVehicles(frameDt);
     this.drawPeople();
     this.drawHeli();

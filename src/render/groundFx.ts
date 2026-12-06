@@ -91,6 +91,7 @@ export class GroundFx {
   private ruts: THREE.InstancedMesh;
   private rutIndex = 0;
   private lastRut = new Map<number, { x: number; z: number }>();
+  private seenLeaves = new Map<number, number>();
   private m4 = new THREE.Matrix4();
 
   constructor() {
@@ -177,6 +178,7 @@ export class GroundFx {
       this.ruts.instanceMatrix.needsUpdate = true;
       if (this.ruts.instanceColor) this.ruts.instanceColor.needsUpdate = true;
     }
+    this.foliageBursts(sim, cam);
     this.integrate(dt);
   }
 
@@ -265,6 +267,24 @@ export class GroundFx {
           if (wet > 0.25 && sp > 7 && emit((sp - 7) * 0.9 * wet * big)) this.spawn({ x: w.x, y: y + 0.25, z: w.z, vx: bx * 0.2 + (Math.random() - 0.5), vy: 0.3 + Math.random() * 0.5, vz: bz * 0.2 + (Math.random() - 0.5), color: 0xc7cdd2, life: 0.7 + Math.random() * 0.4, size: 0.6 * big, grow: 2.2, a: 0.2 * wet, drag: 2 });
       }
     }
+  }
+
+  /** Leaves out of bushes and hedges a car is pushing through (foliage.ts records the contact). */
+  private foliageBursts(sim: Simulation, cam: THREE.Vector3): void {
+    const fol = sim.foliage;
+    if (!fol) return;
+    for (const [i, f] of fol.flat) {
+      if (sim.time - f.touched > 0.15) continue;
+      const it = fol.items[i];
+      if ((it.x - cam.x) ** 2 + (it.z - cam.z) ** 2 > 140 * 140) continue;
+      const seen = this.seenLeaves.get(i);
+      const first = seen === undefined || seen < f.t;
+      this.seenLeaves.set(i, sim.time);
+      const gy = sim.city.groundHeight(it.x, it.z);
+      const n = first ? Math.round(10 + f.speed * 1.5) : Math.random() < 0.35 ? 2 : 0;
+      this.leaves(it.x, gy + it.h * 0.6, it.z, f.dx * f.speed, f.dz * f.speed, Math.min(40, n), it.kind === 'hedge' ? 0x34522a : 0x4a6e2c);
+    }
+    if (this.seenLeaves.size > 400) this.seenLeaves.clear();
   }
 
   private integrate(dt: number): void {

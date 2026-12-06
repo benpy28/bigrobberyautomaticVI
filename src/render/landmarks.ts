@@ -181,7 +181,6 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const pools = new Batch();
   const faces = new Batch();
   const bays = new Batch();
-  const hedges = new Batch();
   const cones = new Batch();
   for (const [bi, b] of city.buildings.entries()) {
     const bcol = fx ? wallColor(b, bi) : b.color;
@@ -244,7 +243,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         const hx = bx - f.x * (fd / 2 + 2.5);
         const hz = bz - f.z * (fd / 2 + 2.5);
         (fx ? pools : glows).add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
-        for (const sgn of [-1, 1]) (fx ? hedges : boxes).add(bx + r.x * sgn * (fw / 2 + 3), b.base + 0.7, bz + r.z * sgn * (fw / 2 + 3), 0.8, 1.4, fd + 6, fx ? 0x2f4a26 : 0x2d6a4f, d.facing);
+        // (The hedge round the lot is foliage you can drive through: world/foliage.ts, foliageView.ts.)
         break;
       }
       case 'clocktower': {
@@ -317,7 +316,6 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
   // Ultra: villa pools are real (rippled, reflective) water.
   if (fx) group.add(bays.build(BOX, bayWindowMaterial(fx.uNight), false));
-  if (fx) group.add(hedges.build(BOX, hedgeMaterial(), true));
   if (fx) group.add(faces.build(BOX, litFromInside(fx.uNight, 0.0, 1.5, 0.5), false));
   if (fx) group.add(pools.build(BOX, waterMaterial({ color: 0x0d4a55, bank: 0.8, chop: 0.35 }, fx.uTime, fx.uNight, null), false));
   return group;
