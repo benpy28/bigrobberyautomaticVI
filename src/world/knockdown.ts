@@ -367,6 +367,44 @@ export class StreetProps {
   }
 
   /**
+   * A blast at (x, z): loose street furniture within `reach` is thrown away from it (further the
+   * closer it was, never through a wall), thin poles close in are bent over, and rooted things that
+   * can snap go down right next to it. Returns the items that went down.
+   */
+  blast(x: number, z: number, reach: number, time: number): number[] {
+    const out: number[] = [];
+    this.near(x, z, reach, (i, p) => {
+      const dx = p.x - x;
+      const dz = p.z - z;
+      const d = Math.hypot(dx, dz);
+      if (d >= reach) return;
+      const k = 1 - d / reach;
+      const ux = d > 1e-3 ? dx / d : 1;
+      const uz = d > 1e-3 ? dz / d : 0;
+      if (p.cls === 'breakaway') {
+        // Light things fly further: launch speed from the impulse over the item's mass.
+        const u = Math.min(22, (k * k * 2400) / Math.max(15, p.mass));
+        if (u < 2) return;
+        let dist = Math.min(18, (u * u) / (2 * 0.8 * 9.8));
+        if (this.city.forEachSolidNear) {
+          const ex = p.x + ux * dist;
+          const ez = p.z + uz * dist;
+          this.city.forEachSolidNear((p.x + ex) / 2, (p.z + ez) / 2, dist / 2 + 1, -50, 500, (sol) => {
+            const t = segmentVsAABB(p.x, p.z, ex, ez, sol.box);
+            if (t >= 0 && t < 1) dist = Math.min(dist, Math.max(0, t * dist - 0.5));
+          });
+        }
+        this.fallen.set(i, { t: time, dx: ux, dz: uz, how: 'thrown', speed: u, rx: p.x + ux * dist, rz: p.z + uz * dist });
+        out.push(i);
+      } else if ((p.cls === 'pole' && k > 0.55) || (p.cls === 'rooted' && p.snaps && k > 0.75)) {
+        this.fallen.set(i, { t: time, dx: ux, dz: uz, how: p.cls === 'pole' ? 'bend' : 'snap', speed: 0, rx: p.x, rz: p.z });
+        out.push(i);
+      }
+    });
+    return out;
+  }
+
+  /**
    * People on foot against standing poles and trees: push the circle (x, z, r) out of
    * any rooted item or thin pole. Returns the corrected position (unchanged if clear).
    */

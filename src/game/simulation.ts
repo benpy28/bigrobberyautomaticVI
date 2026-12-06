@@ -27,6 +27,7 @@ import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
 import { StreetProps } from '../world/knockdown';
+import { blastReach, blastStrength, blastVehicle } from './blast';
 import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHit, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
@@ -51,6 +52,9 @@ import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
+/** A car going up: blast radius (m) and power, for the push it gives what is round it (blast.ts). */
+export const CAR_BLAST_RADIUS = 6;
+export const CAR_BLAST_POWER = 120;
 export const TRAFFIC_TARGET = 30;
 export const PED_TARGET = 72;
 export const TRAFFIC_SPAWN_MIN = 90;
@@ -248,6 +252,12 @@ export class Simulation {
   private gunfireTimer = 0;
   private arrestTimer = 0;
   private lastPlayerHit = new Map<number, number>();
+  /** Cars caught in a blast that go up a moment later (chain reactions): id -> time due. */
+  private chainBlasts = new Map<number, number>();
+  /** When each wreck went up (for its rocking while it burns). */
+  private wreckedAt = new Map<number, number>();
+  /** Body rock currently added to a burning car's pitch / roll (taken off before physics). */
+  private rockOff = new Map<number, { p: number; r: number }>();
   private copsSeeing = new Set<number>();
   private cameraHits = new Set<number>();
   private intimidated = new Set<number>();
@@ -1367,19 +1377,21 @@ export class Simulation {
         this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
       }
     }
+    const reach = blastReach(radius);
+    const strength = blastStrength(power);
     for (const v of this.vehicles) {
       const d = dist(v.x, v.z, x, z);
-      if (d > radius + 1) continue;
-      const k = 1 - Math.min(1, d / (radius + 1));
+      if (d > reach) continue;
       const was = v.alive;
-      if (byPlayer) this.lastPlayerHit.set(v.id, this.time);
-      damage(v, power * 1.3 * k);
-      v.vx += ((v.x - x) / (d || 1)) * 10 * k;
-      v.vz += ((v.z - z) / (d || 1)) * 10 * k;
-      v.vy += 6 * k;
-      v.airborne = v.airborne || k > 0.4;
+      if (d <= radius + 1) {
+        const k = 1 - Math.min(1, d / (radius + 1));
+        if (byPlayer) this.lastPlayerHit.set(v.id, this.time);
+        damage(v, power * 1.3 * k);
+      }
+      if (!isBoat(v) && !this.cableCars.has(v.id)) blastVehicle(v, x, z, reach, strength);
       if (was && !v.alive) this.onVehicleDestroyed(v);
     }
+    this.blastSurroundings(x, z, radius, reach);
     const h = this.heli;
     if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
       h.health -= power * 1.5;
@@ -1517,25 +1529,39 @@ export class Simulation {
     this.bus.emit('vehicleDestroyed', { vehicleId: v.id, x: v.x, z: v.z });
     const byPlayer = this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 8 || v.driver === 'player';
     const wasPolice = this.police.has(v.id);
+    this.wreckedAt.set(v.id, this.time);
+    this.chainBlasts.delete(v.id);
     // Blast damage.
     for (const p of this.peds) {
       const d = dist(p.x, p.z, v.x, v.z);
       if (d < 8) hurtPed(p, (8 - d) * 20, (p.x - v.x) * 2, (p.z - v.z) * 2);
     }
+    const reach = blastReach(CAR_BLAST_RADIUS);
+    const strength = blastStrength(CAR_BLAST_POWER);
     for (const o of this.vehicles) {
       if (o === v) continue;
       const d = dist(o.x, o.z, v.x, v.z);
+      if (d > reach) continue;
       if (d < 9) {
         const wasAlive = o.alive;
         damage(o, (9 - d) * 9);
-        o.vx += ((o.x - v.x) / (d || 1)) * (9 - d);
-        o.vz += ((o.z - v.z) / (d || 1)) * (9 - d);
         if (byPlayer) this.lastPlayerHit.set(o.id, this.time);
-        if (wasAlive && !o.alive) this.explosions.push({ x: o.x, y: o.y + 1, z: o.z, t: -0.3 });
+        // Chain reaction: a car the blast finishes off goes up a moment later, with its own blast.
+        if (wasAlive && !o.alive) this.chainBlasts.set(o.id, this.time + 0.35);
+        // The heat sets a badly damaged neighbour burning (it goes up on its own fuse).
+        else if (o.alive && d < 6 && o.health < o.spec.maxHealth * 0.35) o.health = Math.min(o.health, o.spec.maxHealth * 0.15);
+      }
+      if (!isBoat(o) && !this.cableCars.has(o.id)) blastVehicle(o, v.x, v.z, reach, strength);
+    }
+    this.blastSurroundings(v.x, v.z, CAR_BLAST_RADIUS, reach);
+    const pd = dist(this.px, this.pz, v.x, v.z);
+    if (pd < 8 && !this.death) {
+      this.hurtPlayer((8 - pd) * 14);
+      if (this.mode.mode === 'onFoot') {
+        const k = 1 - pd / 8;
+        knockDown(this.player, ((this.px - v.x) / (pd || 1)) * 9 * k, ((this.pz - v.z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
       }
     }
-    const pd = dist(this.px, this.pz, v.x, v.z);
-    if (pd < 8 && !this.death) this.hurtPlayer((8 - pd) * 14);
     if (byPlayer && v.driver !== 'player') {
       this.crime(wasPolice ? 'policeVehicleDestroyed' : 'vehicleDestroyed', v.x, v.z);
     }
@@ -1550,6 +1576,55 @@ export class Simulation {
     const u = this.police.get(v.id);
     if (u) u.mode = 'leave';
     if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /**
+   * What a blast does to the street round it: loose furniture is thrown, poles bend, and people
+   * near it who survive are knocked off their feet (they stay down a moment, then run).
+   */
+  private blastSurroundings(x: number, z: number, radius: number, reach: number): void {
+    this.streetProps.blast(x, z, reach * 0.8, this.time);
+    for (const p of this.peds) {
+      if (!p.alive || p.role === 'cop') continue;
+      const d = dist(p.x, p.z, x, z);
+      if (d > radius * 1.6) continue;
+      const k = 1 - d / (radius * 1.6);
+      p.vx += ((p.x - x) / (d || 1)) * 6 * k;
+      p.vz += ((p.z - z) / (d || 1)) * 6 * k;
+      p.mode = 'cower';
+      p.timer = Math.max(p.timer, 2 + 3 * k);
+    }
+  }
+
+  /** Chain reactions due now, and burning cars and fresh wrecks rocking on their springs. */
+  private stepBlastAftermath(): void {
+    for (const [id, due] of this.chainBlasts) {
+      if (this.time < due) continue;
+      this.chainBlasts.delete(id);
+      const v = this.vehicles.find((o) => o.id === id);
+      if (v) this.onVehicleDestroyed(v);
+    }
+    for (const [id, t] of this.wreckedAt) if (this.time - t > 40) this.wreckedAt.delete(id);
+  }
+
+  /** Burning cars creak and shift as tyres pop and the fire takes hold: a small rock on the body. */
+  private rockBurning(v: VehicleState, apply: boolean): void {
+    const off = this.rockOff.get(v.id);
+    if (off) {
+      v.pitch -= off.p;
+      v.roll -= off.r;
+      this.rockOff.delete(v.id);
+    }
+    if (!apply) return;
+    const since = this.wreckedAt.get(v.id);
+    const a = v.alive ? (v.burning > 0 ? 0.004 + 0.01 * Math.min(1, v.burning / 7) : 0) : since !== undefined ? 0.012 * Math.max(0, 1 - (this.time - since) / 30) : 0;
+    if (a <= 0) return;
+    const t = this.time + v.id * 1.7;
+    const p = a * 0.6 * Math.sin(t * 5.3) + a * 0.3 * Math.sin(t * 11.9);
+    const r = a * (Math.sin(t * 7.1) * 0.7 + Math.sin(t * 13.3 + 1) * 0.3);
+    v.pitch += p;
+    v.roll += r;
+    this.rockOff.set(v.id, { p, r });
   }
 
   /** Witnesses on the phone drop it when the player aims at them up close. */
@@ -1683,13 +1758,16 @@ export class Simulation {
         continue;
       }
       const wasAlive = v.alive;
+      this.rockBurning(v, false);
       if (isBoat(v)) stepBoat(v, input, dt, this.city, this.time);
       else {
         stepVehicle(v, input, dt, this.city);
         this.knockProps(v);
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
+      if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
     }
+    this.stepBlastAftermath();
     if (Math.floor(this.time) !== Math.floor(this.time - dt)) this.streetProps.tidy(this.px, this.pz, this.time);
   }
 

@@ -660,6 +660,11 @@ export class EffectsHD {
   private hemi: THREE.HemisphereLight | null = null;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
+  private up = new THREE.Vector3(0, 1, 0);
+  private v3b = new THREE.Vector3();
+  /** Windows each car had intact last frame (to throw glass when they go). */
+  private glassSeen = new Map<number, number>();
   private e = new THREE.Euler();
   private v3 = new THREE.Vector3();
   private s3 = new THREE.Vector3();
@@ -864,6 +869,7 @@ export class EffectsHD {
       if (gy > e.y + 0.5) gy = e.y - 1;
       const air = e.y - gy > 6;
       this.blast(e.x, e.y, e.z, gy, air);
+      if (!air) this.wallScorch(sim, e.x, e.z, gy, Math.min(e.y, gy + 2));
     }
   }
 
@@ -941,10 +947,38 @@ export class EffectsHD {
     if (this.columns.length > 8) this.columns.shift();
   }
 
-  private addScorch(x: number, y: number, z: number, size: number): void {
+  /** Blackened walls: the faces of buildings close to a blast get a vertical scorch mark. */
+  private wallScorch(sim: Simulation, x: number, z: number, gy: number, cy: number): void {
+    const hits: { d: number; px: number; pz: number; nx: number; nz: number }[] = [];
+    sim.city.forEachSolidNear(x, z, 7, gy, gy + 3, (sol) => {
+      if (sol.kind !== 'wall' && sol.kind !== 'core') return;
+      const b = sol.box;
+      const px = Math.max(b.minX, Math.min(b.maxX, x));
+      const pz = Math.max(b.minZ, Math.min(b.maxZ, z));
+      const d = Math.hypot(px - x, pz - z);
+      if (d < 0.05 || d > 6.5) return;
+      // The face we're looking at: whichever axis the nearest point was clamped on.
+      const nx = px === b.minX && x < b.minX ? -1 : px === b.maxX && x > b.maxX ? 1 : 0;
+      const nz = nx === 0 ? (pz === b.minZ && z < b.minZ ? -1 : 1) : 0;
+      hits.push({ d, px, pz, nx, nz });
+    });
+    hits.sort((a, b) => a.d - b.d);
+    let n = 0;
+    for (const h of hits) {
+      if (n >= 2) break;
+      if (n === 1 && h.nx === hits[0].nx && h.nz === hits[0].nz && Math.hypot(h.px - hits[0].px, h.pz - hits[0].pz) < 3) continue;
+      const size = Math.max(2.5, 8 - h.d);
+      this.addScorch(h.px + h.nx * 0.04, Math.max(gy + size * 0.35, cy), h.pz + h.nz * 0.04, size, this.v3b.set(h.nx, 0, h.nz));
+      n++;
+    }
+  }
+
+  private addScorch(x: number, y: number, z: number, size: number, normal?: THREE.Vector3): void {
     const i = this.scorchI;
     this.scorchI = (i + 1) % this.scorch.count;
-    this.m.compose(this.v3.set(x, y + 0.03, z), this.q.setFromEuler(this.e.set(0, Math.random() * 6.28, 0)), this.s3.set(size, 1, size));
+    if (normal) this.q.setFromUnitVectors(this.up, normal).multiply(this.q2.setFromAxisAngle(this.up, Math.random() * 6.28));
+    else this.q.setFromEuler(this.e.set(0, Math.random() * 6.28, 0));
+    this.m.compose(this.v3.set(x, normal ? y : y + 0.03, z), this.q, this.s3.set(size, 1, size));
     this.scorch.setMatrixAt(i, this.m);
     this.scorch.instanceMatrix.needsUpdate = true;
     const a = this.scorchA.array as Float32Array;
@@ -1064,6 +1098,7 @@ export class EffectsHD {
         if (!this.wrecks.has(v.id)) this.wrecks.set(v.id, this.time);
       }
       if (d2 > 170 * 170) {
+        this.glassSeen.set(v.id, v.glass);
         this.lastSkid.delete(v.id * 4);
         this.lastSkid.delete(v.id * 4 + 1);
         continue;
@@ -1106,6 +1141,9 @@ export class EffectsHD {
           this.smoke.add({ x: v.x + rnd(-1, 1), y: v.y + sp.height * 0.6, z: v.z + rnd(-1, 1), vy: 1, life: rnd(4, 7), s0: 0.6, s1: rnd(3, 5), alpha: 0.35 * smoke, drag: 0.8, buoy: 1.5, gy, r: g, wind: 1 });
         }
       }
+      const g0 = this.glassSeen.get(v.id);
+      if (g0 !== undefined && (v.glass & ~g0) && d2 < 80 * 80) this.glassBurst(v, v.glass & ~g0);
+      this.glassSeen.set(v.id, v.glass);
       if (boat || sp.body === 'cablecar') continue;
 
       // Skids, tyre smoke and spray at the wheels.
@@ -1166,8 +1204,39 @@ export class EffectsHD {
       }
     }
     for (const id of this.wrecks.keys()) if (!seen.has(id)) this.wrecks.delete(id);
+    if (this.glassSeen.size > sim.vehicles.length + 64) {
+      const live = new Set(sim.vehicles.map((v) => v.id));
+      for (const id of this.glassSeen.keys()) if (!live.has(id)) this.glassSeen.delete(id);
+    }
     // The fire's own light (the most visible fire).
     this.fireLight.intensity = fireBest > 0 ? fireBest * (0.75 + 0.15 * Math.sin(this.time * 23) + 0.1 * Math.sin(this.time * 41.7)) : 0;
+  }
+
+  /** Glass bursting out of the windows that just broke (bits: 1 front, 2 rear, 4 left, 8 right). */
+  private glassBurst(v: VehicleState, bits: number): void {
+    const f = forward(v.heading);
+    const r = right(v.heading);
+    const sp = v.spec;
+    const sides: [number, number, number][] = [];
+    if (bits & 1) sides.push([0.25, 0, 1]);
+    if (bits & 2) sides.push([-0.35, 0, -1]);
+    if (bits & 4) sides.push([0, -0.5, 0]);
+    if (bits & 8) sides.push([0, 0.5, 0]);
+    for (const [al, ac, out] of sides) {
+      const nx = ac !== 0 ? r.x * Math.sign(ac) : f.x * out;
+      const nz = ac !== 0 ? r.z * Math.sign(ac) : f.z * out;
+      for (let i = 0; i < 26; i++) {
+        const a = rnd(-0.35, 0.35) * sp.length;
+        const s = rnd(1, 4);
+        this.drops.add({
+          x: v.x + f.x * (al * sp.length + (ac !== 0 ? a : 0)) + r.x * (ac * sp.width + (ac === 0 ? rnd(-0.4, 0.4) * sp.width : 0)),
+          y: v.y + sp.height * rnd(0.6, 0.9),
+          z: v.z + f.z * (al * sp.length + (ac !== 0 ? a : 0)) + r.z * (ac * sp.width + (ac === 0 ? rnd(-0.4, 0.4) * sp.width : 0)),
+          vx: nx * s + rnd(-1, 1) + v.vx, vy: rnd(0.5, 3), vz: nz * s + rnd(-1, 1) + v.vz,
+          life: rnd(0.5, 1.1), s0: 0.012, alpha: 0.9, drag: 0.3, buoy: -9.8, gy: v.y, r: 1.6, g: 1.7, b: 1.8, stretch: 0.02, wind: 0,
+        });
+      }
+    }
   }
 
   /** Flames, embers and smoke on a burning car; returns the light it gives (and places the fire light). */
