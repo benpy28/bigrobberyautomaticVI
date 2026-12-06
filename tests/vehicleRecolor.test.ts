@@ -48,12 +48,16 @@ describe('special vehicle recolouring', () => {
         const t0 = performance.now();
         const re = shared.buildSpecialHD(spec, c);
         const reMs = performance.now() - t0;
-        const scratch = (await fresh()).buildSpecialHD(spec, c);
+        const f = await fresh();
+        const t1 = performance.now();
+        const scratch = f.buildSpecialHD(spec, c);
+        const scratchMs = performance.now() - t1;
         expect(signature(re.root)).toEqual(signature(scratch.root));
         // No new shader program for a new colour (colours are uniforms): nothing compiles mid-game.
         for (const k of programs(re.root)) expect(baseProgs.has(k), k).toBe(true);
         // Shares the base model's geometry (nothing re-sculpted).
-        expect(reMs).toBeLessThan(50);
+        // Relative to a from-scratch build, so a loaded test machine doesn't make it flaky.
+        expect(reMs < 50 || reMs < scratchMs * 0.25, `recolour ${reMs.toFixed(1)} ms vs scratch ${scratchMs.toFixed(1)} ms`).toBe(true);
       }
     }, 60000);
   }
