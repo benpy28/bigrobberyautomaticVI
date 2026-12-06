@@ -52,7 +52,102 @@ export function facadeInfo(b: Building, index: number): [number, number, number,
     default: cls = FACADE.stucco;
   }
   const homeFront = b.interior === 'apartment' || b.interior === 'office';
-  return [cls, seed, b.height, SIDES[b.door.side] + (homeFront ? 4 : 0)];
+  return [cls, seed, b.height, SIDES[b.door.side] + (homeFront ? 4 : 0) + gritOf(b) * 8];
+}
+
+/**
+ * How worn and lived-in a district looks, 0..3: Palm Crest is spotless (no tags, no fly-posters), the
+ * Financial District and the smart neighbourhoods are kept up, the docks and Mission Flats are rough.
+ */
+export function gritOf(b: Building): number {
+  switch (b.district) {
+    case 'palmcrest': return 0;
+    case 'downtown':
+    case 'heights':
+    case 'canals': return 1;
+    case 'harbor':
+    case 'coral': return 3;
+    default: return 2;
+  }
+}
+
+/** Time in seconds for the facade shader (TV flicker); advanced by the building-detail culler each frame. */
+export const facadeTime = { value: 0 };
+
+// ---------------------------------------------------------------------------
+// The shader's window layout, mirrored in float32 JS so building-detail geometry (flower boxes, window AC units,
+// laundry lines, dishes) can sit exactly on the sills and beside the frames the shader draws.
+
+const f32 = Math.fround;
+const frc = (v: number): number => f32(v - Math.floor(v));
+/** Port of the shader's fH (float32 arithmetic). */
+export function gH(x: number, y: number): number {
+  const px = f32(f32(f32(x) * f32(17.37)) + f32(3.71));
+  const py = f32(f32(f32(y) * f32(17.37)) + f32(9.13));
+  const k = f32(0.1031);
+  let a = frc(f32(px * k));
+  let b = frc(f32(py * k));
+  let c = a;
+  const d = f32(f32(f32(a * f32(b + f32(33.33))) + f32(b * f32(c + f32(33.33)))) + f32(c * f32(a + f32(33.33))));
+  a = f32(a + d);
+  b = f32(b + d);
+  c = f32(c + d);
+  return frc(f32(f32(a + b) * c));
+}
+
+export interface WinLayout {
+  cls: number;
+  sd: number;
+  winW: number;
+  winH: number;
+  sill: number;
+  /** 0..1, as the shader's `age`. */
+  age: number;
+  grit: number;
+  oldFront: boolean;
+}
+
+/** The window size and sill of a building's upper floors (as fLayout), plus its age and grit. */
+export function windowLayout(b: Building, index: number): WinLayout {
+  const [cls, seed] = facadeInfo(b, index);
+  const sd = f32(seed);
+  const j2 = gH(f32(sd * f32(37.1)), 8.9);
+  let winW = 1.2;
+  let winH = 2.0;
+  if (cls === 0) { winW = 1.1 + 0.25 * j2; winH = 1.95 + 0.3 * j2; }
+  else if (cls === 1) { winW = 1.25 + 0.2 * j2; winH = 2.35; }
+  else if (cls === 2) { winW = 1.35 + 0.35 * j2; winH = 1.75; }
+  else if (cls === 3) { winW = 0.95; winH = 2.05; }
+  else if (cls === 4) { winW = 3.04; winH = 3.34; }
+  else if (cls === 5) {
+    winW = 2.9; winH = 1.8;
+    const tv = gH(f32(sd * f32(13.3)), 77);
+    if (tv < 0.33) { winW = 1.55; winH = 2.15; } else if (tv > 0.66) { winW = 3.06; winH = 1.6; }
+  } else if (cls === 6) { winW = 2.1 + 0.3 * j2; winH = 2.3; }
+  else { winW = 1.3 + 0.2 * j2; winH = 1.7; }
+  winW = Math.min(winW, cls === 2 ? 1.5 : 3.04);
+  winH = Math.min(winH, 3.34);
+  const grit = gritOf(b);
+  const tower = cls === 4 || cls === 5;
+  const age = Math.max(0, Math.min(1, (tower ? 0.1 : 0.5) + 0.4 * gH(sd, 301) + 0.3 * (grit / 3) - 0.2));
+  return { cls, sd, winW, winH, sill: 1.7 - winH * 0.5, age, grit, oldFront: !tower && cls !== 6 && cls !== 3 };
+}
+
+/**
+ * Where the shader puts one upper-floor window: bay `ci` (world bay index along the face's axis), storey `row`,
+ * face 0..3 (x-, x+, z-, z+). Returns the window centre along the axis (world) and its sill height above the
+ * first-floor line of that storey.
+ */
+export function windowAt(L: WinLayout, ci: number, row: number, face: number): { c: number; sill: number; id: number } {
+  const sd = L.sd;
+  const wid = gH(f32(f32(ci * f32(1.37)) + f32(face * 57)) + f32(sd * 19), f32(f32(row * f32(3.1)) + 1) + f32(sd * 19));
+  let jx = 0;
+  let js = 0;
+  if (L.oldFront) {
+    jx = (gH(f32(f32(ci * f32(0.71)) + face), f32(sd * 7)) - 0.5) * 0.17 + (wid - 0.5) * 0.06;
+    js = (gH(ci + 3 * face, f32(row + f32(sd * 5))) - 0.5) * 0.09;
+  }
+  return { c: (ci + 0.5) * 3.1 + jx, sill: L.sill + js, id: wid };
 }
 
 const VERT_PARS = `#include <common>
@@ -86,6 +181,7 @@ flat varying float vBase;
 flat varying vec4 vInfo;
 flat varying vec4 vBox;
 uniform float uNight;
+uniform float uFTime;
 
 float fH(vec2 p) {
   p = p * 17.37 + vec2(3.71, 9.13); // spread small inputs (seeds in 0..1) over many hash cells
@@ -122,7 +218,8 @@ vec3 fPal(float i) {
 vec3 fLamp(float kind, float rs) {
   if (kind > 0.5 && kind < 1.5) return vec3(0.9, 0.97, 1.05);
   float r = fH(vec2(rs, 41.0));
-  return r < 0.6 ? vec3(1.0, 0.62, 0.32) : r < 0.85 ? vec3(1.0, 0.8, 0.58) : vec3(0.85, 0.92, 1.0);
+  float w = fH(vec2(rs, 43.0));
+  return r < 0.6 ? mix(vec3(1.0, 0.52, 0.22), vec3(1.0, 0.7, 0.42), w) : r < 0.85 ? mix(vec3(1.0, 0.78, 0.55), vec3(0.98, 0.88, 0.74), w) : mix(vec3(0.85, 0.92, 1.0), vec3(0.8, 1.0, 0.9), w * 0.5);
 }
 
 // Interior mapping: a room behind the glass. p = entry point (x across, y up from the floor, z = 0 at the
@@ -285,12 +382,55 @@ FLay fLayout(float cls, float sd) {
   } else {
     L.cell = 3.2 + 0.6 * j; L.winW = 1.3 + 0.2 * j2; L.flH = 3.3; L.sill = 0.9; L.winH = 1.7; L.panes = vec2(2.0, 1.0); L.rev = 0.28;
   }
+  // Old fronts: every building has its own joinery colour (white, cream, black, green, stained wood, grey, oxblood).
+  if (cls < 3.5 || cls > 6.5) {
+    float fc = fH(vec2(sd * 7.3, 320.0));
+    if (fc < 0.6) L.frame = fc < 0.12 ? vec3(0.6, 0.56, 0.46) : fc < 0.22 ? vec3(0.03, 0.035, 0.035) : fc < 0.31 ? vec3(0.05, 0.11, 0.07)
+      : fc < 0.4 ? vec3(0.2, 0.11, 0.05) : fc < 0.47 ? vec3(0.3, 0.31, 0.32) : fc < 0.53 ? vec3(0.22, 0.05, 0.04) : vec3(0.12, 0.17, 0.24);
+  }
   // Shared grid: 3.4 m storeys; every window is centred in its storey.
   L.flH = 3.4;
   L.winW = min(L.winW, cls > 1.5 && cls < 2.5 ? 1.5 : 3.04);
   L.winH = min(L.winH, 3.34);
   L.sill = 1.7 - L.winH * 0.5;
   return L;
+}
+
+// A hand-style tag in a unit box (t), seeded by th / tc.
+float fTag(vec2 t, float th, float tc) {
+  float inT = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+  float ph = th * 40.0;
+  float y1 = 0.5 + 0.22 * sin(t.x * 21.0 + ph) * sin(t.x * 4.7 + ph * 0.3) + 0.12 * sin(t.x * 47.0 + ph);
+  float lw = 0.07 + 0.04 * fH(vec2(tc, 83.0));
+  float stroke = 1.0 - smoothstep(lw * 0.6, lw, abs(t.y - y1));
+  float loops = (1.0 - smoothstep(0.05, 0.1, abs(length(vec2(fract(t.x * 4.0 + ph) - 0.5, (t.y - 0.5) * 1.3)) - 0.32))) * step(0.5, fH(vec2(floor(t.x * 4.0 + ph), 84.0)));
+  return clamp(stroke + loops, 0.0, 1.0) * inT * smoothstep(0.0, 0.03, t.x) * smoothstep(1.0, 0.9, t.x);
+}
+// A throw-up: four fat rounded letters (t in a 2.6 x 1.2 m box); returns the fill, edge = the outline.
+float fBubble(vec2 t, float s, out float edge) {
+  float d = 1e3;
+  for (int k = 0; k < 4; k++) {
+    float fk = float(k);
+    vec2 c = vec2(0.15 + fk * 0.233, 0.5 + 0.12 * (fH(vec2(s, fk)) - 0.5));
+    vec2 q = (t - c) * vec2(2.6, 1.2);
+    vec2 hs = vec2(0.17 + 0.07 * fH(vec2(s, fk + 9.0)), 0.3 + 0.06 * fH(vec2(s, fk + 4.0)));
+    vec2 dq = abs(q) - hs;
+    d = min(d, length(max(dq, 0.0)) + min(max(dq.x, dq.y), 0.0) - 0.08);
+  }
+  edge = 1.0 - smoothstep(0.035, 0.06, abs(d));
+  return 1.0 - smoothstep(-0.01, 0.01, d);
+}
+// Blocky capital letters for faded painted signs: lf in 0..1 of the letter cell, gs picks the strokes.
+float fGlyph(vec2 lf, float gs) {
+  if (lf.x < 0.12 || lf.x > 0.88 || lf.y < 0.1 || lf.y > 0.9) return 0.0;
+  float g = 0.0;
+  if (fract(gs * 3.1) < 0.75) g = max(g, step(lf.x, 0.3));
+  if (fract(gs * 5.7) < 0.6) g = max(g, step(0.7, lf.x));
+  if (fract(gs * 7.3) < 0.6) g = max(g, step(0.72, lf.y));
+  if (fract(gs * 11.9) < 0.45) g = max(g, step(abs(lf.y - 0.5), 0.09));
+  if (fract(gs * 13.7) < 0.55) g = max(g, step(lf.y, 0.28));
+  if (fract(gs * 17.1) < 0.2) g = max(g, step(abs(lf.x - lf.y), 0.12));
+  return g;
 }
 
 vec3 fBump(vec3 pos, vec3 n, float h, float fd) {
@@ -322,6 +462,8 @@ float fSunVis = 1.0;
 float fSky = 1.0;
 float fBounce = 0.0;
 float fPane = 0.5;
+// Glass roughness (dirty panes are duller); never below 0.15 or sun glints blow out the half-float buffer.
+float glassRough = 0.15;
 // Daylit room colour seen through the glass; scaled by the sky light reaching the facade (lights pass).
 vec3 dayEmis = vec3(0.0);
 {
@@ -408,7 +550,10 @@ vec3 dayEmis = vec3(0.0);
       float bdep = az ? bmax.x - bmin.x : bmax.y - bmin.y;
       float face = az ? (sgn > 0.0 ? 1.0 : 0.0) : (sgn > 0.0 ? 3.0 : 2.0);
       float frontSide = mod(vInfo.w, 4.0);
-      bool frontGF = vInfo.w > 3.5;
+      // District grit (0 Palm Crest .. 3 docks / Mission Flats) and this building's age.
+      float grit = floor(vInfo.w / 8.0 + 0.01);
+      float gk = grit / 3.0;
+      bool frontGF = mod(vInfo.w, 8.0) > 3.5;
       bool isFront = abs(face - frontSide) < 0.5;
       bool isSide = floor(face * 0.5 + 0.01) != floor(frontSide * 0.5 + 0.01);
       vec3 Vw = normalize(vWPos - cameraPosition);
@@ -424,6 +569,7 @@ vec3 dayEmis = vec3(0.0);
       vec3 base = col * tone;
       float gfTop = ${CEILING.toFixed(2)};
       bool stuccoGF = cls < 0.5 && fH(vec2(sd, 19.0)) < 0.4;
+      float age = clamp((tower ? 0.1 : 0.5) + 0.4 * fH(vec2(sd, 301.0)) + 0.3 * gk - 0.2, 0.0, 1.0);
 
       // ---- Wall material.
       if (brickish && !(stuccoGF && relY < gfTop)) {
@@ -558,18 +704,31 @@ vec3 dayEmis = vec3(0.0);
       if (!tower && relY < 3.2) {
         float splash = (1.0 - smoothstep(0.0, 0.6 + 0.4 * fN(vec2(u * 2.0, sd)), relY)) * (0.6 + 0.4 * fN(vec2(u * 6.0, relY * 6.0)));
         col *= 1.0 - 0.18 * splash;
-        float tagP = cls > 5.5 ? 0.5 : (isFront && !isSide ? 0.12 : 0.3);
+        float tagP = (cls > 5.5 ? 0.5 : (isFront && !isSide ? 0.12 : 0.3)) * (grit < 0.5 ? 0.0 : grit < 1.5 ? 0.3 : grit < 2.5 ? 0.85 : 1.4);
+        // Rough streets: big throw-ups under the tags (tags then go over them).
+        float bc0 = floor((u + 2.1) / 6.7);
+        if (grit > 1.5 && fH(vec2(bc0, sd * 7.0 + face + 91.0)) < (grit > 2.5 ? 0.4 : 0.16)) {
+          vec2 bt = vec2((u + 2.1 - bc0 * 6.7 - 0.5 - 3.2 * fH(vec2(bc0, 92.0) + sd)) / 2.6, (relY - 0.35 - 0.5 * fH(vec2(bc0, 93.0) + sd)) / 1.2);
+          float edgeB;
+          float inB = step(0.0, bt.x) * step(bt.x, 1.0) * step(0.0, bt.y) * step(bt.y, 1.0);
+          float fillB = fBubble(bt, fH(vec2(bc0, 94.0) + sd), edgeB) * inB;
+          edgeB *= inB;
+          float bs = fH(vec2(bc0, 95.0) + sd);
+          vec3 fillC = bs < 0.4 ? vec3(0.62, 0.63, 0.64) : bs < 0.55 ? vec3(0.75, 0.74, 0.7) : bs < 0.7 ? vec3(0.6, 0.18, 0.4) : bs < 0.85 ? vec3(0.3, 0.55, 0.12) : vec3(0.75, 0.55, 0.1);
+          float fadeB = (1.0 - smoothstep(0.02, 0.07, wu)) * (0.75 + 0.25 * fN(vec2(u, relY) * 3.0));
+          col = mix(col, fillC * (0.9 + 0.15 * fN(vec2(u, relY) * 11.0)), fillB * 0.9 * fadeB);
+          col = mix(col, vec3(0.02), edgeB * 0.9 * fadeB);
+        }
         float tc = floor(u / 5.5);
         float th = fH(vec2(tc, sd * 13.0 + face));
         if (th < tagP) {
           vec2 t = vec2((u - tc * 5.5 - 0.6 - 2.0 * fH(vec2(tc, 81.0) + sd)) / (1.2 + 1.2 * th), (relY - 0.5 - 0.6 * fH(vec2(tc, 82.0))) / 0.7);
-          float inT = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
-          float ph = th * 40.0;
-          float y1 = 0.5 + 0.22 * sin(t.x * 21.0 + ph) * sin(t.x * 4.7 + ph * 0.3) + 0.12 * sin(t.x * 47.0 + ph);
-          float lw = 0.07 + 0.04 * fH(vec2(tc, 83.0));
-          float stroke = 1.0 - smoothstep(lw * 0.6, lw, abs(t.y - y1));
-          float loops = (1.0 - smoothstep(0.05, 0.1, abs(length(vec2(fract(t.x * 4.0 + ph) - 0.5, (t.y - 0.5) * 1.3)) - 0.32))) * step(0.5, fH(vec2(floor(t.x * 4.0 + ph), 84.0)));
-          float tag = clamp(stroke + loops, 0.0, 1.0) * inT * smoothstep(0.0, 0.03, t.x) * smoothstep(1.0, 0.9, t.x);
+          float tag = fTag(t, th, tc);
+          // A second, older tag half buffed out under it.
+          if (grit > 1.5) {
+            vec2 t2 = vec2(t.x * 1.3 - 0.25, t.y * 1.1 + 0.3);
+            col = mix(col, vec3(0.08, 0.1, 0.2) + 0.2 * fH(vec2(tc, 96.0)), fTag(t2, fract(th * 7.0), tc + 3.0) * 0.45 * (1.0 - smoothstep(0.02, 0.06, wu)));
+          }
           float tcs = fH(vec2(tc, 85.0) + sd);
           vec3 tagC = tcs < 0.45 ? vec3(0.025) : tcs < 0.7 ? vec3(0.45, 0.46, 0.48) : tcs < 0.85 ? vec3(0.32, 0.05, 0.04) : vec3(0.05, 0.1, 0.28);
           col = mix(col, tagC, tag * 0.85 * (1.0 - smoothstep(0.02, 0.06, wu)));
@@ -585,6 +744,99 @@ vec3 dayEmis = vec3(0.0);
           pcol = mix(pcol, vec3(0.06), blockP * step(0.5, fract(ps * 13.0)));
           float torn = step(0.72, fN(pl * 9.0 + ps * 20.0)) * step(pl.y, 0.3 + 0.4 * ps);
           col = mix(col, pcol * (0.85 + 0.15 * fN(pl * 30.0)), on * (1.0 - torn) * 0.92);
+        }
+      }
+      // ---- Age: decades of repainting, patching, rain, damp and things fixed to the wall.
+      {
+        vec2 wp = vec2(u, relY);
+        float fadeK = 1.0 - smoothstep(0.015, 0.06, max(wu, wy));
+        // Big soft blotches of tone and hue: re-paints of different ages, sun and rain exposure.
+        float bigN = fFbm(wp * 0.045 + sd * 21.0);
+        float hueN = fN(wp * 0.07 + sd * 33.0 + 5.0);
+        vec3 shift = mix(vec3(1.05, 1.0, 0.92), vec3(0.94, 0.99, 1.05), hueN) * (0.86 + 0.28 * bigN);
+        col *= mix(vec3(1.0), shift, (tower ? 0.25 : 0.4) + 0.5 * age);
+        // Mid-scale patches a few metres across: touched-up paint, cleaner and dirtier stretches.
+        float midN = fFbm(wp * 0.26 + sd * 17.0 + face * 3.0);
+        col *= mix(1.0, 0.78 + 0.42 * midN, (tower ? 0.15 : 0.35) + 0.45 * age);
+        // Old paint flaking off render in the rough districts, the grey coat (or brick) showing through.
+        if ((cls > 1.5 && cls < 2.5 || cls > 6.5) && grit > 1.5) {
+          float pn2 = fFbm(wp * vec2(1.1, 1.5) + sd * 29.0 + face);
+          float pk = smoothstep(0.72 - 0.08 * age, 0.725 - 0.08 * age, pn2) * age;
+          float pe = (smoothstep(0.69 - 0.08 * age, 0.72 - 0.08 * age, pn2) - smoothstep(0.72 - 0.08 * age, 0.735 - 0.08 * age, pn2)) * age;
+          vec3 under = fH(vec2(sd, 311.0)) < 0.5 ? vec3(0.42, 0.4, 0.37) : vec3(0.36, 0.2, 0.14);
+          col = mix(col, under * (0.85 + 0.3 * fN(wp * 5.0)), pk * fadeK);
+          col *= 1.0 - 0.35 * pe * fadeK;
+        }
+        // A ground floor painted at another time (or another colour) by whoever has it.
+        if (!tower && !brickish && fH(vec2(sd, 302.0)) < 0.45) {
+          float gs = fH(vec2(sd, 303.0));
+          vec3 gcol = gs < 0.3 ? base * vec3(1.1, 1.05, 0.96) : gs < 0.6 ? vec3(0.56, 0.53, 0.48) : gs < 0.8 ? base * 0.78 : vec3(0.3, 0.32, 0.31);
+          col = mix(col, gcol * (0.9 + 0.2 * bigN), 0.85 * fBand(relY, -5.0, gfTop - 0.02, wy));
+        }
+        // Rising damp and green algae at the foot of the wall, up to a ragged tide mark.
+        float tide = 0.45 + 0.75 * fN(vec2(u * 0.6, sd * 5.0 + face)) * (0.4 + age);
+        float damp = (1.0 - smoothstep(tide - 0.3, tide, relY)) * (0.35 + 0.65 * age);
+        col *= mix(vec3(1.0), vec3(0.78, 0.85, 0.72) * (0.85 + 0.15 * fN(wp * 4.0)), damp * 0.8);
+        col *= 1.0 - 0.15 * damp * (1.0 - smoothstep(0.0, 0.06, abs(relY - tide + 0.12)));
+        if (brickish) {
+          // Efflorescence: white salt blooms near the ground and under the coping.
+          float eff = smoothstep(0.6, 0.78, fFbm(wp * vec2(0.9, 1.4) + sd * 9.0)) * (1.0 - smoothstep(0.3, 2.8, relY))
+            + smoothstep(0.66, 0.84, fN(wp * 0.6 + 17.0)) * smoothstep(topY - 3.5, topY - 1.0, relY);
+          col = mix(col, vec3(0.68, 0.67, 0.63), clamp(eff, 0.0, 1.0) * 0.5 * (0.4 + age) * (0.6 + 0.4 * fadeK));
+          // Rebuilt patches in a newer, redder brick, with toothed edges along the courses.
+          vec2 pc = vec2(u / 4.3, relY / 3.1) + sd * 13.0;
+          vec2 pci = floor(pc);
+          vec2 pf = fract(pc);
+          float tooth = 0.08 * step(0.5, fract(relY / 0.15));
+          float rp = step(fH(pci + 41.0), 0.1 + 0.08 * age) * step(0.15 + tooth, pf.x) * step(pf.x, 0.85 - tooth) * step(0.2, pf.y) * step(pf.y, 0.8);
+          col *= mix(vec3(1.0), vec3(1.12, 0.94, 0.88), rp);
+        }
+        // Water stains from the downpipes at the wall ends and from leaking gutters further along.
+        float pipeU = min(abs(u - 0.22), abs(u - fw + 0.22));
+        float pipeS = (1.0 - smoothstep(0.06, 0.45 + 0.4 * fN(vec2(relY * 0.3, sd)), pipeU)) * step(0.45, fH(vec2(sd, 304.0 + face)));
+        float lc0 = floor(u / 7.0);
+        float leakU = abs(u - (lc0 + 0.2 + 0.6 * fH(vec2(lc0, sd * 3.0 + face))) * 7.0);
+        float leakLen = topY * (0.25 + 0.65 * fH(vec2(lc0, 305.0 + sd)));
+        float leak = (1.0 - smoothstep(0.05, 0.35 + 0.6 * fN(vec2(relY * 0.35, lc0)) * smoothstep(topY, topY - leakLen, relY), leakU))
+          * step(fH(vec2(lc0 + 7.0, sd + face)), 0.15 + 0.3 * gk + 0.2 * age) * smoothstep(topY - leakLen, topY - leakLen + 2.5, relY);
+        float wet = clamp(pipeS * 0.65 + leak * 0.7, 0.0, 1.0) * (0.45 + 0.55 * age) * (0.7 + 0.3 * fN(wp * vec2(3.0, 0.3)));
+        col *= mix(vec3(1.0), vec3(0.62, 0.66, 0.58), wet * (tower ? 0.3 : 1.0));
+        // The ghost of an old painted advert on a blank side wall.
+        if (blank && !mural && (brickish || cls < 2.5) && fH(vec2(sd, 306.0)) < 0.6 && topY > 7.0) {
+          float gw = min(fw * 0.7, 16.0);
+          float gh = min(topY * 0.4, 6.0);
+          vec2 gp = vec2((u - (fw - gw) * (0.2 + 0.6 * fH(vec2(sd, 307.0)))) / gw, (relY - max(topY - gh - 2.5, gfTop)) / gh);
+          float inS = fBand(gp.x, 0.0, 1.0, wu / gw) * fBand(gp.y, 0.0, 1.0, wy / gh);
+          float border = inS * (1.0 - fBand(gp.x, 0.025, 0.975, wu / gw) * fBand(gp.y, 0.05, 0.95, wy / gh));
+          float nl = 5.0 + floor(5.0 * fH(vec2(sd, 308.0)));
+          float big = gp.y < 0.55 ? 1.0 : 0.0;
+          float nlr = big > 0.5 ? nl : floor(nl * 1.6);
+          vec2 lc = vec2((gp.x - 0.06) / 0.88 * nlr, big > 0.5 ? (gp.y - 0.12) / 0.38 : (gp.y - 0.6) / 0.3);
+          float letters = (lc.x > 0.0 && lc.x < nlr && lc.y > 0.0 && lc.y < 1.0) ? fGlyph(vec2(fract(lc.x), lc.y), fH(vec2(floor(lc.x) + big * 31.0, sd * 9.0))) : 0.0;
+          float erode = smoothstep(0.3, 0.62, fFbm(wp * 1.1 + sd * 3.0)) * (0.55 + 0.45 * fN(wp * 7.0));
+          float gc = fH(vec2(sd, 309.0));
+          vec3 bgC = gc < 0.4 ? vec3(0.3, 0.1, 0.07) : gc < 0.7 ? vec3(0.1, 0.13, 0.22) : vec3(0.12, 0.16, 0.1);
+          vec3 ltC = gc < 0.5 ? vec3(0.82, 0.78, 0.64) : vec3(0.85, 0.7, 0.35);
+          col = mix(col, bgC, inS * erode * 0.22);
+          col = mix(col, ltC, max(letters * inS, border) * erode * 0.4 * (0.5 + 0.5 * fadeK));
+        }
+        // Telecom and power cables clipped along the wall above the ground floor, dropping to junction boxes.
+        if (!tower && grit > 0.5 && fH(vec2(sd + face, 340.0)) < 0.25 + 0.17 * grit) {
+          float yC = gfTop + 0.34 + 0.3 * fH(vec2(sd, 341.0 + face)) - 0.012 * (1.0 - pow(2.0 * fract(u / 0.45) - 1.0, 2.0));
+          float cab = fBand(relY, yC - 0.009, yC + 0.009, wy) + (fH(vec2(sd, 342.0)) < 0.5 ? fBand(relY, yC - 0.052, yC - 0.036, wy) : 0.0);
+          float shd = fBand(relY, yC - 0.035, yC - 0.01, wy);
+          float dc = floor(u / 9.0);
+          float du = (dc + 0.15 + 0.7 * fH(vec2(dc, sd * 3.0 + face))) * 9.0;
+          float hasDrop = step(fH(vec2(dc + 5.0, sd + face)), 0.55);
+          float jbY = 1.35 + 0.5 * fH(vec2(dc, 343.0));
+          float drop = hasDrop * fBand(u, du - 0.009, du + 0.009, wu) * fBand(relY, jbY + 0.2, yC, wy);
+          float jb = hasDrop * fBand(u, du - 0.17, du + 0.17, wu) * fBand(relY, jbY - 0.22, jbY + 0.22, wy);
+          float cabM = clamp(cab + drop, 0.0, 1.0) * fadeK;
+          col *= 1.0 - 0.35 * shd * fadeK;
+          col = mix(col, vec3(0.03), cabM);
+          vec3 jbC = fH(vec2(dc, 344.0)) < 0.5 ? vec3(0.55, 0.56, 0.54) : vec3(0.2, 0.28, 0.22);
+          col = mix(col, jbC * (0.75 + 0.3 * smoothstep(jbY - 0.22, jbY + 0.22, relY)) * (1.0 - 0.4 * fBand(relY, jbY - 0.005, jbY + 0.005, wy)), jb);
+          hgt += jb * 0.12 + cabM * 0.012;
         }
       }
       // Faked GI: the sky a point of wall can see shrinks toward the street; bounce from the street warms it.
@@ -630,12 +882,20 @@ vec3 dayEmis = vec3(0.0);
       float ly = gf ? relY : fy - row * L.flH;
       float nR = floor((topY - gfTop - 0.6 - 0.75 - L.sill - L.winH) / L.flH) + 1.0;
       float uc = u - lx + cw * 0.5; // the window centre along this facade
-      float sillY = gf ? 1.0 : L.sill;
+      // ---- Each window's own story: its own joinery (some replaced in white plastic), set a little off the grid
+      // on old fronts (no two openings of a hand-built terrace line up exactly).
+      float wid = fH(vec2(ci * 1.37 + face * 57.0, row * 3.1 + 1.0) + sd * 19.0);
+      bool oldFront = !tower && !(cls > 5.5 && cls < 6.5) && !(cls > 2.5 && cls < 3.5);
+      float upvcP = oldFront ? (0.08 + 0.35 * fH(vec2(sd, 322.0))) * step(0.3, fH(vec2(sd, 323.0))) * (0.5 + age) : 0.0;
+      bool upvc = fH(vec2(wid, 321.0)) < upvcP;
+      if (upvc) { L.frame = vec3(0.8, 0.8, 0.78); L.panes = vec2(1.0, 1.0); }
+      float irreg = oldFront && !gf ? 1.0 : 0.0;
+      float sillY = gf ? 1.0 : L.sill + irreg * (fH(vec2(ci + 3.0 * face, row + sd * 5.0)) - 0.5) * 0.09;
       float oh = gf ? min(L.winH, gfTop - 1.5) : L.winH;
       bool fits = uc - L.winW * 0.5 > 0.3 && uc + L.winW * 0.5 < fw - 0.3;
       bool hasWin = !blank && fits && (gf ? ((!isFront || (frontGF && abs(uc - fw * 0.5) > L.winW * 0.5 + 1.25)) && !tower && relY > -0.5) : (row >= 0.0 && row < nR));
       float ow = L.winW;
-      float x0 = (cw - ow) * 0.5;
+      float x0 = (cw - ow) * 0.5 + irreg * ((fH(vec2(ci * 0.71 + face, sd * 7.0)) - 0.5) * 0.17 + (wid - 0.5) * 0.06);
       vec2 o = vec2(lx - x0, ly - sillY);
       float xn = clamp(o.x / ow * 2.0 - 1.0, -1.0, 1.0);
       float ohx = oh + L.arch * sqrt(max(0.0, 1.0 - xn * xn));
@@ -677,8 +937,14 @@ vec3 dayEmis = vec3(0.0);
         hgt += sl * 0.05;
         float under = fBand(o.x, -sw, ow + sw, wu) * smoothstep(-0.32, -0.09, o.y) * step(o.y, -0.09);
         col *= 1.0 - 0.4 * under * nearK * (tower ? 0.0 : 1.0);
-        float streak = fBand(o.x, 0.05, ow - 0.05, wu) * step(o.y, -0.09) * smoothstep(-2.4, -0.1, o.y) * fN(vec2(lx * 5.0 + ci * 13.0, o.y * 0.5 + row * 7.0 + sd * 50.0));
-        col *= 1.0 - 0.3 * streak * nearK;
+        float streak = fBand(o.x, 0.05, ow - 0.05, wu) * step(o.y, -0.09) * smoothstep(-2.4 - 1.5 * age, -0.1, o.y) * fN(vec2(lx * 5.0 + ci * 13.0, o.y * 0.5 + row * 7.0 + sd * 50.0));
+        col *= mix(vec3(1.0), vec3(0.55, 0.6, 0.52), clamp(streak * 1.4, 0.0, 1.0) * nearK * (0.4 + 0.7 * age));
+        // Soot and grime washed onto the wall above the window heads of old buildings.
+        if (!tower) {
+          float hd0 = ohx + (L.casing > 0.0 && cls < 1.5 ? L.casing + 0.16 : 0.0);
+          float soot = fBand(o.x, -0.12, ow + 0.12, wu) * step(hd0, o.y) * (1.0 - smoothstep(hd0, hd0 + 0.7 + 0.6 * fN(vec2(lx * 3.0, row + sd)), o.y));
+          col *= 1.0 - soot * nearK * age * (brickish || cls < 1.5 ? 0.6 : 0.32) * (0.5 + 0.5 * fN(vec2(lx * 6.0, o.y * 2.0 + row)));
+        }
         if (brickish && !(stuccoGF && gf)) {
           float ring = fBand(o.x, -0.13, ow + 0.13, wu) * fBand(o.y, ohx, ohx + 0.23, wy);
           float sj = fPulse((lx - x0) / 0.075, 0.0, 0.13, wu / 0.075);
@@ -712,13 +978,14 @@ vec3 dayEmis = vec3(0.0);
         // Ambient occlusion deep in the recess.
         revC *= mix(1.0, 0.75, rdep);
         // Frame and glazing bars.
-        float fwid = tower ? 0.03 : 0.055;
+        float fwid = tower ? 0.03 : upvc ? 0.075 : 0.055;
         float frameM = 1.0 - fBand(g.x, fwid, ow - fwid, wu) * fBand(g.y, fwid, gTop - fwid, wy);
         vec2 pn = vec2(g.x / ow * L.panes.x, g.y / oh * L.panes.y);
         float hwx = (tower ? 0.03 : 0.011) * L.panes.x / ow;
         float hwy = 0.011 * L.panes.y / oh;
         float bars = max(fPulse(pn.x + hwx, 0.0, 2.0 * hwx, wu * L.panes.x / ow), fPulse(pn.y + hwy, 0.0, 2.0 * hwy, wy * L.panes.y / oh));
         float rail = fBand(g.y, oh * 0.5 - 0.028, oh * 0.5 + 0.028, wy) * step(1.5, L.panes.y) * (cls > 5.5 && cls < 6.5 ? 0.0 : 1.0);
+        if (upvc) rail = fBand(g.y, oh * 0.74 - 0.04, oh * 0.74 + 0.04, wy) * step(1.2, oh);
         float fm = clamp(max(max(frameM, bars * (tower ? 1.0 : det)), rail), 0.0, 1.0) * inG;
         float gl = inG * (1.0 - fm);
         // Spandrel bands of a curtain wall: the same glass with an opaque back pan.
@@ -735,54 +1002,135 @@ vec3 dayEmis = vec3(0.0);
         rp.y = clamp(rp.y, 0.01, rh - 0.01);
         float rs = fH(vec2(roomI + face * 101.0, row + 3.0) + sd * 57.0);
         float pLit = L.kind > 0.5 && L.kind < 1.5 ? mix(0.8, 0.35, uNight) : mix(0.04, 0.4, uNight);
-        float lit = step(fH(vec2(rs * 13.1, 2.0)), pLit) * (0.75 + 0.5 * fH(vec2(rs, 5.0))) * mix(0.3, 1.0, uNight);
+        float lit = step(fH(vec2(rs * 13.1, 2.0)), pLit) * (0.3 + 1.0 * fH(vec2(rs, 5.0))) * mix(0.3, 1.0, uNight);
         vec3 roomDay;
         float rdet = 1.0 - smoothstep(0.03, 0.12, max(wu, wy) / max(rd.z, 0.2));
         vec3 room = fRoom(rp, rd, vec3(rw, rh, rdp), rs, lit, L.kind, rdet, roomDay);
-        // Curtains, blinds and nets right behind the glass.
-        float ct = fH(vec2(rs, 21.0));
+        // What hangs behind each pane, chosen per window (colours per room), so no two windows match.
+        float ct = fH(vec2(wid * 7.3, rs * 3.1 + 21.0));
         vec2 wn = vec2(g.x / ow, g.y / gTop);
         vec3 lampC = fLamp(L.kind, rs);
         float slatDet = 1.0 - smoothstep(0.05, 0.15, wy / 0.05);
-        vec3 curtC = mix(vec3(0.75, 0.7, 0.6), fPal(fH(vec2(rs, 22.0)) * 7.0) * 0.7, step(0.55, fH(vec2(rs, 23.0))));
+        float paneOut = 0.0;
+        // A few living rooms are lit only by a flickering blue screen.
+        if (L.kind < 0.5 && lit > 0.0 && fH(vec2(rs, 40.0)) < 0.12) {
+          float fl = 0.5 + 0.5 * fN(vec2(uFTime * 2.7 + rs * 40.0, rs * 13.0)) * (0.85 + 0.15 * sin(uFTime * 23.0 + rs * 9.0));
+          room = vec3(dot(room, vec3(0.3, 0.5, 0.2))) * vec3(0.45, 0.62, 1.25) * 1.2 * fl;
+          lampC = vec3(0.45, 0.62, 1.1) * fl;
+        }
+        float cp = fH(vec2(rs, 22.0));
+        vec3 curtC = cp < 0.3 ? vec3(0.75, 0.7, 0.6) : cp < 0.42 ? vec3(0.55, 0.12, 0.1) : cp < 0.52 ? vec3(0.15, 0.22, 0.4) : cp < 0.62 ? vec3(0.62, 0.5, 0.22)
+          : cp < 0.7 ? vec3(0.2, 0.32, 0.2) : cp < 0.8 ? vec3(0.4, 0.36, 0.33) : cp < 0.88 ? vec3(0.62, 0.4, 0.45) : vec3(0.08);
         vec3 curtLit = curtC * lit * lampC * 0.55;
-        vec3 curtDay = curtC * 1.1;
+        // Coverings hang right behind the glass in the daylight: they read much brighter than the room.
+        vec3 curtDay = curtC * 1.6;
         if (L.kind < 0.5) {
-          if (ct < 0.38) {
-            float cA = 0.1 + 0.25 * fH(vec2(rs, 24.0));
-            float cB = 0.1 + 0.25 * fH(vec2(rs, 25.0));
+          if (ct < 0.24) {
+            // Curtains: drawn back both sides, one side, or closed with a gap; folds catch the light.
+            float cm0 = fH(vec2(wid, 24.0));
+            float cA = cm0 < 0.2 ? 0.0 : cm0 < 0.35 ? 0.47 + 0.03 * cp : 0.08 + 0.25 * fH(vec2(rs, 24.0));
+            float cB = cm0 < 0.2 ? 0.1 + 0.3 * fH(vec2(wid, 25.0)) : cm0 < 0.35 ? 0.47 : 0.08 + 0.25 * fH(vec2(rs, 25.0));
             float cm = max(1.0 - smoothstep(cA - 0.02, cA, wn.x), smoothstep(1.0 - cB, 1.0 - cB + 0.02, wn.x));
-            float folds = mix(1.0, 0.7 + 0.3 * sin(g.x * 48.0 + rs * 10.0), det);
+            float folds = mix(1.0, 0.7 + 0.3 * sin(g.x * (38.0 + 24.0 * cp) + rs * 10.0), det);
             room = mix(room, curtLit * folds, cm);
             roomDay = mix(roomDay, curtDay * folds, cm);
+          } else if (ct < 0.4) {
+            // Venetian blinds: let down to any height, some crooked, slats open or shut.
+            float dr = fH(vec2(wid, 26.0));
+            float drop = dr < 0.3 ? 1.02 : 0.15 + 0.8 * dr;
+            float skew = (fH(vec2(wid, 27.0)) - 0.5) * step(0.7, fH(vec2(wid, 28.0))) * 0.35;
+            float edgeY = 1.0 - drop + skew * (wn.x - 0.5);
+            float bm = smoothstep(edgeY - 0.01, edgeY, wn.y);
+            float sf = fract(g.y / 0.05);
+            float gap = step(sf, fH(vec2(rs, 29.0)) * 0.6) * slatDet;
+            float bp = fH(vec2(rs, 30.0));
+            vec3 blC = bp < 0.45 ? vec3(0.82, 0.8, 0.76) : bp < 0.65 ? vec3(0.72, 0.66, 0.54) : bp < 0.82 ? vec3(0.42, 0.3, 0.18) : vec3(0.55, 0.56, 0.57);
+            vec3 cover = blC * mix(0.85, 0.62 + 0.5 * sf, slatDet);
+            room = mix(room, mix(cover * lit * lampC * 0.5, room, gap), bm);
+            roomDay = mix(roomDay, mix(cover * 1.7, roomDay, gap), bm);
           } else if (ct < 0.52) {
-            float drop = 0.15 + 0.6 * fH(vec2(rs, 26.0));
-            float bm = smoothstep(1.0 - drop - 0.01, 1.0 - drop, wn.y);
-            float slat = mix(1.0, 0.8 + 0.2 * step(0.5, fract(g.y / 0.05)), slatDet);
-            room = mix(room, curtLit * slat, bm);
-            roomDay = mix(roomDay, curtDay * slat, bm);
+            // Roller blind: one sheet, glowing with the lamp behind it at night.
+            float drop = 0.25 + 0.75 * fH(vec2(wid, 26.0));
+            float bm = smoothstep(1.0 - drop - 0.005, 1.0 - drop, wn.y);
+            float bar = fBand(wn.y, 1.0 - drop, 1.0 - drop + 0.025, wy / gTop);
+            float rp = fH(vec2(rs, 31.0));
+            vec3 rC = rp < 0.5 ? vec3(0.86, 0.82, 0.72) : rp < 0.65 ? vec3(0.62, 0.2, 0.14) : rp < 0.8 ? vec3(0.25, 0.35, 0.5) : vec3(0.75, 0.62, 0.3);
+            room = mix(room, rC * lit * lampC * 0.75 * (1.0 - 0.6 * bar), bm);
+            roomDay = mix(roomDay, rC * (1.7 - 0.9 * bar), bm);
           } else if (ct < 0.68) {
-            room = mix(room, vec3(0.8, 0.78, 0.72) * lit * lampC * 0.6, 0.6);
-            roomDay = mix(roomDay, vec3(1.2), 0.6);
+            // Net curtains over the whole window or just the lower half, a fine lace pattern.
+            float nm = fH(vec2(wid, 32.0)) > 0.6 ? 1.0 - smoothstep(0.48, 0.5, wn.y) : 1.0;
+            float lace = mix(0.75, 0.6 + 0.4 * fN(g * vec2(60.0, 45.0)), det);
+            vec3 netC = mix(vec3(0.85, 0.84, 0.8), vec3(0.8, 0.76, 0.66), fH(vec2(rs, 37.0)));
+            float k2 = 0.62 * lace * nm;
+            room = mix(room, netC * lit * lampC * 0.6 + room * 0.3, k2);
+            roomDay = mix(roomDay, netC * 1.75, k2);
+            if (fH(vec2(rs, 38.0)) < 0.5) {
+              float cm = max(1.0 - smoothstep(0.1, 0.12, wn.x), smoothstep(0.88, 0.9, wn.x));
+              room = mix(room, curtLit, cm);
+              roomDay = mix(roomDay, curtDay, cm);
+            }
           }
-        } else if (ct < 0.45) {
-          float drop = 0.1 + 0.8 * fH(vec2(rs, 26.0));
-          float bm = smoothstep(1.0 - drop - 0.01, 1.0 - drop, wn.y);
-          float slat = mix(1.0, 0.85 + 0.15 * step(0.4, fract(g.y / 0.04)), slatDet);
-          room = mix(room, vec3(0.6, 0.6, 0.58) * lit * 0.45 * slat, bm);
-          roomDay = mix(roomDay, vec3(0.6) * slat, bm);
-        }
-        // Pot plants on some sills, seen through the glass.
-        if (L.kind < 0.5 && fH(vec2(rs, 33.0)) < 0.18) {
-          float pot = fBand(wn.x, 0.12 + 0.5 * fH(vec2(rs, 34.0)), 0.3 + 0.5 * fH(vec2(rs, 34.0)), wu / ow);
-          float leaf = step(wn.y, 0.1 + 0.22 * fN(vec2(wn.x * 14.0, rs * 9.0)) * pot + 0.05 * pot);
-          room = mix(room, vec3(0.01, 0.02, 0.008) * (0.3 + lit), leaf * pot);
-          roomDay = mix(roomDay, vec3(0.04, 0.07, 0.03), leaf * pot);
+          // Things against the glass: a pot plant, a cardboard box, a desk fan, a sticker.
+          float ob = fH(vec2(wid, 33.0));
+          if (ob < 0.12) {
+            float px0 = 0.1 + 0.55 * fH(vec2(wid, 34.0));
+            float pot = fBand(wn.x, px0, px0 + 0.2, wu / ow);
+            float leaf = step(wn.y, 0.1 + 0.22 * fN(vec2(wn.x * 14.0, wid * 9.0)) * pot + 0.05 * pot);
+            room = mix(room, vec3(0.01, 0.02, 0.008) * (0.3 + lit), leaf * pot);
+            roomDay = mix(roomDay, vec3(0.04, 0.07, 0.03), leaf * pot);
+          } else if (ob < 0.17) {
+            float bx0 = 0.05 + 0.4 * fH(vec2(wid, 34.0));
+            float bh = 0.12 + 0.2 * fH(vec2(wid, 36.0));
+            float boxM = fBand(wn.x, bx0, bx0 + 0.25 + 0.3 * fH(vec2(wid, 35.0)), wu / ow) * step(wn.y, bh);
+            vec3 bxC = vec3(0.42, 0.3, 0.17) * (1.0 + 0.4 * fBand(wn.y, bh - 0.04, bh - 0.025, wy / gTop));
+            room = mix(room, bxC * (0.05 + lit * 0.3), boxM);
+            roomDay = mix(roomDay, bxC, boxM);
+          } else if (ob < 0.2) {
+            vec2 fc = vec2(wn.x * ow, wn.y * gTop) - vec2(ow * (0.25 + 0.5 * fH(vec2(wid, 34.0))), 0.32);
+            float fr = length(fc);
+            float fan = clamp((1.0 - smoothstep(0.17, 0.18, fr)) * mix(1.0, 0.6 + 0.4 * step(0.5, fract(fr * 40.0)), det) + fBand(fc.x, -0.015, 0.015, wu) * step(fc.y, 0.0) * step(-0.3, fc.y), 0.0, 1.0);
+            room = mix(room, vec3(0.03), fan);
+            roomDay = mix(roomDay, vec3(0.12, 0.12, 0.13), fan);
+          } else if (ob < 0.25) {
+            vec2 sc2 = vec2(wn.x * ow, wn.y * gTop) - vec2(ow * (0.1 + 0.6 * fH(vec2(wid, 34.0))), gTop * (0.05 + 0.2 * fH(vec2(wid, 35.0))));
+            float st = fBand(sc2.x, 0.0, 0.12, wu) * fBand(sc2.y, 0.0, 0.09, wy);
+            vec3 stC = fPal(fH(vec2(wid, 36.0)) * 7.0) * 1.2 + 0.1;
+            room = mix(room, stC * 0.12, st);
+            roomDay = mix(roomDay, stC * 1.5, st);
+          }
+        } else if (L.kind < 1.5) {
+          // Offices: blinds at every height, some vertical louvres.
+          if (ct < 0.5) {
+            float drop = fH(vec2(wid, 26.0)) < 0.25 ? 1.02 : 0.1 + 0.85 * fH(vec2(wid, 27.0));
+            float bm = smoothstep(1.0 - drop - 0.01, 1.0 - drop, wn.y);
+            float sf = fH(vec2(rs, 28.0)) > 0.8 ? fract(g.x / 0.09) : fract(g.y / 0.04);
+            float slat = mix(1.0, 0.85 + 0.15 * step(0.4, sf), slatDet);
+            room = mix(room, vec3(0.6, 0.6, 0.58) * lit * 0.45 * slat, bm);
+            roomDay = mix(roomDay, vec3(0.6) * slat, bm);
+          }
+        } else {
+          // Factory glazing: odd panes painted over, wired glass gone milky, a few broken.
+          vec2 pid2 = floor(pn) + vec2(ci * 7.0, row * 5.0) + sd * 31.0;
+          float ph2 = fH(pid2 + 3.0);
+          float paintP = ph2 < 0.18 ? 1.0 : 0.0;
+          float milky = ph2 > 0.75 ? 0.6 : 0.0;
+          vec3 pc2 = fH(pid2 + 5.0) < 0.5 ? vec3(0.35, 0.42, 0.45) : vec3(0.42, 0.4, 0.33);
+          room = mix(room, pc2 * lit * 0.2, paintP);
+          roomDay = mix(roomDay, pc2, paintP);
+          room = mix(room, vec3(0.7, 0.68, 0.6) * lit * 0.4, milky);
+          roomDay = mix(roomDay, vec3(0.75, 0.74, 0.7), milky);
+          paneOut = ph2 > 0.97 - 0.05 * gk ? 1.0 : 0.0;
         }
         room = mix(room, vec3(0.0), spandrel);
         roomDay = mix(roomDay, vec3(0.03), spandrel);
         // Some lower sashes are pushed up: an open gap with no glass in it.
-        float openW = (L.kind < 0.5 && !gf && L.panes.y > 1.5) ? step(fH(vec2(rs, 35.0)), 0.07) * step(g.y, oh * (0.2 + 0.25 * fH(vec2(rs, 36.0)))) * inG : 0.0;
+        float openW = (L.kind < 0.5 && !gf && L.panes.y > 1.5) ? step(fH(vec2(wid, 35.0)), 0.07) * step(g.y, oh * (0.2 + 0.25 * fH(vec2(wid, 36.0)))) * inG : 0.0;
+        openW = max(openW, paneOut * inG * (1.0 - fm));
+        // Grime on the glass: thicker toward the bottom and the corners, worse on old fronts and rough streets.
+        float dirt = (0.1 + 0.45 * age) * (0.4 + 0.9 * fH(vec2(wid, 40.0))) * (1.0 - far)
+          * (0.35 + 0.8 * (1.0 - smoothstep(0.0, 0.55, wn.y)) + 0.6 * (1.0 - smoothstep(0.0, 0.2, min(wn.x, 1.0 - wn.x)))) * (0.6 + 0.6 * fN(g * 3.0 + wid * 20.0));
+        dirt = clamp(dirt, 0.0, 0.8) * gl * (tower ? 0.3 : 1.0) * (1.0 - openW);
 
         // Glass: tinted reflective coating on towers, plain float glass elsewhere.
         vec3 tint = vec3(0.9, 0.96, 0.94);
@@ -803,7 +1151,7 @@ vec3 dayEmis = vec3(0.0);
         room = mix(room, avgRoom, far);
         roomDay = mix(roomDay, vec3(0.45), far);
         float glassAmt = mix(gl, 0.82, far);
-        float through = cov * glassAmt * mix(trans * (1.0 - Fv), 1.0, openW);
+        float through = cov * glassAmt * mix(trans * (1.0 - Fv), 1.0, openW) * (1.0 - 0.5 * dirt);
         emis += through * room * tint;
         dayEmis += through * roomDay * tint;
         vec3 opqN = (revC * (1.0 - inG) + L.frame * fm) / max(1.0 - gl, 1e-3);
@@ -812,6 +1160,21 @@ vec3 dayEmis = vec3(0.0);
         winMask = cov * glassAmt * (1.0 - openW);
         col = mix(col, vec3(0.0), cov * openW);
         rough = mix(rough, 0.45, cov * fm);
+        winMask *= 1.0 - 0.55 * dirt * cov;
+        col = mix(col, vec3(0.3, 0.29, 0.26) * (0.8 + 0.3 * fN(g * 9.0)), dirt * cov);
+        glassRough = 0.15 + 0.35 * dirt;
+        // A few cracked panes (more on rough streets): a star of fractures round the impact.
+        if (fH(vec2(wid, 41.0)) < 0.006 + 0.03 * gk * gk && !tower) {
+          vec2 dv = g - vec2(ow * (0.2 + 0.6 * fH(vec2(wid, 42.0))), oh * (0.2 + 0.6 * fH(vec2(wid, 43.0))));
+          float r = length(dv);
+          float a = atan(dv.y, dv.x) / 6.2832 * 9.0 + fN(vec2(r * 6.0, wid * 30.0)) * 0.6;
+          float lw2 = 0.004 + max(wu, wy);
+          float crack = (1.0 - smoothstep(0.004, lw2, abs(fract(a) - 0.5) * r * 0.7)) * step(r, 0.25 + 0.6 * fH(vec2(floor(a), wid)))
+            + (1.0 - smoothstep(0.004, lw2, abs(r - 0.12 - 0.03 * fN(vec2(a * 3.0, 1.0))))) * step(r, 0.2);
+          crack = clamp(crack, 0.0, 1.0) * gl * cov * det;
+          winMask *= 1.0 - 0.8 * crack;
+          col = mix(col, vec3(0.7), crack);
+        }
         // Normals: the reveal faces its own way; each pane bows a little (warped reflections).
         float revK = cov * (1.0 - inG) * (1.0 - far);
         nOver = rn;
@@ -823,6 +1186,23 @@ vec3 dayEmis = vec3(0.0);
         vec3 gn = normalize(Nw + Tw * tilt.x + vec3(0.0, tilt.y, 0.0));
         fPane = fH(pid + 3.0);
         if (gl * cov > 0.5 && revK < 0.5) { nOver = gn; nOverK = 1.0 - far; }
+        // Boarded up: plywood over the opening (a few anywhere, more on the ground floor of rough streets).
+        float boardP = tower || (L.kind > 0.5 && L.kind < 1.5) ? 0.0 : gf ? 0.004 + 0.08 * gk * gk : 0.012 * gk * gk * gk;
+        if (fH(vec2(wid, 44.0)) < boardP) {
+          float bk = covNear * (1.0 - far);
+          float grain = fN(vec2(o.x * 3.0 + wid * 10.0, o.y * 40.0));
+          vec3 ply = mix(vec3(0.46, 0.36, 0.22), vec3(0.34, 0.33, 0.3), fH(vec2(wid, 45.0))) * (0.85 + 0.25 * grain);
+          ply *= 1.0 - 0.5 * fBand(o.y, 1.2, 1.225, wy);
+          ply *= 1.0 - 0.3 * fN(o * vec2(2.0, 0.5) + wid) * smoothstep(0.6, 0.0, o.y);
+          if (grit > 1.5 && gf) ply = mix(ply, vec3(0.03), fTag(vec2(o.x / ow, (o.y - oh * 0.3) / 0.5), wid, wid * 3.0) * 0.85);
+          col = mix(col, ply, bk);
+          emis *= 1.0 - bk;
+          dayEmis *= 1.0 - bk;
+          winMask *= 1.0 - bk;
+          nOverK *= 1.0 - bk;
+          fSunVis = mix(fSunVis, 1.0, bk);
+          rough = mix(rough, 0.9, bk);
+        }
       } else {
         // Distant facades: the grid as an average (no shimmer).
         float fGlass = covFar * far;
@@ -838,7 +1218,7 @@ vec3 dayEmis = vec3(0.0);
   }
   diffuseColor.rgb = col;
   totalEmissiveRadiance += emis * mix(0.6, 0.85, uNight);
-  roughnessFactor = mix(rough, 0.13, winMask);
+  roughnessFactor = mix(rough, glassRough, winMask);
   metalnessFactor = 0.0;
   if (nOverK > 0.0) normal = normalize(mix(normal, normalize((viewMatrix * vec4(nOver, 0.0)).xyz), nOverK));
   normal = fBump(-vViewPosition, normal, hgt, faceDirection);
@@ -909,6 +1289,7 @@ export function facadeMaterial(uNight: { value: number }, hd = false): THREE.Mes
   if (hd) {
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uNight = uNight;
+      shader.uniforms.uFTime = facadeTime;
       shader.vertexShader = shader.vertexShader.replace('#include <common>', VERT_PARS).replace('#include <worldpos_vertex>', VERT_MAIN);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', FRAG_PARS)
@@ -923,7 +1304,7 @@ export function facadeMaterial(uNight: { value: number }, hd = false): THREE.Mes
         ))
         .replace('#include <lights_fragment_maps>', FRAG_ENV);
     };
-    m.customProgramCacheKey = () => 'facade-hd-2';
+    m.customProgramCacheKey = () => 'facade-hd-3';
     return m;
   }
   const start = (CEILING + 0.6).toFixed(1);

@@ -43,7 +43,16 @@ export function weatheredHex(hex: number, style: Building['style'], seed: number
   s = Math.min(s, 0.36 - 0.16 * Math.max(0, Math.min(1, (hsl.l - 0.5) / 0.35)));
   // Lightness: never paper white or coal black; per-building tonal spread.
   let l = 0.1 + 0.76 * hsl.l;
-  l *= 0.9 + 0.18 * hash(seed, 2);
+  l *= 0.86 + 0.26 * hash(seed, 2);
+  // Neighbours in a row were never painted together: some got a paler or a dirtier coat than the rest.
+  const coat = hash(seed, 4);
+  if (coat < 0.12) {
+    l = l + (0.8 - l) * 0.3;
+    s *= 0.75;
+  } else if (coat > 0.9) {
+    l *= 0.82;
+    s *= 0.85;
+  }
   l = Math.min(l, 0.82);
   // Weathering pulls hues a touch toward a warm grime ochre.
   let h = hsl.h;
@@ -51,7 +60,7 @@ export function weatheredHex(hex: number, style: Building['style'], seed: number
   let dh = warm - h;
   if (dh > 0.5) dh -= 1;
   if (dh < -0.5) dh += 1;
-  h = (h + dh * 0.08 * s + (hash(seed, 3) - 0.5) * 0.02 + 1) % 1;
+  h = (h + dh * 0.08 * s + (hash(seed, 3) - 0.5) * 0.045 + 1) % 1;
   tmp.setHSL(h, s, l, THREE.SRGBColorSpace);
   return tmp.getHex();
 }

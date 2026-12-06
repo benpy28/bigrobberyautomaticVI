@@ -19,6 +19,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Building, City } from '../world/city';
 import { CEILING } from '../world/interiors';
 import { fireEscapes } from '../world/roofs';
+import { facadeTime, gH, windowAt, windowLayout } from './facade';
+import { AD_CELLS, AD_COLS, AD_ROWS, SIGN_ASPECT, SIGN_COLS, SIGN_KIND, SIGN_ROWS, SIGN_TO_LET, adAtlas, signAtlas } from './signAtlas';
 
 /** Window grid of the facade shader (first row above the ground floor, row pitch, bay width). */
 const FLOOR0 = CEILING + 0.6;
@@ -349,6 +351,146 @@ function awningGeo(): THREE.BufferGeometry {
   return p;
 }
 
+// ---- Lived-in clutter: balcony furniture, plants, bikes, laundry, wall gadgets, roof antennas.
+
+/** Like prep(), but with a fixed vertex colour (multi-coloured parts under a white instance colour). */
+function prepC(g: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const ng = prep(g, 1);
+  const c = new THREE.Color(hex);
+  const a = ng.getAttribute('color');
+  for (let i = 0; i < a.count; i++) a.setXYZ(i, c.r, c.g, c.b);
+  return ng;
+}
+/** Plastic or folding chair facing +z, seat at 0.45 m. */
+function chairGeo(): THREE.BufferGeometry {
+  const parts = [bx(0.44, 0.04, 0.42, 0, 0.45, 0), bx(0.44, 0.42, 0.04, 0, 0.68, -0.21, 1, 0, -0.12)];
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) parts.push(bx(0.03, 0.45, 0.03, sx * 0.19, 0.225, sz * 0.18, 0.9));
+  return merge(parts);
+}
+/** Little round bistro table. */
+function tableGeo(): THREE.BufferGeometry {
+  return merge([cyl(0.3, 0.3, 0.03, 0, 0.72, 0, 1, 14), cyl(0.025, 0.025, 0.72, 0, 0.36, 0, 0.8, 6), cyl(0.18, 0.2, 0.03, 0, 0.015, 0, 0.8, 10)]);
+}
+/** Flower pot (terracotta, plastic). */
+function potGeo(): THREE.BufferGeometry {
+  return merge([cyl(0.16, 0.12, 0.3, 0, 0.15, 0, 1, 10), cyl(0.17, 0.17, 0.04, 0, 0.29, 0, 1.05, 10)]);
+}
+/** A bushy plant: a few lumpy leaf balls (sits on a pot or a window box). */
+function foliageGeo(seed: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const n = 5 + (seed % 3);
+  for (let k = 0; k < n; k++) {
+    const g = new THREE.IcosahedronGeometry(0.12 + hash(seed, k) * 0.12, 0);
+    g.scale(1, 0.8 + hash(seed, k + 9) * 0.6, 1);
+    g.translate((hash(seed, k + 20) - 0.5) * 0.3, 0.32 + hash(seed, k + 30) * 0.32, (hash(seed, k + 40) - 0.5) * 0.24);
+    parts.push(prep(g, 0.75 + hash(seed, k + 50) * 0.4));
+  }
+  return merge(parts);
+}
+/** Bicycle standing along x (1.7 m long). */
+function bikeGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const x of [-0.52, 0.52]) {
+    const t = new THREE.TorusGeometry(0.33, 0.022, 4, 18);
+    t.translate(x, 0.35, 0);
+    parts.push(prep(t, 0.25));
+    parts.push(bx(0.04, 0.04, 0.06, x, 0.35, 0, 0.5));
+  }
+  parts.push(bx(0.62, 0.035, 0.035, 0.0, 0.62, 0, 1, 0, 0), bx(0.6, 0.035, 0.035, -0.22, 0.48, 0, 1).rotateZ(0.0));
+  const down = bx(0.75, 0.035, 0.035, 0, 0, 0, 1);
+  down.rotateZ(0.62);
+  down.translate(-0.02, 0.5, 0);
+  parts.push(down);
+  const seatT = bx(0.04, 0.42, 0.035, 0, 0, 0, 1);
+  seatT.rotateZ(0.25);
+  seatT.translate(-0.2, 0.62, 0);
+  parts.push(seatT, bx(0.22, 0.05, 0.1, -0.26, 0.84, 0, 0.2));
+  const fork = bx(0.04, 0.5, 0.035, 0, 0, 0, 1);
+  fork.rotateZ(-0.3);
+  fork.translate(0.42, 0.62, 0);
+  parts.push(fork, bx(0.04, 0.04, 0.5, 0.36, 0.9, 0, 0.2));
+  return merge(parts);
+}
+/** Garden parasol: base, pole, eight-sided canopy (open) or a furled one. */
+function parasolGeo(open: boolean): THREE.BufferGeometry {
+  const parts = [cyl(0.22, 0.25, 0.08, 0, 0.04, 0, 0.6, 10), cyl(0.02, 0.02, 2.15, 0, 1.08, 0, 0.6, 6)];
+  if (open) {
+    const c = new THREE.ConeGeometry(1.05, 0.38, 8, 1, false);
+    c.translate(0, 2.05, 0);
+    parts.push(prep(c, 1));
+  } else {
+    const c = new THREE.ConeGeometry(0.11, 1.1, 8, 1, false);
+    c.rotateX(Math.PI);
+    c.translate(0, 1.55, 0);
+    parts.push(prep(c, 1));
+  }
+  return merge(parts);
+}
+/** Plastic crate / storage box with a rim. */
+function crateGeo(): THREE.BufferGeometry {
+  return merge([bx(0.5, 0.3, 0.36, 0, 0.15, 0), bx(0.53, 0.03, 0.39, 0, 0.3, 0, 0.85)]);
+}
+const CLOTHES = [0xf2f0ea, 0xe8e4da, 0x2b4a7a, 0x9c2a2a, 0x1b1c1f, 0xd8b23a, 0xd88aa0, 0x7b8085, 0x3e6aa0, 0x4f7a3a, 0xe07a3a, 0xb9c8d8];
+/** A washing line about 2.4 m long (along x, at y = 0) with clothes pegged on it; vertex-coloured. */
+function laundryGeo(seed: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [prepC(new THREE.BoxGeometry(2.4, 0.01, 0.01), 0x5a5a58)];
+  let x = -1.1;
+  let k = 0;
+  while (x < 1.0) {
+    const kind = Math.floor(hash(seed, k) * 4);
+    const w = kind === 0 ? 0.35 + hash(seed, k + 50) * 0.25 : kind === 1 ? 0.45 : kind === 2 ? 0.32 : 0.6 + hash(seed, k + 60) * 0.3;
+    if (x + w > 1.15) break;
+    const col = CLOTHES[Math.floor(hash(seed, k + 70) * CLOTHES.length)];
+    const sway = (hash(seed, k + 80) - 0.5) * 0.25;
+    const cx = x + w / 2;
+    const piece: THREE.BufferGeometry[] = [];
+    if (kind === 0) piece.push(new THREE.BoxGeometry(w, 0.5 + hash(seed, k + 90) * 0.3, 0.006).translate(0, -0.3, 0)); // towel
+    else if (kind === 1) {
+      piece.push(new THREE.BoxGeometry(w * 0.62, 0.62, 0.006).translate(0, -0.33, 0)); // t-shirt
+      piece.push(new THREE.BoxGeometry(w, 0.16, 0.006).translate(0, -0.1, 0));
+    } else if (kind === 2) {
+      for (const s2 of [-1, 1]) piece.push(new THREE.BoxGeometry(w * 0.44, 0.78, 0.006).translate(s2 * w * 0.26, -0.4, 0)); // trousers
+      piece.push(new THREE.BoxGeometry(w, 0.14, 0.006).translate(0, -0.07, 0));
+    } else piece.push(new THREE.BoxGeometry(w, 0.9 + hash(seed, k + 95) * 0.35, 0.006).translate(0, -0.5, 0)); // sheet
+    for (const g of piece) {
+      g.rotateX(sway);
+      g.translate(cx, 0, 0);
+      parts.push(prepC(g, col));
+    }
+    parts.push(prepC(new THREE.BoxGeometry(0.02, 0.05, 0.02).translate(x + 0.04, -0.01, 0), 0xc9b48a));
+    x += w + 0.04 + hash(seed, k + 99) * 0.12;
+    k++;
+  }
+  return merge(parts);
+}
+/** Pavement A-board (two hinged panels), 0.6 wide, 0.9 tall. */
+function aBoardGeo(): THREE.BufferGeometry {
+  return merge([
+    bx(0.6, 0.92, 0.03, 0, 0.44, 0.12, 0.7, 0, 0.26), bx(0.6, 0.92, 0.03, 0, 0.44, -0.12, 0.7, 0, -0.26),
+    bx(0.5, 0.62, 0.035, 0, 0.5, 0.115, 1, 0, 0.26), bx(0.5, 0.62, 0.035, 0, 0.5, -0.115, 1, 0, -0.26),
+  ]);
+}
+/** TV aerial: mast, boom and director elements (a second smaller one lower down). */
+function antennaGeo(): THREE.BufferGeometry {
+  const parts = [cyl(0.025, 0.025, 3.3, 0, 1.65, 0, 1, 6), bx(0.34, 0.05, 0.34, 0, 0.025, 0, 0.7), bx(1.7, 0.025, 0.025, 0.45, 3.05, 0)];
+  for (let k = 0; k < 8; k++) parts.push(bx(0.02, 0.02, 0.56 - k * 0.04, -0.3 + k * 0.21, 3.05, 0));
+  parts.push(bx(0.9, 0.02, 0.02, 0.25, 2.35, 0, 1, Math.PI / 2));
+  for (let k = 0; k < 5; k++) parts.push(bx(0.34, 0.018, 0.018, 0, 2.35, -0.15 + k * 0.17, 1));
+  return merge(parts);
+}
+/** Wall-mounted alarm sounder (lid with a lens bump). */
+function alarmGeo(): THREE.BufferGeometry {
+  return merge([bx(0.3, 0.38, 0.08, 0, 0, 0.04), bx(0.26, 0.34, 0.03, 0, 0, 0.095, 1.08), bx(0.12, 0.05, 0.04, 0, 0.12, 0.12, 0.6)]);
+}
+/** CCTV camera on a wall bracket, looking down along +z. */
+function cctvGeo(): THREE.BufferGeometry {
+  return merge([bx(0.1, 0.14, 0.03, 0, 0, 0.015, 0.9), bx(0.05, 0.05, 0.22, 0, 0, 0.12, 0.9), bx(0.13, 0.12, 0.32, 0, -0.06, 0.32, 1, 0, 0.35), bx(0.15, 0.02, 0.36, 0, 0.01, 0.33, 0.8, 0, 0.35)]);
+}
+/** Window box (trough), 1 m long (scale x), sitting on y = 0 and out along +z. */
+function troughGeo(): THREE.BufferGeometry {
+  return merge([bx(1, 0.18, 0.2, 0, 0.09, 0.12), bx(0.06, 0.06, 0.12, -0.35, -0.06, 0.06, 0.6), bx(0.06, 0.06, 0.12, 0.35, -0.06, 0.06, 0.6)]);
+}
+
 // ---------------------------------------------------------------------------
 // Materials (all Ultra-only). Ultra bakes the physical sky into scene.environment
 // at full strength, so reflections need no boost (envK 1 everywhere: anything more
@@ -387,6 +529,44 @@ const WORLD_POS_V = `#include <worldpos_vertex>
   vBdN = normalize(mat3(modelMatrix) * bdN);
 }`;
 
+/**
+ * Weathering for the relief (cornices, bands, plinths, quoins, pilasters, shopfront paint, metalwork): nothing on
+ * a real street is evenly coloured. World-space blotches, rain streaks, dirt settling on ledges, darker
+ * undersides, fine grain up close, and (k.y) rust bleeding through paint on metal. k.x = how dirty.
+ */
+function weathering(k: [number, number]): (s: THREE.WebGLProgramParametersWithUniforms) => void {
+  return (s) => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V).replace('#include <worldpos_vertex>', WORLD_POS_V);
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V + BD_NOISE).replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      {
+        vec3 wp = vBdW;
+        float wh = wp.x + wp.z;
+        float fade = 1.0 - smoothstep(25.0, 90.0, length(wp - cameraPosition));
+        float blot = bdFbm(vec2(wh, wp.y) * 0.32 + floor(wp.y / 40.0));
+        diffuseColor.rgb *= mix(1.0, 0.8 + 0.36 * blot, ${k[0].toFixed(3)});
+        // Rain streaks running down from every ledge.
+        float st = bdN(vec2(wh * 3.1, wp.y * 0.18)) * bdN(vec2(wh * 0.7, 3.0));
+        diffuseColor.rgb *= 1.0 - ${k[0].toFixed(3)} * 0.28 * smoothstep(0.3, 0.6, st);
+        // Dirt settles on top faces; undersides stay in soot.
+        diffuseColor.rgb *= mix(1.0, mix(0.78, 0.95, bdN(wp.xz * 2.0)), ${k[0].toFixed(3)} * smoothstep(0.5, 0.9, vBdN.y));
+        diffuseColor.rgb *= 1.0 - ${k[0].toFixed(3)} * 0.18 * smoothstep(0.5, 0.9, -vBdN.y);
+        // Fine grain and chips up close.
+        diffuseColor.rgb *= mix(1.0, 0.9 + 0.2 * bdN(vec2(wh, wp.y) * 9.0), fade);
+        // Rust bleeding through.
+        float rust = ${k[1].toFixed(3)} * smoothstep(0.62, 0.85, bdFbm(vec2(wh, wp.y) * 1.3 + 7.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.1, 0.05), rust * 0.75);
+      }`,
+    );
+  };
+}
+const BD_NOISE = `
+float bdH(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float bdN(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(bdH(i), bdH(i + vec2(1.0, 0.0)), f.x), mix(bdH(i + vec2(0.0, 1.0)), bdH(i + vec2(1.0, 1.0)), f.x), f.y); }
+float bdFbm(vec2 p) { return bdN(p) * 0.5 + bdN(p * 2.03 + 11.0) * 0.3 + bdN(p * 4.1 + 5.0) * 0.2; }`;
+
 /** Shop window: dark glass that mirrors the street, with a shop behind it (interior mapping). */
 function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMaterial {
   return standard(lobby ? 'lobbyglass' : 'shopglass', { roughness: 0.14, metalness: 0.0 }, u, 1, (s) => {
@@ -413,7 +593,8 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
       .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
       // Shop windows seen along the street mirror the buildings across it, not the bright sky.
       .replace('radiance *= uEnvK;', 'radiance *= uEnvK;\n{ vec3 bdR = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix); radiance *= mix(0.3, 1.0, smoothstep(0.05, 0.5, bdR.y)); }')
-      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\ndiffuseColor.rgb = vec3(0.012, 0.014, 0.016);')
+      // A pure-blue instance colour marks an empty unit (see buildingDetail): neutral light, whitewashed glass.
+      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\nbool bdVac = bdTint.r < 0.02 && bdTint.g < 0.02 && bdTint.b > 0.9;\nif (bdVac) bdTint = vec3(0.9);\ndiffuseColor.rgb = vec3(0.012, 0.014, 0.016);')
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
@@ -424,6 +605,15 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
           float bdCos = abs(normalize(vLP - vLC).z);
           float bdT = 1.0 - (0.04 + 0.96 * pow(1.0 - bdCos, 5.0));
           totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * bdT * mix(0.55, 1.0, smoothstep(0.08, 0.4, bdCos));
+          if (bdVac) {
+            // Empty unit: the glass whitewashed from inside in big swirling strokes, nothing lit behind.
+            vec2 wq = vLP.xy;
+            float sw = sin(length(wq - vec2(0.3, -0.4)) * 6.0 + sin(wq.x * 2.3) * 1.7) * 0.5 + 0.5;
+            float cover = smoothstep(0.2, 0.7, 0.55 + 0.55 * (sw - 0.5) + 0.22 * sin(wq.x * 9.0 + wq.y * 5.0));
+            diffuseColor.rgb = mix(vec3(0.02), vec3(0.7, 0.69, 0.64) * (0.9 + 0.1 * sw), cover);
+            roughnessFactor = mix(0.15, 0.85, cover);
+            totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * 0.15 * (1.0 - cover);
+          }
         }`,
       );
   });
@@ -622,6 +812,109 @@ function nightGlowMaterial(u: Uniforms, blink = false): THREE.MeshStandardMateri
   });
 }
 
+/** Fascia lettering from the sign atlas over the instance colour (the board); some letters lit at night. */
+function signMaterial(u: Uniforms, tex: THREE.Texture | null): THREE.MeshStandardMaterial {
+  return standard('sign', { roughness: 0.55 }, u, 1, (s) => {
+    s.uniforms.uAtlas = { value: tex };
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aCell;\nvarying vec2 vSignUv;\nflat varying float vCell;')
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        {
+          vec2 sgSc = vec2(1.0);
+          #ifdef USE_INSTANCING
+            sgSc = vec2(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));
+          #endif
+          float sgTh = min(sgSc.y * 0.9, sgSc.x * 0.94 / ${SIGN_ASPECT.toFixed(4)});
+          vSignUv = vec2((uv.x - 0.5) * sgSc.x / (sgTh * ${SIGN_ASPECT.toFixed(4)}) + 0.5, (uv.y - 0.5) * sgSc.y / sgTh + 0.5);
+          vCell = aCell;
+        }`,
+      );
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uAtlas;\nvarying vec2 vSignUv;\nflat varying float vCell;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float sgA = 0.0;
+        vec3 sgBg = diffuseColor.rgb;
+        {
+          vec2 sgCell = vec2(mod(vCell, ${SIGN_COLS}.0), ${SIGN_ROWS}.0 - 1.0 - floor(vCell / ${SIGN_COLS}.0));
+          vec2 sgUv = (sgCell + clamp(vSignUv, vec2(0.002, 0.015), vec2(0.998, 0.985))) / vec2(${SIGN_COLS}.0, ${SIGN_ROWS}.0);
+          float sgIn = step(0.0, vSignUv.x) * step(vSignUv.x, 1.0) * step(0.0, vSignUv.y) * step(vSignUv.y, 1.0);
+          sgA = texture(uAtlas, sgUv).a * sgIn;
+        }
+        float sgL = dot(sgBg, vec3(0.3, 0.59, 0.11));
+        float sgH = fract(vCell * 0.618);
+        vec3 sgInk = sgL > 0.22 ? (sgH < 0.6 ? vec3(0.02) : vec3(0.3, 0.03, 0.02)) : (sgH < 0.4 ? vec3(0.85, 0.82, 0.72) : sgH < 0.75 ? vec3(0.72, 0.5, 0.16) : vec3(0.9));
+        diffuseColor.rgb = mix(sgBg, sgInk, sgA * 0.95);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * uNight * 0.3 + (fract(vCell * 0.37) < 0.3 ? sgInk * sgA * uNight * 1.4 : vec3(0.0));`,
+      );
+  });
+}
+
+/** Rooftop billboard poster: a cell of the ad atlas, floodlit at night. */
+function adMaterial(u: Uniforms, tex: THREE.Texture | null): THREE.MeshStandardMaterial {
+  return standard('ad', { roughness: 0.7, map: tex ?? undefined }, u, 1, (s) => {
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aCell;')
+      .replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        #ifdef USE_MAP
+          vMapUv = (vec2(mod(aCell, ${AD_COLS}.0), ${AD_ROWS}.0 - 1.0 - floor(aCell / ${AD_COLS}.0)) + clamp(uv, 0.003, 0.997)) / vec2(${AD_COLS}.0, ${AD_ROWS}.0);
+        #endif`,
+      );
+    s.fragmentShader = s.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      totalEmissiveRadiance += diffuseColor.rgb * uNight * 0.55;`,
+    );
+  });
+}
+
+/** Roller shutter pulled down over a shop window after dark (discarded by day), tagged and grimy. */
+function shutterMaterial(u: Uniforms): THREE.MeshStandardMaterial {
+  return standard('shutter', { roughness: 0.6, metalness: 0.35 }, u, 1, (s) => {
+    const V = '\nvarying vec2 vSh;\nflat varying float vShS;';
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>' + V).replace(
+      '#include <worldpos_vertex>',
+      `#include <worldpos_vertex>
+      {
+        mat4 shM = modelMatrix;
+        #ifdef USE_INSTANCING
+          shM = modelMatrix * instanceMatrix;
+        #endif
+        vSh = position.xy * vec2(length(shM[0].xyz), length(shM[1].xyz));
+        vShS = fract(sin(dot(shM[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+      }`,
+    );
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + V).replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+      if (uNight < 0.35 + 0.5 * vShS) discard;
+      {
+        float rib = fract(vSh.y / 0.085);
+        diffuseColor.rgb *= 0.72 + 0.4 * smoothstep(0.0, 0.45, rib) * smoothstep(1.0, 0.55, rib);
+        // Tags and a throw-up sprayed across the slats; grime splashed up from the pavement.
+        vec2 q = vSh + vec2(vShS * 7.0, 0.0);
+        float y1 = 0.15 + 0.3 * sin(q.x * 3.1 + vShS * 20.0) * sin(q.x * 1.27 + vShS * 5.0) + 0.12 * sin(q.x * 9.0 + vShS * 3.0);
+        float tag = (1.0 - smoothstep(0.035, 0.06, abs(vSh.y - y1))) * step(fract(q.x / 2.2), 0.7);
+        float blob = 1.0 - smoothstep(0.0, 0.04, length(max(abs(vec2(fract(q.x / 0.9) - 0.5, (vSh.y + 0.35) * 0.9)) - vec2(0.28, 0.32), 0.0)) - 0.12);
+        float bon = step(0.45, vShS) * step(vSh.y, 0.2);
+        vec3 tagC = vShS < 0.3 ? vec3(0.02) : vShS < 0.6 ? vec3(0.55, 0.08, 0.3) : vec3(0.05, 0.12, 0.4);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.7, 0.72, 0.74), blob * bon * 0.9);
+        diffuseColor.rgb = mix(diffuseColor.rgb, tagC, tag * 0.9);
+        diffuseColor.rgb *= 1.0 - 0.35 * smoothstep(-0.6, -1.2, vSh.y);
+      }`,
+    );
+  });
+}
+
 /** Canvas: stripes in world metres along the awning (instance colour + cream). */
 function awningMaterial(u: Uniforms, striped: boolean): THREE.MeshStandardMaterial {
   return standard(striped ? 'awningS' : 'awning', { roughness: 0.88, side: THREE.DoubleSide }, u, 1, (s) => {
@@ -663,6 +956,9 @@ const NEAR = 280;
 
 class Batch {
   private data: number[] = [];
+  /** Optional extra per-instance float (sign / poster cell). */
+  private ex: number[] = [];
+  exName = '';
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -676,8 +972,9 @@ class Batch {
     readonly range: number,
   ) {}
   /** Centre (or origin of the part), size scale, colour, yaw, then pitch. */
-  add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0): void {
+  add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0, ex = 0): void {
     this.data.push(x, y, z, sx, sy, sz, color, ry, rx);
+    this.ex.push(ex);
   }
   get count(): number {
     return this.data.length / 9;
@@ -691,7 +988,12 @@ class Batch {
       l.push(i);
     }
     for (const [key, idx] of buckets) {
-      const mesh = new THREE.InstancedMesh(this.geo, this.mat, idx.length);
+      let geo = this.geo;
+      if (this.exName) {
+        geo = this.geo.clone();
+        geo.setAttribute(this.exName, new THREE.InstancedBufferAttribute(Float32Array.from(idx.map((i) => this.ex[i])), 1));
+      }
+      const mesh = new THREE.InstancedMesh(geo, this.mat, idx.length);
       idx.forEach((i, n) => {
         const d = this.data;
         const o = i * 9;
@@ -842,10 +1144,10 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const u: Uniforms = { uNight, uTime: { value: 0 } };
 
   // Materials.
-  const stoneMat = standard('stone', { roughness: 0.86, vertexColors: true }, u, 1);
-  const paintMat = standard('paint', { roughness: 0.42, vertexColors: true }, u, 1);
-  const metalMat = standard('metal', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 1);
-  const ironMat = standard('iron', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 1);
+  const stoneMat = standard('stone', { roughness: 0.86, vertexColors: true }, u, 1, weathering([1, 0]));
+  const paintMat = standard('paint', { roughness: 0.42, vertexColors: true }, u, 1, weathering([0.6, 0]));
+  const metalMat = standard('metal', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 1, weathering([0.5, 0.1]));
+  const ironMat = standard('iron', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 1, weathering([0.4, 0.5]));
   const glassMat = shopGlassMaterial(u);
   const darkGlass = standard('darkglass', { roughness: 0.15, metalness: 0.85, color: 0x2a3644 }, u, 1);
   const curtainMat = curtainMaterial(u);
@@ -911,6 +1213,33 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const spire = B(CONEG, metalMat, true, FAR);
   const mast = B(CYLG, metalMat, false, FAR);
   const beacon = B(SPH, blinkMat, false, FAR);
+  // Lived-in detail (small: near range only).
+  const foliageMat = standard('foliage', { roughness: 0.82, vertexColors: true }, u, 1);
+  const clothMat = standard('cloth', { roughness: 0.9, vertexColors: true }, u, 1);
+  const plasticMat = standard('plastic', { roughness: 0.5, vertexColors: true }, u, 1);
+  const chair = B(chairGeo(), plasticMat, false, NEAR);
+  const table = B(tableGeo(), ironMat, false, NEAR);
+  const pot = B(potGeo(), stoneMat, false, NEAR);
+  const foliage = [0, 1, 2].map((k) => B(foliageGeo(k * 7 + 3), foliageMat, false, NEAR));
+  const flowers = B(prep(new THREE.IcosahedronGeometry(1, 0), 1), plasticMat, false, NEAR);
+  const bike = B(bikeGeo(), ironMat, false, NEAR);
+  const parasolOpen = B(parasolGeo(true), awnP, true, NEAR);
+  const parasolShut = B(parasolGeo(false), awnP, false, NEAR);
+  const crate = B(crateGeo(), plasticMat, false, NEAR);
+  const laundry = [0, 1, 2, 3, 4].map((k) => B(laundryGeo(k * 13 + 5), clothMat, false, NEAR));
+  const trough = B(troughGeo(), paintMat, false, NEAR);
+  const aBoard = B(aBoardGeo(), paintMat, false, NEAR);
+  const antenna = B(antennaGeo(), metalMat, false, MID);
+  const alarm = B(alarmGeo(), plasticMat, false, NEAR);
+  const cctv = B(cctvGeo(), plasticMat, false, NEAR);
+  const wallDish = B(dishGeo(), metalMat, false, NEAR);
+  const solar = B(BOXG, darkGlass, false, MID);
+  const shutter = B(BOXG, shutterMaterial(u), false, MID);
+  const signB = B(prep(new THREE.PlaneGeometry(1, 1), 1), signMaterial(u, signAtlas()), false, MID);
+  signB.exName = 'aCell';
+  const adB = B(prep(new THREE.PlaneGeometry(1, 1), 1), adMaterial(u, adAtlas()), false, WIDE);
+  adB.exName = 'aCell';
+  const blinkSmall = B(SPH, blinkMat, false, NEAR);
 
   // Fire escapes: keep balconies, AC units and pipes clear of them.
   const escapes = new Map<number, { x: number; z: number }[]>();
@@ -940,6 +1269,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     const stoneCol = brickish ? pick(STONE, H(1)) : shade(wc, 0.82 + H(1) * 0.1);
     const trimCol = style === 'canalhouse' ? 0xf1ede3 : style === 'victorian' ? pick([0xffffff, 0xf3e9d8, 0x3f4a5a, 0x7a2f3a], H(2)) : stoneCol;
     const esc = escapes.get(i) ?? [];
+    const dist = b.district;
+    const grit = dist === 'palmcrest' ? 0 : dist === 'downtown' || dist === 'heights' || dist === 'canals' ? 1 : dist === 'harbor' || dist === 'coral' ? 3 : 2;
 
     /** World point on a face: u along it, height y, o out from the wall. */
     const P = (f: Face, uu: number, o: number): [number, number] => [f.cx + f.tx * uu + f.nx * o, f.cz + f.tz * uu + f.nz * o];
@@ -1059,6 +1390,85 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     }
 
     const escOk = (ff: Face, uu: number) => clearOfEscape(ff, uu) && !(b.neon !== null && b.height > 14 && ff.street && Math.abs(uu) > ff.w / 2 - 2.4);
+    /** Bays (face:index) that carry a balcony: window clutter keeps off them. */
+    const balconyBays = new Set<string>();
+    const faceIdx = (ff: Face): number => (ff.alongX ? (ff.nz > 0 ? 3 : 2) : ff.nx > 0 ? 1 : 0);
+    const bayOf = (ff: Face, uu: number): number => Math.round(((ff.alongX ? ff.cx : ff.cz) + uu * ff.tSign) / BAY - 0.5);
+    /**
+     * What people keep on a balcony: chairs and a table, a row of pots, a bike against the wall, a parasol, boxes,
+     * a clothes airer... (uc: centre along the face, yTop: the slab top, depth out from the wall).
+     */
+    const dressBalcony = (ff: Face, uc: number, yTop: number, width: number, depth: number, seed: number, homey: number, classy: boolean): void => {
+      const hb = (k: number) => hash(seed, k);
+      if (hb(0) > homey) return;
+      const kinds = classy ? [0, 1, 6, 1] : [0, 1, 2, 3, 4, 5, 6, 2, 4];
+      const kind = kinds[Math.floor(hb(1) * kinds.length)];
+      const half = Math.max(0.2, width / 2 - 0.45);
+      const at = (du: number, o: number): [number, number] => P(ff, uc + Math.max(-half, Math.min(half, du)), o);
+      const chairCol = pick([0xe9e7e0, 0x2a2b2d, 0x3d5a3d, 0x8a5a32, 0xb8bcc0, 0x6a2a24], hb(2));
+      const potCol = pick([0x9a4a2a, 0xa85a36, 0x3a3b3d, 0xd8d4c8, 0x5a6a4a], hb(3));
+      const green = () => pick([0x3a5a2a, 0x2e4a24, 0x4a6a30, 0x556b2f, 0x34502e], hb(40 + Math.floor(hb(41) * 9)));
+      const plant = (du: number, o: number, k: number, sc = 1) => {
+        const [x, z] = at(du, o);
+        pot.add(x, yTop, z, sc, sc, sc, potCol);
+        foliage[k % 3].add(x, yTop + 0.2 * sc, z, sc * (0.8 + hb(60 + k) * 0.5), sc * (0.7 + hb(70 + k) * 0.8), sc * (0.8 + hb(80 + k) * 0.5), green(), hb(90 + k) * 6.28);
+        if (hb(100 + k) < 0.35) flowers.add(x + (hb(110 + k) - 0.5) * 0.2, yTop + 0.55 * sc + hb(120 + k) * 0.2, z, 0.06, 0.06, 0.06, pick([0xc8303a, 0xe8c840, 0xf0f0ea, 0xd070b0, 0x8050b0], hb(130 + k)));
+      };
+      const du0 = (hb(4) - 0.5) * half * 1.6;
+      switch (kind) {
+        case 0: {
+          const [tx, tz] = at(du0, depth * 0.5);
+          table.add(tx, yTop, tz, 0.75, 1, 0.75, pick([0x2a2b2d, 0xe8e6e0, 0x3d5a3d], hb(5)));
+          for (const s2 of [-1, 1]) {
+            if (hb(6 + s2) < 0.3) continue;
+            const [cx, cz] = at(du0 + s2 * 0.55, depth * 0.5);
+            chair.add(cx, yTop, cz, 1, 1, 1, chairCol, ff.ry - s2 * Math.PI / 2 + (hb(8 + s2) - 0.5) * 0.7);
+          }
+          break;
+        }
+        case 1: {
+          const n = 2 + Math.floor(hb(10) * 3);
+          for (let k = 0; k < n; k++) plant(-half + (k + 0.5) * ((2 * half) / n) + (hb(11 + k) - 0.5) * 0.2, depth * (0.62 + hb(20 + k) * 0.2), k, 0.75 + hb(30 + k) * 0.6);
+          break;
+        }
+        case 2: {
+          const [bx2, bz2] = at(du0 * 0.3, 0.22);
+          bike.add(bx2, yTop, bz2, 1, 1, 1, pick([0x1b1c1f, 0x8a1e1e, 0x2a4a7a, 0xd8d4c8, 0x3a5a3a], hb(12)), ff.ry + (hb(13) - 0.5) * 0.12);
+          if (hb(14) < 0.6) plant(half, depth * 0.75, 1, 0.8);
+          break;
+        }
+        case 3: {
+          const [px, pz] = at(du0, depth * 0.5);
+          (hb(15) < 0.6 ? parasolOpen : parasolShut).add(px, yTop, pz, 0.55, 0.9, 0.55, pick([0xd8d0b8, 0x9e2b2b, 0x1f3a6e, 0x2b5a3a, 0xc4581a], hb(16)));
+          const [cx, cz] = at(du0 + 0.6, depth * 0.45);
+          chair.add(cx, yTop, cz, 1, 1, 1, chairCol, ff.ry + (hb(17) - 0.5) * 1.2);
+          break;
+        }
+        case 4: {
+          // Clutter: crates and boxes piled up, a mop bucket.
+          const n = 1 + Math.floor(hb(18) * 3);
+          for (let k = 0; k < n; k++) {
+            const [cx, cz] = at(du0 + (k - n / 2) * 0.5, 0.3 + hb(19 + k) * 0.3);
+            crate.add(cx, yTop + (k === 2 ? 0.3 : 0), cz, 0.8 + hb(25 + k) * 0.5, 0.8 + hb(26 + k) * 0.8, 0.8 + hb(27 + k) * 0.4, pick([0x2a5a9a, 0x8a8e92, 0xc8b88a, 0x3a3b3d, 0xa8442a], hb(28 + k)), ff.ry + (hb(29 + k) - 0.5) * 0.4);
+          }
+          if (hb(35) < 0.5) plant(-du0, depth * 0.7, 2, 0.9);
+          break;
+        }
+        case 5: {
+          // A clothes airer with the washing on it.
+          const [lx, lz] = at(du0 * 0.5, depth * 0.5);
+          laundry[Math.floor(hb(36) * laundry.length)].add(lx, yTop + 1.05, lz, 0.5, 0.75, 1, 0xffffff, ff.ry);
+          metalNear.add(lx, yTop + 0.52, lz, Math.abs(ff.tx) * 1.2 + Math.abs(ff.nx) * 0.5, 0.02, Math.abs(ff.tz) * 1.2 + Math.abs(ff.nz) * 0.5, 0xd8dade);
+          break;
+        }
+        default: {
+          const [cx, cz] = at(du0, depth * 0.55);
+          chair.add(cx, yTop, cz, 1, 1, 1, chairCol, ff.ry + (hb(37) - 0.5) * 0.8);
+          plant(du0 + 0.7, depth * 0.7, 0, 1.0);
+          if (hb(38) < 0.5) plant(du0 - 0.7, depth * 0.7, 1, 0.7);
+        }
+      }
+    };
     // ---- Pilasters between window bays above the shop floor (giant order), with capitals.
     // They stand on the bay lines, between the window frames, so they never cross the glass.
     const pilastered = (style === 'terrace' && H(8) < 0.45) || (style === 'mural' && H(8) < 0.5) || (style === 'waterfront' && H(8) < 0.4) || style === 'mansion';
@@ -1139,10 +1549,38 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       paint.add(fx, b.base + 3.4, fz, Math.abs(f.tx) * (facadeW - 0.1) + Math.abs(f.nx) * deep, 0.76, Math.abs(f.tz) * (facadeW - 0.1) + Math.abs(f.nz) * deep, paintCol);
       // Sign panel inset in the fascia (lit at night by a strip under the cornice).
       const [spx, spz] = P(f, 0, deep + 0.01);
-      paint.add(spx, b.base + 3.4, spz, Math.abs(f.tx) * (facadeW * 0.62) + Math.abs(f.nx) * 0.03, 0.44, Math.abs(f.tz) * (facadeW * 0.62) + Math.abs(f.nz) * 0.03, shade(paintCol, lum(paintCol) > 0.5 ? 0.75 : 1.6));
+      const boardCol = shade(paintCol, lum(paintCol) > 0.5 ? 0.75 : 1.6);
+      paint.add(spx, b.base + 3.4, spz, Math.abs(f.tx) * (facadeW * 0.62) + Math.abs(f.nx) * 0.03, 0.44, Math.abs(f.tz) * (facadeW * 0.62) + Math.abs(f.nz) * 0.03, boardCol);
+      // The shop's own name on the board (real shops in the game have their own signs; these are the others).
+      const signKind = b.interior === 'diner' ? 'food' : b.interior === 'store' ? 'store' : b.interior === 'boutique' ? 'boutique' : b.interior === 'club' ? 'club' : '';
+      if (signKind && !signed.has(b)) {
+        const [k0, kn] = SIGN_KIND[signKind];
+        const [snx, snz] = P(f, 0, deep + 0.03);
+        signB.add(snx, b.base + 3.4, snz, facadeW * 0.62 - 0.06, 0.42, 1, boardCol, f.ry, 0, k0 + Math.floor(H(14) * kn));
+      }
+      // Security kit: a CCTV camera at the corner, an alarm box above the fascia.
+      if (H(17) < 0.35 || b.interior === 'bank' || b.interior === 'gunstore') {
+        const s2 = H(18) < 0.5 ? -1 : 1;
+        const [cx, cz] = P(f, s2 * (facadeW / 2 - 0.3), deep);
+        cctv.add(cx, b.base + 2.75, cz, 1, 1, 1, H(19) < 0.6 ? 0xe8e8e4 : 0x2a2b2d, f.ry + s2 * 0.5);
+      }
+      if (H(20) < 0.55 && grit > 0) {
+        const s2 = H(21) < 0.5 ? -1 : 1;
+        const [ax, az] = P(f, s2 * (facadeW / 2 - 0.85), 0);
+        alarm.add(ax, b.base + 4.62, az, 1, 1, 1, pick([0xc8342a, 0xe0c030, 0x2a56a8, 0xeeeeea], H(22)), f.ry);
+        const [lx2, lz2] = P(f, s2 * (facadeW / 2 - 0.85), 0.13);
+        blinkSmall.add(lx2, b.base + 4.74, lz2, 0.025, 0.025, 0.025, H(22) < 0.5 ? 0x3060ff : 0xff3020);
+      }
+      // A pavement board out front of some cafes and shops.
+      if ((b.interior === 'diner' || b.interior === 'store' || b.interior === 'boutique') && H(23) < 0.4 && facadeW / 2 > 2.4) {
+        const s2 = H(24) < 0.5 ? -1 : 1;
+        const [ax, az] = P(f, s2 * (1.75 + H(25) * (facadeW / 2 - 2.4)), deep + 0.45);
+        aBoard.add(ax, b.base, az, 1, 1, 1, pick([0x1c1d1f, 0x2d3b2e, 0xe9e4d8, 0x7a1e1e, 0x5a3a22], H(26)), f.ry + Math.PI / 2 + (H(27) - 0.5) * 0.5);
+      }
       const [ccx, ccz] = P(f, 0, deep - 0.02);
       paintCornice.add(ccx, b.base + 3.76, ccz, facadeW + 0.25, 0.5, 0.55, paintCol, f.ry);
-      if (H(65) < 0.45) {
+      const shuttered = H(65) < 0.45;
+      if (shuttered) {
         // Security shutter: a housing under the fascia and guide channels down the pilasters.
         const [shx, shz] = P(f, 0, deep + 0.12);
         metal.add(shx, b.base + 2.88, shz, Math.abs(f.tx) * (facadeW - 1.3) + Math.abs(f.nx) * 0.24, 0.3, Math.abs(f.tz) * (facadeW - 1.3) + Math.abs(f.nz) * 0.24, H(66) < 0.5 ? 0x8d9194 : 0x4a4d50);
@@ -1174,10 +1612,23 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
           const [mx, mz] = P(f, uu, 0.1);
           paint.add(mx, (riserTop + gTop) / 2, mz, Math.abs(f.tx) * 0.08 + Math.abs(f.nx) * 0.1, gTop - riserTop, Math.abs(f.tz) * 0.08 + Math.abs(f.nz) * 0.1, paintCol);
         }
-        // Awning over this window (not over the door: there's one there already).
+        // Shops that aren't open all night pull their shutters down after dark.
+        if (shuttered && !signed.has(b)) {
+          const [shx, shz] = P(f, um, deep + 0.06);
+          shutter.add(shx, b.base + 1.4, shz, wseg + 0.08, 2.8, 0.03, H(66) < 0.5 ? 0x8d9194 : 0x5a5d60, f.ry);
+        }
+        // Awning over this window (not over the door: there's one there already). Each one has sagged,
+        // faded and been set at its own pitch over the years; some are wound in.
         if (b.interior !== 'club' && b.interior !== 'bank' && H(13) < 0.8 && wseg > 1.2) {
+          const ha = (k: number) => hash(i * 7 + s, 14 + k);
           const [ax, az] = P(f, um, deep);
-          (striped ? awnStriped : awnPlain).add(ax, b.base + 3.02, az, wseg + 0.1, 0.95, 1.1, awnCol, f.ry);
+          if (ha(0) < 0.18) {
+            const [rx2, rz2] = P(f, um, deep + 0.08);
+            metalNear.add(rx2, b.base + 3.0, rz2, Math.abs(f.tx) * (wseg + 0.1) + Math.abs(f.nx) * 0.16, 0.14, Math.abs(f.tz) * (wseg + 0.1) + Math.abs(f.nz) * 0.16, shade(awnCol, 0.8));
+          } else {
+            const faded = new THREE.Color(awnCol).lerp(new THREE.Color(0xb0aca4), ha(1) * 0.4).getHex();
+            (striped ? awnStriped : awnPlain).add(ax, b.base + 3.02, az, wseg + 0.1, 0.8 + ha(2) * 0.35, 0.85 + ha(3) * 0.35, faded, f.ry, (ha(4) - 0.5) * 0.14);
+          }
         }
       }
     } else if (style === 'tower') {
@@ -1236,7 +1687,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
           const [gx, gz] = P(ff, um, 0.05);
           const riser = 0.45;
           const gh = gTop - 0.95;
-          glass.add(gx, b.base + riser + gh / 2, gz, uw - 0.7, gh, 0.04, SHOP_TINT[kind] ?? 0xfff0d8, ff.ry);
+          // Some units stand empty (whitewashed glass, a letting board), some pull a shutter down at night.
+          const vacant = hash(i * 31 + k, 73) < 0.13;
+          glass.add(gx, b.base + riser + gh / 2, gz, uw - 0.7, gh, 0.04, vacant ? 0x0000ff : SHOP_TINT[kind] ?? 0xfff0d8, ff.ry);
+          if (!vacant && hash(i * 31 + k, 74) < 0.3) {
+            const [shx, shz] = P(ff, um, 0.17);
+            shutter.add(shx, b.base + riser + gh / 2, shz, uw - 0.68, gh, 0.03, 0x7d8184, ff.ry);
+          }
           const [rx3, rz3] = P(ff, um, 0.08);
           stone.add(rx3, b.base + riser / 2, rz3, Math.abs(ff.tx) * (uw - 0.6) + Math.abs(ff.nx) * 0.12, riser, Math.abs(ff.tz) * (uw - 0.6) + Math.abs(ff.nz) * 0.12, 0x25272a);
           // Mullions.
@@ -1250,9 +1707,16 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
           const [fx3, fz3] = P(ff, um, 0.14);
           paint.add(fx3, b.base + gTop - 0.25, fz3, Math.abs(ff.tx) * (uw - 0.62) + Math.abs(ff.nx) * 0.2, 0.5, Math.abs(ff.tz) * (uw - 0.62) + Math.abs(ff.nz) * 0.2, fasc);
           const [sx3, sz3] = P(ff, um, 0.25);
-          paint.add(sx3, b.base + gTop - 0.25, sz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.03, 0.3, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.03, shade(fasc, lum(fasc) > 0.5 ? 0.7 : 1.9));
+          const bCol = vacant ? 0xe6e4de : shade(fasc, lum(fasc) > 0.5 ? 0.7 : 1.9);
+          paint.add(sx3, b.base + gTop - 0.25, sz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.03, 0.3, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.03, bCol);
+          const sk = kind === 'diner' ? 'food' : kind === 'boutique' ? 'boutique' : kind === 'store' ? 'store' : '';
+          if (vacant || sk) {
+            const [k0, kn] = SIGN_KIND[sk || 'store'];
+            const [tx3, tz3] = P(ff, um, 0.27);
+            signB.add(tx3, b.base + gTop - 0.25, tz3, Math.min(uw * 0.55, 4) - 0.05, 0.29, 1, bCol, ff.ry, 0, vacant ? SIGN_TO_LET : k0 + Math.floor(hash(i * 17 + k, 75) * kn));
+          }
           const [lx3, lz3] = P(ff, um, 0.3);
-          lampGlow.add(lx3, b.base + gTop - 0.52, lz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.04, 0.03, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.04, 0xfff0d0);
+          if (!vacant) lampGlow.add(lx3, b.base + gTop - 0.52, lz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.04, 0.03, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.04, 0xfff0d0);
         }
       }
     } else if (style !== 'mansion' && style !== 'warehouse' && style !== 'pagoda' && style !== 'clocktower') {
@@ -1275,6 +1739,10 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       metalNear.add(ix, b.base + 1.35, iz, Math.abs(f.tx) * 0.14 + Math.abs(f.nx) * 0.04, 0.26, Math.abs(f.tz) * 0.14 + Math.abs(f.nz) * 0.04, H(61) < 0.5 ? 0x9a9c9e : 0x2c2d2f);
       const [nx2, nz2] = P(f, side * 1.62, 0.02);
       paint.add(nx2, b.base + 1.9, nz2, Math.abs(f.tx) * 0.22 + Math.abs(f.nx) * 0.02, 0.16, Math.abs(f.tz) * 0.22 + Math.abs(f.nz) * 0.02, H(62) < 0.5 ? 0x1d2a44 : 0xe8e2d2);
+      if (grit > 0 && H(67) < 0.3 && f.w / 2 > 2.9) {
+        const [ax, az] = P(f, side * 2.35, 0);
+        alarm.add(ax, b.base + 3.55, az, 1, 1, 1, pick([0xc8342a, 0xe0c030, 0x2a56a8, 0xeeeeea], H(68)), f.ry);
+      }
       if (H(63) < 0.4) {
         const [mx2, mz2] = P(f, -side * 1.7, 0.08);
         metalNear.add(mx2, b.base + 0.55, mz2, Math.abs(f.tx) * 0.45 + Math.abs(f.nx) * 0.16, 0.7, Math.abs(f.tz) * 0.45 + Math.abs(f.nz) * 0.16, H(64) < 0.5 ? 0x6b6e70 : 0x3d4a3f);
@@ -1304,6 +1772,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         const uu = -w / 2 + (k + 0.5) * (w / n);
         const [ix, iz] = P(f, uu, 0.82);
         iron.add(ix, y + 0.08, iz, w / n / 2.6, 1, 1, 0x141416, f.ry);
+        dressBalcony(f, uu, y + 0.08, w / n, 0.8, i * 53 + k, 0.45, true);
       }
       for (const s of [-1, 1]) {
         const [ex, ez] = P(f, s * (w / 2), 0.42);
@@ -1331,26 +1800,77 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
             stone.add(x, yy, z, Math.abs(ff.tx) * 2.7 + Math.abs(ff.nx) * 1.0, 0.15, Math.abs(ff.tz) * 2.7 + Math.abs(ff.nz) * 1.0, slabCol);
             const [rx, rz] = P(ff, uu, 0);
             rail.add(rx, yy + 0.075, rz, 1, 1, 1, style === 'tower' ? 0x9aa2ab : 0x202124, ff.ry);
+            dressBalcony(ff, uu, yy + 0.075, 2.6, 1.0, i * 977 + k * 31 + Math.round(y * 10), style === 'tower' ? 0.45 : grit === 0 ? 0.55 : 0.8, style === 'tower' || grit === 0);
           }
+          balconyBays.add(`${faceIdx(ff)}:${bayOf(ff, uu)}`);
         });
       }
     }
 
-    // ---- Window AC units and drainpipes.
-    const acChance = style === 'mural' ? 0.2 : style === 'waterfront' ? 0.14 : style === 'warehouse' ? 0.12 : style === 'terrace' ? 0.03 : style === 'victorian' ? 0.05 : 0;
-    if (acChance > 0) {
-      let n = 0;
+    // ---- Lived-in windows: flower boxes, window AC units, satellite dishes and washing lines, scattered
+    // irregularly; each sits on the sill or beside the frame of the window the facade shader draws there.
+    {
+      const WL = windowLayout(b, i);
+      const front = faceIdx(street);
+      const nR = Math.floor((b.height - CEILING - 0.6 - 0.75 - WL.sill - WL.winH) / FLOOR_H) + 1;
+      const towerish = WL.cls === 4 || WL.cls === 5;
+      const pFlower = towerish ? 0 : dist === 'canals' ? 0.12 : dist === 'westgate' ? 0.08 : dist === 'heights' ? 0.07 : dist === 'palmcrest' ? 0.05 : 0.03;
+      const pAc = towerish ? 0 : style === 'mural' || style === 'pagoda' ? 0.1 : style === 'waterfront' ? 0.08 : style === 'warehouse' ? 0.05 : style === 'victorian' ? 0.04 : style === 'terrace' ? 0.025 : 0.012;
+      const pDish = towerish || pilastered ? 0 : [0, 0.012, 0.03, 0.045][grit];
+      const pLine = towerish ? 0 : dist === 'coral' || dist === 'lantern' ? 0.05 : dist === 'strip' || dist === 'harbor' ? 0.02 : dist === 'palmcrest' || dist === 'downtown' ? 0 : 0.006;
+      let nAc = 0;
       for (const ff of fs) {
-        if (!visible(ff)) continue;
-        bays(ff).forEach((uu, k) => {
-          if (!clearOfEscape(ff, uu)) return;
-          rows().forEach((y, r) => {
-            if (hash(i * 31 + k, r + (ff.ry * 10) | 0) > acChance || n > 10) return;
-            n++;
-            const [x, z] = P(ff, uu + (hash(i + k, r) - 0.5) * 0.6, 0.02);
-            winAc.add(x, b.base + y + 0.7, z, 1, 1, 1, pick([0xe8e8e2, 0xd6d8da, 0xc9c4b6], hash(k, r)), ff.ry);
-          });
-        });
+        if (ff.open === Infinity) continue;
+        const fi = faceIdx(ff);
+        const side = Math.floor(fi / 2) !== Math.floor(front / 2);
+        if (side && (WL.cls === 7 || (WL.cls < 1.5 && gH(WL.sd, 9) < 0.45))) continue; // the shader leaves this wall blank
+        const a0 = ff.alongX ? ff.cx - ff.w / 2 : ff.cz - ff.w / 2;
+        const mid = ff.alongX ? ff.cx : ff.cz;
+        for (let ci = Math.ceil((a0 + 0.3) / BAY); (ci + 1) * BAY <= a0 + ff.w - 0.3; ci++) {
+          if (!clearOfEscape(ff, ((ci + 0.5) * BAY - mid) * ff.tSign) || balconyBays.has(`${fi}:${ci}`)) continue;
+          for (let r = 0; r < nR; r++) {
+            const yRow = b.base + FLOOR0 + r * FLOOR_H;
+            if (!visible(ff, yRow)) continue;
+            const w = windowAt(WL, ci, r, fi);
+            const uu = (w.c - mid) * ff.tSign;
+            const y0 = yRow + w.sill;
+            const h = hash(w.id * 1000 + i * 0.37, 7);
+            const h2 = hash(w.id * 1000 + i * 0.37, 8);
+            if (h < pFlower) {
+              const tw = WL.winW * (0.8 + h2 * 0.15);
+              const [x, z] = P(ff, uu, 0);
+              trough.add(x, y0 + 0.005, z, tw, 1, 1, pick([0x3a4a3a, 0x8a4a2a, 0xe8e4da, 0x2a2b2d, 0x7a5a3a, 0x5a6a7a], h2), ff.ry);
+              const n = Math.max(2, Math.round(tw / 0.3));
+              for (let k = 0; k < n; k++) {
+                const [fx, fz] = P(ff, uu - tw / 2 + (k + 0.5) * (tw / n), 0.12);
+                const hk = hash(w.id * 100 + k, 9);
+                foliage[k % 3].add(fx, y0 + 0.02, fz, 0.55 + hk * 0.3, 0.45 + hk * 0.5, 0.55, pick([0x3a5a2a, 0x2e4a24, 0x4a6a30, 0x556b2f], hk), hk * 6.28);
+                if (hash(w.id * 100 + k, 10) < 0.55) {
+                  flowers.add(fx + (hk - 0.5) * 0.12, y0 + 0.24 + hk * 0.12, fz + 0.04, 0.045, 0.045, 0.045, pick([0xc8303a, 0xe8c840, 0xf0f0ea, 0xd070b0, 0x8050b0, 0xe07030], h2 * 0.7 + hk * 0.3));
+                }
+              }
+            } else if (h < pFlower + pAc && nAc < 12) {
+              nAc++;
+              const [x, z] = P(ff, uu + (h2 - 0.5) * Math.max(0, WL.winW - 0.75), 0.02);
+              winAc.add(x, y0 + 0.02, z, 1, 1, 1, pick([0xe8e8e2, 0xd6d8da, 0xc9c4b6, 0xb8b4a8], h2), ff.ry);
+            } else if (h < pFlower + pAc + pDish) {
+              const sd2 = h2 < 0.5 ? -1 : 1;
+              const [x, z] = P(ff, uu + sd2 * (WL.winW / 2 + 0.42), 0.12);
+              wallDish.add(x, y0 + 0.45, z, 0.5, 0.5, 0.5, pick([0xe8e8e4, 0xd0d2d4, 0x9a9ea2], h2), ff.ry + sd2 * 0.45 + (h2 - 0.5) * 0.5);
+              const [bx2, bz2] = P(ff, uu + sd2 * (WL.winW / 2 + 0.42), 0.06);
+              metalNear.add(bx2, y0 + 0.47, bz2, Math.abs(ff.tx) * 0.04 + Math.abs(ff.nx) * 0.12, 0.25, Math.abs(ff.tz) * 0.04 + Math.abs(ff.nz) * 0.12, 0x6a6e72);
+            } else if (h < pFlower + pAc + pDish + pLine) {
+              const span = WL.winW + 0.6;
+              const yl = y0 + WL.winH - 0.12;
+              const [x, z] = P(ff, uu, 0.45);
+              laundry[Math.floor(h2 * laundry.length)].add(x, yl, z, span / 2.4, 0.9 + h2 * 0.2, 1, 0xffffff, ff.ry);
+              for (const s2 of [-1, 1]) {
+                const [ax, az] = P(ff, uu + s2 * span / 2, 0.23);
+                metalNear.add(ax, yl, az, Math.abs(ff.tx) * 0.025 + Math.abs(ff.nx) * 0.46, 0.025, Math.abs(ff.tz) * 0.025 + Math.abs(ff.nz) * 0.46, 0x5a5c5e);
+              }
+            }
+          }
+        }
       }
     }
     if (b.height > 7 && style !== 'tower' && style !== 'pagoda' && style !== 'clocktower') {
@@ -1632,6 +2152,51 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const s = spot(0.6);
       if (s) dish.add(s[0], roofY, s[1], 1, 1, 1, 0xe8e8e4, H(141) * 6.28);
     }
+    // TV aerials on the older blocks.
+    if (style !== 'tower' && H(300) < (grit === 0 ? 0.2 : 0.6)) {
+      const nA = 1 + Math.floor(H(301) * 2.2);
+      for (let k = 0; k < nA; k++) {
+        const s2 = spot(0.5);
+        if (!s2) break;
+        antenna.add(s2[0], roofY, s2[1], 1, 0.75 + H(302 + k) * 0.6, 1, pick([0x9a9ea3, 0x7d8187, 0xb3b6b9], H(305 + k)), H(308 + k) * 6.28);
+      }
+    }
+    // Solar arrays: rows of tilted panels on a steel rack (all facing the same way, south).
+    if (style !== 'tower' && area > 140 && H(310) < (dist === 'palmcrest' || dist === 'canals' || dist === 'heights' ? 0.4 : 0.18)) {
+      const nP = 3 + Math.floor(H(311) * 4);
+      const rows2 = area > 400 ? 2 : 1;
+      for (let rr = 0; rr < rows2; rr++) {
+        const s2 = spot((nP * 1.06) / 2 + 0.5);
+        if (!s2) break;
+        for (let k = 0; k < nP; k++) solar.add(s2[0] + (k - (nP - 1) / 2) * 1.06, roofY + 0.55, s2[1], 1.02, 0.04, 1.66, 0x5a74b0, 0, 0.42);
+        for (const dz of [-0.62, 0.62]) metalNear.add(s2[0], roofY + 0.55 - dz * 0.45, s2[1] + dz, nP * 1.06, 0.05, 0.05, 0x9a9ea3);
+        for (let k = 0; k <= nP; k += 2) {
+          const x = s2[0] + (k - nP / 2) * 1.06;
+          metalNear.add(x, roofY + 0.14, s2[1] - 0.62, 0.05, 0.3, 0.05, 0x8a8e92);
+          metalNear.add(x, roofY + 0.42, s2[1] + 0.62, 0.05, 0.86, 0.05, 0x8a8e92);
+        }
+      }
+    }
+    // A billboard over the street on a few mid-rise roofs: poster, steel frame, catwalk and floodlights.
+    if (style !== 'tower' && b.height > 8 && b.height < 32 && f.w > 11 && H(320) < 0.1) {
+      const bw2 = Math.min(12, f.w - 2);
+      const bh2 = bw2 / 2;
+      const off = (H(321) - 0.5) * (f.w - bw2 - 1);
+      const [cx3, cz3] = P(f, off, -2.2);
+      const yb = roofY + 2.4;
+      adB.add(cx3 + f.nx * 0.08, yb + bh2 / 2, cz3 + f.nz * 0.08, bw2, bh2, 1, 0xffffff, f.ry, 0, Math.floor(H(322) * AD_CELLS));
+      metalFar.add(cx3 - f.nx * 0.08, yb + bh2 / 2, cz3 - f.nz * 0.08, Math.abs(f.tx) * (bw2 + 0.3) + Math.abs(f.nx) * 0.25, bh2 + 0.3, Math.abs(f.tz) * (bw2 + 0.3) + Math.abs(f.nz) * 0.25, 0x3a3d42);
+      for (const s2 of [-0.4, 0, 0.4]) {
+        const [lx, lz] = P(f, off + s2 * bw2, -2.6);
+        metalFar.add(lx, roofY + (yb + bh2 * 0.6 - roofY) / 2, lz, 0.22, yb + bh2 * 0.6 - roofY, 0.22, 0x4a4d52);
+        const [fx, fz] = P(f, off + s2 * bw2, -0.9);
+        lampGlow.add(fx, yb - 0.05, fz, 0.35, 0.14, 0.35, 0xfff4e0);
+        metalNear.add((fx + cx3 + f.tx * s2 * bw2) / 2, yb - 0.1, (fz + cz3 + f.tz * s2 * bw2) / 2, Math.abs(f.tx) * 0.05 + Math.abs(f.nx) * 1.3, 0.05, Math.abs(f.tz) * 0.05 + Math.abs(f.nz) * 1.3, 0x4a4d52);
+      }
+      const [wx, wz] = P(f, off, -1.6);
+      metal.add(wx, yb - 0.15, wz, Math.abs(f.tx) * bw2 + Math.abs(f.nx) * 0.8, 0.06, Math.abs(f.tz) * bw2 + Math.abs(f.nz) * 0.8, 0x5a5d62);
+      taken.push([cx3, cz3, bw2 / 2]);
+    }
     // Guard rails along the roof edge on bigger roofs.
     if (area > 200 && style !== 'terrace' && H(150) < 0.5) {
       for (const ff of fs) {
@@ -1657,6 +2222,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     if (!(camera as THREE.PerspectiveCamera).isPerspectiveCamera) return;
     const p = camera.position;
     u.uTime.value = performance.now() / 1000;
+    facadeTime.value = u.uTime.value;
     for (const c of chunks) {
       const dx = c.x - p.x;
       const dz = c.z - p.z;
