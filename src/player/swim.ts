@@ -5,7 +5,7 @@
  * the quay walls are hard edges, and you get out where there's a landing within reach (E or
  * Space) or by swimming into a low bank (the beach).
  */
-import type { City } from '../world/city';
+import type { City, WaterRegion } from '../world/city';
 
 /** Swimming speed (m/s) and flat-out crawl (drains energy). */
 export const SWIM_SPEED = 1.2;
@@ -25,12 +25,41 @@ export const SWIM_SPRINT_DRAIN = 0.6;
  * The beach shallows (the first metres of the bay) are wading depth, not swimming.
  */
 export function swimSurfaceAt(city: City, x: number, z: number, y: number): number | null {
-  const level = city.waterLevelAt(x, z);
+  // Same answers as city.waterLevelAt / waterAt, through a coarse grid (this runs for every person every step).
+  const inland = inlandWaterAt(city, x, z);
+  const ocean = x > city.beach.maxX - 2.5 && x < city.beach.maxX + 420 && z > city.bounds.minZ - 150 && z < city.bounds.maxZ + 150;
+  const level = ocean ? -0.25 : inland ? inland.level : null;
   if (level === null) return null;
-  const inland = city.waterAt(x, z);
   if (!inland && x < city.beach.maxX) return null;
   if (inland && y > level + 0.5 && city.isBridge(x, z)) return null;
   return level;
+}
+
+const CELL = 32;
+const waterGrids = new WeakMap<City, { n: number; cells: Map<number, WaterRegion[]> }>();
+
+/** city.waterAt through a 32 m grid of the regions (built once per city). */
+export function inlandWaterAt(city: City, x: number, z: number): WaterRegion | null {
+  let g = waterGrids.get(city);
+  if (!g || g.n !== city.water.length) {
+    const cells = new Map<number, WaterRegion[]>();
+    for (const w of city.water) {
+      for (let i = Math.floor(w.box.minX / CELL); i <= Math.floor(w.box.maxX / CELL); i++) {
+        for (let j = Math.floor(w.box.minZ / CELL); j <= Math.floor(w.box.maxZ / CELL); j++) {
+          const k = (i + 4096) * 8192 + (j + 4096);
+          let list = cells.get(k);
+          if (!list) cells.set(k, (list = []));
+          list.push(w);
+        }
+      }
+    }
+    g = { n: city.water.length, cells };
+    waterGrids.set(city, g);
+  }
+  const list = g.cells.get((Math.floor(x / CELL) + 4096) * 8192 + (Math.floor(z / CELL) + 4096));
+  if (!list) return null;
+  for (const w of list) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
+  return null;
 }
 
 /**

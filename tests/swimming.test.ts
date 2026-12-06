@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
-import { SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_SPEED, swimSurfaceAt } from '../src/player/swim';
+import { inlandWaterAt, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_SPEED, swimSurfaceAt } from '../src/player/swim';
 import { createPlayer, stepPlayerOnFoot, updateWeapon, weaponIndex, WEAPONS } from '../src/player/player';
 import { City } from '../src/world/city';
 
@@ -28,6 +28,22 @@ function onTheQuay() {
 }
 
 describe('swimming', () => {
+  it('the fast water lookup agrees with the city everywhere', () => {
+    const city = new City(41);
+    let wet = 0;
+    for (let x = city.bounds.minX - 10; x < city.beach.maxX + 30; x += 3.7) {
+      for (let z = city.bounds.minZ - 10; z < city.bounds.maxZ + 10; z += 4.3) {
+        expect(inlandWaterAt(city, x, z)).toBe(city.waterAt(x, z));
+        const s = swimSurfaceAt(city, x, z, -99);
+        if (s !== null) {
+          wet++;
+          expect(s).toBe(city.waterLevelAt(x, z));
+        }
+      }
+    }
+    expect(wet).toBeGreaterThan(100);
+  });
+
   it('the quay wall stops you walking in', () => {
     const { sim, canal } = onTheQuay();
     run(sim, 2, { moveZ: 1 });
