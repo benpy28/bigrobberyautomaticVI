@@ -128,7 +128,7 @@ function bayWindowMaterial(uNight: { value: number }): THREE.MeshStandardMateria
 }
 
 /** Ultra: clipped hedges: leafy colour variation and bumpy leaves instead of a flat green box. */
-function hedgeMaterial(): THREE.MeshStandardMaterial {
+export function hedgeMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader

@@ -40,6 +40,65 @@ export function nightGlow(uNight: { value: number }, day: number, night: number)
   return m;
 }
 
+/**
+ * Ultra: a projecting blade sign. The instance colour is the sign's colour; each broad face carries a column of
+ * blocky, made-up letters (no real words) in a frame. By day it is painted metal; at dusk the letters light up.
+ */
+export function bladeSignMaterial(uNight: { value: number }): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0.1 });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uBSNight = uNight;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBSP;\nvarying vec3 vBSN;\nflat varying vec3 vBSS;\nflat varying float vBSSeed;')
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        {
+          mat4 im = modelMatrix;
+          #ifdef USE_INSTANCING
+            im = modelMatrix * instanceMatrix;
+          #endif
+          vBSS = vec3(length(im[0].xyz), length(im[1].xyz), length(im[2].xyz));
+          vBSP = position * vBSS;
+          vBSN = normal;
+          vBSSeed = fract(sin(dot(im[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+        }`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uBSNight;\nvarying vec3 vBSP;\nvarying vec3 vBSN;\nflat varying vec3 vBSS;\nflat varying float vBSSeed;\nfloat bsH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 bsCol = diffuseColor.rgb;
+        float bsLit = 0.0;
+        diffuseColor.rgb = vec3(0.05, 0.05, 0.055);
+        if (abs(vBSN.x) > 0.5) {
+          // Face coordinates: across (z) and up (y), 0..1.
+          vec2 q = vec2(vBSP.z / vBSS.z + 0.5, vBSP.y / vBSS.y + 0.5);
+          vec2 fw = fwidth(q) + 1e-4;
+          float inner = smoothstep(0.1 - fw.x, 0.1 + fw.x, q.x) * smoothstep(0.9 + fw.x, 0.9 - fw.x, q.x) * smoothstep(0.03 - fw.y, 0.03 + fw.y, q.y) * smoothstep(0.97 + fw.y, 0.97 - fw.y, q.y);
+          // Letters: a column of 3x5 dot-matrix glyphs.
+          float n = max(3.0, floor(vBSS.y / vBSS.z * 0.9));
+          float yy = (q.y - 0.05) / 0.9 * n;
+          float li = floor(yy);
+          vec2 lc = vec2((q.x - 0.22) / 0.56, fract(yy) / 0.82);
+          vec2 cell = floor(lc * vec2(3.0, 5.0));
+          float on = step(0.0, lc.x) * step(lc.x, 1.0) * step(lc.y, 1.0) * step(0.0, li) * step(li, n - 1.0);
+          float bit = step(0.42, bsH(cell + vec2(li * 7.0, vBSSeed * 91.0)));
+          // Keep glyphs letter-like: often a solid stem on one side.
+          bit = max(bit, step(cell.x, 0.5) * step(0.5, bsH(vec2(li, vBSSeed * 13.0))));
+          float glyph = on * bit;
+          diffuseColor.rgb = mix(vec3(0.06, 0.06, 0.065), mix(vec3(0.85, 0.83, 0.78), bsCol, 0.25), inner * 0.15);
+          diffuseColor.rgb = mix(diffuseColor.rgb, bsCol * 0.8 + 0.05, glyph);
+          bsLit = glyph;
+        }`,
+      )
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += bsCol * bsLit * mix(0.0, 2.2, smoothstep(0.15, 0.6, uBSNight));');
+  };
+  m.customProgramCacheKey = () => 'bladeSign';
+  return m;
+}
+
 /** Ultra: a lit-from-inside diffuse material (paper lanterns, lamp glass): lit by the sun by day, glowing at night. */
 export function litFromInside(uNight: { value: number }, day: number, night: number, rough = 0.75): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: rough });

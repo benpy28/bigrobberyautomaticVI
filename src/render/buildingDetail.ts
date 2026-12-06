@@ -1170,7 +1170,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const gTop = CEILING - 0.3;
       for (const s of [-1, 1]) {
         const u0 = 1.25;
-        const u1 = facadeW / 2 - 0.4;
+        // Long fronts: the lobby is the middle bay; shops take the rest (below).
+        const u1 = facadeW / 2 > 13 ? 6.7 : facadeW / 2 - 0.4;
         const um = (s * (u0 + u1)) / 2;
         const wseg = u1 - u0;
         const [gx, gz] = P(f, um, 0.05);
@@ -1192,6 +1193,50 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       for (const s of [-1, 1]) {
         const [px, pz] = P(f, s * 3.0, 3.4);
         metal.add(px, b.base + 1.72, pz, 0.12, 3.45, 0.12, 0x8a8f96);
+      }
+      // The tower's other open faces get a retail podium at eye level: shop units between stone piers,
+      // each with its own fascia and sign panel (no blank granite walls along the pavement).
+      const runs: [Face, number, number][] = [];
+      for (const ff of fs) {
+        if (!visible(ff)) continue;
+        if (!ff.street) runs.push([ff, -ff.w / 2, ff.w / 2]);
+        else if (ff.w / 2 > 13) runs.push([ff, -ff.w / 2, -6.9], [ff, 6.9, ff.w / 2]);
+      }
+      for (const [ff, ua, ub] of runs) {
+        const rw = ub - ua;
+        if (rw < 6) continue;
+        const nU = Math.max(1, Math.round((rw - 1.2) / 7.5));
+        const uw = (rw - 1.2) / nU;
+        const pierCol = pick([0x3a3836, 0x6d675e, 0x2c2e31], H(70));
+        for (let k = 0; k <= nU; k++) {
+          const [qx, qz] = P(ff, ua + 0.6 + k * uw, 0.1);
+          stone.add(qx, b.base + gTop / 2, qz, Math.abs(ff.tx) * 0.6 + Math.abs(ff.nx) * 0.2, gTop + 0.02, Math.abs(ff.tz) * 0.6 + Math.abs(ff.nz) * 0.2, pierCol);
+        }
+        for (let k = 0; k < nU; k++) {
+          const um = ua + 0.6 + (k + 0.5) * uw;
+          const hk = hash(i * 31 + k, 71 + Math.round(ff.ry * 2) + Math.round(ua));
+          const kind = ['store', 'diner', 'boutique', 'office', 'bank'][Math.floor(hk * 5)];
+          const [gx, gz] = P(ff, um, 0.05);
+          const riser = 0.45;
+          const gh = gTop - 0.95;
+          glass.add(gx, b.base + riser + gh / 2, gz, uw - 0.7, gh, 0.04, SHOP_TINT[kind] ?? 0xfff0d8, ff.ry);
+          const [rx3, rz3] = P(ff, um, 0.08);
+          stone.add(rx3, b.base + riser / 2, rz3, Math.abs(ff.tx) * (uw - 0.6) + Math.abs(ff.nx) * 0.12, riser, Math.abs(ff.tz) * (uw - 0.6) + Math.abs(ff.nz) * 0.12, 0x25272a);
+          // Mullions.
+          const nm = Math.max(1, Math.round((uw - 0.7) / 1.6));
+          for (let m = 1; m < nm; m++) {
+            const [mx, mz] = P(ff, um - (uw - 0.7) / 2 + (m * (uw - 0.7)) / nm, 0.09);
+            metal.add(mx, b.base + riser + gh / 2, mz, Math.abs(ff.tx) * 0.06 + Math.abs(ff.nx) * 0.1, gh, Math.abs(ff.tz) * 0.06 + Math.abs(ff.nz) * 0.1, 0x2a2c2f);
+          }
+          // Fascia with a sign panel, lit by a strip at night.
+          const fasc = pick(SHOP_PAINT, hash(i * 17 + k, 72));
+          const [fx3, fz3] = P(ff, um, 0.14);
+          paint.add(fx3, b.base + gTop - 0.25, fz3, Math.abs(ff.tx) * (uw - 0.62) + Math.abs(ff.nx) * 0.2, 0.5, Math.abs(ff.tz) * (uw - 0.62) + Math.abs(ff.nz) * 0.2, fasc);
+          const [sx3, sz3] = P(ff, um, 0.25);
+          paint.add(sx3, b.base + gTop - 0.25, sz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.03, 0.3, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.03, shade(fasc, lum(fasc) > 0.5 ? 0.7 : 1.9));
+          const [lx3, lz3] = P(ff, um, 0.3);
+          lampGlow.add(lx3, b.base + gTop - 0.52, lz3, Math.abs(ff.tx) * Math.min(uw * 0.55, 4) + Math.abs(ff.nx) * 0.04, 0.03, Math.abs(ff.tz) * Math.min(uw * 0.55, 4) + Math.abs(ff.nz) * 0.04, 0xfff0d0);
+        }
       }
     } else if (style !== 'mansion' && style !== 'warehouse' && style !== 'pagoda' && style !== 'clocktower') {
       // Door case: pilasters, consoles and a hood over the door.
@@ -1399,15 +1444,22 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const kind = Math.floor(H(50) * 3);
       const glassCol = pick([0x3e5468, 0x4a5a52, 0x2f3c4c, 0x5a6470], H(51));
       // Vertical fins on the bay lines, full height above the lobby.
-      for (const ff of fs) {
+      // Not every tower has them; those that do vary in rhythm, depth and finish (slim, never white slabs).
+      const finKind = H(55);
+      const finEvery = finKind < 0.62 ? 1 : 2;
+      const finW = 0.18 + H(56) * 0.14;
+      const finD = 0.25 + H(57) * 0.2;
+      const finCol = pick([0x5d6166, 0x3b3631, 0x8a8f94, 0x2a2d31, 0xa39a8c], H(58));
+      for (const ff of finKind < 0.4 ? [] : fs) {
         if (!visible(ff)) continue;
         const a0 = ff.alongX ? ff.cx - ff.w / 2 : ff.cz - ff.w / 2;
         const mid = ff.alongX ? ff.cx : ff.cz;
         for (let k = Math.ceil((a0 + 0.2) / BAY); k * BAY <= a0 + ff.w - 0.2; k++) {
+          if (k % finEvery !== 0) continue;
           const uu = (k * BAY - mid) * ff.tSign;
-          const [x, z] = P(ff, uu, 0.22);
+          const [x, z] = P(ff, uu, finD / 2);
           const y0 = b.base + CEILING + 0.3;
-          metalFar.add(x, (y0 + top) / 2, z, Math.abs(ff.tx) * 0.22 + Math.abs(ff.nx) * 0.44, top - y0, Math.abs(ff.tz) * 0.22 + Math.abs(ff.nz) * 0.44, 0xa9aeb4);
+          metalFar.add(x, (y0 + top) / 2, z, Math.abs(ff.tx) * finW + Math.abs(ff.nx) * finD, top - y0, Math.abs(ff.tz) * finW + Math.abs(ff.nz) * finD, finCol);
         }
       }
       // A metal crown band round the top floor.

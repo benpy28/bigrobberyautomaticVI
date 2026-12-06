@@ -270,6 +270,15 @@ FLay fLayout(float cls, float sd) {
   } else if (cls < 5.5) {
     L.cell = 3.1; L.winW = 2.9; L.winH = 1.8; L.panes = vec2(2.0, 1.0);
     L.rev = 0.22; L.roomK = 4.0; L.depth = 8.0; L.frame = vec3(0.06, 0.065, 0.07); L.kind = 1.0;
+    // Office towers come in three cladding types, so a street of them is not one box repeated.
+    float tv = fH(vec2(sd * 13.3, 77.0));
+    if (tv < 0.33) {
+      // Stone-clad: punched windows in deep reveals.
+      L.winW = 1.55; L.winH = 2.15; L.panes = vec2(1.0, 1.0); L.rev = 0.34; L.frame = vec3(0.09, 0.09, 0.095);
+    } else if (tv > 0.66) {
+      // Ribbon windows between precast spandrel bands.
+      L.winW = 3.06; L.winH = 1.6; L.panes = vec2(3.0, 1.0); L.rev = 0.1; L.frame = vec3(0.13, 0.14, 0.15);
+    }
   } else if (cls < 6.5) {
     L.cell = 3.1; L.winW = 2.1 + 0.3 * j2; L.winH = 2.3; L.arch = 0.28; L.panes = vec2(4.0, 6.0);
     L.rev = 0.38; L.roomK = 3.0; L.depth = 9.0; L.frame = vec3(0.04, 0.045, 0.05); L.kind = 2.0;
@@ -489,6 +498,23 @@ vec3 dayEmis = vec3(0.0);
         float pj = max(fPulse(pc.x, 0.0, 0.006, wu / 3.0), fPulse(pc.y, 0.0, 0.008, wy / 1.9));
         col = base * (0.9 + 0.14 * fH(floor(pc) + sd) * det) * (1.0 - 0.45 * pj);
         if (cls < 4.5 && relY > gfTop) col = vec3(0.16, 0.17, 0.18);
+        if (cls > 4.5 && relY > gfTop) {
+          float tv = fH(vec2(sd * 13.3, 77.0));
+          float pv = 0.9 + 0.14 * fH(floor(pc) + sd) * det;
+          if (tv < 0.33) {
+            // Limestone or sandstone panels.
+            vec3 st = mix(vec3(0.42, 0.39, 0.34), vec3(0.5, 0.47, 0.42), fH(vec2(sd, 79.0)));
+            col = st * pv * (1.0 - 0.4 * pj) * (0.94 + 0.1 * fN(vec2(u, relY) * 1.7 + sd));
+          } else if (tv > 0.66) {
+            // Precast bands, light or charcoal, with a crisp slab edge at each floor.
+            vec3 pcC = step(0.5, fH(vec2(sd, 78.0))) > 0.5 ? vec3(0.4, 0.39, 0.37) : vec3(0.1, 0.105, 0.11);
+            col = pcC * pv * (1.0 - 0.3 * fPulse(u / 6.2, 0.0, 0.004, wu / 6.2));
+          }
+          // Floor-slab edge line on every office tower.
+          float slabY = (relY - gfTop - 0.6) / 3.4;
+          col *= 1.0 - 0.35 * fPulse(slabY, 0.0, 0.025, wy / 3.4);
+          hgt += fPulse(slabY, 0.0, 0.025, wy / 3.4) * 0.02;
+        }
         if (relY < gfTop) {
           vec2 gc = vec2(u / 1.2, relY / 0.6);
           float gj = max(fPulse(gc.x, 0.0, 0.01, wu / 1.2), fPulse(gc.y, 0.0, 0.015, wy / 0.6));

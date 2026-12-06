@@ -12,11 +12,12 @@ import { Building, City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
+import { buildStreetDressing } from './streetDressing';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { facadeInfo, facadeMaterial } from './facade';
 import { wallColor } from './wallColor';
 import { forward, right } from '../core/math';
-import { BOX, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
+import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 
@@ -272,6 +273,7 @@ export function buildCity(city: City, hd = false): CityView {
   const floors = new BoxBatch();
   const trim = new BoxBatch();
   const neon = new BoxBatch();
+  const blades = new BoxBatch();
   for (const b of city.buildings) {
     const bx = (b.box.minX + b.box.maxX) / 2;
     const bz = (b.box.minZ + b.box.maxZ) / 2;
@@ -325,20 +327,26 @@ export function buildCity(city: City, hd = false): CityView {
         const bh = Math.min(b.height - 6, 9);
         if (hd) {
           // A sign cabinet: dark metal box, lit faces on both sides.
-          trim.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.32, bh + 0.3, 1.32, 0x1c1d20, ry);
-          neon.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.34, bh, 1.12, b.neon, ry);
+          // A slim sign cabinet on two brackets; its faces carry the lettering (lit only after dark).
+          const sh2 = Math.min(bh, 6.5);
+          const sy2 = by + Math.min(b.height - 2, 11) - (bh - sh2) / 2;
+          trim.add(d.x + f.x * 0.75 + ox, sy2, d.z + f.z * 0.75 + oz, 0.24, sh2 + 0.16, 1.06, 0x1c1d20, ry);
+          blades.add(d.x + f.x * 0.75 + ox, sy2, d.z + f.z * 0.75 + oz, 0.26, sh2, 0.96, b.neon, ry);
+          for (const k of [-1, 1]) trim.add(d.x + f.x * 0.12 + ox, sy2 + k * sh2 * 0.38, d.z + f.z * 0.12 + oz, 0.06, 0.06, 1.2, 0x2a2b2e, ry);
         } else neon.add(d.x + f.x * 0.8 + ox, by + Math.min(b.height - 2, 11), d.z + f.z * 0.8 + oz, 0.25, bh, 1.2, b.neon, ry);
       }
     }
   }
   group.add(dressBuildings(city, hd ? { uNight, uTime } : undefined));
   if (hd) group.add(buildingDetail(city, uNight));
+  if (hd) group.add(buildStreetDressing(city));
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
   const neonMesh = neon.build(BOX, hd ? nightGlow(uNight, 0.22, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
+  if (hd) group.add(blades.build(BOX, bladeSignMaterial(uNight), { cast: true, receive: true }));
 
   const rings: THREE.Mesh[] = [];
   // ---- Shop signs (canvas text) above location doors.
