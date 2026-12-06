@@ -8,11 +8,12 @@ import { metroStations } from '../world/metro';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
-import { City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
+import { Building, City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
 import { CEILING, InteriorKind } from '../world/interiors';
+import { facadeInfo, facadeMaterial } from './facade';
 import { forward, right } from '../core/math';
 import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
@@ -62,8 +63,14 @@ class BoxBatch {
   /** Where tagged instances are recorded when built. */
   registry: Map<number, PropInstance[]> | null = null;
   hideTagged = false;
-  /** Optional per-instance floor height (facade shader windows are relative to it). */
-  bases: number[] = [];
+  /** Optional per-instance shader attributes (the facade: floor height, style info, footprint). */
+  private attrs: { name: string; size: number; data: number[] }[] = [];
+  /** Declare a per-instance attribute; push `size` values per instance, in add() order. */
+  attr(name: string, size: number): number[] {
+    const a = { name, size, data: [] as number[] };
+    this.attrs.push(a);
+    return a.data;
+  }
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private e = new THREE.Euler();
@@ -98,11 +105,12 @@ class BoxBatch {
       const sub = new BoxBatch();
       sub.registry = this.registry;
       sub.hideTagged = this.hideTagged;
+      const subAttrs = this.attrs.filter((a) => a.data.length === a.size * this.mats.length).map((a) => ({ src: a, dst: sub.attr(a.name, a.size) }));
       for (const i of idx) {
         sub.mats.push(this.mats[i]);
         sub.cols.push(this.cols[i]);
         sub.tags.push(this.tags[i]);
-        if (this.bases.length === this.mats.length) sub.bases.push(this.bases[i]);
+        for (const { src, dst } of subAttrs) for (let k = 0; k < src.size; k++) dst.push(src.data[i * src.size + k]);
       }
       const mesh = sub.build(geo, material, shadows);
       mesh.frustumCulled = true;
@@ -127,10 +135,11 @@ class BoxBatch {
       });
       // Fallen props reach further than they stand: pad the culling sphere.
     }
-    if (this.bases.length === this.mats.length && this.bases.length > 0) {
+    const attrs = this.attrs.filter((a) => a.data.length > 0 && a.data.length === a.size * this.mats.length);
+    if (attrs.length > 0) {
       geo = geo.clone();
       mesh.geometry = geo;
-      geo.setAttribute('aBase', new THREE.InstancedBufferAttribute(new Float32Array(this.bases), 1));
+      for (const a of attrs) geo.setAttribute(a.name, new THREE.InstancedBufferAttribute(new Float32Array(a.data), a.size));
     }
     mesh.castShadow = shadows.cast;
     mesh.receiveShadow = shadows.receive;
@@ -140,143 +149,6 @@ class BoxBatch {
     if (this.registry && mesh.boundingSphere) mesh.boundingSphere.radius += 8;
     return mesh;
   }
-}
-
-/** Facade material: procedural window grid with randomly lit windows above the ground floor. */
-/** Ultra facade relief: frames, sills, mullions, brick courses; glass that mirrors the sky. */
-const HD_FACADE = (base: string) => `
-        float relY = vWPos.y - vBase;
-        float hgt = 0.0;
-        if (abs(vONormal.y) < 0.5) {
-          float u = abs(vONormal.x) > 0.5 ? vWPos.z : vWPos.x;
-          // Brick / panel courses on every wall, and grime near the pavement.
-          float course = relY / 0.32;
-          float row = floor(course);
-          float bu = u / 0.95 + mod(row, 2.0) * 0.5;
-          float mortar = max(1.0 - smoothstep(0.0, 0.08, fract(course)), 1.0 - smoothstep(0.0, 0.035, fract(bu)));
-          float hb = fract(sin(dot(vec2(floor(bu), row), vec2(41.3, 289.1))) * 15731.7);
-          diffuseColor.rgb *= 0.94 + 0.09 * hb - mortar * 0.08;
-          hgt -= mortar * 0.25;
-          diffuseColor.rgb *= 0.8 + 0.2 * smoothstep(0.0, 2.2, relY);
-          if (relY > ${base}) {
-            vec2 cell = vec2(u / 3.1, (relY - ${base}) / 3.4);
-            vec2 f = fract(cell);
-            vec2 id = floor(cell);
-            float win = step(0.16, f.x) * step(f.x, 0.84) * step(0.2, f.y) * step(f.y, 0.8);
-            // Frame: a band just outside the glass.
-            float outer = step(0.12, f.x) * step(f.x, 0.88) * step(0.16, f.y) * step(f.y, 0.84);
-            float frame = outer - win;
-            // Mullions: one upright, one transom.
-            float mull = win * max(1.0 - step(0.012, abs(f.x - 0.5)), 1.0 - step(0.014, abs(f.y - 0.64)));
-            // Sill below each window, cornice band at each floor.
-            float sill = step(0.1, f.x) * step(f.x, 0.9) * step(0.12, f.y) * step(f.y, 0.16);
-            float band = 1.0 - step(0.05, f.y);
-            float h = fract(sin(dot(id + floor(vWPos.xz / 40.0), vec2(12.9898, 78.233))) * 43758.5453);
-            vec3 frameCol = mix(vec3(0.92, 0.9, 0.86), vec3(0.16, 0.17, 0.19), step(0.5, fract(floor(vWPos.x / 40.0) * 0.37 + floor(vWPos.z / 40.0) * 0.61)));
-            diffuseColor.rgb = mix(diffuseColor.rgb, frameCol, max(frame, mull));
-            diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.25 + 0.05, max(sill, band * 0.6));
-            float glass = win * (1.0 - mull);
-            // Curtains / blinds in some windows, half drawn.
-            float blind = step(0.7, fract(h * 3.7)) * step(1.0 - fract(h * 5.3) * 0.6, f.y);
-            vec3 inside = mix(vec3(0.03, 0.04, 0.06), vec3(0.55, 0.5, 0.42), blind);
-            diffuseColor.rgb = mix(diffuseColor.rgb, inside, glass);
-            winMask = glass * (1.0 - blind);
-            roughnessFactor = mix(roughnessFactor, 0.14, winMask); // smoother overflows half-float on sun glints
-            metalnessFactor = mix(metalnessFactor, 0.85, winMask);
-            vec3 lit = mix(vec3(1.0, 0.72, 0.42), vec3(0.55, 0.85, 1.0), step(0.62, fract(h * 7.3)));
-            lit = mix(lit, vec3(1.0, 0.45, 0.85), step(0.93, fract(h * 13.1)));
-            float on = step(0.42 - uNight * 0.15, h);
-            totalEmissiveRadiance += glass * on * lit * (0.08 + uNight * 0.75) * mix(1.0, 0.6, blind);
-            hgt += frame * 0.6 + sill * 1.0 + band * 0.4 - glass * 0.7;
-          }
-          normal = hdPerturb(-vViewPosition, normal, vec2(dFdx(hgt), dFdy(hgt)) * 0.06, faceDirection);
-        }`;
-
-function facadeMaterial(uNight: { value: number }, hd = false): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.05 });
-  if (hd) {
-    m.onBeforeCompile = (shader) => {
-      shader.uniforms.uNight = uNight;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nattribute float aBase;\nvarying float vBase;')
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-          vBase = aBase;
-          vec4 wp = vec4(transformed, 1.0);
-          #ifdef USE_INSTANCING
-            wp = instanceMatrix * wp;
-          #endif
-          vWPos = (modelMatrix * wp).xyz;
-          vONormal = normal;`,
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          varying vec3 vWPos;
-          varying vec3 vONormal;
-          varying float vBase;
-          uniform float uNight;
-          vec3 hdPerturb(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDir) {
-            vec3 dx = dFdx(surf_pos);
-            vec3 dy = dFdy(surf_pos);
-            if (dot(dx, dx) < 1e-12 || dot(dy, dy) < 1e-12) return surf_norm;
-            vec3 sx = normalize(dx);
-            vec3 sy = normalize(dy);
-            vec3 r1 = cross(sy, surf_norm);
-            vec3 r2 = cross(surf_norm, sx);
-            float det = dot(sx, r1) * faceDir;
-            vec3 grad = sign(det) * (dHdxy.x * r1 + dHdxy.y * r2);
-            vec3 n = abs(det) * surf_norm - grad;
-            return dot(n, n) > 1e-12 ? normalize(n) : surf_norm;
-          }`,
-        )
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n        float winMask = 0.0;\n${HD_FACADE((CEILING + 0.6).toFixed(1))}`)
-        // Walls take little sky light; window glass mirrors it.
-        .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n        #ifdef USE_ENVMAP\n        iblIrradiance *= 0.04;\n        radiance *= mix(0.04, 0.9, winMask);\n        #endif');
-    };
-    return m;
-  }
-  m.onBeforeCompile = (shader) => {
-    shader.uniforms.uNight = uNight;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nattribute float aBase;\nvarying float vBase;')
-      .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        vBase = aBase;
-        vec4 wp = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          wp = instanceMatrix * wp;
-        #endif
-        vWPos = (modelMatrix * wp).xyz;
-        vONormal = normal;`,
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nvarying float vBase;\nuniform float uNight;')
-      .replace(
-        '#include <emissivemap_fragment>',
-        `#include <emissivemap_fragment>
-        float relY = vWPos.y - vBase;
-        if (abs(vONormal.y) < 0.5 && relY > ${(CEILING + 0.6).toFixed(1)}) {
-          float u = abs(vONormal.x) > 0.5 ? vWPos.z : vWPos.x;
-          vec2 cell = vec2(u / 3.1, (relY - ${(CEILING + 0.6).toFixed(1)}) / 3.4);
-          vec2 f = fract(cell);
-          float win = step(0.16, f.x) * step(f.x, 0.84) * step(0.2, f.y) * step(f.y, 0.8);
-          float h = fract(sin(dot(floor(cell) + floor(vWPos.xz / 40.0), vec2(12.9898, 78.233))) * 43758.5453);
-          vec3 lit = mix(vec3(1.0, 0.72, 0.42), vec3(0.55, 0.85, 1.0), step(0.62, fract(h * 7.3)));
-          lit = mix(lit, vec3(1.0, 0.45, 0.85), step(0.93, fract(h * 13.1)));
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.08, 0.14), win * 0.88);
-          float on = step(0.42 - uNight * 0.15, h);
-          totalEmissiveRadiance += win * on * lit * (0.25 + uNight * 1.1);
-          // Floor slab lines.
-          float slab = 1.0 - step(0.04, f.y);
-          diffuseColor.rgb *= 1.0 - slab * 0.25;
-        }`,
-      );
-  };
-  return m;
 }
 
 export function buildCity(city: City, hd = false): CityView {
@@ -292,6 +164,10 @@ export function buildCity(city: City, hd = false): CityView {
 
   // ---- Buildings: walls, lintels and upper floors with the window shader.
   const facade = new BoxBatch();
+  const aBase = facade.attr('aBase', 1);
+  const aInfo = facade.attr('aInfo', 4);
+  const aBox = facade.attr('aBox', 4);
+  const infos = city.buildings.map((b, i) => facadeInfo(b, i));
   const furniture = new BoxBatch();
   const glowFurn = new BoxBatch();
   for (const s of city.solids) {
@@ -305,11 +181,27 @@ export function buildCity(city: City, hd = false): CityView {
     if (s.kind === 'furniture') (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color);
     else {
       facade.add(x, y, z, w, h, d, s.kind === 'core' ? new THREE.Color(s.color).multiplyScalar(0.97).getHex() : s.color);
-      facade.bases.push(s.building >= 0 ? city.buildings[s.building].base : 1e4);
+      const b = city.buildings[s.building];
+      aBase.push(b.base);
+      aInfo.push(...infos[s.building]);
+      aBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
     }
   }
   const facadeMat = facadeMaterial(uNight, hd);
   group.add(facade.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
+  // Parapet caps and roof decks share the facade shader (coping stones; tar, gravel, membrane or pavers).
+  const roofs = new BoxBatch();
+  const rBase = roofs.attr('aBase', 1);
+  const rInfo = roofs.attr('aInfo', 4);
+  const rBox = roofs.attr('aBox', 4);
+  const buildingIndex = new Map(city.buildings.map((b, i) => [b, i]));
+  const roofCap = (b: Building, x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number): void => {
+    const i = buildingIndex.get(b) ?? 0;
+    roofs.add(x, y, z, sx, sy, sz, color);
+    rBase.push(b.base);
+    rInfo.push(...infos[i]);
+    rBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
+  };
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);
@@ -374,8 +266,8 @@ export function buildCity(city: City, hd = false): CityView {
     if (b.height <= CEILING) floors.add(bx, by + b.height + 0.05, bz, bw, 0.1, bd, 0x555060);
     // Roof parapet + clutter.
     if (b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') {
-      trim.add(bx, by + b.height + 0.3, bz, bw + 0.3, 0.6, bd + 0.3, new THREE.Color(b.color).multiplyScalar(0.8).getHex());
-      trim.add(bx, by + b.height + 0.35, bz, bw - 0.6, 0.62, bd - 0.6, 0x3b3946);
+      roofCap(b, bx, by + b.height + 0.3, bz, bw + 0.3, 0.6, bd + 0.3, new THREE.Color(b.color).multiplyScalar(0.8).getHex());
+      roofCap(b, bx, by + b.height + 0.35, bz, bw - 0.6, 0.62, bd - 0.6, 0x3b3946);
     }
     if (b.roof === 1 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') trim.add(bx + bw * 0.2, by + b.height + 1.6, bz, 2.2, 2.6, 2.2, 0x7c5a3a);
     if (b.roof === 2 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') for (let i = 0; i < 3; i++) trim.add(bx - bw * 0.25 + i * 1.6, by + b.height + 1, bz + bd * 0.2, 1.2, 0.9, 1.2, 0xb8c2cc);
@@ -418,6 +310,7 @@ export function buildCity(city: City, hd = false): CityView {
   if (hd) group.add(buildingDetail(city, uNight));
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
+  group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
   const neonMesh = neon.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false });
   group.add(neonMesh);
