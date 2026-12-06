@@ -539,6 +539,10 @@ export class Simulation {
       wallet: role === 'cop' ? this.rng.int(40, 200) : this.rng.chance(0.15) ? this.rng.int(150, 600) : this.rng.int(5, 120),
       fixed: null, mugged: 0, brave: role === 'civ' && this.rng.chance(0.3), attackCd: 0,
       armed: role === 'civ' && this.rng.chance(0.07), fightTarget: -1,
+      // Optional state, declared up front so every person has the same object shape (the per-step
+      // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
+      maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
+      coverX: undefined, coverZ: undefined, fists: undefined, limp: undefined, gang: undefined, post: undefined,
     };
     this.peds.push(p);
     return p;
