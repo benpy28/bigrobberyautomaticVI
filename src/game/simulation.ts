@@ -542,7 +542,8 @@ export class Simulation {
       // Optional state, declared up front so every person has the same object shape (the per-step
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
-      coverX: undefined, coverZ: undefined, fists: undefined, limp: undefined, gang: undefined, post: undefined,
+      coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, gang: undefined, post: undefined,
+      gun: undefined, gunDropped: undefined, swimming: undefined,
     };
     this.peds.push(p);
     return p;

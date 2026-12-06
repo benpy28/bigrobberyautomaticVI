@@ -37,7 +37,12 @@ export interface TrafficBrain {
 }
 
 export function createTrafficBrain(vehicleId: number, from: number, to: number): TrafficBrain {
-  return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0 };
+  // (The optional fields are declared here so every brain has one object shape: stepTraffic runs
+  // per car per step and deoptimised on the mix of shapes.)
+  return {
+    vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0,
+    blockedT: undefined, fuming: undefined, honked: undefined, overtake: undefined,
+  };
 }
 
 /** Seconds stuck behind a stationary obstacle before a driver honks and looks to go round. */
@@ -215,13 +220,18 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   sc.blocker = null;
   sc.blockGap = Infinity;
   const ot = brain.overtake ?? null;
-  for (const o of ctx.vehicles) {
+  const vs = ctx.vehicles;
+  for (let i = 0; i < vs.length; i++) {
+    const o = vs[i];
     if (o === v || dist2(o.x, o.z, v.x, v.z) > scan * scan) continue;
     if (ot && o.id === ot.id) continue; // going round it
     consider(sc, o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
   }
   if (ctx.player.onFoot && ctx.player.alive) consider(sc, ctx.player.x, ctx.player.z, 1.8, true, 0.4, null);
-  if (!panicking) for (const p of ctx.peds) if (p.alive) consider(sc, p.x, p.z, 1.6, false, 0.4, null);
+  if (!panicking) {
+    const ps = ctx.peds;
+    for (let i = 0; i < ps.length; i++) if (ps[i].alive) consider(sc, ps[i].x, ps[i].z, 1.6, false, 0.4, null);
+  }
   target = sc.target;
   brain.brakingFor = sc.brakingFor;
   if (sc.honkPlayer && brain.honk === 0) brain.honk = 1.5;
@@ -278,7 +288,8 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   let pz = tz;
   brain.yielding = false;
   if (!panicking) {
-    for (const o of ctx.vehicles) {
+    for (let i = 0; i < ctx.vehicles.length; i++) {
+      const o = ctx.vehicles[i];
       if (!o.siren || o === v) continue;
       const rx = o.x - v.x;
       const rz = o.z - v.z;
