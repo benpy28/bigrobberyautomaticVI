@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
+import { buildingDetail } from './buildingDetail';
 import { CEILING, InteriorKind } from '../world/interiors';
 import { forward, right } from '../core/math';
 import { BOX, CONE, CYL, glow, mat, textTexture } from './materials';
@@ -414,6 +415,7 @@ export function buildCity(city: City, hd = false): CityView {
     }
   }
   group.add(dressBuildings(city));
+  if (hd) group.add(buildingDetail(city, uNight));
   const floorGroup = floors.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.05 }), { cast: false, receive: true }, 120);
   group.add(floorGroup);
   group.add(trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
