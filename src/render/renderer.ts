@@ -126,7 +126,7 @@ export class GameRenderer {
     this.interiorDraw = this.low ? 70 : this.ultra ? 260 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
-    this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 2 : 1.75));
+    this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 1.4 : 1.75));
     this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -409,29 +409,44 @@ export class GameRenderer {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     extra.position.copy(this.camera.position).addScaledVector(fwd, 45);
     this.scene.add(extra);
-    // Show everything that is hidden now (helicopter, cones, crowds with nobody in them...).
+    // Everything that is hidden now (helicopter, cones, crowds with nobody in them...) and the
+    // stand-in models, compiled a small slice at a time with a break in between. One giant compile
+    // (and one giant warm-up frame) blocked the page for long enough that Chrome called it
+    // unresponsive on some PCs. A slice only compiles programs not seen before, so each is cheap.
     const hidden: THREE.Object3D[] = [];
     this.scene.traverse((o) => {
-      if (!o.visible) {
-        hidden.push(o);
-        o.visible = true;
-      }
+      if (!o.visible) hidden.push(o);
     });
+    const slices: THREE.Object3D[][] = [];
+    for (let k = 0; k < hidden.length; k += 24) slices.push(hidden.slice(k, k + 24));
+    const extras = extra.children.slice();
+    for (const o of extras) o.visible = false;
+    for (let k = 0; k < extras.length; k += 3) slices.push(extras.slice(k, k + 3));
+    // Never hold the player at the loading screen for long: whatever isn't done compiles in play.
+    const deadline = performance.now() + 15000;
     onProgress?.('Compiling shaders\u2026');
-    try {
-      await this.renderer.compileAsync(this.scene, this.camera);
-    } catch (err) {
-      console.warn('precompile', err);
+    for (let k = 0; k < slices.length && performance.now() < deadline; k++) {
+      const slice = slices[k];
+      for (const o of slice) o.visible = true;
+      try {
+        await this.renderer.compileAsync(this.scene, this.camera);
+      } catch (err) {
+        console.warn('precompile', err);
+      }
+      for (const o of slice) o.visible = false;
+      onProgress?.(`Compiling shaders\u2026 ${Math.round(((k + 1) / slices.length) * 100)}%`);
+      await new Promise((r) => setTimeout(r, 0));
     }
-    // One real frame through the whole chain: shadow-map, normal-pass and post shaders.
+    for (const o of hidden) o.visible = false;
+    this.scene.remove(extra);
+    await new Promise((r) => setTimeout(r, 0));
+    // One real frame of the normal scene through the whole chain: shadow-map and post shaders.
     try {
       this.renderer.shadowMap.needsUpdate = true;
       this.cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
     } catch (err) {
       console.warn('precompile frame', err);
     }
-    for (const o of hidden) o.visible = false;
-    this.scene.remove(extra);
     this.cine.resetExposure();
     console.info(`precompile: ${this.renderer.info.programs?.length ?? 0} programs in ${(performance.now() - t0).toFixed(0)} ms`);
   }
