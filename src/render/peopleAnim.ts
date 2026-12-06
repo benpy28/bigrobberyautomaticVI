@@ -14,6 +14,7 @@
  *   gunfire, look-back while fleeing, talking gestures.
  */
 import * as THREE from 'three';
+import { hitGain } from './woundFx';
 import { B, NBONES } from './peopleMesh';
 import type { Look } from './peopleLook';
 import { newGait, newGaitOut } from './peopleGait';
@@ -66,6 +67,8 @@ export interface AnimState {
   /** Reactions: last hit (time, part, direction the round travelled), startle, speech, ejection. */
   hitT: number;
   hitPart: string;
+  /** How hurt they were by that hit (0 fit .. 1 near death): bigger, longer flinches. */
+  hitSev: number;
   hitX: number;
   hitZ: number;
   health: number;
@@ -109,7 +112,7 @@ function newState(key: string, seed: number, time: number): AnimState {
     last: new Float32Array(NBONES * 4), prev: new Float32Array(NBONES * 4),
     iAxis: new Float32Array(NBONES * 3), iX0: new Float32Array(NBONES), it: 1, idur: 0.3, pending: false,
     gait: newGait(seed), go: newGaitOut(), gaze: newGaze(seed), fidget: newFidget(seed), fidgetKind: 0, crouch: 0,
-    hitT: -9, hitPart: 'torso', hitX: 0, hitZ: 0, health: -1, startleT: -9, speechT: -9, provoke: false, ejectT: -9,
+    hitT: -9, hitPart: 'torso', hitSev: 0, hitX: 0, hitZ: 0, health: -1, startleT: -9, speechT: -9, provoke: false, ejectT: -9,
     lookBackT: 1 + seed * 2, lookBack: 0,
     jp: new Float64Array(NRP * 3), jpPrev: new Float64Array(NRP * 3), jpT: -9, jpPrevT: -9, jpOk: false,
     rag: null, ragX: 0, ragZ: 0, ragY: 0, upT: 9, upRoot: null,
@@ -218,7 +221,7 @@ export class PeopleAnim {
   }
 
   /** A round hit this person (part, and the direction it travelled). */
-  hit(face: number, part: string, dx: number, dz: number): void {
+  hit(face: number, part: string, dx: number, dz: number, sev = 0): void {
     const s = this.st.get(face);
     if (!s) return;
     const l = len2(dx, dz) || 1;
@@ -226,6 +229,7 @@ export class PeopleAnim {
     s.hitPart = part;
     s.hitX = dx / l;
     s.hitZ = dz / l;
+    s.hitSev = sev;
   }
   speech(face: number, provoke: boolean): void {
     const s = this.st.get(face);
@@ -435,46 +439,72 @@ export class PeopleAnim {
   }
 
   /** Flinch from a hit (by part), a startle at gunfire nearby. Additive, in the person's frame. */
-  react(rot: Float32Array, heading: number, dist: number, out: { drop: number }): void {
+  /**
+   * Flinches, as rotations added on top of the finished (blended) pose so a blend never swallows
+   * them, plus a pelvis drop and shove (body axes, m). Readable at 30 m: the head snaps back, the
+   * trunk doubles over and twists away, an arm jerks back, a leg buckles; each grows as the person
+   * weakens (`hitSev`).
+   */
+  react(rot: Float32Array, heading: number, dist: number, out: { drop: number; sx: number; sz: number }): void {
     const s = this.cur;
     out.drop = 0;
+    out.sx = 0;
+    out.sz = 0;
+    const g = hitGain(s.hitSev);
     const th = this.time - s.hitT;
-    if (th >= 0 && th < 1.2) {
+    if (th >= 0 && th < 1.2 + s.hitSev) {
       // direction the round travelled, in body axes: hz forward, hx left
       const fx = Math.sin(heading), fz = Math.cos(heading);
       const hz = s.hitX * fx + s.hitZ * fz;
       const hx = s.hitX * fz - s.hitZ * fx;
-      const snap = impulse(th, 0.07);
-      const slow = impulse(th, 0.22) * 0.5;
-      const k = snap + slow;
+      const snap = impulse(th, 0.06) * g;
+      const slow = impulse(th, 0.22 + 0.15 * s.hitSev) * 0.6 * g;
+      const k = Math.min(2, snap + slow);
+      // the whole body is knocked a little along the shot
+      out.sx = hx * 0.05 * snap + hx * 0.03 * slow;
+      out.sz = hz * 0.05 * snap + hz * 0.03 * slow;
       switch (s.hitPart) {
         case 'head':
-          add(rot, B.neck, hz * 0.35 * k, 0, -hx * 0.3 * k);
-          add(rot, B.head, hz * 0.5 * k - 0.1 * snap, (s.hitX > 0 ? 1 : -1) * 0.15 * snap, -hx * 0.35 * k);
-          add(rot, B.chest, hz * 0.1 * k, 0, 0);
+          add(rot, B.neck, hz * 0.4 * k - 0.15 * snap, 0, -hx * 0.35 * k);
+          add(rot, B.head, hz * 0.55 * k - 0.25 * snap, (s.hitX > 0 ? 1 : -1) * 0.2 * snap, -hx * 0.4 * k);
+          add(rot, B.chest, hz * 0.12 * k, 0, 0);
+          add(rot, B.shL, -0.2 * snap, 0, 0.2 * snap);
+          add(rot, B.shR, -0.2 * snap, 0, -0.2 * snap);
+          out.drop = 0.04 * k;
           break;
         case 'arm': {
-          const sh = hx > 0 ? B.shR : B.shL;
-          add(rot, sh, -hz * 0.5 * k, 0, (sh === B.shL ? 1 : -1) * 0.35 * k);
-          add(rot, sh === B.shL ? B.elL : B.elR, -0.5 * k, 0, 0);
-          add(rot, B.chest, 0, (sh === B.shL ? 0.25 : -0.25) * k, 0);
+          const left = hx < 0; // the round came from the left: the left arm took it
+          const sh = left ? B.shL : B.shR;
+          add(rot, sh, -hz * 0.35 * k, 0, (left ? 1 : -1) * 0.25 * k);
+          add(rot, left ? B.elL : B.elR, -0.5 * k, 0, 0);
+          add(rot, left ? B.wrL : B.wrR, 0.4 * k, 0, 0);
+          add(rot, B.chest, 0.06 * k, (left ? 0.35 : -0.35) * k, 0);
+          add(rot, B.spine, 0.05 * k, (left ? 0.12 : -0.12) * k, 0);
+          add(rot, B.head, -0.1 * snap, (left ? 0.3 : -0.3) * snap, 0);
+          out.drop = 0.02 * k;
           break;
         }
         case 'leg':
-          add(rot, B.spine, 0.25 * k, 0, -hx * 0.1 * k);
-          add(rot, B.chest, 0.15 * k, 0, 0);
-          add(rot, B.head, -0.15 * k, 0, 0);
-          out.drop = 0.09 * k;
+          // the leg gives: the body drops and pitches over it, arms fly out for balance
+          add(rot, B.pelvis, 0, 0, -hx * 0.12 * k);
+          add(rot, B.spine, 0.3 * k, 0, -hx * 0.15 * k);
+          add(rot, B.chest, 0.2 * k, 0, 0);
+          add(rot, B.head, -0.2 * k, 0, 0);
+          add(rot, B.shL, -0.25 * k, 0, 0.35 * k);
+          add(rot, B.shR, -0.25 * k, 0, -0.35 * k);
+          out.drop = 0.14 * k;
           break;
         default:
-          add(rot, B.spine, hz * 0.3 * k + 0.08 * snap, 0, -hx * 0.22 * k);
-          add(rot, B.chest, hz * 0.3 * k + 0.12 * snap, hx * 0.25 * k, -hx * 0.2 * k);
-          add(rot, B.neck, -hz * 0.15 * k, 0, 0);
-          add(rot, B.shL, -0.3 * snap, 0, 0.25 * snap);
-          add(rot, B.shR, -0.3 * snap, 0, -0.25 * snap);
-          add(rot, B.elL, -0.4 * snap, 0, 0);
-          add(rot, B.elR, -0.4 * snap, 0, 0);
-          out.drop = 0.03 * snap;
+          // doubles over the wound and twists away from it
+          add(rot, B.spine, hz * 0.35 * k + 0.22 * snap, hx * 0.2 * k, -hx * 0.25 * k);
+          add(rot, B.chest, hz * 0.35 * k + 0.3 * snap, hx * 0.35 * k, -hx * 0.22 * k);
+          add(rot, B.neck, -hz * 0.15 * k + 0.15 * snap, 0, 0);
+          add(rot, B.head, 0.15 * snap, 0, 0);
+          add(rot, B.shL, -0.3 * snap, 0, -0.12 * snap);
+          add(rot, B.shR, -0.3 * snap, 0, 0.12 * snap);
+          add(rot, B.elL, -0.8 * snap, 0, 0);
+          add(rot, B.elR, -0.8 * snap, 0, 0);
+          out.drop = 0.06 * snap;
       }
     }
     // startle: a shot nearby (not the shooter): shoulders up, head ducks, a flinch down

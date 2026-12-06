@@ -33,6 +33,8 @@ import type { GaitBody, GaitInput, GaitOut } from './peopleGait';
 import { newLimb, solveLimb } from './peopleIK';
 import { collapse, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
 import { Fidget, stepFidget } from './peopleMotion';
+import { stainRadius, WOUND_SLOTS, woundSpot } from './woundFx';
+import type { WoundSet } from './woundFx';
 import { uploadPrefix } from './instanceUpload';
 
 /** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
@@ -463,6 +465,11 @@ function legacyWeapon(size: number): HeldId {
 }
 
 const NEAR = 10;
+/** Wounds are drawn within this distance (m). */
+const WOUND_DRAW = 45;
+/** Blood soaked into clothes (a dark wine stain) and the hole itself. */
+const STAIN = new THREE.Color(0x3a0508);
+const HOLE = new THREE.Color(0x0e0102);
 /** How far a foot's ground may rise above / drop below the floor the body stands on (a step, a kerb). */
 const GROUND_UP = 0.4;
 const GROUND_DOWN = 0.6;
@@ -483,6 +490,15 @@ export class PeopleRendererHD {
   private weapons = new Map<HeldId, HeldMesh>();
   private phone: Rigid;
   private holster: Rigid;
+  private wounds: Rigid;
+  private wSpot = new Float64Array(7);
+  private wN = new THREE.Vector3();
+  private wX = new THREE.Vector3();
+  private wY = new THREE.Vector3();
+  private wM = new THREE.Matrix4();
+  private wB = new THREE.Matrix4();
+  private wS = new THREE.Matrix4();
+  private wT = new THREE.Matrix4();
   private holsterGun: THREE.Matrix4;
   private traits = new Map<number, Traits>();
   private gear = new PeopleGear();
@@ -571,6 +587,10 @@ export class PeopleRendererHD {
     this.holsterGun = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, -1, 0.013, 0, 1, 0, -0.058, 0, 0, 0, 1);
     this.holster = new Rigid(merge([box(0.045, 0.15, 0.07, 0, -0.06, 0, 0, 0.01), box(0.03, 0.05, 0.09, 0, 0.03, -0.01, -0.3, 0.008)]), makeGearMaterial(2, 0.45), max);
     this.group.add(this.holster.mesh);
+    // gunshot wounds: flattened blobs on the body (a stain, a hole in it), up to 6 per person
+    this.wounds = new Rigid(new THREE.SphereGeometry(1, 10, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.42 }), Math.min(900, max * 6), false);
+    this.wounds.mesh.renderOrder = 1;
+    this.group.add(this.wounds.mesh);
     this.group.add(this.gear.group);
     // eslint-disable-next-line no-console
     console.info(`peopleHD: coarse bodies built in ${Math.round(performance.now() - t0)} ms`);
@@ -720,12 +740,13 @@ export class PeopleRendererHD {
     this.glasses.end();
     this.phone.end();
     this.holster.end();
+    this.wounds.end();
     this.gear.end();
   }
 
   /** The sim's hit event: a round hit this person (part), travelling (dx, dz). */
-  noteHit(face: number, part: string, dx: number, dz: number): void {
-    this.anim.hit(face, part, dx, dz);
+  noteHit(face: number, part: string, dx: number, dz: number, sev = 0): void {
+    this.anim.hit(face, part, dx, dz, sev);
   }
   /** Someone spoke (T / G dialogue): gestures for the length of the line. */
   noteSpeech(face: number, provoke = false): void {
@@ -772,6 +793,31 @@ export class PeopleRendererHD {
       }
     }
     if (tr.look && !(p.pose === 'dead' && tr.look.gear & 0x18)) this.gear.push(tr.look, (b) => this.skin(b, tr), lod, dist);
+    if (p.wounds && p.wounds.n > 0 && dist < WOUND_DRAW) this.drawWounds(p.wounds, tr, p.wounds.lastT + (p.hitAge ?? 60));
+  }
+
+  /** Gunshot wounds: a dark hole in a stain that soaks outwards, stuck to the body part that was hit. */
+  private drawWounds(ws: WoundSet, tr: Traits, now: number): void {
+    const n = Math.min(ws.n, WOUND_SLOTS);
+    for (let i = 0; i < n; i++) {
+      const w = ws.w[i];
+      const sp = woundSpot(w, this.wSpot);
+      const b = sp[0];
+      const age = now - w.t;
+      // bone frame (with this person's build) -> the spot on the surface, facing out
+      this.wN.set(sp[4], sp[5], sp[6]);
+      this.wX.set(0, 1, 0).cross(this.wN);
+      if (this.wX.lengthSq() < 1e-6) this.wX.set(1, 0, 0);
+      this.wX.normalize();
+      this.wY.crossVectors(this.wN, this.wX);
+      this.wM.makeBasis(this.wX, this.wY, this.wN).setPosition(sp[1], sp[2], sp[3]);
+      this.wB.copy(this.W[b]).multiply(this.boneScale(b, tr)).multiply(this.wM);
+      const r = stainRadius(w, age);
+      this.wS.makeScale(r, r * 0.85, 0.012).setPosition(0, 0, -0.003);
+      this.wounds.push(this.wT.multiplyMatrices(this.wB, this.wS), STAIN);
+      this.wS.makeScale(0.013, 0.013, 0.012).setPosition(0, 0, 0.004);
+      this.wounds.push(this.wT.multiplyMatrices(this.wB, this.wS), HOLE);
+    }
   }
 
   /** Which weapon this person holds (null: none / fists). */
@@ -967,7 +1013,7 @@ export class PeopleRendererHD {
     const act = p.act && pose !== 'dead' ? p.act : '';
     // idle fidgets (people standing about with nothing in their hands)
     const st0 = this.anim.get(face, tr.seed);
-    const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call';
+    const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call' && this.anim.time - st0.hitT > 8;
     stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5));
     const fk = st0.fidget.kind;
     const talking = this.anim.time - st0.speechT < 3.6;
@@ -1402,8 +1448,12 @@ export class PeopleRendererHD {
       pelY -= 0.12 * k;
     }
     // ---- reactions: hits by body part, startles at gunfire
-    this.anim.react(this.rot, go.heading, this.camDist(p), this.reactOut);
+    // (flinches go on top of the blended pose, below)
+    this.hitRot.fill(0);
+    this.anim.react(this.hitRot, go.heading, this.camDist(p), this.reactOut);
     pelY -= this.reactOut.drop / h;
+    pelX += this.reactOut.sx / h;
+    pelZ += this.reactOut.sz / h;
 
     // ---- forward kinematics (legs solved to the planted feet once the pelvis is placed)
     const W = this.W;
@@ -1415,6 +1465,8 @@ export class PeopleRendererHD {
     for (let b = 0; b < NBONES; b++) {
       const pa = PARENT[b];
       const R = this.anim.blend(b, this.ikSet[b] ? this.Rq[b] : this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ')));
+      const hr = this.hitRot;
+      if (hr[b * 3] !== 0 || hr[b * 3 + 1] !== 0 || hr[b * 3 + 2] !== 0) R.multiply(this.qh.setFromEuler(this.eh.set(hr[b * 3], hr[b * 3 + 1], hr[b * 3 + 2], 'XYZ')));
       let ox = off[b * 3], oy = off[b * 3 + 1], oz = off[b * 3 + 2];
       if (b === B.pelvis) {
         ox += pelX;
@@ -1429,7 +1481,10 @@ export class PeopleRendererHD {
     this.writeBlock(bt, tr);
   }
 
-  private reactOut = { drop: 0 };
+  private reactOut = { drop: 0, sx: 0, sz: 0 };
+  private hitRot = new Float32Array(NBONES * 3);
+  private qh = new THREE.Quaternion();
+  private eh = new THREE.Euler();
   private camDist(p: PersonDraw): number {
     return this.anim.havePlayer ? len2(p.x - this.anim.player.x, p.z - this.anim.player.z) : 99;
   }

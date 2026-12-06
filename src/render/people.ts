@@ -8,6 +8,8 @@ import * as THREE from 'three';
 import { BOX } from './materials';
 import { uploadPrefix } from './instanceUpload';
 import type { WeaponId } from '../player/player';
+import { WOUND_SLOTS } from './woundFx';
+import type { WoundSet } from './woundFx';
 
 export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
 
@@ -44,6 +46,9 @@ export interface PersonDraw {
   mugged?: number;
   act?: 'enter' | 'jack';
   actT?: number;
+  /** Gunshot wounds (every quality): where they are, and the latest hit (seconds ago in hitAge). */
+  wounds?: WoundSet;
+  hitAge?: number;
 }
 
 const HAIR = [0x1b1b1b, 0x3b2314, 0x6b4423, 0xa0522d, 0xd9b26f, 0xe8e1d5, 0x7a7a7a, 0x9b2335, 0x2b4c7e];
@@ -56,7 +61,10 @@ function bits(seed: number): number {
   return (h ^ (h >>> 13)) >>> 0;
 }
 
-const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'phone', 'eyeL', 'eyeR', 'brows', 'nose', 'mouth', 'hair', 'hairBack', 'beard', 'glasses'] as const;
+const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'phone', 'eyeL', 'eyeR', 'brows', 'nose', 'mouth', 'hair', 'hairBack', 'beard', 'glasses', 'wound0', 'wound1', 'wound2'] as const;
+/** Wound marks drawn per person on the low-poly body (the latest ones). */
+const LOW_WOUNDS = 3;
+const WOUND_PARTS = ['wound0', 'wound1', 'wound2'] as const;
 type Part = (typeof PARTS)[number];
 
 export class PeopleRenderer {
@@ -108,9 +116,22 @@ export class PeopleRenderer {
     const i = this.count++;
     // Base transform: position + heading (+ falling over when dead).
     const fall = p.pose === 'dead' ? Math.min(1, p.deadTime * 3) : 0;
-    this.e.set(-fall * Math.PI / 2, p.heading, 0, 'YXZ');
+    // hit: the body jerks away along the shot (a leg hit sags), more as they weaken
+    let leanX = 0, leanZ = 0, sag = 0;
+    const w = p.wounds;
+    if (w && p.hitAge !== undefined && p.hitAge < 0.7 && p.pose !== 'dead') {
+      const t = p.hitAge;
+      const k = (t / 0.08) * Math.exp(1 - t / 0.08) * (1 + 0.8 * w.sev);
+      const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
+      const hz = w.lastDX * fx + w.lastDZ * fz, hx = w.lastDX * fz - w.lastDZ * fx;
+      const g = w.lastPart === 'head' ? 0.45 : w.lastPart === 'leg' ? 0.15 : w.lastPart === 'arm' ? 0.2 : 0.32;
+      leanX = hz * g * k;
+      leanZ = -hx * g * k;
+      if (w.lastPart === 'leg') sag = 0.12 * k;
+    }
+    this.e.set(-fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
     this.q.setFromEuler(this.e);
-    this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15, p.z), this.q, this.s.set(1, 1, 1));
+    this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15 - sag, p.z), this.q, this.s.set(1, 1, 1));
 
     const swing = p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0;
     const crouch = p.pose === 'cower' ? -0.35 : 0;
@@ -151,6 +172,31 @@ export class PeopleRenderer {
     } else this.meshes.gun.setMatrixAt(i, this.hidden);
     if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, 0, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
     else this.meshes.phone.setMatrixAt(i, this.hidden);
+    // wounds: a dark stain on the trunk or head, a dark band round an arm or leg
+    for (let j = 0; j < LOW_WOUNDS; j++) {
+      const part = WOUND_PARTS[j];
+      const n = w ? w.n : 0;
+      if (j >= Math.min(n, WOUND_SLOTS) || !w) {
+        this.meshes[part].setMatrixAt(i, this.hidden);
+        continue;
+      }
+      const wd = w.w[(n - 1 - j + WOUND_SLOTS * 4) % WOUND_SLOTS];
+      const sa = Math.sin(wd.ang), ca = Math.cos(wd.ang);
+      const col = 0x3d0609;
+      if (wd.part === 'torso') {
+        const y = hip + 0.12 + wd.u * 0.45;
+        this.put(part, i, sa * 0.252, y, ca * 0.142, 0.13, 0.13, 0.03, p.pose === 'cower' ? 0.3 : 0, wd.ang, 0, y, col);
+      } else if (wd.part === 'head') {
+        const y = sh + 0.27;
+        this.put(part, i, sa * 0.152, y, ca * 0.152, 0.09, 0.09, 0.03, 0, wd.ang, 0, y, col);
+      } else if (wd.part === 'arm') {
+        const left = wd.side > 0;
+        this.put(part, i, left ? 0.33 : -0.33, sh - 0.12 - wd.u * 0.4, 0, 0.152, 0.08, 0.172, left ? aR : aL, 0, left ? zR : zL, sh, col);
+      } else {
+        const left = wd.side > 0;
+        this.put(part, i, left ? 0.12 : -0.12, hip - 0.15 - wd.u * 0.6, 0, 0.192, 0.09, 0.212, (left ? -swing : swing) + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, col);
+      }
+    }
   }
 
   /** Eyes, brows, nose, mouth, hair, beard and glasses, all from the face seed. */

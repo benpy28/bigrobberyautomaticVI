@@ -25,6 +25,8 @@ import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
 import { RainFx } from './rain';
+import { BloodFx } from './bloodFx';
+import { addWound, newWoundSet, type WoundSet } from './woundFx';
 import { Effects } from './effects';
 import { FoliageView } from './foliageView';
 import { partState } from '../vehicle/parts';
@@ -70,6 +72,10 @@ export class GameRenderer {
   /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
+  /** Gunshot wounds per person (render-only: where they were hit, for marks and flinches). */
+  private woundSets = new Map<number, WoundSet>();
+  private blood = new BloodFx();
+  private woundSweep = 0;
   private effects = new Effects();
   private foliageView: FoliageView;
   private debrisView = new DebrisView();
@@ -202,10 +208,33 @@ export class GameRenderer {
       // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
       const hd = this.people;
       hd.ground = (x, z, y) => sim.city.surfaceAt(x, z, y);
-      sim.bus.on('pedHit', (e) => hd.noteHit(e.pedId * 31 + 7, e.part, e.x - sim.player.x, e.z - sim.player.z));
+      // (hits reach it through the wound handler below)
       sim.bus.on('speech', (e) => hd.noteSpeech(e.pedId * 31 + 7));
       sim.bus.on('driverEjected', (e) => hd.noteEjected(e.x, e.z));
     }
+    // every quality: each hit leaves a wound (marks + a flinch) and a puff of blood along the shot
+    sim.bus.on('pedHit', (e) => {
+      const dx = e.x - sim.player.x, dz = e.z - sim.player.z;
+      const wpn = WEAPONS[sim.player.weapon];
+      let ws = this.woundSets.get(e.pedId);
+      if (!ws) this.woundSets.set(e.pedId, (ws = newWoundSet(e.pedId)));
+      const q = sim.peds.find((pp) => pp.id === e.pedId);
+      const hd = this.people instanceof PeopleRendererHD ? this.people : null;
+      if (wpn.melee && wpn.id !== 'knife') {
+        // a punch or a bat: a flinch, no wound
+        ws.lastT = this.elapsed;
+        ws.lastPart = e.part;
+        const l = Math.sqrt(dx * dx + dz * dz) || 1;
+        ws.lastDX = dx / l;
+        ws.lastDZ = dz / l;
+        hd?.noteHit(e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
+        return;
+      }
+      addWound(ws, e.part, dx, dz, q ? q.heading : 0, e.health, e.maxHealth, this.elapsed);
+      const strength = Math.min(2, 0.7 + e.amount / 40);
+      hd?.noteHit(e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
+      this.blood.hit(e.x, e.y, e.z, dx, dz, strength);
+    });
     // the driver's door swings open while a driver is dragged out (and a moment after)
     sim.bus.on('driverEjected', (e) => this.doorOpenUntil.set(e.vehicleId, this.elapsed + 0.9));
     if (this.ultra) {
@@ -220,6 +249,8 @@ export class GameRenderer {
     this.headPool = this.low ? null : new HeadlightPool(this.scene, this.ultra ? 6 : 4);
     this.rainFx = new RainFx(sim.city);
     this.scene.add(this.rainFx.group);
+    this.blood.group.name = 'blood';
+    this.scene.add(this.blood.group);
     this.people.group.name ||= 'people';
     this.effects.group.name ||= 'effects';
     this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra);
@@ -1350,6 +1381,7 @@ export class GameRenderer {
     const sim = this.sim;
     const pr = this.people;
     pr.begin();
+    this.blood.beginPools();
     const p = sim.player;
     const w = WEAPONS[p.weapon];
     if ((sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) && !sim.metro) {
@@ -1380,14 +1412,26 @@ export class GameRenderer {
       else if (q.role === 'cop' && q.muzzle > 0) pose = 'aim';
       else if (q.role === 'cop' && sim.wanted.stars >= 2) pose = 'aim';
       const qp = this.pedPose(q);
+      const ws = this.woundSets.get(q.id);
       pr.add({
         x: qp[0], y: qp[1], z: qp[2], heading: qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
+        wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
       });
+      // a pool spreads slowly under a body that was shot
+      if (!q.alive && ws && ws.n > 0) this.blood.pool(q.id, q.x, q.y, q.z, this.frameDt);
     }
     pr.end();
+    this.blood.update(this.frameDt, (x, z, y) => sim.city.surfaceAt(x, z, y));
+    // forget the wounds of people who are gone
+    if ((this.woundSweep += this.frameDt) > 5 && this.woundSets.size) {
+      this.woundSweep = 0;
+      const live = new Set<number>();
+      for (const q of sim.peds) live.add(q.id);
+      for (const id of this.woundSets.keys()) if (!live.has(id)) this.woundSets.delete(id);
+    }
   }
 
   private drawHeli(): void {
