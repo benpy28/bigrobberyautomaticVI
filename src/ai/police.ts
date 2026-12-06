@@ -308,6 +308,8 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
     // Far ahead only people out in the road matter (the path ahead may bend away from the kerb).
     // People running scared can dart anywhere (and speed up): give them more room.
     const scared = p.mode === 'flee' || pSpeed > 2.5;
+    // Someone running scared close to the line we're on: slow enough to stop if they bolt across.
+    if (scared && ax0 > 0 && ax0 < 30 && Math.abs(rx0 * r.x + rz0 * r.z) < 7) cap = Math.min(cap, 4 + Math.sqrt(2 * brake * 0.6 * Math.max(0, ax0 - halfL - 2)));
     if (ax0 > halfL + 10 && !ctx.city.isOnRoad(p.x, p.z) && !(scared && ax0 < halfL + 30)) continue;
     // Where they'll be when we get there, and when the back of the car has gone by.
     const tArr = Math.min(1.5, ax0 / Math.max(vf, 1));
@@ -400,7 +402,8 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
   if (passSteer !== 0) nudge += passSteer;
   if (nudge !== 0) input.steer = clamp(input.steer + clamp(nudge, -0.35, 0.35), -1, 1);
   if (vf > cap + 0.4 || (cap < 0.5 && input.throttle > 0)) {
-    input.throttle = vf > cap + 1.5 ? -1 : Math.min(input.throttle, 0);
+    // (Easier on the brakes mid-turn: locking up in a corner slides the car sideways into people.)
+    input.throttle = vf > cap + 1.5 ? (Math.abs(v.yawRate) > 0.4 ? -0.6 : -1) : Math.min(input.throttle, 0);
     input.handbrake = false;
   }
   return walled && cap < 1;

@@ -5158,8 +5158,9 @@ export class Simulation {
     // The response builds up: a first car or two, then more as the incident goes on.
     if (stars === 0) this.wantedSince = -1;
     else if (this.wantedSince < 0) this.wantedSince = this.time;
-    // A car chase at 1-2 stars: back-up is sent sooner, and one extra car joins a chase that drags on.
-    const lowChase = stars > 0 && stars <= 2 && !!this.playerVehicle && this.time - this.lastFixAt < HOT_PURSUIT;
+    // A 2-star car chase: back-up is sent sooner, and one extra car joins a chase that drags on.
+    // (1 star keeps the slow build-up: a fast car that gets out of sight early can still slip one patrol.)
+    const lowChase = stars === 2 && !!this.playerVehicle && this.time - this.lastFixAt < HOT_PURSUIT;
     const full = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0) + (lowChase && this.time - this.wantedSince > 30 ? 1 : 0);
     const want = stars === 0 ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / (lowChase ? 4 : 7)));
     if (this.policeSpawnTimer <= 0 && active.length < want) {
@@ -5392,8 +5393,8 @@ export class Simulation {
         : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
         : stars >= 4 ? (r < 0.35 ? 'swat' : r < 0.75 ? 'interceptor' : 'cruiser')
         : stars >= 3 && r < 0.45 ? 'interceptor'
-        // A fast getaway car gets a pursuit-rated car sent after it.
-        : (this.playerVehicle?.spec.maxSpeed ?? 0) >= 50 && r < 0.85 ? 'interceptor' : 'cruiser';
+        // From 2 stars a fast getaway car gets a pursuit-rated car sent after it (1 star: patrol cars only).
+        : stars >= 2 && (this.playerVehicle?.spec.maxSpeed ?? 0) >= 50 && r < 0.85 ? 'interceptor' : 'cruiser';
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'police';
       const mode = respondTo || roadblockAt ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
