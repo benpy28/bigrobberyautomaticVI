@@ -8,6 +8,13 @@ export interface GraphNode {
   gz: number;
 }
 
+/** Bucket size (m) of the nearest-node index. */
+const BUCKET = 40;
+
+function clampInt(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
 export class WaypointGraph {
   readonly nodes: GraphNode[] = [];
   readonly edges: number[][] = [];
@@ -16,25 +23,71 @@ export class WaypointGraph {
     const id = this.nodes.length;
     this.nodes.push({ id, x, z, gx, gz });
     this.edges.push([]);
+    this.buckets = null;
     return id;
   }
 
   addEdge(a: number, b: number, bidirectional = true): void {
     if (!this.edges[a].includes(b)) this.edges[a].push(b);
     if (bidirectional && !this.edges[b].includes(a)) this.edges[b].push(a);
+    this.buckets = null;
   }
 
   neighbours(id: number): readonly number[] {
     return this.edges[id];
   }
 
+  /**
+   * Nearest linked node. Uses a uniform bucket grid (built on first use) and searches outwards
+   * ring by ring, so it costs a few dozen distance checks instead of one per node (the ped graph
+   * has thousands and this runs for every spawn). Same answer as a full scan, ties included
+   * (the lowest id wins).
+   */
   nearest(x: number, z: number, filter?: (n: GraphNode) => boolean): number {
+    if (filter) return this.nearestScan(x, z, filter);
+    const bk = this.buckets ?? this.buildBuckets();
+    if (!bk.cells.length) return -1;
+    const cs = BUCKET;
+    const cx = clampInt(Math.floor((x - bk.minX) / cs), 0, bk.nx - 1);
+    const cz = clampInt(Math.floor((z - bk.minZ) / cs), 0, bk.nz - 1);
+    let best = -1;
+    let bestD = Infinity;
+    const maxRing = Math.max(bk.nx, bk.nz);
+    for (let ring = 0; ring <= maxRing; ring++) {
+      // Every node in this ring or beyond is at least this far away (from a point clamped into
+      // the grid, the bound only gets looser for points outside it).
+      if (best >= 0) {
+        const gap = (ring - 1) * cs + Math.min(x - (bk.minX + cx * cs), bk.minX + (cx + 1) * cs - x, z - (bk.minZ + cz * cs), bk.minZ + (cz + 1) * cs - z);
+        if (gap > 0 && gap * gap > bestD) break;
+      }
+      for (let ix = cx - ring; ix <= cx + ring; ix++) {
+        if (ix < 0 || ix >= bk.nx) continue;
+        const edge = ix === cx - ring || ix === cx + ring;
+        for (let iz = cz - ring; iz <= cz + ring; iz += edge ? 1 : 2 * ring) {
+          if (iz < 0 || iz >= bk.nz) continue;
+          const list = bk.cells[ix * bk.nz + iz];
+          for (let k = 0; k < list.length; k++) {
+            const n = this.nodes[list[k]];
+            const d = (n.x - x) ** 2 + (n.z - z) ** 2;
+            if (d < bestD || (d === bestD && n.id < best)) {
+              bestD = d;
+              best = n.id;
+            }
+          }
+          if (ring === 0) break;
+        }
+      }
+    }
+    return best;
+  }
+
+  private nearestScan(x: number, z: number, filter: (n: GraphNode) => boolean): number {
     let best = -1;
     let bestD = Infinity;
     for (const n of this.nodes) {
       // A node with no links (a junction inside a park) is never somewhere to go.
       if (!this.edges[n.id].length) continue;
-      if (filter && !filter(n)) continue;
+      if (!filter(n)) continue;
       const d = (n.x - x) ** 2 + (n.z - z) ** 2;
       if (d < bestD) {
         bestD = d;
@@ -42,6 +95,31 @@ export class WaypointGraph {
       }
     }
     return best;
+  }
+
+  private buckets: { minX: number; minZ: number; nx: number; nz: number; cells: number[][] } | null = null;
+
+  private buildBuckets(): NonNullable<WaypointGraph['buckets']> {
+    let minX = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxZ = -Infinity;
+    for (const n of this.nodes) {
+      if (!this.edges[n.id].length) continue;
+      minX = Math.min(minX, n.x);
+      minZ = Math.min(minZ, n.z);
+      maxX = Math.max(maxX, n.x);
+      maxZ = Math.max(maxZ, n.z);
+    }
+    if (minX === Infinity) return (this.buckets = { minX: 0, minZ: 0, nx: 0, nz: 0, cells: [] });
+    const nx = Math.floor((maxX - minX) / BUCKET) + 1;
+    const nz = Math.floor((maxZ - minZ) / BUCKET) + 1;
+    const cells: number[][] = Array.from({ length: nx * nz }, () => []);
+    for (const n of this.nodes) {
+      if (!this.edges[n.id].length) continue;
+      cells[Math.floor((n.x - minX) / BUCKET) * nz + Math.floor((n.z - minZ) / BUCKET)].push(n.id);
+    }
+    return (this.buckets = { minX, minZ, nx, nz, cells });
   }
 
   edgeLength(a: number, b: number): number {
