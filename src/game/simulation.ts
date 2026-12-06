@@ -67,6 +67,8 @@ export const PED_DESPAWN = 150;
 export const VIEW_HALF_ANGLE = 1.15;
 /** People are small: past this they're not worth keeping in view. */
 export const PED_DRAW = 250;
+/** People this far in front of a car that honks react to it (m). */
+export const HORN_REACH = 15;
 const ALARM_CAMERA = -1;
 
 export interface Tracer {
@@ -806,6 +808,7 @@ export class Simulation {
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
     this.stepAi(ctx, dt);
+    this.stepHorns();
     for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
     this.collectHonks(input);
@@ -2043,6 +2046,53 @@ export class Simulation {
       }
     }
     void dt;
+  }
+
+  /**
+   * Horns sounding this step (for audio): the player's (H held, in a vehicle) and traffic's.
+   * `start` marks the step a horn starts.
+   */
+  honks: { x: number; z: number; vehicleId: number; start: boolean }[] = [];
+
+  /** Collect this step's horns; people in the road in front of a horn that's just started look round and step aside. */
+  private stepHorns(): void {
+    this.honks.length = 0;
+    const pv = this.playerVehicle;
+    if (pv && pv.alive && this.lastInput.horn) this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id, start: this.hornEdge });
+    for (const [id, b] of this.traffic) {
+      if (b.honk <= 0) continue;
+      const v = this.vehicleById(id);
+      if (v && v.alive && v.driver === 'npc') this.honks.push({ x: v.x, z: v.z, vehicleId: id, start: !!b.honked });
+    }
+    for (const h of this.honks) {
+      if (!h.start) continue;
+      const v = this.vehicleById(h.vehicleId)!;
+      const f = forward(v.heading);
+      for (const p of this.peds) {
+        if (!p.alive || p.role !== 'civ' || p.fixed || p.mode === 'cower' || p.mode === 'fight' || p.swimming) continue;
+        const rx = p.x - v.x;
+        const rz = p.z - v.z;
+        const ahead = rx * f.x + rz * f.z;
+        if (ahead < 0 || ahead > HORN_REACH) continue;
+        const lat = rx * f.z - rz * f.x;
+        if (Math.abs(lat) > v.spec.width / 2 + 2) continue;
+        // Look round at the noise.
+        p.heading = Math.atan2(-rx, -rz);
+        if (this.city.isOnRoad(p.x, p.z)) {
+          // In the road: step aside, out of the car's path.
+          if (p.dodgeT === undefined) {
+            p.dodgeT = this.rng.range(0.2, 0.5);
+            const side = lat >= 0 ? 1 : -1;
+            p.dodgeX = f.z * side;
+            p.dodgeZ = -f.x * side;
+          }
+        } else if (p.mode === 'walk' || p.mode === 'idle') {
+          // On the pavement: a glance (a second's pause) and on their way.
+          p.mode = 'idle';
+          p.timer = Math.max(p.timer, 1);
+        }
+      }
+    }
   }
 
   private readonly vehicleGrid = new VehicleGrid();
