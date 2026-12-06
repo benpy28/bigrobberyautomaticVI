@@ -6,6 +6,7 @@
  */
 import * as THREE from 'three';
 import { BOX } from './materials';
+import { uploadPrefix } from './instanceUpload';
 import type { WeaponId } from '../player/player';
 
 export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
@@ -204,8 +205,8 @@ export class PeopleRenderer {
     for (const p of PARTS) {
       const mesh = this.meshes[p];
       mesh.count = this.count;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      uploadPrefix(mesh.instanceMatrix, this.count);
+      uploadPrefix(mesh.instanceColor, this.count);
     }
   }
 }

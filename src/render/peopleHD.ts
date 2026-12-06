@@ -31,6 +31,7 @@ import type { GaitBody, GaitInput, GaitOut } from './peopleGait';
 import { newLimb, solveLimb } from './peopleIK';
 import { collapse, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
 import { Fidget, stepFidget } from './peopleMotion';
+import { uploadPrefix } from './instanceUpload';
 
 /** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
 function len2(a: number, b: number): number {
@@ -129,8 +130,8 @@ class Rigid {
   end(): void {
     this.mesh.count = this.count;
     this.mesh.visible = this.count > 0;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    uploadPrefix(this.mesh.instanceMatrix, this.count);
+    uploadPrefix(this.mesh.instanceColor, this.count);
     this.count = 0;
   }
 }

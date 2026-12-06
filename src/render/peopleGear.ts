@@ -11,6 +11,7 @@ import type { Lod } from './peopleMesh';
 import { GEAR } from './peopleLook';
 import type { Look } from './peopleLook';
 import { makeGearMaterial } from './peopleShader';
+import { uploadPrefix } from './instanceUpload';
 
 class Rigid {
   readonly mesh: THREE.InstancedMesh;
@@ -33,8 +34,8 @@ class Rigid {
   end(): void {
     this.mesh.count = this.n;
     this.mesh.visible = this.n > 0;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+    uploadPrefix(this.mesh.instanceMatrix, this.n);
+    uploadPrefix(this.mesh.instanceColor, this.n);
     this.n = 0;
   }
 }
