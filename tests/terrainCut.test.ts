@@ -83,14 +83,24 @@ describe('ground under building floors (terrainCut)', () => {
 
   it('on the real city: every room on a hillside is clear of the ground', () => {
     const city = new City(1337);
-    // The steepest lots (a diner by the shore rises ~5 m behind its door).
+    // The steepest lots (diners by the shore rise 5-8 m behind their doors). Picked by measuring, not by index:
+    // the building list changes whenever the map does.
     const rooms: Room[] = city.buildings.map((b) => ({ minX: b.box.minX + WALL, maxX: b.box.maxX - WALL, minZ: b.box.minZ + WALL, maxZ: b.box.maxZ - WALL, below: b.base - 0.2 }));
-    const b = city.buildings[3610];
-    const x0 = Math.floor((b.box.minX - 8) / 4) * 4;
-    const z0 = Math.floor((b.box.minZ - 8) / 4) * 4;
-    const cut = cutRooms(grid(x0, z0, 12, (x, z) => city.terrain(x, z)), rooms);
-    for (let x = b.box.minX + WALL + 0.05; x < b.box.maxX - WALL; x += 0.9) {
-      for (let z = b.box.minZ + WALL + 0.05; z < b.box.maxZ - WALL; z += 0.9) expect(surfaceAt(cut, x, z)!).toBeLessThan(b.base);
+    const rise = (b: (typeof city.buildings)[number]): number => {
+      let r = -Infinity;
+      for (let x = b.box.minX; x <= b.box.maxX; x += 2) for (let z = b.box.minZ; z <= b.box.maxZ; z += 2) r = Math.max(r, city.terrain(x, z) - b.base);
+      return r;
+    };
+    const steep = city.buildings.map((b) => ({ b, r: rise(b) })).sort((a, c) => c.r - a.r).slice(0, 4);
+    expect(steep[0].r).toBeGreaterThan(3); // the test really covers a hillside
+    for (const { b } of steep) {
+      const x0 = Math.floor((b.box.minX - 8) / 4) * 4;
+      const z0 = Math.floor((b.box.minZ - 8) / 4) * 4;
+      const n = Math.ceil((Math.max(b.box.maxX - x0, b.box.maxZ - z0) + 8) / 4);
+      const cut = cutRooms(grid(x0, z0, n, (x, z) => city.terrain(x, z)), rooms);
+      for (let x = b.box.minX + WALL + 0.05; x < b.box.maxX - WALL; x += 0.9) {
+        for (let z = b.box.minZ + WALL + 0.05; z < b.box.maxZ - WALL; z += 0.9) expect(surfaceAt(cut, x, z)!).toBeLessThan(b.base);
+      }
     }
   });
 });
