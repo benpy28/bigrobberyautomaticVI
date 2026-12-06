@@ -5,7 +5,7 @@
  */
 import { EventBus, type GameEvents } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
-import { dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
+import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
@@ -41,7 +41,7 @@ import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, vi
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
-import { isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
+import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
 import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
@@ -889,14 +889,24 @@ export class Simulation {
         const v = this.vehicleById(e.vehicleId);
         this.hotwire = null;
         if (v) {
+          // The car rolls on driverless.
           if (v.driver === 'player') v.driver = 'none';
-          const l = right(v.heading);
-          p.x = v.x - l.x * (v.spec.width / 2 + 0.9);
-          p.z = v.z - l.z * (v.spec.width / 2 + 0.9);
-          p.y = v.y;
+          const spot = this.exitSpot(v);
+          p.x = spot.x;
+          p.z = spot.z;
+          p.y = Math.max(v.y, this.city.surfaceAt(p.x, p.z, v.y));
           p.heading = v.heading;
-          p.vx = v.vx * 0.3;
-          p.vz = v.vz * 0.3;
+          p.swimming = false;
+          const sp = speed(v);
+          if (sp > BAIL_SPEED && v.alive) {
+            // Bailing out: you hit the road and tumble along with the car's speed.
+            this.hurtPlayer(bailHurt(sp));
+            knockDown(p, v.vx * 0.6, v.vz * 0.6, 2, bailDownTime(sp));
+            this.notify('You bailed out');
+          } else {
+            p.vx = v.vx * 0.3;
+            p.vz = v.vz * 0.3;
+          }
           this.bus.emit('vehicleExited', { vehicleId: v.id });
         }
       }
@@ -2964,6 +2974,48 @@ export class Simulation {
         if (pay(1)) this.bus.emit('arcade', {});
         break;
     }
+  }
+
+  /**
+   * Where you get out of a car: your side (left), else the right, else out of the back. Never
+   * into a wall, the water or a lane with a car in it (or coming).
+   */
+  exitSpot(v: VehicleState): { x: number; z: number } {
+    const r = right(v.heading);
+    const f = forward(v.heading);
+    const side = v.spec.width / 2 + 0.9;
+    const back = v.spec.length / 2 + 0.9;
+    const spots = [
+      { x: v.x - r.x * side, z: v.z - r.z * side },
+      { x: v.x + r.x * side, z: v.z + r.z * side },
+      { x: v.x - f.x * back, z: v.z - f.z * back },
+    ];
+    for (const s of spots) if (this.exitClear(s.x, s.z, v)) return s;
+    // Nowhere clean: the side with no wall, else your own door.
+    return spots.find((s) => this.exitClear(s.x, s.z, v, true)) ?? spots[0];
+  }
+
+  private exitClear(x: number, z: number, v: VehicleState, wallsOnly = false): boolean {
+    const c = this.city;
+    if (c.buildingAt(x, z) >= 0) return false;
+    const y = Math.max(v.y, c.surfaceAt(x, z, v.y));
+    let blocked = false;
+    c.forEachSolidNear(x, z, 1.5, y + 0.3, y + 1.8, (b) => {
+      if (!blocked && circleVsAABB(x, z, PLAYER_RADIUS, b.box).hit) blocked = true;
+    });
+    if (blocked) return false;
+    // Off a bridge or a quay.
+    if (swimSurfaceAt(c, x, z, y) !== null) return false;
+    if (wallsOnly) return true;
+    for (const o of this.vehicles) {
+      if (o === v || dist2(o.x, o.z, x, z) > 900) continue;
+      if (dist2(o.x, o.z, x, z) < 3 * 3) return false;
+      // A car coming along that lane in the next second or so.
+      if (speed(o) > 2) {
+        for (let t = 0.4; t <= 1.6; t += 0.4) if (dist2(o.x + o.vx * t, o.z + o.vz * t, x, z) < 2.5 * 2.5) return false;
+      }
+    }
+    return true;
   }
 
   /** Where you step ashore from a boat (the nearest quay, bank or the beach), or null if too far out. */

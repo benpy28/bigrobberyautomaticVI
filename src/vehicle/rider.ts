@@ -38,3 +38,20 @@ export function riderThrown(jolt: number): boolean {
 export function npcRiderHurt(jolt: number): number {
   return jolt * 6;
 }
+
+/** Getting out above this speed (m/s, ~18 km/h) is bailing out: you hit the road and tumble. */
+export const BAIL_SPEED = 5;
+
+/**
+ * Damage (player's 0-100 scale) from jumping out of a moving vehicle at `speed` m/s. The rider
+ * scale, a bit gentler (you chose to jump and could brace for it): ~5 at 25 km/h, ~45 at
+ * 60 km/h, ~55 at the 65 km/h most you can open the door at.
+ */
+export function bailHurt(speed: number): number {
+  return speed <= BAIL_SPEED ? 0 : (speed - BAIL_SPEED) * 3.9;
+}
+
+/** Seconds you lie there after bailing at this speed. */
+export function bailDownTime(speed: number): number {
+  return speed <= BAIL_SPEED ? 0 : Math.min(3, 1 + (speed - BAIL_SPEED) * 0.12);
+}
