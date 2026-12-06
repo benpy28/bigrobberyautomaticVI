@@ -596,6 +596,11 @@ export function buildCity(city: City, hd = false): CityView {
       flag: new THREE.MeshStandardMaterial({ color: 0x1d3f6e, roughness: 0.5 }),
     }
     : null;
+  const shelterLo = {
+    frame: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 }),
+    back: new THREE.MeshStandardMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35, roughness: 0.1 }),
+    sign: glow(0x18f0ff),
+  };
   let shelterN = 0;
   // Ultra: every shelter's parts go into one instanced batch per material (built from separate
   // meshes they were ~200 draw calls in view and ~750 in the shadow map).
@@ -627,32 +632,25 @@ export function buildCity(city: City, hd = false): CityView {
       part(shelterHD.flag, 0.04, 0.5, 0.42, 2.1, 2.55, 0.5);
       continue;
     }
-    const shelter = new THREE.Group();
-    const frame = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.4 });
-    const roof = new THREE.Mesh(BOX, frame);
-    roof.scale.set(3.2, 0.12, 1.4);
-    roof.position.y = 2.5;
-    shelter.add(roof);
-    const back = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35, roughness: 0.1 }));
-    back.scale.set(3.2, 2.2, 0.06);
-    back.position.set(0, 1.25, -0.65);
-    shelter.add(back);
-    const bench = new THREE.Mesh(BOX, frame);
-    bench.scale.set(2.4, 0.1, 0.45);
-    bench.position.set(0, 0.5, -0.35);
-    shelter.add(bench);
-    const sign = new THREE.Mesh(BOX, glow(0x18f0ff));
-    sign.scale.set(0.5, 0.5, 0.06);
-    sign.position.set(1.8, 2.3, 0.4);
-    shelter.add(sign);
-    shelter.position.set(st.sx, gy, st.sz);
-    // Open side faces the road.
-    shelter.rotation.y = Math.atan2(st.x - st.sx, st.z - st.sz);
-    group.add(shelter);
+    // Low / High: the simple shelter, batched the same way (it was a group of 4 meshes, each shelter
+    // with its own materials: ~250-700 draws in view).
+    const ry = Math.atan2(st.x - st.sx, st.z - st.sz);
+    const c = Math.cos(ry);
+    const s = Math.sin(ry);
+    const part = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
+      let b = shelterBatches.get(m);
+      if (!b) shelterBatches.set(m, (b = new BoxBatch()));
+      b.add(st.sx + x * c + z * s, gy + y, st.sz - x * s + z * c, w, h, d, 0xffffff, ry);
+    };
+    part(shelterLo.frame, 3.2, 0.12, 1.4, 0, 2.5, 0);
+    part(shelterLo.back, 3.2, 2.2, 0.06, 0, 1.25, -0.65);
+    part(shelterLo.frame, 2.4, 0.1, 0.45, 0, 0.5, -0.35);
+    part(shelterLo.sign, 0.5, 0.5, 0.06, 1.8, 2.3, 0.4);
   }
   for (const [m, b] of shelterBatches) {
     const glass = shelterHD && m === shelterHD.glass;
-    const chunks = b.buildChunked(BOX, m, { cast: !glass, receive: true });
+    // (The simple shelters never cast or received shadows.)
+    const chunks = b.buildChunked(BOX, m, shelterHD ? { cast: !glass, receive: true } : { cast: false, receive: false });
     group.add(chunks);
     // A shelter is a few pixels past ~300 m: each chunk was a draw per material out to the far plane.
     ranged.push(...rangeItems(chunks, 300));
@@ -788,13 +786,15 @@ export function buildCity(city: City, hd = false): CityView {
     }
   });
   const metal = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.5 });
+  // Props are in view everywhere: big chunks (180 m made ~200-400 draws in view on High).
+  const PROP_CELL = 540;
   if (!street) {
-  group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }));
-  group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
-  group.add(trunks.buildChunked(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }));
-  group.add(fronds.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }));
-  group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }));
-  group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }));
+  group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }, PROP_CELL));
+  group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, PROP_CELL));
+  group.add(trunks.buildChunked(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }, PROP_CELL));
+  group.add(fronds.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }, PROP_CELL));
+  group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }, PROP_CELL));
+  group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }, PROP_CELL));
   }
   section = 'landmarks';
   group.add(buildLandmarks(city, hd ? { uNight, uTime } : undefined));
