@@ -19,6 +19,10 @@ function ground(kind: SurfaceKind, wetness = 0): City {
     surfaceAt: () => 0,
     clampToBounds: (x: number, z: number) => ({ x, z, hitX: false, hitZ: false }),
     forEachSolidNear: () => {},
+    water: [],
+    beach: { minX: 1e6, maxX: 1e6, minZ: 0, maxZ: 0 },
+    bounds: { minX: -1e6, maxX: 1e6, minZ: -1e6, maxZ: 1e6 },
+    isBridge: () => false,
   } as unknown as City;
 }
 
