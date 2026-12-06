@@ -81,6 +81,10 @@ export interface PlayerState {
   /** What you're actually carrying (a subset of owned; fists always). */
   carried: boolean[];
   fireCooldown: number;
+  /** A single-shot click made while the gun was cycling (seconds it stays queued). */
+  fireQueued?: number;
+  /** Seconds since the last shot. */
+  sinceShot?: number;
   /** Seconds since last shot/punch: the character faces the camera while > 0. */
   aimTimer: number;
   punchAnim: number;
@@ -138,6 +142,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     if (city) collidePlayer(p, city);
     tickBuffs(p, dt);
     p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+    p.fireQueued = Math.max(0, (p.fireQueued ?? 0) - dt);
+    p.sinceShot = (p.sinceShot ?? 9) + dt;
     return;
   }
   const cf = forward(input.cameraYaw);
@@ -203,6 +209,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   p.punchAnim = Math.max(0, p.punchAnim - dt);
   p.muzzleFlash = Math.max(0, p.muzzleFlash - dt);
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+  p.fireQueued = Math.max(0, (p.fireQueued ?? 0) - dt);
+  p.sinceShot = (p.sinceShot ?? 9) + dt;
   regen(p, dt);
 }
 
@@ -286,16 +294,23 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
  */
 export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number): ShotRequest[] {
   const w = WEAPONS[p.weapon];
-  const trigger = w.automatic ? input.fire : input.firePressed;
+  // A click a moment before the gun is ready is kept and fires as soon as it is (never swallowed).
+  if (!w.automatic && input.firePressed && p.fireCooldown > 0) p.fireQueued = 0.25;
+  const trigger = w.automatic ? input.fire : input.firePressed || (p.fireQueued ?? 0) > 0;
   if (!trigger || p.fireCooldown > 0) return [];
+  p.fireQueued = 0;
+  // Aimed, unhurried single shots go where the crosshair is (spread is for hip fire and spraying).
+  const steady = !w.automatic && w.pellets === 1 && input.aim && (p.sinceShot ?? 9) > w.cooldown + 0.25;
+  const spread = steady ? w.spread * 0.15 : w.spread;
+  p.sinceShot = 0;
   p.fireCooldown = w.cooldown;
   p.aimTimer = 1.2;
   if (w.melee) p.punchAnim = 0.3;
   else p.muzzleFlash = 0.05;
   const shots: ShotRequest[] = [];
   for (let i = 0; i < w.pellets; i++) {
-    const yaw = (input.aimYaw ?? input.cameraYaw) + (rand() * 2 - 1) * w.spread;
-    const pitch = clamp((input.aimPitch ?? input.cameraPitch) + (rand() * 2 - 1) * w.spread * 0.5, -0.9, 0.9);
+    const yaw = (input.aimYaw ?? input.cameraYaw) + (rand() * 2 - 1) * spread;
+    const pitch = clamp((input.aimPitch ?? input.cameraPitch) + (rand() * 2 - 1) * spread * 0.5, -0.9, 0.9);
     const cp = Math.cos(pitch);
     shots.push({
       weapon: w,

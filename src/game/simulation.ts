@@ -146,6 +146,16 @@ export const CRASH_HURT_JOLT = 14;
 export const BARRICADE_DELAY = 40;
 
 /** Damage multiplier by where a round lands. A head shot from the pistol (34 x 4 = 136) drops a civilian or a patrol officer. */
+/**
+ * Damage to the player on foot from a car at `speed` m/s: about 6 at a walking-pace nudge, 25 at
+ * 30 km/h, 45 at 55 km/h, topping out at 60. Never more than leaves you on 10 from above 40 health,
+ * so being clipped by traffic is never an instant death (a second hit can still finish you).
+ */
+export function runOverDamage(speed: number, health: number): number {
+  const d = speed < 4 ? speed * 1.5 : Math.min(60, 6 + (speed - 4) * 3.5);
+  return health > 40 ? Math.min(d, health - 10) : d;
+}
+
 export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
 
 /**
@@ -153,10 +163,12 @@ export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
  * from their centre line (metres). Null = it passes by. A cowering person is about 1.1 m tall.
  */
 export function bodyPart(y: number, side: number, crouched = false): keyof typeof PART_DAMAGE | null {
-  const top = crouched ? 1.15 : 1.82;
+  // Tall people are drawn up to ~1.95 m: the volume covers the tallest head, so a round that visibly
+  // lands on a head always counts. The head is a little forgiving sideways.
+  const top = crouched ? 1.2 : 1.98;
   const neck = crouched ? 0.8 : 1.5;
   if (y < 0 || y > top) return null;
-  if (y > neck) return side < 0.17 ? 'head' : null; // the head is narrow: wide of it is a miss
+  if (y > neck) return side < 0.2 ? 'head' : null; // wide of the head is a miss
   if (side > 0.42) return null;
   if (side > 0.27) return 'arm';
   return y < (crouched ? 0.35 : 0.85) ? 'leg' : 'torso';
@@ -1768,8 +1780,11 @@ export class Simulation {
       if (v !== pv && this.playerOnFoot && !this.death && this.mode.mode === 'onFoot') {
         for (const c of collisionCircles(v)) {
           if (dist2(this.px, this.pz, c.x, c.z) > (c.r + 0.45) ** 2) continue;
-          // Getting hit by a car: real speeds hurt a lot, and you go flying.
-          this.hurtPlayer(sp < 4 ? sp * 2 : (sp - 2) * 4.5);
+          // Getting hit by a car hurts and you go flying, but one hit never kills you outright: the
+          // contact counts once per car per second (it used to land again every step it overlapped).
+          if (this.time - (this.runOverAt.get(v.id) ?? -99) < 1) break;
+          this.runOverAt.set(v.id, this.time);
+          this.hurtPlayer(runOverDamage(sp, this.player.health));
           knockDown(this.player, v.vx * 0.7, v.vz * 0.7, Math.min(7, sp * 0.35), sp > 6 ? 1.8 : 0.9);
           if (v.driver === 'npc') {
             const b = this.traffic.get(v.id);
@@ -3224,6 +3239,8 @@ export class Simulation {
   }
   /** Pedestrians you hit with a car, and when (so a death replaces the hit, not stacks on it). */
   private recentlyHit = new Map<number, number>();
+  /** When each car last knocked the player down (one hit per car per second). */
+  private runOverAt = new Map<number, number>();
 
   // ------------------------------------------------------------ services
 
