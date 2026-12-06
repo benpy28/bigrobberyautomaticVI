@@ -1,8 +1,10 @@
 /**
  * Bodies don't pass through each other (pure: no Three.js, no DOM).
  *
- * - People are pushed out of every vehicle's collision circles each step (parked and slow cars
- *   included). This is only the contact: being hit by a moving car (damage, knockdown) is the
+ * - People are pushed out of every vehicle each step (parked and slow cars included). A vehicle
+ *   is the same oriented boxes the player's foot collision uses (`vehicleFootBoxes`: the body to
+ *   the beltline plus the cabin to the roof), so someone standing on a bonnet or a roof stays
+ *   there. This is only the contact: being hit by a moving car (damage, knockdown) is the
  *   simulation's run-over path.
  * - People keep a little apart from each other: a soft push along the line between them, and
  *   someone walking into another person steps to their right so two people meeting head-on
@@ -11,7 +13,9 @@
  * Both use a uniform grid (spatial hash) so ~100 people and ~100 cars cost a few thousand
  * cheap distance checks a step.
  */
-import { collisionCircles, type VehicleState } from '../vehicle/vehicle';
+import type { VehicleState } from '../vehicle/vehicle';
+import { vehicleFootBoxes } from '../vehicle/bodyBox';
+import { blocks, type FootBox, pushOutOfBox } from '../core/footCollision';
 
 export interface Body {
   x: number;
@@ -28,18 +32,18 @@ function key(cx: number, cz: number): number {
   return (cx + 4096) * 8192 + (cz + 4096);
 }
 
-interface Circle {
-  x: number;
-  z: number;
-  r: number;
-  y: number;
+interface Entry {
+  box: FootBox;
   boat: boolean;
+  /** Bounding radius of the box on the ground plane. */
+  rad: number;
 }
 
-/** Vehicles' collision circles bucketed by an 8 m grid (rebuilt each step). */
+/** Vehicles' foot-collision boxes bucketed by an 8 m grid (rebuilt each step). */
 export class VehicleGrid {
-  private cells = new Map<number, Circle[]>();
-  private pool: Circle[][] = [];
+  private cells = new Map<number, Entry[]>();
+  private pool: Entry[][] = [];
+  private boxes: FootBox[] = [];
 
   build(vehicles: readonly VehicleState[], skip?: (v: VehicleState) => boolean): void {
     for (const list of this.cells.values()) {
@@ -47,16 +51,55 @@ export class VehicleGrid {
       this.pool.push(list);
     }
     this.cells.clear();
+    const boxes = this.boxes;
     for (const v of vehicles) {
       if (skip?.(v)) continue;
-      for (const c of collisionCircles(v)) {
-        const k = key(Math.floor(c.x / VCELL), Math.floor(c.z / VCELL));
-        let list = this.cells.get(k);
-        if (!list) {
-          list = this.pool.pop() ?? [];
-          this.cells.set(k, list);
+      boxes.length = 0;
+      vehicleFootBoxes(v, boxes);
+      const boat = v.spec.body === 'boat';
+      for (const b of boxes) {
+        const rad = Math.hypot(b.hw, b.hl);
+        const e: Entry = { box: b, boat, rad };
+        // A box goes in every cell its bounding circle touches.
+        const cx0 = Math.floor((b.x - rad) / VCELL);
+        const cx1 = Math.floor((b.x + rad) / VCELL);
+        const cz0 = Math.floor((b.z - rad) / VCELL);
+        const cz1 = Math.floor((b.z + rad) / VCELL);
+        for (let cx = cx0; cx <= cx1; cx++) {
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const k = key(cx, cz);
+            let list = this.cells.get(k);
+            if (!list) {
+              list = this.pool.pop() ?? [];
+              this.cells.set(k, list);
+            }
+            list.push(e);
+          }
         }
-        list.push({ x: c.x, z: c.z, r: c.r, y: v.y, boat: v.spec.body === 'boat' });
+      }
+    }
+  }
+
+  /**
+   * Vehicle boxes within r of (x, z); boats only if `boats`. A box near a cell edge can come
+   * up twice: every caller (push-out, support, vault probe) is fine with that.
+   */
+  forEachBox(x: number, z: number, r: number, fn: (b: FootBox) => void, boats = false): void {
+    const cx0 = Math.floor((x - r) / VCELL);
+    const cx1 = Math.floor((x + r) / VCELL);
+    const cz0 = Math.floor((z - r) / VCELL);
+    const cz1 = Math.floor((z + r) / VCELL);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const list = this.cells.get(key(cx, cz));
+        if (!list) continue;
+        for (const e of list) {
+          if (e.boat && !boats) continue;
+          const dx = x - e.box.x;
+          const dz = z - e.box.z;
+          const m = r + e.rad;
+          if (dx * dx + dz * dz <= m * m) fn(e.box);
+        }
       }
     }
   }
@@ -64,39 +107,16 @@ export class VehicleGrid {
   /**
    * Push a person of radius r out of any vehicle they overlap (and take away their speed into
    * it). Boats only push swimmers (someone on the quay or the beach can step aboard a moored
-   * boat whose hull reaches under the shore). Returns true if they were touching one.
+   * boat whose hull reaches under the shore). Someone standing on a roof or a bonnet stays up
+   * there. Returns true if they were touching one.
    */
   pushOut(b: Body, r: number, swimming = false): boolean {
     let touched = false;
-    const cx = Math.floor(b.x / VCELL);
-    const cz = Math.floor(b.z / VCELL);
-    for (let i = -1; i <= 1; i++) {
-      for (let j = -1; j <= 1; j++) {
-        const list = this.cells.get(key(cx + i, cz + j));
-        if (!list) continue;
-        for (const c of list) {
-          if (c.boat && !swimming) continue;
-          // Up on a bridge over a boat, or down in the water under a car on the bridge.
-          if (Math.abs(b.y - c.y) > 1.6) continue;
-          const dx = b.x - c.x;
-          const dz = b.z - c.z;
-          const min = c.r + r;
-          const d2 = dx * dx + dz * dz;
-          if (d2 >= min * min) continue;
-          const d = Math.sqrt(d2);
-          const nx = d > 1e-6 ? dx / d : 1;
-          const nz = d > 1e-6 ? dz / d : 0;
-          b.x = c.x + nx * min;
-          b.z = c.z + nz * min;
-          const vn = b.vx * nx + b.vz * nz;
-          if (vn < 0) {
-            b.vx -= vn * nx;
-            b.vz -= vn * nz;
-          }
-          touched = true;
-        }
-      }
-    }
+    this.forEachBox(b.x, b.z, r, (box) => {
+      // Up on a bridge over a vehicle, or down in the water under a car on the bridge.
+      if (b.y < box.y0 - 1.6 || !blocks(box, b.y)) return;
+      if (pushOutOfBox(b, r, box)) touched = true;
+    }, swimming);
     return touched;
   }
 }

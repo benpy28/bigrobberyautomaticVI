@@ -25,6 +25,7 @@
 import { segmentVsAABB } from '../core/math';
 import { collisionCircles, crashDamage, impactAt, type VehicleState } from '../vehicle/vehicle';
 import type { City, Prop } from './city';
+import type { FootBox } from '../core/footCollision';
 
 export type StreetKind = Prop['kind'] | 'signal';
 export type PropClass = 'rooted' | 'pole' | 'breakaway';
@@ -120,7 +121,13 @@ export interface KnockVehicle {
   spec: { length: number; width: number };
 }
 
-type StreetCity = Pick<City, 'props'> & Partial<Pick<City, 'roadsX' | 'roadsZ' | 'traffic' | 'forEachSolidNear'>>;
+/** Low things people on foot meet as boxes (length along the local x, depth, top height). */
+const LOW_SHAPE: Partial<Record<StreetKind, { len: number; depth: number; h: number }>> = {
+  planter: { len: 1.2, depth: 0.6, h: 0.75 },
+  bench: { len: 1.8, depth: 0.6, h: 0.8 },
+};
+
+type StreetCity = Pick<City, 'props'> & Partial<Pick<City, 'roadsX' | 'roadsZ' | 'traffic' | 'forEachSolidNear' | 'groundHeight'>>;
 
 const CELL = 8;
 
@@ -408,9 +415,9 @@ export class StreetProps {
    * People on foot against standing poles and trees: push the circle (x, z, r) out of
    * any rooted item or thin pole. Returns the corrected position (unchanged if clear).
    */
-  pushOut(x: number, z: number, r: number): { x: number; z: number } {
+  pushOut(x: number, z: number, r: number, lowAsBoxes = false): { x: number; z: number } {
     this.near(x, z, r + 1, (_i, p) => {
-      if (p.cls === 'breakaway') return;
+      if (p.cls === 'breakaway' || (lowAsBoxes && LOW_SHAPE[p.kind])) return;
       const dx = x - p.x;
       const dz = z - p.z;
       const d = Math.hypot(dx, dz);
@@ -422,6 +429,23 @@ export class StreetProps {
       z = p.z + nz * min;
     });
     return { x, z };
+  }
+
+  /**
+   * Low street furniture (planters, benches) as boxes with a top, for people on foot
+   * (footCollision.ts): something to vault or stand on. Sizes follow the models
+   * (cityMesh.ts: the box's length runs along the prop's local x, (cos rot, -sin rot)).
+   * With these, call `pushOut(..., true)` so planters aren't circles as well.
+   */
+  footBoxes(x: number, z: number, reach: number, fn: (b: FootBox) => void): void {
+    this.near(x, z, reach + 1.2, (i, p) => {
+      const s = LOW_SHAPE[p.kind];
+      if (!s) return;
+      const rot = this.city.props[i]?.rot ?? 0;
+      const gy = this.city.groundHeight ? this.city.groundHeight(p.x, p.z) : 0;
+      // heading = rot: right(rot) = (-cos rot, sin rot) runs along the local x axis, forward across it.
+      fn({ x: p.x, z: p.z, heading: rot, hw: s.len / 2, hl: s.depth / 2, y0: gy, y1: gy + s.h, kind: 'prop', id: -1 - i });
+    });
   }
 
   /**

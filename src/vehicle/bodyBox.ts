@@ -9,6 +9,7 @@
  * clean over the gameplay box.
  */
 import type { VehicleSpec } from './specs';
+import type { FootBox } from '../core/footCollision';
 
 type BodySpec = Pick<VehicleSpec, 'body' | 'height'>;
 
@@ -33,4 +34,49 @@ export function bodyTop(spec: BodySpec): number {
 /** Height of the beltline (bottom of the side glass) above v.y: below is bodywork, above is glass. */
 export function beltLine(spec: BodySpec): number {
   return bodyLift(spec) + spec.height * 0.55;
+}
+
+/**
+ * Where the cabin (glasshouse up to the roof) runs along the car, as [rear, front] metres
+ * forward of the centre, or null when the whole body is roof-high (vans, buses, trucks,
+ * the cable car) or there's no cabin (bikes, boats, the tank, the buggy).
+ * Matches the Low/High models (vehicleModel.ts: cabOff, cabLen).
+ */
+export function cabinSpan(spec: Pick<VehicleSpec, 'body' | 'length'>): [number, number] | null {
+  const L = spec.length;
+  switch (spec.body) {
+    case 'car': return [-0.31 * L, 0.19 * L];
+    case 'limo': return [-0.39 * L, 0.27 * L];
+    case 'hatch': return [-0.415 * L, 0.135 * L];
+    case 'coupe': return [-0.27 * L, 0.15 * L];
+    case 'super': return [-0.19 * L, 0.15 * L];
+    case 'suv': return [-0.41 * L, 0.21 * L];
+    case 'pickup': return [-0.05 * L, 0.3 * L];
+    default: return null;
+  }
+}
+
+/**
+ * A vehicle as people on foot meet it (footCollision.ts): the body up to the beltline over
+ * the whole footprint, plus the cabin up to the roof where there is one. So a bonnet or a
+ * boot is vaultable, the roof is something to climb onto, and a van's side is a wall.
+ * Appends to `out`.
+ */
+export function vehicleFootBoxes(
+  v: { id: number; x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'body' | 'height' | 'width' | 'length'> },
+  out: FootBox[],
+): void {
+  const s = v.spec;
+  const hw = s.width / 2;
+  const hl = s.length / 2;
+  const cab = cabinSpan(s);
+  if (!cab) {
+    out.push({ x: v.x, z: v.z, heading: v.heading, hw, hl, y0: v.y, y1: v.y + bodyTop(s), kind: 'vehicle', id: v.id });
+    return;
+  }
+  out.push({ x: v.x, z: v.z, heading: v.heading, hw, hl, y0: v.y, y1: v.y + beltLine(s), kind: 'vehicle', id: v.id });
+  const mid = (cab[0] + cab[1]) / 2;
+  const fx = Math.sin(v.heading);
+  const fz = Math.cos(v.heading);
+  out.push({ x: v.x + fx * mid, z: v.z + fz * mid, heading: v.heading, hw, hl: (cab[1] - cab[0]) / 2, y0: v.y, y1: v.y + bodyTop(s), kind: 'vehicle', id: v.id });
 }
