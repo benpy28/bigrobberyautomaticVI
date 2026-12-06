@@ -54,6 +54,8 @@ try {
 }
 const quality = presetQuality(preset);
 const view = new GameRenderer(sim, canvas, quality);
+// Matches the renderer's car draw distance: nothing ambient pops in or out in view closer than this.
+sim.drawDistance = quality === 'low' ? 180 : quality === 'ultra' ? 700 : 420;
 const dynRes = preset === 'phone' ? applyPhonePreset(view) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);

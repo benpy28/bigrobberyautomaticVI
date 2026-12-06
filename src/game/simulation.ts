@@ -63,6 +63,10 @@ export const TRAFFIC_SPAWN_MIN = 90;
 export const TRAFFIC_SPAWN_MAX = 210;
 export const TRAFFIC_DESPAWN = 250;
 export const PED_DESPAWN = 150;
+/** Half-angle of the view cone (radians) used to keep spawning out of sight: wider than any lens, with margin. */
+export const VIEW_HALF_ANGLE = 1.15;
+/** People are small: past this they're not worth keeping in view. */
+export const PED_DRAW = 250;
 const ALARM_CAMERA = -1;
 
 export interface Tracer {
@@ -423,6 +427,54 @@ export class Simulation {
   }
 
   /** Player position (follows the vehicle while driving). */
+  /**
+   * How far cars are drawn (main.ts sets it from the graphics setting). Ambient cars and people
+   * never pop in or out in the camera's view closer than this: they spawn and despawn only out of
+   * sight (behind the camera, or hidden by buildings).
+   */
+  drawDistance = 420;
+
+  /** The camera as the simulation knows it: behind the player (further back in a car), looking along cameraYaw. */
+  viewpoint(): { x: number; y: number; z: number; fx: number; fz: number } {
+    const f = forward(this.lastInput.cameraYaw);
+    const back = this.playerVehicle ? 8 : 5;
+    const y = (this.playerVehicle ? this.playerVehicle.y : this.player.y) + 2.6;
+    return { x: this.px - f.x * back, y, z: this.pz - f.z * back, fx: f.x, fz: f.z };
+  }
+
+  /**
+   * Could the camera see a thing at (x, y, z)? In the view cone and not hidden behind a building
+   * (a cheap march along the sight line against roof heights).
+   */
+  inView(x: number, z: number, y = this.city.groundHeight(x, z) + 1): boolean {
+    const c = this.viewpoint();
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 2) return true;
+    if ((dx * c.fx + dz * c.fz) / d < Math.cos(VIEW_HALF_ANGLE)) return false;
+    const n = Math.min(160, Math.ceil(d / 4));
+    for (let i = 1; i < n; i++) {
+      const t = i / n;
+      const roof = this.city.roofAt(c.x + dx * t, c.z + dz * t);
+      if (roof > c.y + (y - c.y) * t) return false;
+    }
+    return true;
+  }
+
+  private keptCars = new Map<number, number>();
+  private keptPeds = new Map<number, number>();
+
+  /** inView for something being kept because it's in sight, re-checked at most every 0.3 s. */
+  private stillInView(kept: Map<number, number>, id: number, x: number, z: number, y: number): boolean {
+    const until = kept.get(id);
+    if (until !== undefined && until > this.time) return true;
+    const seen = this.inView(x, z, y);
+    if (seen) kept.set(id, this.time + 0.3);
+    else kept.delete(id);
+    return seen;
+  }
+
   get px(): number {
     return this.player.x;
   }
@@ -4140,6 +4192,7 @@ export class Simulation {
       const d = dist(s.x, s.z, this.px, this.pz);
       if (d < (first ? 10 : 70) || d > 200) continue;
       if (this.vehicles.some((v) => dist2(v.x, v.z, s.x, s.z) < 49)) continue;
+      if (!first && this.inView(s.x, s.z)) continue;
       const kinds = CIVILIAN_KINDS.filter((k) => k !== 'bus' && k !== 'truck' && k !== 'armored');
       const v = this.spawnVehicle(this.parkRng.pick(kinds), s.x, s.z, s.heading);
       v.driver = 'none';
@@ -4828,7 +4881,11 @@ export class Simulation {
         continue;
       }
       const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
-      if (d > limit) this.removeVehicle(v.id);
+      // Ambient cars in plain view stay until they're past the draw distance (no popping out).
+      if (d > limit && (u || d > Math.max(limit, this.drawDistance) || !this.stillInView(this.keptCars, v.id, v.x, v.z, v.y + 1))) {
+        this.keptCars.delete(v.id);
+        this.removeVehicle(v.id);
+      }
     }
     this.peds = this.peds.filter((p) => {
       const d = dist(p.x, p.z, this.px, this.pz);
@@ -4842,7 +4899,11 @@ export class Simulation {
         if (p.deadTime >= 90 || d >= PED_DESPAWN) this.bodies.delete(p.id);
         return p.deadTime < 90 && d < PED_DESPAWN;
       }
-      return d < PED_DESPAWN;
+      // Someone in plain view isn't whisked away: they go once out of sight (or really far).
+      if (d < PED_DESPAWN) return true;
+      const keep = d < PED_DRAW && this.stillInView(this.keptPeds, p.id, p.x, p.z, p.y + 1);
+      if (!keep) this.keptPeds.delete(p.id);
+      return keep;
     });
   }
 
@@ -4857,6 +4918,7 @@ export class Simulation {
       const d = dist(pose.x, pose.z, this.px, this.pz);
       if (d < TRAFFIC_SPAWN_MIN || d > TRAFFIC_SPAWN_MAX) continue;
       if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 144)) continue;
+      if (this.inView(pose.x, pose.z)) continue;
       const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
       v.driver = 'npc';
       this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
@@ -4879,6 +4941,7 @@ export class Simulation {
       const d = dist(pose.x, pose.z, this.px, this.pz);
       if (d < (initial ? 25 : TRAFFIC_SPAWN_MIN) || d > TRAFFIC_SPAWN_MAX) continue;
       if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 100)) continue;
+      if (!initial && this.inView(pose.x, pose.z)) continue;
       const v = this.spawnVehicle(this.rng.pick(CIVILIAN_KINDS), pose.x, pose.z, pose.heading);
       v.driver = 'npc';
       if (!initial) {
@@ -4897,6 +4960,7 @@ export class Simulation {
       const node = this.city.peds.nodes[id];
       const d = dist(node.x, node.z, this.px, this.pz);
       if (d > 130 || d < (initial ? 6 : 55)) continue;
+      if (!initial && this.inView(node.x, node.z)) continue;
       const p = this.spawnPed(node.x + this.rng.range(-1, 1), node.z + this.rng.range(-1, 1));
       const nb = this.city.peds.neighbours(id);
       p.from = id;
