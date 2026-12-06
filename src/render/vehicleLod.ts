@@ -20,15 +20,29 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { VehicleModel } from './vehicleModel';
 import { isLampMesh } from './carLamps';
 import { prof } from './frameProfiler';
+import { NEAR_SHADOW_LAYER } from './cityShadow';
 
 export const LOD_MID = 38;
 export const LOD_FAR = 95;
+/**
+ * A parked car that has never been touched goes to the merged copy from this close: its wheels don't
+ * turn, it has no dents or holes, so the merged copy is the same picture (the kerbs are lined with them).
+ */
+export const LOD_MID_PARKED = 16;
 
-/** Shared materials for the baked plain parts (colour per vertex). */
-const REST_MATT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.05 });
-const REST_METAL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.85 });
+/**
+ * Shared materials for the baked plain parts (colour per vertex), in a few roughness steps so the
+ * merged copy keeps each part's sheen (rubber stays dull, trim keeps its gloss). All one program.
+ */
+const REST_MATT = [0.4, 0.62, 0.85].map((roughness) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0.05 }));
+const REST_METAL = [0.32, 0.55].map((roughness) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0.85 }));
 /** For the precompile pass (the renderer compiles every material before play). */
-export const LOD_MATERIALS: THREE.Material[] = [REST_MATT, REST_METAL];
+export const LOD_MATERIALS: THREE.Material[] = [...REST_MATT, ...REST_METAL];
+/** The shared baked material for a plain part of this roughness / metalness. */
+export function restMaterial(roughness: number, metalness: number): THREE.MeshStandardMaterial {
+  if (metalness >= 0.5) return REST_METAL[roughness < 0.44 ? 0 : 1];
+  return REST_MATT[roughness < 0.5 ? 0 : roughness < 0.74 ? 1 : 2];
+}
 /** Hysteresis (m) so a car on the boundary doesn't flip every frame. */
 const HYST = 8;
 
@@ -57,6 +71,8 @@ export interface LodState {
   hidden: THREE.Object3D[];
   meshes: THREE.Mesh[];
   burnt: boolean;
+  /** The proxy casts into the near shadow cascade only (a parked car). */
+  nearShadow: boolean;
   /** This model can't use a proxy: always full detail. */
   failed: boolean;
   /** Small per-car extras (cabin clutter): left out at the far level, like the template's small parts. */
@@ -200,7 +216,7 @@ function plainMaterial(mt: THREE.Material, isPaint: boolean): THREE.Material | n
   if (mt.transparent || mt.vertexColors || sm.map || sm.emissiveMap || sm.alphaMap || mt.side !== THREE.FrontSide) return null;
   if (sm.emissive && sm.emissive.getHex() !== 0) return null;
   if (mt.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return null;
-  return sm.metalness >= 0.5 ? REST_METAL : REST_MATT;
+  return restMaterial(sm.roughness, sm.metalness);
 }
 
 /** Position + normal + the material's colour per vertex, unindexed (so any parts merge). */
@@ -246,12 +262,13 @@ function flipWinding(g: THREE.BufferGeometry): void {
 }
 
 export function newLodState(): LodState {
-  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, failed: false, extras: null };
+  return { level: 0, proxy: null, proxyMeshes: [], hidden: [], meshes: [], burnt: false, nearShadow: false, failed: false, extras: null };
 }
 
-/** Which level a car at `dist` metres should be drawn at. */
-export function lodLevel(cur: number, dist: number): number {
-  const mid = cur >= 1 ? LOD_MID - HYST : LOD_MID;
+/** Which level a car at `dist` metres should be drawn at (`parked`: an untouched parked car). */
+export function lodLevel(cur: number, dist: number, parked = false): number {
+  const m0 = parked ? LOD_MID_PARKED : LOD_MID;
+  const mid = cur >= 1 ? m0 - (parked ? 3 : HYST) : m0;
   const far = cur >= 2 ? LOD_FAR - HYST : LOD_FAR;
   return dist > far ? 2 : dist > mid ? 1 : 0;
 }
@@ -260,8 +277,8 @@ export function lodLevel(cur: number, dist: number): number {
  * Switch a car's level. Returns false (and stays at full detail) if this model can't use a proxy
  * (its structure differs from its kind's template).
  */
-export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, level: number, burnt: boolean): boolean {
-  if (level === st.level && burnt === st.burnt) return true;
+export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, level: number, burnt: boolean, nearShadow = false): boolean {
+  if (level === st.level && burnt === st.burnt && nearShadow === st.nearShadow) return true;
   if (!st.meshes.length) st.meshes = meshesOf(m.root);
   const k = key(spec, st.meshes.length);
   // A model variant not seen before: merge it now unless another merge already ran this frame.
@@ -278,6 +295,7 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
   if (st.proxy) st.proxy.visible = false;
   st.level = level;
   st.burnt = burnt;
+  st.nearShadow = nearShadow;
   if (level === 0) return true;
   if (!st.proxy) {
     st.proxy = new THREE.Group();
@@ -297,6 +315,8 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     const pm = st.proxyMeshes[i];
     pm.material = s.shared ?? st.meshes[s.src].material;
     pm.castShadow = s.cast && level === 1;
+    // A parked car's copy casts into the near cascade only (past ~60 m its shadow is a few texels under it).
+    pm.layers.set(nearShadow ? NEAR_SHADOW_LAYER : 0);
     pm.visible = !(s.small && level === 2);
   });
   st.proxy.visible = true;
@@ -362,7 +382,7 @@ export function lodTemplateMeshes(): THREE.Mesh[] {
   for (const t of templates.values()) {
     if (!t) continue;
     for (const s of t.slots) {
-      const mesh = new THREE.Mesh(s.geo, s.shared ?? REST_MATT);
+      const mesh = new THREE.Mesh(s.geo, s.shared ?? REST_MATT[1]);
       mesh.castShadow = s.cast;
       out.push(mesh);
     }

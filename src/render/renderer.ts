@@ -70,7 +70,7 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[] }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
   /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
@@ -1392,13 +1392,19 @@ export class GameRenderer {
       m.root.position.set(vp[0], vp[1], vp[2]);
       const camD = Math.hypot(vp[0] - this.camera.position.x, vp[2] - this.camera.position.z);
       m.root.visible = camD < this.carDraw;
+      // Out of range: not drawn, so its ~150 nodes needn't have their matrices walked either.
+      m.root.matrixWorldAutoUpdate = m.root.visible;
       if (!m.root.visible) continue;
+      const parked = this.untouchedParked(v, m);
       // Ultra: past ~70 m a car is drawn from a merged copy of its model (vehicleLod.ts).
       if (this.ultra) {
         const st = (m.lod ??= newLodState());
         if (!st.failed) {
-          const lv = lodLevel(st.level, camD);
-          if (lv !== st.level || m.burnt !== st.burnt) applyLod(v.spec, m, st, lv, m.burnt);
+          // An untouched parked car is the same picture merged: from closer, and shadows near only.
+          const lv = lodLevel(st.level, camD, parked);
+          if (lv !== st.level || m.burnt !== st.burnt || parked !== st.nearShadow) applyLod(v.spec, m, st, lv, m.burnt, parked);
+          // (dev: the draw census files each car under its level)
+          m.root.name = st.level === 0 ? 'car0' : st.level === 1 ? 'car1' : 'car2';
         }
       }
       // Sit on the hill: pitch with the slope ahead, roll with the slope across.
@@ -1481,7 +1487,8 @@ export class GameRenderer {
       }
       applyDamage(m, v);
       // Lamps follow use (carLamps.ts); the nearest lit cars get a real beam.
-      if (updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0) && this.headPool && camD < 90) {
+      const lit = updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0);
+      if (lit && this.headPool && camD < 90) {
         const o = beamOrigin(m);
         const fz = o ? o.z : v.spec.length / 2;
         const fx = Math.sin(vp[3]);
@@ -1509,6 +1516,20 @@ export class GameRenderer {
         for (const pm of m.paint) pm.material = BURNT;
         if (m.underglow) m.underglow.visible = false;
       }
+      // A parked car that hasn't changed since last frame keeps last frame's matrices: three skips its
+      // whole subtree (the kerbs are lined with them). Anything that moves a part changes the key first.
+      const fk = (m.frozen ??= new Float64Array(8));
+      const same = parked && fk[0] === vp[0] && fk[1] === vp[1] && fk[2] === vp[2] && fk[3] === vp[3] && fk[4] === (m.lod?.level ?? 0) && fk[5] === (lit ? 1 : 0) + (lampEnv.dark ? 2 : 0) + (v.alarm > 0 ? 4 : 0) && fk[6] === v.wheelSpin && fk[7] === m.root.children.length + m.body.children.length * 1000;
+      fk[0] = vp[0];
+      fk[1] = vp[1];
+      fk[2] = vp[2];
+      fk[3] = vp[3];
+      fk[4] = m.lod?.level ?? 0;
+      fk[5] = (lit ? 1 : 0) + (lampEnv.dark ? 2 : 0) + (v.alarm > 0 ? 4 : 0);
+      fk[6] = v.wheelSpin;
+      fk[7] = m.root.children.length + m.body.children.length * 1000;
+      if (!parked) fk[0] = NaN;
+      m.root.matrixWorldAutoUpdate = !same;
     }
     this.headPool?.commit(dt);
     for (const [id, m] of this.vehicles) {
@@ -1517,6 +1538,22 @@ export class GameRenderer {
       releaseModel(m);
       this.vehicles.delete(id);
     }
+  }
+
+  /**
+   * A parked car nobody has touched: not moving, no damage of any kind, doors shut. Its merged copy
+   * (vehicleLod.ts) looks the same, so it can be used from much closer.
+   */
+  private untouchedParked(v: import('../vehicle/vehicle').VehicleState, m: VehicleModel & { burnt: boolean; doorS?: DoorState }): boolean {
+    if (!this.sim.parked.has(v.id) || v.driver !== 'none' || !v.alive || m.burnt) return false;
+    if (v.vx !== 0 || v.vz !== 0 || v.tip !== 0 || v.flats !== 0 || v.glass !== 0) return false;
+    const d = v.damage;
+    if (d.front !== 0 || d.rear !== 0 || d.left !== 0 || d.right !== 0) return false;
+    for (let i = 0; i < v.parts.length; i++) if (v.parts[i] !== 0) return false;
+    const ud = m.body.userData;
+    if ((ud.holes as unknown[] | undefined)?.length || ud.dents) return false;
+    if (m.doorS && doorShown(m.doorS)) return false;
+    return !this.doorOpenUntil.has(v.id);
   }
 
   private drawPeople(): void {

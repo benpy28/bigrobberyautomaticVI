@@ -80,3 +80,40 @@ describe('new car models per frame', () => {
     expect(admitBuild(0, 701, 700, false)).toBe(false);
   });
 });
+
+describe('level by distance', () => {
+  it('a moving car merges at LOD_MID, an untouched parked one from LOD_MID_PARKED, both with hysteresis', () => {
+    const { lodLevel, LOD_MID, LOD_MID_PARKED, LOD_FAR } = L;
+    expect(LOD_MID_PARKED).toBeLessThan(LOD_MID);
+    expect(lodLevel(0, LOD_MID - 1)).toBe(0);
+    expect(lodLevel(0, LOD_MID + 1)).toBe(1);
+    expect(lodLevel(1, LOD_MID - 2)).toBe(1); // stays merged just inside the line
+    expect(lodLevel(0, LOD_MID_PARKED - 1, true)).toBe(0);
+    expect(lodLevel(0, LOD_MID_PARKED + 1, true)).toBe(1);
+    expect(lodLevel(1, LOD_MID_PARKED - 1, true)).toBe(1);
+    expect(lodLevel(1, LOD_MID_PARKED - 5, true)).toBe(0);
+    expect(lodLevel(1, LOD_FAR + 1, true)).toBe(2);
+  });
+
+  it('plain parts keep their sheen in steps (rubber dull, trim glossy), all on shared materials', () => {
+    const { restMaterial, LOD_MATERIALS } = L;
+    const tyre = restMaterial(0.82, 0);
+    const trim = restMaterial(0.35, 0.1);
+    const chrome = restMaterial(0.2, 0.9);
+    expect(tyre.roughness).toBeGreaterThan(0.8);
+    expect(trim.roughness).toBeLessThan(0.45);
+    expect(chrome.metalness).toBeGreaterThan(0.8);
+    for (const m of [tyre, trim, chrome]) expect(LOD_MATERIALS).toContain(m);
+  });
+
+  it('the merged copy of a parked car casts into the near shadow cascade only', () => {
+    const spec = SPECS.sedan;
+    const m = buildVehicle(spec, spec.colors[0], true);
+    const st = L.newLodState();
+    L.lodFrame();
+    L.applyLod(spec, m, st, 1, false, true);
+    expect(st.proxyMeshes.every((p) => p.layers.mask === 1 << 2)).toBe(true);
+    L.applyLod(spec, m, st, 1, false, false);
+    expect(st.proxyMeshes.every((p) => p.layers.mask === 1)).toBe(true);
+  });
+});
