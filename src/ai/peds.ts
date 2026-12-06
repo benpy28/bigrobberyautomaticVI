@@ -92,6 +92,12 @@ export interface PedState {
   gunDropped?: boolean;
   /** In the water (knocked off a quay): swimming for the nearest bank. */
   swimming?: boolean;
+  /** Getting nowhere (see sidestep): where they were, for how long, and a sidestep under way. */
+  stuckX?: number;
+  stuckZ?: number;
+  stuckT?: number;
+  sidestepT?: number;
+  sidestepSide?: number;
 }
 
 export const PED_RADIUS = 0.35;
@@ -231,9 +237,50 @@ export function stepCivilian(p: PedState, ctx: AiContext, dt: number): void {
       p.to = nearest;
     }
   }
+  if (!p.fixed) {
+    const k = sidestep(p, tvx, tvz, dt);
+    if (k !== 0) {
+      const t = tvx;
+      tvx = -tvz * k;
+      tvz = t * k;
+    }
+  }
   integrate(p, tvx, tvz, dt, city);
   if (p.mode === 'watch') p.heading = Math.atan2(p.threatX - p.x, p.threatZ - p.z);
   else if (p.mode === 'idle' && p.fixed && Math.hypot(p.vx, p.vz) < 0.3) p.heading = p.fixed.facing;
+}
+
+/** Trying to walk somewhere but still within this of one spot (m) after STUCK_AFTER s: sidestep. */
+const STUCK_R = 2;
+const STUCK_AFTER = 3;
+const SIDESTEP_TIME = 1.5;
+
+/**
+ * Someone walking into a corner they can't get out of (between a stopped van's nose and the side
+ * of a parked car, say) slides along one and back along the other for ever, and the van waits for
+ * them. After a few seconds of getting nowhere they step sideways for a moment (a quarter turn
+ * from where they were heading, the other way each time) and try again from there.
+ * Returns 0, or the side to turn the wanted velocity to (+1 / -1).
+ */
+export function sidestep(p: PedState, tvx: number, tvz: number, dt: number): number {
+  if ((p.sidestepT ?? 0) > 0) {
+    p.sidestepT! -= dt;
+    return p.sidestepSide ?? 1;
+  }
+  const dx = p.x - (p.stuckX ?? 1e9);
+  const dz = p.z - (p.stuckZ ?? 1e9);
+  if (tvx * tvx + tvz * tvz < 0.25 || dx * dx + dz * dz > STUCK_R * STUCK_R) {
+    p.stuckX = p.x;
+    p.stuckZ = p.z;
+    p.stuckT = 0;
+    return 0;
+  }
+  p.stuckT = (p.stuckT ?? 0) + dt;
+  if (p.stuckT < STUCK_AFTER) return 0;
+  p.stuckT = 0;
+  p.sidestepT = SIDESTEP_TIME;
+  p.sidestepSide = -(p.sidestepSide ?? -1);
+  return p.sidestepSide;
 }
 
 /**
