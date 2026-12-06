@@ -160,6 +160,15 @@ export function runOverDamage(speed: number, health: number): number {
   return health > 40 ? Math.min(d, health - 10) : d;
 }
 
+/**
+ * Can an arm or leg wound kill? Not the first wound on someone in good shape, but wounds add up:
+ * from the third hit, or once they're down to 40% health, a limb hit takes its full damage.
+ * (Six pistol rounds into anyone kills them.)
+ */
+export function limbCanKill(health: number, maxHealth: number, wounds: number): boolean {
+  return wounds >= 3 || health <= maxHealth * 0.4;
+}
+
 export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
 
 /**
@@ -1454,16 +1463,18 @@ export class Simulation {
   private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
     const cop = p.role === 'cop';
     if (p.gang !== undefined) this.gangHeat[p.gang] = Math.max(this.gangHeat[p.gang], GANG_HOSTILE + 60);
+    p.maxHealth ??= p.health;
+    p.wounds = (p.wounds ?? 0) + 1;
     if (part === 'arm' || part === 'leg') {
-      // Arms and legs hurt (and slow them down) but never kill.
-      amount = Math.min(amount, Math.max(0, p.health - 1));
+      // A first arm or leg wound never kills someone in good shape, but wounds add up:
+      // once they're badly hurt or have been hit a few times, the next one can finish them.
+      if (!limbCanKill(p.health, p.maxHealth, p.wounds)) amount = Math.min(amount, Math.max(0, p.health - 1));
       if (part === 'leg') p.limp = Math.min(0.6, (p.limp ?? 0) + 0.3);
       else if (p.role === 'civ' && p.armed && this.rng.chance(0.5)) {
         p.armed = false; // drops the gun
         if (p.mode === 'fight') p.fists = true;
       }
     }
-    p.maxHealth ??= p.health;
     const killed = hurtPed(p, amount, kx, kz);
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
     this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z });

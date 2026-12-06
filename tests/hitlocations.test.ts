@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Simulation } from '../src/game/simulation';
+import { limbCanKill, Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
 import { createVehicle, NO_INPUT, stepVehicle } from '../src/vehicle/vehicle';
 import { weaponIndex } from '../src/player/player';
@@ -72,18 +72,50 @@ describe('gunfire never blows up a car', () => {
 });
 
 describe('arms and legs', () => {
-  it('leg shots make people limp but never kill them', () => {
+  it('one or two leg shots make people limp without killing them', () => {
     const sim = quiet();
     const p = sim.spawnPed(sim.player.x, sim.player.z + 7, 'civ');
     p.mode = 'idle';
     p.timer = 999;
-    for (let i = 0; i < 60 * 6; i++) {
+    let shots = 0;
+    for (let i = 0; i < 60 * 6 && (p.wounds ?? 0) < 2; i++) {
       p.x = sim.player.x;
       p.z = sim.player.z + 7;
-      sim.step({ ...emptyInput(), ...aimAt(sim, p.x, p.y + 0.5, p.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
+      const f = i % 20 === 0;
+      if (f) shots++;
+      sim.step({ ...emptyInput(), ...aimAt(sim, p.x, p.y + 0.5, p.z), fire: f, firePressed: f }, DT);
     }
+    expect(p.wounds).toBe(2);
     expect(p.alive).toBe(true);
     expect(p.limp ?? 0).toBeGreaterThan(0.25);
+  });
+
+  it('nobody survives six rounds: arm and leg wounds add up and kill', () => {
+    for (const y of [0.5, 1.2]) {
+      const sim = quiet();
+      const p = sim.spawnPed(sim.player.x, sim.player.z + 7, 'civ');
+      p.mode = 'idle';
+      p.timer = 999;
+      let shots = 0;
+      for (let i = 0; i < 60 * 8 && p.alive; i++) {
+        p.x = sim.player.x;
+        p.z = sim.player.z + 7;
+        const f = i % 20 === 0;
+        if (f) shots++;
+        // Leg height, then arm height (aimed off the centre line onto the arm).
+        const side = y > 1 ? 0.34 : 0;
+        sim.step({ ...emptyInput(), ...aimAt(sim, p.x + side, p.y + y, p.z), fire: f, firePressed: f }, DT);
+      }
+      expect(p.alive).toBe(false);
+      expect(shots).toBeLessThanOrEqual(6);
+    }
+  });
+
+  it('limbCanKill: not the first wound on a healthy person; yes once worn down', () => {
+    expect(limbCanKill(60, 60, 1)).toBe(false);
+    expect(limbCanKill(40, 60, 2)).toBe(false);
+    expect(limbCanKill(40, 60, 3)).toBe(true);
+    expect(limbCanKill(20, 60, 2)).toBe(true);
   });
 
   it('a headshot still kills', () => {

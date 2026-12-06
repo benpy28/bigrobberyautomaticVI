@@ -74,6 +74,8 @@ export interface PedState {
   armed: boolean;
   /** Armed, but this is a fist fight (they keep the gun in their pocket). */
   fists?: boolean;
+  /** Rounds / blows taken so far (wounds add up: see limbCanKill). */
+  wounds?: number;
   /** 0..0.6: leg wounds slow them down (they limp). */
   limp?: number;
   /** Crew member (index into GANGS) and the corner they hang out on. */

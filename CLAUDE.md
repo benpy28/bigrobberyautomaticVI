@@ -249,7 +249,7 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Some civilians are brave and fight back when punched (not when a gun is out).
 - Hit locations: tyres burst (grip loss, pull to that side, drag) and take no body damage; gunfire can
   wreck a car to 16% health but never sets it on fire or blows it up (crashes and explosives can).
-  NPCs shot in an arm or leg are hurt (legs: limp, arms: may drop a gun) but limb hits never kill.
+  NPCs shot in an arm or leg are hurt (legs: limp, arms: may drop a gun) A first limb wound never kills someone healthy, but wounds add up (`limbCanKill`: from the third hit or below 40% health a limb hit does full damage), so nobody survives six pistol rounds.
   Drivers die in their seat; getting in drags the body out (no hot-wiring: the keys are in it).
 - Police must never steer straight through buildings: route on roads, cut direct only through a clear
   car-wide corridor. `tests/police.test.ts` drives random pursuits and fails on any wall crash.
