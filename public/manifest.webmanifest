@@ -1,0 +1,9 @@
+{
+  "name": "Big Robbery Automatic VI",
+  "short_name": "Big Robbery VI",
+  "start_url": ".",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0b0618",
+  "theme_color": "#0b0618"
+}

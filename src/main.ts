@@ -11,7 +11,9 @@ import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
-import { loadQuality, nextQuality, QUALITY_LABEL, saveQuality } from './render/quality';
+// Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
+import { applyPhonePreset, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { TouchControls } from './systems/touchUi';
 
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed') ?? 1337) || 1337;
@@ -23,12 +25,23 @@ const playBtn = document.getElementById('play')!;
 const statsEl = document.getElementById('stats')!;
 
 const sim = new Simulation(seed);
-const quality = loadQuality();
+const touchDevice = detectTouch();
+const preset = loadPreset(touchDevice);
+const quality = presetQuality(preset);
 const view = new GameRenderer(sim, canvas, quality);
+const dynRes = preset === 'phone' ? applyPhonePreset(view) : null;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
 const phone = new Phone(sim, ui, (a) => input.queueAction(a));
+const touch = new TouchControls({
+  sim, input,
+  mapEl: () => hud.fullMap.el,
+  mapOpen: () => hud.fullMap.open,
+  pause: () => showOverlay(true),
+  unlockAudio: () => audio.start(),
+});
+if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · ✕: close';
 
 // ---- Saves: autosaved in this browser; only "New save" wipes the record.
 const SAVE_KEY = 'bra6-save-v1';
@@ -66,14 +79,15 @@ if (quality === 'ultra') {
 }
 const gfxBtn = document.getElementById('gfx');
 if (gfxBtn) {
-  gfxBtn.textContent = `Graphics: ${QUALITY_LABEL[quality]}`;
+  gfxBtn.textContent = `Graphics: ${PRESET_LABEL[preset]}`;
   gfxBtn.addEventListener('click', () => {
-    saveQuality(nextQuality(quality));
+    savePreset(nextPreset(preset, touchDevice || touch.enabled));
     save();
     const url = new URL(location.href);
     url.searchParams.delete('low');
     url.searchParams.delete('high');
     url.searchParams.delete('ultra');
+    url.searchParams.delete('phone');
     location.replace(url.toString());
   });
 }
@@ -119,14 +133,14 @@ const showOverlay = (show: boolean) => {
       sim.time > 1
         ? `Cash $${sim.cash.toLocaleString()} · Robberies ${s.robberies} · Mugged ${s.mugged} · Safes ${s.safes} · Cars jacked ${s.carsJacked} · Kills ${s.kills} · Max ★${s.maxStars}`
         : '';
-    playBtn.textContent = sim.time > 1 ? 'RESUME' : 'CLICK TO PLAY';
+    playBtn.textContent = sim.time > 1 ? 'RESUME' : touch.enabled ? 'TAP TO PLAY' : 'CLICK TO PLAY';
     save();
   }
 };
 
 playBtn.addEventListener('click', () => {
   audio.start();
-  canvas.requestPointerLock?.();
+  if (!touch.enabled) canvas.requestPointerLock?.(); // touch screens have no pointer lock: the pause button stops play
   showOverlay(false);
 });
 document.addEventListener('pointerlockchange', () => {
@@ -165,6 +179,8 @@ startLoop(stepper, (_alpha, frameDt) => {
   const aiming = input.isDown('KeyK') || input.rightDown;
   view.render(paused || hud.fullMap.open ? 0 : frameDt, aiming);
   hud.update(view.yaw, frameDt);
+  touch.update();
+  dynRes?.frame(frameDt);
   phone.update(frameDt, view.timeOfDay);
   audio.update();
 }, reportError);

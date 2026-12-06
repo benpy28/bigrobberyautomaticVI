@@ -12,7 +12,7 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
 - URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
   "Graphics" button on the start screen cycles Low -> High -> Ultra, saved in localStorage: low = no shadows/AA, 0.8x
-  resolution, shorter view; ultra = see "Ultra graphics" below), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
+  resolution, shorter view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
 - Browser console: `window.game.sim` / `window.game.view` for debugging
 
 ## Architecture: simulation vs. rendering (the one hard rule)
@@ -56,6 +56,21 @@ Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, sho
 (extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
 spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
+
+## Mobile (phones / tablets, landscape)
+
+- Touch controls only switch on for a coarse pointer (or the first real touch); desktop never builds them. They feed
+  the SAME `InputFrame`: `InputManager.virtualKey/virtualTap` (keys) + `touchHook` (analog stick / pedals) + `mouseDX/DY`
+  (look) + `wheel` (map pinch). Pure mapping in `src/core/touch.ts` (tested in `tests/touch.test.ts`); DOM in
+  `src/systems/touchUi.ts` + `touch.css` (all scoped to `body.touch`, safe-area insets via `env()`).
+- Left thumb: floating stick (rim = sprint; driving: steer, push well up/down = gas/brake). Right thumb: drag to look,
+  FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
+  RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
+  with the prompt's verb). Pause / map / phone beside the minimap. Shop and locker rows, phone apps (tap, tap again to
+  confirm, swipe) and the full map (drag, pinch, ✕) are tappable.
+- Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
+  Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables. City build on Low/Phone: ~22 MB
+  of geometry, ~130-140 MB JS heap (well under iOS Safari's tab limit).
 
 ## Source layout
 

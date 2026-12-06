@@ -208,7 +208,7 @@ export class Hud {
       : '';
     // Early on: how to get your gun out (you start holstered).
     const gunIdx = p.carried.findIndex((c, i) => c && !WEAPONS[i].melee);
-    const drawHint = !v && sim.time < 40 && wpn.melee && gunIdx >= 0 && !sim.death ? `Your ${WEAPONS[gunIdx].label.toLowerCase()} is holstered: press ${gunIdx + 1} or Q to draw it` : '';
+    const drawHint = !v && sim.time < 40 && wpn.melee && gunIdx >= 0 && !sim.death ? `Your ${WEAPONS[gunIdx].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunIdx + 1} or Q`} to draw it` : '';
     const line = jm ? jm.label : hunt || drawHint;
     this.objective.textContent = line;
     this.objective.style.display = line ? 'block' : 'none';
@@ -309,7 +309,7 @@ export class Hud {
     if (sim.muggingTarget) return `Hands up! Keep your gun on them… ${Math.round(sim.muggingTarget.mugged * 100)}%`;
     const v = sim.enterHint;
     if (v) return `${key('F')} ${v.driver === 'npc' || v.driver === 'police' ? 'Jack' : 'Enter'} ${v.spec.label}`;
-    if (armed && this.armedTime < 6) return `Gun out: people notice. Point it at someone close to mug them · ${key('1')} holster`;
+    if (armed && this.armedTime < 6) return `Gun out: people notice. Point it at someone close to mug them · ${document.body.classList.contains('touch') ? 'hold the weapon button to' : key('1')} holster`;
     return '';
   }
 

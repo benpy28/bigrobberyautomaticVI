@@ -16,6 +16,7 @@ import type { Simulation } from '../game/simulation';
 import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
+import { swipeDir } from '../core/touch';
 
 type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news';
 
@@ -62,7 +63,7 @@ export class Phone {
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly act: (a: PlayerAction) => void) {
     this.el = document.createElement('div');
     this.el.className = 'phone';
-    this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div>`;
+    this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div><div class="phone-touchbar"><span data-k="Backspace">‹ Back</span><span data-k="close">Close</span></div>`;
     parent.appendChild(this.el);
     this.screen = this.el.querySelector('.phone-screen')!;
     for (let i = 0; i < 12; i++) this.posts.push(this.randomPost());
@@ -80,7 +81,47 @@ export class Phone {
         you: true,
       });
     });
-    window.addEventListener('keydown', (e) => this.key(e));
+    window.addEventListener('keydown', (e) => this.key(e.code));
+    this.touchInput();
+  }
+
+  /**
+   * Touch screens: tap an app or a row (tap a selected row again to confirm), swipe to
+   * scroll / play, Back and Close under the screen. Same actions as the keys.
+   */
+  private touchInput(): void {
+    let start: { x: number; y: number } | null = null;
+    this.el.addEventListener('pointerdown', (e) => {
+      start = { x: e.clientX, y: e.clientY };
+    });
+    this.el.addEventListener('pointerup', (e) => {
+      if (!start || !this.open) return;
+      const swipe = swipeDir(e.clientX - start.x, e.clientY - start.y);
+      start = null;
+      const t = e.target as HTMLElement;
+      if (swipe) {
+        if (this.app === 'rail') this.key({ left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown' }[swipe]);
+        else if (swipe === 'up') this.key('ArrowDown');
+        else if (swipe === 'down') this.key('ArrowUp');
+        else if (swipe === 'right' && this.app !== 'home') this.key('Backspace');
+        return;
+      }
+      const k = (t.closest('[data-k]') as HTMLElement | null)?.dataset.k;
+      if (k === 'close') return this.toggle();
+      if (k) return this.key(k);
+      if (this.app === 'rail' && this.game?.over) return this.key('Enter');
+      if (this.app === 'loopr' && t.closest('.lp-side')) return this.key('KeyL');
+      const row = t.closest('[data-i]') as HTMLElement | null;
+      if (!row) return;
+      const i = Number(row.dataset.i);
+      if (this.app === 'home') {
+        this.sel = i;
+        return this.key('Enter');
+      }
+      // Lists that spend money or take a job: the first tap selects, a second tap confirms.
+      if (this.scroll === i) this.key('Enter');
+      else this.scroll = i;
+    });
   }
 
   private rand(): number {
@@ -117,9 +158,8 @@ export class Phone {
     if (!this.open) this.app = 'home';
   }
 
-  private key(e: KeyboardEvent): void {
+  private key(k: string): void {
     if (!this.open) return;
-    const k = e.code;
     if (this.app === 'rail' && this.game) {
       if (k === 'ArrowLeft') this.game.lane(-1);
       if (k === 'ArrowRight') this.game.lane(1);
@@ -201,7 +241,7 @@ export class Phone {
     const hint = this.el.querySelector('.phone-hint') as HTMLElement;
     switch (this.app) {
       case 'home':
-        this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
+        this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}" data-i="${i}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter open · P close';
         break;
       case 'news': {
@@ -218,7 +258,7 @@ export class Phone {
         this.screen.innerHTML = `<div class="ph-title">Bank</div>
           <div class="bank-bal"><small>Balance</small>$${this.sim.bank.toLocaleString()}</div>
           <div class="ph-sub">Cash on you: $${this.sim.cash.toLocaleString()} · money in the bank is safe if you're arrested or killed</div>
-          <div class="jobs">${opts.map((o, i) => `<div class="job ${i === this.scroll ? 'sel' : ''}"><b>${o}</b></div>`).join('')}</div>
+          <div class="jobs">${opts.map((o, i) => `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><b>${o}</b></div>`).join('')}</div>
           <div class="ph-sub">${this.sim.atATM() ? 'At an ATM ✓' : 'Transfers need an ATM: any store or the bank'}</div>`;
         hint.textContent = '↑↓ choose · Enter · ⌫ back';
         break;
@@ -228,7 +268,7 @@ export class Phone {
         this.screen.innerHTML = `<div class="ph-title">Homes</div><div class="ph-sub">Sleep in your own bed to rest, heal and save.</div><div class="jobs">${ls
           .map((l, i) => {
             const own = this.sim.homes.has(l.building);
-            return `<div class="job ${i === this.scroll ? 'sel' : ''}"><em>${own ? 'YOURS' : 'FOR SALE'}</em><b>${l.name}</b><i>${own ? '✓' : '$' + l.price.toLocaleString()}</i></div>`;
+            return `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${own ? 'YOURS' : 'FOR SALE'}</em><b>${l.name}</b><i>${own ? '✓' : '$' + l.price.toLocaleString()}</i></div>`;
           })
           .join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter buy · ⌫ back';
@@ -272,9 +312,9 @@ export class Phone {
   private jobsHtml(): string {
     const j = this.sim.activeJob;
     const tag = (k: string) => ({ rideshare: 'RIDE', courier: 'COURIER', hit: 'CONTRACT', smuggle: 'RUN' } as Record<string, string>)[k];
-    const active = j ? `<div class="job active"><em>${tag(j.kind)} · in progress</em><b>${j.title}</b><span>${this.sim.jobMarker()?.label ?? ''}</span></div>` : '';
+    const active = j ? `<div class="job active"><em>${tag(j.kind)} · in progress</em><b>${j.title}</b><span>${this.sim.jobMarker()?.label ?? ''}</span><span class="ph-touch" data-k="KeyX">Tap to cancel</span></div>` : '';
     const list = this.sim.jobOffers
-      .map((o, i) => `<div class="job ${!j && i === this.scroll ? 'sel' : ''} ${o.kind === 'hit' || o.kind === 'smuggle' ? 'shady' : ''}"><em>${tag(o.kind)}</em><b>${o.title}</b><span>${o.desc}</span><i>$${o.pay.toLocaleString()}</i></div>`)
+      .map((o, i) => `<div class="job ${!j && i === this.scroll ? 'sel' : ''} ${o.kind === 'hit' || o.kind === 'smuggle' ? 'shady' : ''}" data-i="${i}"><em>${tag(o.kind)}</em><b>${o.title}</b><span>${o.desc}</span><i>$${o.pay.toLocaleString()}</i></div>`)
       .join('');
     return `<div class="ph-title">Jobs</div>${active}<div class="jobs">${list || '<div class="ph-empty">No offers right now.</div>'}</div>`;
   }

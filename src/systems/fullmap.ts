@@ -14,6 +14,8 @@ export class FullMap {
   readonly el: HTMLCanvasElement;
   private g: CanvasRenderingContext2D;
   open = false;
+  /** Help line under the legend (touch screens get their own wording). */
+  hint = 'Mouse: move · Wheel: zoom · M: close';
   /** Pixels per metre, and the world point at the centre of the screen. */
   private zoom = 0;
   private cx = 0;
@@ -221,6 +223,6 @@ export class FullMap {
     }
     g.fillStyle = 'rgba(255,255,255,0.6)';
     g.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
-    g.fillText('Mouse: move · Wheel: zoom · M: close', lx, ly + 8 * dpr);
+    g.fillText(this.hint, lx, ly + 8 * dpr);
   }
 }

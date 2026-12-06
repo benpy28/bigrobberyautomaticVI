@@ -117,6 +117,20 @@ export class InputManager {
     });
   }
 
+  // ---- Touch controls (src/systems/touchUi.ts) feed this same snapshot: no separate path into the sim.
+  /** Finishes each sampled frame with the stick / pedals (analog moveX / moveZ). */
+  touchHook: ((f: InputFrame) => void) | null = null;
+  /** Hold or release a key as if on the keyboard. */
+  virtualKey(code: string, down: boolean): void {
+    if (down && !this.down.has(code)) this.pressed.add(code);
+    if (down) this.down.add(code);
+    else this.down.delete(code);
+  }
+  /** Tap a key (pressed this step, not held). */
+  virtualTap(code: string): void {
+    this.pressed.add(code);
+  }
+
   isDown(code: string): boolean {
     return this.down.has(code);
   }
@@ -153,6 +167,7 @@ export class InputManager {
       aimYaw,
       aimPitch,
     };
+    this.touchHook?.(f);
     for (const c of [...DIGITS, 'KeyQ']) this.pressed.delete(c);
     this.pressed.delete('Space');
     this.pressed.delete('KeyF');

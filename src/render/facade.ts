@@ -931,7 +931,7 @@ export function facadeMaterial(uNight: { value: number }, hd = false): THREE.Mes
     shader.uniforms.uNight = uNight;
     shader.vertexShader = shader.vertexShader.replace('#include <common>', VERT_PARS).replace('#include <worldpos_vertex>', VERT_MAIN);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nvarying float vBase;\nvarying vec4 vInfo;\nuniform float uNight;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nflat varying float vBase;\nflat varying vec4 vInfo;\nuniform float uNight;')
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
