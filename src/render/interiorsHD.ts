@@ -595,6 +595,10 @@ function patternGLSL(p: Pattern): string {
   }
 }
 
+/** Patterns drawn by the shared prop program (see interiorMaterial). */
+const PROP_PATTERNS: Pattern[] = ['wood', 'fabric', 'prodBox', 'prodCan', 'bottle', 'art', 'rug', 'leaf', 'book', 'metalBrushed', 'pouch', 'tag', 'peg', 'cloth', 'pbottle', 'jar', 'tub'];
+const PROP_GLSL = PROP_PATTERNS.map((p, i) => `${i ? 'else ' : ''}if (uIPat < ${i}.5) ${patternGLSL(p)}`).join('\n');
+
 interface Uniforms {
   uINight: { value: number };
   uITime: { value: number };
@@ -622,16 +626,21 @@ function interiorMaterial(
     envMapIntensity: opts.envI ?? 1,
   });
   const pat = opts.pattern ?? 'none';
+  // Props (everything but the plain parts and the room shell) share one program, the pattern picked
+  // by a uniform: a uniform branch costs next to nothing, a program per pattern was 18 more compiles.
+  const prop = PROP_PATTERNS.indexOf(pat);
+  const uIPat = { value: prop };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uINight = U.uINight;
     sh.uniforms.uITime = U.uITime;
+    sh.uniforms.uIPat = uIPat;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${VERT_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERT_BEGIN}`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAG_PARS}\n${pat === 'floor' ? FLOOR_GLSL : ''}${pat === 'wall' ? WALL_GLSL : ''}${pat === 'ceil' ? CEIL_GLSL : ''}`)
+      .replace('#include <common>', `#include <common>\n${FRAG_PARS}\n${prop >= 0 ? 'uniform float uIPat;\n' : ''}${pat === 'floor' ? FLOOR_GLSL : ''}${pat === 'wall' ? WALL_GLSL : ''}${pat === 'ceil' ? CEIL_GLSL : ''}`)
       .replace('#include <lights_fragment_begin>', NO_POINT_LIGHTS)
-      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat patRough = -1.0;\nfloat patMetal = -1.0;\n${patternGLSL(pat)}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat patRough = -1.0;\nfloat patMetal = -1.0;\n${prop >= 0 ? PROP_GLSL : patternGLSL(pat)}`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (patRough >= 0.0) roughnessFactor = max(patRough, 0.15);')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nif (patMetal >= 0.0) metalnessFactor = patMetal;')
       .replace('#include <lights_fragment_end>', lampGLSL());
@@ -639,19 +648,15 @@ function interiorMaterial(
   // One program per pattern: materials that differ only in roughness / metalness / opacity (uniforms)
   // share it (was one per material key: a dozen identical programs to compile).
   void key;
-  m.customProgramCacheKey = () => `interiorHD-${pat}`;
+  const programKey = `interiorHD-${prop >= 0 ? 'prop' : pat}`;
+  m.customProgramCacheKey = () => programKey;
   return m;
 }
 
 type Glow = 'emit' | 'lamp' | 'screen' | 'tv' | 'game' | 'window' | 'dance' | 'neon' | 'vend';
 
-/** Self-lit surfaces (light diffusers, screens, signs, the shop windows' daylight, the LED dance floor). */
-function glowMaterial(U: Uniforms, kind: Glow): THREE.MeshBasicMaterial {
-  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-  const level: Record<Glow, [number, number]> = {
-    emit: [1.6, 0.9], lamp: [2.6, 1.5], screen: [1.3, 0.75], tv: [1.2, 0.7], game: [1.4, 0.8], window: [1, 1], dance: [1.6, 1.0], neon: [3.0, 1.8], vend: [1.6, 0.9],
-  };
-  const [day, night] = level[kind];
+/** The pattern a glow kind draws ('' for none). */
+function glowBody(kind: Glow): string {
   let body = '';
   switch (kind) {
     case 'screen':
@@ -754,20 +759,38 @@ function glowMaterial(U: Uniforms, kind: Glow): THREE.MeshBasicMaterial {
     default:
       body = '';
   }
+  return body;
+}
+
+const GLOW_KINDS: Glow[] = ['screen', 'tv', 'game', 'window', 'dance', 'vend'];
+/** The patterned glows share one program, the kind picked by a uniform. */
+const GLOW_GLSL = GLOW_KINDS.map((k, i) => `${i ? 'else ' : ''}if (uIGlowKind < ${i}.5) ${glowBody(k)}`).join('\n');
+
+/** Self-lit surfaces (light diffusers, screens, signs, the shop windows' daylight, the LED dance floor). */
+function glowMaterial(U: Uniforms, kind: Glow): THREE.MeshBasicMaterial {
+  const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const level: Record<Glow, [number, number]> = {
+    emit: [1.6, 0.9], lamp: [2.6, 1.5], screen: [1.3, 0.75], tv: [1.2, 0.7], game: [1.4, 0.8], window: [1, 1], dance: [1.6, 1.0], neon: [3.0, 1.8], vend: [1.6, 0.9],
+  };
+  const [day, night] = level[kind];
+  const gi = GLOW_KINDS.indexOf(kind);
+  const uIGlowKind = { value: gi };
   // Day / night level as a uniform so the glows without a pattern of their own share one program.
   const uIGlow = { value: new THREE.Vector2(day, night) };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uINight = U.uINight;
     sh.uniforms.uITime = U.uITime;
     sh.uniforms.uIGlow = uIGlow;
+    sh.uniforms.uIGlowKind = uIGlowKind;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${VERT_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERT_BEGIN}`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAG_PARS}\nuniform vec2 uIGlow;`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${body}\ndiffuseColor.rgb *= mix(uIGlow.x, uIGlow.y, uINight);`);
+      .replace('#include <common>', `#include <common>\n${FRAG_PARS}\nuniform vec2 uIGlow;\nuniform float uIGlowKind;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${gi >= 0 ? GLOW_GLSL : ''}\ndiffuseColor.rgb *= mix(uIGlow.x, uIGlow.y, uINight);`);
   };
-  m.customProgramCacheKey = () => `interiorGlow-${body ? kind : 'plain'}`;
+  const programKey = `interiorGlow-${gi >= 0 ? 'pat' : 'plain'}`;
+  m.customProgramCacheKey = () => programKey;
   return m;
 }
 
@@ -2421,6 +2444,12 @@ export interface InteriorsHDView {
   stream(camera: THREE.Camera, dt: number): void;
   /** Chunks built / being built / with kept parts (perf overlay). */
   stats(): { built: number; pending: number; baked: number };
+  /**
+   * One empty chunk mesh per interior material, built exactly like a chunk's (instanced, instance
+   * colour, room attributes), for the renderer's shader precompile: chunks stream in during play, and a
+   * material first met in a new kind of room compiled its program there.
+   */
+  standIns(): THREE.Object3D[];
 }
 
 export function buildInteriorsHD(city: City, uNight: { value: number }): InteriorsHDView {
@@ -2595,5 +2624,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     pending: chunks.filter((c) => !c.built && (c.parts || c.mi > 0)).length,
     baked: chunks.filter((c) => c.baked && !c.built).length,
   });
-  return { group: root, chunks: chunks.map((c) => c.group), stream, stats };
+  const standIns = (): THREE.Object3D[] =>
+    (Object.keys(mats) as MK[]).map((mk) => bakedMesh({ mk, gk: 'box', m: new Float32Array(16), c: new Float32Array(3), a: new Float32Array(4), b: new Float32Array(4) }, geos, mats));
+  return { group: root, chunks: chunks.map((c) => c.group), stream, stats, standIns };
 }

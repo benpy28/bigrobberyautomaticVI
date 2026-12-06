@@ -1081,17 +1081,12 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
 
 /**
  * Hats and other worn/held rigid things: per-instance colour, a little weave / knit / grain.
- * kind: 0 fabric (police cap: + badge), 1 knit, 2 hard (helmet, gun, phone), 3 cap
+ * kind: 0 fabric (police cap: + badge), 1 knit, 2 hard (helmet, gun, phone), 3 cap, 4 woven, 5 leather.
+ * The kind is a uniform (one branch per material, the same for every pixel): the kinds share two
+ * programs (with and without sheen) instead of one each.
  */
-export function makeGearMaterial(kind: number, roughness: number, metalness = 0): THREE.MeshPhysicalMaterial {
-  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness, metalness, sheen: kind === 2 || kind === 5 ? 0 : 0.6, sheenRoughness: 0.6, sheenColor: 0x202020 });
-  m.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vHP;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHP = position;');
-    let body = '';
-    if (kind === 0)
-      body = `
+const GEAR_GLSL = `
+    if (uGearKind < 0.5) {
       fH = (pplNoise(vHP * 1500.0) - 0.5) * 0.0001;
       // badge on the front of the crown, a black band, glossy visor
       vec2 b = vec2(vHP.x, vHP.y - 1.765);
@@ -1102,37 +1097,45 @@ export function makeGearMaterial(kind: number, roughness: number, metalness = 0)
       float visor = step(1.75, 2.0 - vHP.y + 0.0) * step(0.088, vHP.z) * step(vHP.y, 1.745);
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.008), visor);
       roughnessFactor = mix(roughnessFactor, 0.2, visor + badge);
-      metalnessFactor = mix(metalnessFactor, 1.0, badge);`;
-    else if (kind === 1)
-      body = `
+      metalnessFactor = mix(metalnessFactor, 1.0, badge);
+    }
+    else if (uGearKind < 1.5) {
       float rib = sin(atan(vHP.x, vHP.z) * 90.0);
       fH = rib * 0.0005 + step(vHP.y, 1.705) * 0.002 + (pplNoise(vHP * 900.0) - 0.5) * 0.0003;
-      diffuseColor.rgb *= 0.85 + 0.2 * pplNoise(vHP * 400.0);`;
-    else if (kind === 3)
-      body = `
+      diffuseColor.rgb *= 0.85 + 0.2 * pplNoise(vHP * 400.0);
+    }
+    else if (uGearKind > 2.5 && uGearKind < 3.5) {
       fH = (pplNoise(vHP * 1500.0) - 0.5) * 0.0001 + sin(atan(vHP.x, vHP.z + 0.01) * 3.0) * 0.0;
       float seam = 0.0;
       for (int i = 0; i < 3; i++) { float a = float(i) * 1.047; seam += 1.0 - smoothstep(0.0, 0.0015, abs(vHP.x * cos(a) - (vHP.z + 0.012) * sin(a))); }
-      diffuseColor.rgb *= 1.0 - seam * step(1.73, vHP.y) * 0.25;`;
-    else if (kind === 4)
-      // woven fabric / nylon: weave, soft creases, a little wear
-      body = `
+      diffuseColor.rgb *= 1.0 - seam * step(1.73, vHP.y) * 0.25;
+    }
+    else if (uGearKind > 3.5 && uGearKind < 4.5) {
       float wv = sin(vHP.x * 2600.0) * sin(vHP.y * 2600.0 + vHP.z * 2600.0);
       fH = wv * 0.00006 + (pplFbm(vHP * 40.0) - 0.5) * 0.0025;
-      diffuseColor.rgb *= 0.86 + 0.22 * pplFbm(vHP * 25.0);`;
-    else if (kind === 5)
-      // leather: pebbled grain, darker creases, worn edges
-      body = `
+      diffuseColor.rgb *= 0.86 + 0.22 * pplFbm(vHP * 25.0);
+    }
+    else if (uGearKind > 4.5) {
       float gr = pplNoise(vHP * 900.0);
       fH = gr * 0.00012 + (pplFbm(vHP * 60.0) - 0.5) * 0.0012;
       diffuseColor.rgb *= 0.8 + 0.3 * pplFbm(vHP * 50.0);
-      roughnessFactor = clamp(roughnessFactor + (gr - 0.5) * 0.2, 0.15, 1.0);`;
-    else body = `fH = (pplNoise(vHP * 300.0) - 0.5) * 0.0002; diffuseColor.rgb *= 0.9 + 0.15 * pplNoise(vHP * 120.0);`;
+      roughnessFactor = clamp(roughnessFactor + (gr - 0.5) * 0.2, 0.15, 1.0);
+    }
+    else { fH = (pplNoise(vHP * 300.0) - 0.5) * 0.0002; diffuseColor.rgb *= 0.9 + 0.15 * pplNoise(vHP * 120.0); }`;
+export function makeGearMaterial(kind: number, roughness: number, metalness = 0): THREE.MeshPhysicalMaterial {
+  const sheen = !(kind === 2 || kind === 5);
+  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness, metalness, sheen: sheen ? 0.6 : 0, sheenRoughness: 0.6, sheenColor: 0x202020 });
+  const uKind = { value: kind };
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uGearKind = uKind;
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vHP;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHP = position;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FABRIC_FRAG}`)
-      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${body}`)
+      .replace('#include <common>', `#include <common>\n${FABRIC_FRAG}\nuniform float uGearKind;`)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${GEAR_GLSL}`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, fH, faceDirection);');
   };
-  m.customProgramCacheKey = () => 'peopleGearHD' + kind;
+  m.customProgramCacheKey = () => 'peopleGearHD' + (sheen ? 's' : 'h');
   return m;
 }

@@ -556,6 +556,8 @@ export class AudioFx {
 
   /** Where the camera is and which way it looks (main.ts, every frame). */
   setListener(x: number, y: number, z: number, yaw: number, dt: number): void {
+    // A non-finite position would reach setTargetAtTime (which throws): keep the last good one.
+    if (!Number.isFinite(x + y + z + yaw)) return;
     if (dt > 0) {
       const k = Math.min(1, dt * 4);
       this.lvx += ((x - this.listener.x) / dt - this.lvx) * k;

@@ -24,6 +24,13 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
   pins the per-step work (spawns, graph searches). Keep per-entity hot loops allocation-free (no closures/objects per
   car or person per step: GC pauses), declare optional `PedState` fields in `spawnPed`, and do one-off builds (like
   the kerb spots) in the constructor, not on a first tick.
+- Shaders (`src/render/shaderWatch.ts`, `GameRenderer.precompile`): the loading screen compiles one object per program
+  (every car kind, damage looks, interiors, effects) into the render target the scene really uses (Ultra: the linear
+  half-float target, NOT the screen: that is a different, tone-mapped program), then draws a warm-up frame (shadow
+  depth, post passes, uploads) before play. Every compile in play is logged with its material and object
+  (`[perf] shader compiled in play`, F3 hitch causes, `game.shaderWatch.events`); `game.view.programReport()` lists
+  programs with their users. Keep `customProgramCacheKey` to real code differences (colours/levels as uniforms), keep
+  the light count constant (pooled lights at intensity 0), and never give `onUpload` a closure (it keeps its scope alive).
 
 ## Architecture: simulation vs. rendering (the one hard rule)
 

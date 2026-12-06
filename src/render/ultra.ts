@@ -741,6 +741,11 @@ export class UltraPipeline {
     this.composer.addPass(this.cam);
   }
 
+  /** The multisampled HDR target the scene is drawn into (programs are compiled for it: see precompile). */
+  get sceneTarget(): THREE.WebGLRenderTarget {
+    return this.scenePass.target;
+  }
+
   /** Debug switches (browser console: `game.view.cine.set({ gi: false })`). */
   set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number }): void {
     if (o.debug !== undefined) this.light.uniforms.uDebug.value = o.debug;

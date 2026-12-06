@@ -50,6 +50,25 @@ describe('vehicle LOD templates', () => {
   }, 60000);
 });
 
+describe('template memory', () => {
+  it('frees the merged arrays on upload, through one shared callback (no closure keeping the build alive)', () => {
+    const spec = SPECS.sedan;
+    L.prepareTemplate(spec, buildVehicle(spec, spec.colors[0], true));
+    const meshes = L.lodTemplateMeshes();
+    expect(meshes.length).toBeGreaterThan(0);
+    const callbacks = new Set<unknown>();
+    for (const m of meshes) {
+      for (const a of Object.values(m.geometry.attributes)) callbacks.add((a as { onUploadCallback: unknown }).onUploadCallback);
+    }
+    // A closure made inside the template build kept its whole scope (every per-part clone) alive.
+    expect(callbacks.size).toBe(1);
+    const a = meshes[0].geometry.attributes.position as unknown as { array: Float32Array; onUploadCallback: () => void };
+    expect(a.array.length).toBeGreaterThan(0);
+    a.onUploadCallback.call(a);
+    expect(a.array.length).toBe(0);
+  });
+});
+
 describe('new car models per frame', () => {
   it('near cars and the player car at once, far ones within the budget, out-of-range ones later', () => {
     const { admitBuild, BUILD_BUDGET_MS, BUILD_NOW_DIST } = L;

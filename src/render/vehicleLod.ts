@@ -174,14 +174,20 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     // Nothing reads the merged arrays again once they're on the GPU: free the JS copy.
     for (const a of [...Object.values(merged.attributes), merged.index]) {
       if (!a || (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
-      const Ctor = (a as THREE.BufferAttribute).array.constructor as new (n: number) => THREE.TypedArray;
-      (a as THREE.BufferAttribute).onUpload(function (this: THREE.BufferAttribute) {
-        (this as { array: THREE.TypedArray }).array = new Ctor(0);
-      });
+      (a as THREE.BufferAttribute).onUpload(freeArray);
     }
     slots.push({ geo: merged, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared });
   }
   return { meshCount: meshes.length, slotOf, slots };
+}
+
+/**
+ * Upload callback: drop the JS copy of an attribute (a module-level function on purpose: a closure made
+ * inside buildTemplate kept its whole scope alive, every per-part clone included: ~280 MB on Ultra).
+ */
+function freeArray(this: THREE.BufferAttribute): void {
+  const Ctor = this.array.constructor as new (n: number) => THREE.TypedArray;
+  (this as { array: THREE.TypedArray }).array = new Ctor(0);
 }
 
 /**
@@ -343,4 +349,23 @@ export function admitBuild(spentMs: number, dist: number, drawDist: number, must
 /** Number of kinds with a merged template (for the perf overlay). */
 export function lodTemplates(): number {
   return templates.size;
+}
+
+/**
+ * One mesh per merged template slot, for the renderer's warm-up frame: drawing them once uploads the
+ * merged geometry, and the upload frees its JS arrays (see buildTemplate). Templates prepared ahead
+ * of time for every kind would otherwise keep several hundred MB of arrays on the JS heap until a car
+ * of that kind first drove past at a distance (and for most kinds, never).
+ */
+export function lodTemplateMeshes(): THREE.Mesh[] {
+  const out: THREE.Mesh[] = [];
+  for (const t of templates.values()) {
+    if (!t) continue;
+    for (const s of t.slots) {
+      const mesh = new THREE.Mesh(s.geo, s.shared ?? REST_MATT);
+      mesh.castShadow = s.cast;
+      out.push(mesh);
+    }
+  }
+  return out;
 }

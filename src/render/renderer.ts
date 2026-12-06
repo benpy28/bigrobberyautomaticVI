@@ -41,8 +41,9 @@ import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
+import { programReport, shaderWatch } from './shaderWatch';
 import { captureDraws, type DrawReport } from './drawStats';
-import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -150,6 +151,8 @@ export class GameRenderer {
     this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
+    // Names every shader compile (F3 hitch log): see shaderWatch.ts.
+    shaderWatch.install(this.renderer);
     this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 1.4 : 1.75));
     this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -431,30 +434,39 @@ export class GameRenderer {
   }
 
   /**
-   * Compile the shaders the game needs, the ones on screen first.
-   * ANGLE on Windows turns each new GLSL program into HLSL on first use and the D3D compiler is slow,
-   * so a program first met in play froze a frame (the first police car, the first tank, the first
-   * burnt-out wreck...). Ultra, behind the loading screen: the reflection map and one hidden model of
-   * every vehicle kind (with each look a car can take on: burnt, bullet holes, cracked glass, dead
-   * lamps, sirens) are built, then only what is visible now is compiled (compileAsync: parallel where
-   * the browser offers KHR_parallel_shader_compile) and one frame is drawn (shadow-map and post
-   * variants), and play starts. Everything else (hidden meshes: helicopter, cones, crowds with nobody
-   * in them..., and the stand-in models) compiles in the background in small slices between frames,
-   * with a small note in the corner. High starts at once and does only the background part; Low
-   * (phones) skips it all.
-   * Nothing waits for it: a program needed before its slice comes up compiles on first use, as before.
+   * Compile every shader the game can use, behind the loading screen, then draw the first frames.
+   * ANGLE on Windows turns each new GLSL program into HLSL on first use and the D3D compiler is slow
+   * (0.2-1.5 s for one big lit program), so a program first met in play froze the game.
+   * 1. The reflection map is baked first (materials compile with it in place).
+   * 2. One hidden model of every vehicle kind (and each look a car can take on: burnt, bullet holes,
+   *    cracked glass, dead lamps, sirens, far-detail LOD) is built as a stand-in.
+   * 3. One object per program (material x object type x geometry flags) from the whole scene, hidden
+   *    or not, plus the stand-ins, is compiled with compileAsync (parallel where the browser offers
+   *    KHR_parallel_shader_compile), in slices so the progress text moves. Ultra draws the scene into
+   *    its own linear HDR target, and three makes a different program for that than for the screen
+   *    (no sRGB output, no tone mapping), so it compiles with that target bound: before, the
+   *    precompile built the screen variants and every one was compiled again in play.
+   * 4. A warm-up frame draws a stand-in of each of those objects through the real pipeline, shadow
+   *    pass included (both cascades), which builds the shadow-depth programs (custom depth materials,
+   *    instanced / skinned variants) and the post chain's.
+   * 5. Two real frames at the player's spawn: camera placed, interiors streamed, textures uploaded.
+   * Low (phones) skips it all.
    */
-  async precompile(onProgress?: (text: string) => void, onBackground?: (text: string | null) => void): Promise<void> {
-    if (this.low) return;
+  async precompile(onProgress?: (text: string) => void): Promise<void> {
+    if (this.low) {
+      shaderWatch.phase = 'play';
+      return;
+    }
     const t0 = performance.now();
     const programs = () => this.renderer.info.programs?.length ?? 0;
+    const yieldUi = () => new Promise((r) => setTimeout(r, 0));
     const hd = this.ultra && !!this.cine;
-    if (hd) {
-      onProgress?.('Preparing shaders…');
-      // The reflection map first: materials compile with it in place (no recompile when it appears).
-      this.updateEnvironment(0);
-    }
+    onProgress?.('Preparing shaders…');
+    await yieldUi();
+    // The reflection map first: materials compile with it in place (no recompile when it appears).
+    if (hd) this.updateEnvironment(0);
     const extra = new THREE.Group();
+    extra.name = 'precompile';
     const kinds = Object.keys(SPECS) as VehicleKind[];
     const models: VehicleModel[] = [];
     let i = 0;
@@ -467,22 +479,33 @@ export class GameRenderer {
       models.push(m);
       i++;
       // Keep the page responsive while the models are built.
-      if (hd && i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+      if (i % 6 === 0) {
+        onProgress?.(`Preparing shaders… (vehicles ${i}/${kinds.length})`);
+        await yieldUi();
+      }
     }
     // Looks a car can take on later (materials swapped in at runtime).
-    const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
+    const looks: THREE.Material[] = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
+    for (const m of models) if (m.cracked) looks.push(m.cracked);
+    // A dented car gets its own copy of the paint material with the dent field (same program for all).
+    if (hd) {
+      const paints: THREE.MeshPhysicalMaterial[] = [];
+      for (const m of models) {
+        m.root.traverse((o) => {
+          const mt = (o as THREE.Mesh).material as THREE.Material | undefined;
+          if (!paints.length && mt && (mt as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial && mt.customProgramCacheKey() === 'carpaint') paints.push(mt as THREE.MeshPhysicalMaterial);
+        });
+      }
+      if (paints.length) looks.push(dentPaint(paints[0]));
+    }
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
       extra.add(b);
     });
-    for (const m of models) {
-      if (!m.cracked) continue;
-      const b = new THREE.Mesh(BOX, m.cracked);
-      b.position.set(0, 1, -6);
-      extra.add(b);
-    }
     extra.add(makePickup('cash'));
+    // Interiors stream in during play: one stand-in per interior material.
+    for (const o of this.cityView.interiorStandIns?.() ?? []) extra.add(o);
     // Effects that only exist while something burns or blows up: sprites (smoke, fire) compile to
     // the same programs as these stand-ins.
     const dot = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -490,63 +513,142 @@ export class GameRenderer {
     for (const tm of [true, false]) extra.add(new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm })));
     extra.updateMatrixWorld(true);
 
-    // What the camera can draw now: on Ultra compiled before play starts (High: on the first frame).
-    const shown = new Set<THREE.Object3D>();
-    this.scene.traverseVisible((o) => shown.add(o));
-    if (hd) {
-      onProgress?.('Compiling shaders…');
-      try {
-        await this.renderer.compileAsync(objectList([...shown]), this.camera, this.scene);
-      } catch (err) {
-        console.warn('precompile', err);
-      }
-      // One real frame of the normal scene through the whole chain: shadow-map and post shaders.
-      try {
-        this.renderer.shadowMap.needsUpdate = true;
-        this.cine!.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
-      } catch (err) {
-        console.warn('precompile frame', err);
-      }
-      this.cine!.resetExposure();
-    }
-    const tStart = performance.now();
-    if (hd) console.info(`precompile: ${programs()} programs for the first view in ${(tStart - t0).toFixed(0)} ms`);
-
-    // The rest in the background: hidden meshes of the scene, then the stand-in models.
-    // One object per material and object type (thousands of hidden meshes share a few hundred
-    // materials): each compile call also walks the whole scene for its lights, so fewer is faster.
-    const rest: THREE.Object3D[] = [];
+    // One object per program: thousands of meshes share a few hundred materials.
+    const list: THREE.Object3D[] = [];
     const seen = new Set<string>();
-    for (const o of shown) seen.add(programKey(o));
     const take = (o: THREE.Object3D) => {
       if (!((o as THREE.Mesh).isMesh || (o as THREE.Sprite).isSprite || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
+      if (!(o as THREE.Mesh).material) return;
       const k = programKey(o);
       if (seen.has(k)) return;
       seen.add(k);
-      rest.push(o);
+      list.push(o);
     };
-    this.scene.traverse((o) => {
-      if (!shown.has(o)) take(o);
-    });
+    this.scene.traverse(take);
     extra.traverse(take);
-    void (async () => {
-      // High: let the first frames (and their own compiles) go first.
-      if (!hd) await new Promise((r) => setTimeout(r, 1500));
-      const before = programs();
-      // Small slices with a pause between: never more than a few new programs in one frame's gap.
-      const SLICE = 16;
-      for (let k = 0; k < rest.length; k += SLICE) {
-        try {
-          await this.renderer.compileAsync(objectList(rest.slice(k, k + SLICE)), this.camera, this.scene);
-        } catch (err) {
-          console.warn('precompile', err);
-        }
-        if (programs() > before) onBackground?.(`Preparing shaders ${Math.round(Math.min(1, (k + SLICE) / rest.length) * 100)}%`);
-        await new Promise((r) => setTimeout(r, 30));
+
+    // Compile, in the render target the scene is really drawn into.
+    const target = this.cine?.sceneTarget ?? null;
+    const SLICE = 24;
+    for (let k = 0; k < list.length; k += SLICE) {
+      onProgress?.(`Compiling shaders ${Math.round((k / list.length) * 100)}%`);
+      await yieldUi();
+      const prev = this.renderer.getRenderTarget();
+      this.renderer.setRenderTarget(target);
+      let done: Promise<unknown> = Promise.resolve();
+      try {
+        done = this.renderer.compileAsync(objectList(list.slice(k, k + SLICE)), this.camera, this.scene);
+      } catch (err) {
+        console.warn('precompile', err);
       }
-      onBackground?.(null);
-      console.info(`precompile: +${programs() - before} programs in the background (${rest.length} objects) in ${(performance.now() - tStart).toFixed(0)} ms (${programs()} total)`);
-    })();
+      this.renderer.setRenderTarget(prev);
+      await done.catch((err) => console.warn('precompile', err));
+    }
+    const tCompiled = performance.now();
+    const compiled = programs();
+
+    // Warm-up frame: shadow-depth and post programs, first texture uploads.
+    onProgress?.('Warming up…');
+    await yieldUi();
+    try {
+      // Drawn whole (not one per program): the stand-in models upload every vehicle kind's geometry
+      // now rather than when the first one drives up, and the far-detail templates' upload frees
+      // their JS arrays (hundreds of MB on Ultra).
+      const lods = new THREE.Group();
+      for (const m of lodTemplateMeshes()) lods.add(m);
+      this.warmFrame(list, [extra, lods]);
+    } catch (err) {
+      console.warn('precompile warm frame', err);
+    }
+    const tWarm = performance.now();
+    // Two real frames where play starts: camera placed, interiors around it streamed, its textures up.
+    try {
+      for (let f = 0; f < 2; f++) {
+        this.render(1 / 60, false, 1);
+        await yieldUi();
+      }
+    } catch (err) {
+      console.warn('precompile first frames', err);
+    }
+    this.cine?.resetExposure();
+    shaderWatch.phase = 'play';
+    console.info(
+      `precompile: ${programs()} programs (${compiled} compiled from ${list.length} objects in ${(tCompiled - t0).toFixed(0)} ms, ` +
+        `+${programs() - compiled} in the warm-up frames: ${(tWarm - tCompiled).toFixed(0)} + ${(performance.now() - tWarm).toFixed(0)} ms)`,
+    );
+  }
+
+  /**
+   * Draw one frame with a stand-in of every object in `list` (sharing its geometry and material, never
+   * culled, out of sight) so that every program the frame can need is built now: the shadow-depth
+   * variants of each caster in both cascades and the post passes. The stand-ins are prototype copies
+   * (they read everything from the original, including instanced-skinning fields) with their own
+   * transform, so nothing in the scene is touched; they are removed again straight after.
+   */
+  private warmFrame(list: THREE.Object3D[], whole: THREE.Object3D[] = []): void {
+    const group = new THREE.Group();
+    group.name = 'warmup';
+    const below = this.camera.position.y - 500;
+    // Throwaway roots drawn in full: never culled, out of sight, no lights of their own (a light more
+    // or less would change every lit program).
+    for (const root of whole) {
+      const lights: THREE.Object3D[] = [];
+      root.traverse((o) => {
+        o.frustumCulled = false;
+        if ((o as THREE.Light).isLight) lights.push(o);
+      });
+      for (const l of lights) l.removeFromParent();
+      root.position.y = below;
+      root.updateMatrixWorld(true);
+    }
+    for (const o of list) {
+      // Own (writable) copies of everything three writes per draw; the rest is read from `o`.
+      // (Object3D defines id, position, modelViewMatrix... as read-only own properties: an inherited
+      // read-only property can't be assigned, so they are defined on the copy.)
+      const p = Object.create(o) as THREE.Object3D;
+      const own = (k: string, value: unknown) => Object.defineProperty(p, k, { value, writable: true, configurable: true, enumerable: true });
+      own('id', -o.id - 1);
+      own('parent', group);
+      own('children', []);
+      own('visible', true);
+      own('frustumCulled', false);
+      own('_listeners', undefined);
+      own('matrixAutoUpdate', false);
+      own('matrixWorldAutoUpdate', false);
+      own('matrix', new THREE.Matrix4());
+      const mw = o.matrixWorld.clone();
+      mw.elements[13] = below;
+      own('matrixWorld', mw);
+      own('modelViewMatrix', new THREE.Matrix4());
+      own('normalMatrix', new THREE.Matrix3());
+      own('onBeforeRender', THREE.Object3D.prototype.onBeforeRender);
+      own('onBeforeShadow', THREE.Object3D.prototype.onBeforeShadow);
+      own('onAfterRender', THREE.Object3D.prototype.onAfterRender);
+      group.children.push(p);
+    }
+    group.matrixAutoUpdate = false;
+    group.matrixWorldAutoUpdate = false;
+    this.scene.add(group, ...whole);
+    try {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.cityShadow?.invalidate();
+      this.cityShadow?.planFrame(this.camera);
+      if (this.cine) {
+        this.cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+    } finally {
+      if (this.cityShadow) this.cityShadow.inShadowRender = false;
+      this.scene.remove(group, ...whole);
+      group.children.length = 0;
+      this.cityShadow?.invalidate();
+    }
+  }
+
+  /** Dev: every program and the materials using it (console: `game.view.programReport()`). */
+  programReport(): { program: string; users: string[] }[] {
+    return programReport(this.renderer, [this.scene]);
   }
 
   /** Dev: draw calls and triangles per object group over the next frames (console: `await game.view.drawStats(30)`). */
@@ -720,6 +822,7 @@ export class GameRenderer {
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();
     this.liftOffGround(dt);
+    this.guardCamera();
 
     // Aim solution: what is under the crosshair? Fire from the player's hand towards it.
     const look = this.lookV.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -744,6 +847,37 @@ export class GameRenderer {
     const hz = aim.z - p.z;
     this.aimYaw = Math.atan2(hx, hz);
     this.aimPitch = Math.atan2(aim.y - (p.y + 1.45), Math.hypot(hx, hz));
+  }
+
+  /**
+   * Never let a NaN reach the camera: it sticks (the chase cam lerps from its last position, the lift
+   * and pull ease from theirs), blanks the frame, poisons the audio listener (non-finite
+   * setTargetAtTime) and the aim sent to the simulation. Restore the last good camera and reset the
+   * eased state instead.
+   */
+  private lastGoodCam = new THREE.Vector3(0, 10, 0);
+  private guardCamera(): void {
+    const c = this.camera;
+    const pos = c.position;
+    const ok = Number.isFinite(pos.x + pos.y + pos.z) && Number.isFinite(c.rotation.x + c.rotation.y + c.rotation.z) && Number.isFinite(c.fov);
+    if (ok) {
+      this.lastGoodCam.copy(pos);
+      return;
+    }
+    console.warn('camera went non-finite: restored');
+    if (!Number.isFinite(this.yaw)) this.yaw = 0;
+    if (!Number.isFinite(this.pitch)) this.pitch = 0.28;
+    if (!Number.isFinite(this.armPull)) this.armPull = 0;
+    if (!Number.isFinite(this.groundLift)) this.groundLift = 0;
+    if (!Number.isFinite(this.recoil)) this.recoil = 0;
+    if (!Number.isFinite(this.roll)) this.roll = 0;
+    if (!Number.isFinite(this.aimBlend)) this.aimBlend = 0;
+    if (!Number.isFinite(c.fov)) c.fov = 70;
+    this.camPos.copy(this.lastGoodCam);
+    pos.copy(this.lastGoodCam);
+    c.rotation.set(-this.pitch, this.yaw + Math.PI, 0, 'YXZ');
+    c.updateProjectionMatrix();
+    c.updateMatrixWorld();
   }
 
   render(frameDt: number, aiming: boolean, alpha = 1): void {
@@ -1564,7 +1698,7 @@ function claimModel(root: THREE.Object3D): THREE.BufferGeometry[] {
 }
 
 /** Dispose the geometry a removed car model never shared with any other model. */
-function releaseModel(m: { geos?: THREE.BufferGeometry[] }): void {
+function releaseModel(m: { geos?: THREE.BufferGeometry[]; occupants?: { shirt: THREE.Material }[]; body?: THREE.Object3D; underglow?: THREE.Mesh | null }): void {
   for (const g of m.geos ?? []) {
     if (geoModels.get(g) === 1 && !g.userData.noDispose) {
       geoModels.delete(g);
@@ -1572,6 +1706,18 @@ function releaseModel(m: { geos?: THREE.BufferGeometry[] }): void {
     }
   }
   m.geos = undefined;
+  // The materials each model makes for itself (shirts, its dented paint copy, the underglow pool):
+  // three keeps state for every material it has drawn until it is disposed, so these piled up with
+  // traffic (about 2.5 per car built). Their programs stay alive (shared, and the precompile
+  // stand-ins hold a reference), so disposing never makes the next car recompile.
+  for (const o of m.occupants ?? []) o.shirt.dispose();
+  const dents = m.body?.userData.dents as THREE.Material | undefined;
+  if (dents) {
+    dents.dispose();
+    m.body!.userData.dents = undefined;
+  }
+  const ug = m.underglow?.material as THREE.Material | undefined;
+  if (ug) ug.dispose();
 }
 
 function keepGeometries(root: THREE.Object3D): void {
@@ -1579,6 +1725,12 @@ function keepGeometries(root: THREE.Object3D): void {
     const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
     if (g) g.userData.noDispose = true;
   });
+}
+
+/** Upload callback that frees the JS copy. Module-level: a closure would keep its scope (and all it saw) alive. */
+function dropArray(this: THREE.BufferAttribute): void {
+  const Ctor = this.array.constructor as new (n: number) => THREE.TypedArray;
+  (this as { array: THREE.TypedArray }).array = new Ctor(0);
 }
 
 function releaseStaticArrays(root: THREE.Object3D): number {
@@ -1590,11 +1742,8 @@ function releaseStaticArrays(root: THREE.Object3D): number {
     const a = attr as THREE.BufferAttribute;
     if (a.usage !== THREE.StaticDrawUsage || a.array.byteLength < MIN) return;
     bytes += a.array.byteLength;
-    const Ctor = a.array.constructor as new (n: number) => THREE.TypedArray;
     // `count` is kept (it's a field, not derived from the array), so draws still know their size.
-    a.onUpload(function (this: THREE.BufferAttribute) {
-      (this as { array: THREE.TypedArray }).array = new Ctor(0);
-    });
+    a.onUpload(dropArray);
   };
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;

@@ -75,6 +75,11 @@ export class CityShadow extends SunLightShadow {
     return super.getFrustum(cascadeIndex);
   }
 
+  /** Redraw the far cascade on the next frame (the first frame, a warm-up frame, a jump cut). */
+  invalidate(): void {
+    this.farAge = 99;
+  }
+
   /** Called by the renderer once per frame before rendering: decide whether the far cascade is due. */
   planFrame(viewCamera: PerspectiveCamera): void {
     viewCamera.getWorldDirection(this.viewDir);

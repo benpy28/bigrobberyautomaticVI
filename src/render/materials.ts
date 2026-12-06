@@ -30,13 +30,16 @@ export function mat(color: number, opts: { rough?: number; metal?: number; emiss
  */
 export function nightGlow(uNight: { value: number }, day: number, night: number): THREE.MeshBasicMaterial {
   const m = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  // Day / night levels are a uniform: every nightGlow shares one program.
+  const level = { value: new THREE.Vector2(day, night) };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uNGNight = uNight;
+    sh.uniforms.uNGLevel = level;
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uNGNight;')
-      .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.rgb *= mix(${day.toFixed(3)}, ${night.toFixed(3)}, uNGNight);`);
+      .replace('#include <common>', '#include <common>\nuniform float uNGNight;\nuniform vec2 uNGLevel;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(uNGLevel.x, uNGLevel.y, uNGNight);');
   };
-  m.customProgramCacheKey = () => `nightGlow-${day}-${night}`;
+  m.customProgramCacheKey = () => 'nightGlow';
   return m;
 }
 
@@ -102,13 +105,16 @@ export function bladeSignMaterial(uNight: { value: number }): THREE.MeshStandard
 /** Ultra: a lit-from-inside diffuse material (paper lanterns, lamp glass): lit by the sun by day, glowing at night. */
 export function litFromInside(uNight: { value: number }, day: number, night: number, rough = 0.75): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: rough });
+  // Levels as a uniform (roughness already is one): one program for all of them.
+  const level = { value: new THREE.Vector2(day, night) };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uNGNight = uNight;
+    sh.uniforms.uNGLevel = level;
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uNGNight;')
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * mix(${day.toFixed(3)}, ${night.toFixed(3)}, uNGNight);`);
+      .replace('#include <common>', '#include <common>\nuniform float uNGNight;\nuniform vec2 uNGLevel;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * mix(uNGLevel.x, uNGLevel.y, uNGNight);');
   };
-  m.customProgramCacheKey = () => `litInside-${day}-${night}-${rough}`;
+  m.customProgramCacheKey = () => 'litInside';
   return m;
 }
 

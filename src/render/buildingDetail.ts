@@ -498,6 +498,11 @@ function troughGeo(): THREE.BufferGeometry {
 
 type Uniforms = { uNight: { value: number }; uTime: { value: number } };
 
+/**
+ * `name` keys the program, so materials that share a patch must share it: plain ones (no patch) are all
+ * 'plain' and the weathered ones all 'weather' (their amounts are uniforms), which is one program each
+ * instead of one per name.
+ */
 function standard(name: string, params: THREE.MeshStandardMaterialParameters, u: Uniforms, envK: number, patch?: (s: THREE.WebGLProgramParametersWithUniforms) => void): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, ...params });
   m.onBeforeCompile = (shader) => {
@@ -510,7 +515,8 @@ function standard(name: string, params: THREE.MeshStandardMaterialParameters, u:
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uNight;\nuniform float uTime;');
     patch?.(shader);
   };
-  m.customProgramCacheKey = () => `bd-${name}`;
+  const key = patch ? name : 'plain';
+  m.customProgramCacheKey = () => `bd-${key}`;
   return m;
 }
 
@@ -535,9 +541,12 @@ const WORLD_POS_V = `#include <worldpos_vertex>
  * undersides, fine grain up close, and (k.y) rust bleeding through paint on metal. k.x = how dirty.
  */
 function weathering(k: [number, number]): (s: THREE.WebGLProgramParametersWithUniforms) => void {
+  // Amounts as a uniform: every weathered material shares one program.
+  const amount = { value: new THREE.Vector2(k[0], k[1]) };
   return (s) => {
+    s.uniforms.uBdWeather = amount;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V).replace('#include <worldpos_vertex>', WORLD_POS_V);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V + BD_NOISE).replace(
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V + BD_NOISE + '\nuniform vec2 uBdWeather;').replace(
       '#include <color_fragment>',
       `#include <color_fragment>
       {
@@ -545,17 +554,17 @@ function weathering(k: [number, number]): (s: THREE.WebGLProgramParametersWithUn
         float wh = wp.x + wp.z;
         float fade = 1.0 - smoothstep(25.0, 90.0, length(wp - cameraPosition));
         float blot = bdFbm(vec2(wh, wp.y) * 0.32 + floor(wp.y / 40.0));
-        diffuseColor.rgb *= mix(1.0, 0.8 + 0.36 * blot, ${k[0].toFixed(3)});
+        diffuseColor.rgb *= mix(1.0, 0.8 + 0.36 * blot, uBdWeather.x);
         // Rain streaks running down from every ledge.
         float st = bdN(vec2(wh * 3.1, wp.y * 0.18)) * bdN(vec2(wh * 0.7, 3.0));
-        diffuseColor.rgb *= 1.0 - ${k[0].toFixed(3)} * 0.28 * smoothstep(0.3, 0.6, st);
+        diffuseColor.rgb *= 1.0 - uBdWeather.x * 0.28 * smoothstep(0.3, 0.6, st);
         // Dirt settles on top faces; undersides stay in soot.
-        diffuseColor.rgb *= mix(1.0, mix(0.78, 0.95, bdN(wp.xz * 2.0)), ${k[0].toFixed(3)} * smoothstep(0.5, 0.9, vBdN.y));
-        diffuseColor.rgb *= 1.0 - ${k[0].toFixed(3)} * 0.18 * smoothstep(0.5, 0.9, -vBdN.y);
+        diffuseColor.rgb *= mix(1.0, mix(0.78, 0.95, bdN(wp.xz * 2.0)), uBdWeather.x * smoothstep(0.5, 0.9, vBdN.y));
+        diffuseColor.rgb *= 1.0 - uBdWeather.x * 0.18 * smoothstep(0.5, 0.9, -vBdN.y);
         // Fine grain and chips up close.
         diffuseColor.rgb *= mix(1.0, 0.9 + 0.2 * bdN(vec2(wh, wp.y) * 9.0), fade);
         // Rust bleeding through.
-        float rust = ${k[1].toFixed(3)} * smoothstep(0.62, 0.85, bdFbm(vec2(wh, wp.y) * 1.3 + 7.0));
+        float rust = uBdWeather.y * smoothstep(0.62, 0.85, bdFbm(vec2(wh, wp.y) * 1.3 + 7.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.22, 0.1, 0.05), rust * 0.75);
       }`,
     );
@@ -1144,10 +1153,10 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const u: Uniforms = { uNight, uTime: { value: 0 } };
 
   // Materials.
-  const stoneMat = standard('stone', { roughness: 0.86, vertexColors: true }, u, 1, weathering([1, 0]));
-  const paintMat = standard('paint', { roughness: 0.42, vertexColors: true }, u, 1, weathering([0.6, 0]));
-  const metalMat = standard('metal', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 1, weathering([0.5, 0.1]));
-  const ironMat = standard('iron', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 1, weathering([0.4, 0.5]));
+  const stoneMat = standard('weather', { roughness: 0.86, vertexColors: true }, u, 1, weathering([1, 0]));
+  const paintMat = standard('weather', { roughness: 0.42, vertexColors: true }, u, 1, weathering([0.6, 0]));
+  const metalMat = standard('weather', { roughness: 0.42, metalness: 0.65, vertexColors: true }, u, 1, weathering([0.5, 0.1]));
+  const ironMat = standard('weather', { roughness: 0.55, metalness: 0.5, vertexColors: true }, u, 1, weathering([0.4, 0.5]));
   const glassMat = shopGlassMaterial(u);
   const darkGlass = standard('darkglass', { roughness: 0.15, metalness: 0.85, color: 0x2a3644 }, u, 1);
   const curtainMat = curtainMaterial(u);

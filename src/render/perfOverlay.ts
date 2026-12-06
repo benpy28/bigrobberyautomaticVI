@@ -21,6 +21,7 @@ import * as THREE from 'three';
 import type { Simulation, SimSection } from '../game/simulation';
 import type { GameRenderer } from './renderer';
 import { FRAME_SECTIONS, prof, type FrameSection } from './frameProfiler';
+import { shaderWatch } from './shaderWatch';
 
 const SIM_SECTIONS: SimSection[] = ['traffic', 'peds', 'police', 'vehicles', 'detection', 'player', 'spawning', 'other'];
 const STORE = 'debugScreen';
@@ -65,7 +66,6 @@ export class DebugScreen {
   private v = new THREE.Vector3();
   private hitchEl: HTMLDivElement;
   private hitches: string[] = [];
-  private programs = -1;
   private compiles = 0;
   private lastCompile = 0;
   private heapLast = 0;
@@ -204,17 +204,15 @@ export class DebugScreen {
   /** Compiles and heap drops every frame; frames over 50 ms go into the hitch log with their causes. */
   private watchHitch(ms: number, c: Record<FrameSection, number>, now: number): void {
     const causes = prof.takeNotes();
-    const progs = this.view.renderer.info.programs?.length ?? 0;
-    if (this.programs >= 0 && progs > this.programs) {
-      this.compiles += progs - this.programs;
+    // Programs compiled in play this frame, named (material, custom key, object): see shaderWatch.ts.
+    const fresh = shaderWatch.take();
+    if (fresh.length) {
+      this.compiles += fresh.length;
       this.lastCompile = now;
-      // Which ones (three names a program after its material): also logged so they can be precompiled.
-      const list = this.view.renderer.info.programs ?? [];
-      const names = list.slice(this.programs).map((pr) => (pr as { name?: string }).name || '?');
-      console.info('[perf] shader compiled in play:', names.join(', '));
-      causes.unshift(`compiled ${progs - this.programs} shader${progs - this.programs > 1 ? 's' : ''} (${names.slice(0, 3).join(', ')})`);
+      const names = fresh.map((e) => `${e.what} @ ${e.where}`);
+      console.info('[perf] shader compiled in play:', names.join(' | '));
+      causes.unshift(`compiled ${fresh.length} shader${fresh.length > 1 ? 's' : ''} (${names.slice(0, 3).join(', ')}${fresh.length > 3 ? ', ...' : ''})`);
     }
-    this.programs = progs;
     const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
     if (mem) {
       const h = mem.usedJSHeapSize;
@@ -291,7 +289,7 @@ export class DebugScreen {
       col(`other ${f(a('other'))}`, `idle  ${f(wait)}` + (g ? ` gpu ${gpuMs.toFixed(1)}` : prof.hasGpuTimer ? ' gpu ...' : ' gpu n/a')),
       ` sim: ${simLine || '-'}`,
       `worst: ${this.worst.split}`,
-      `compiles in play ${this.compiles}` + (this.compiles ? ` (last ${((performance.now() - this.lastCompile) / 1000).toFixed(0)} s ago)` : '') + `  shadow maps ${(shadows / secs).toFixed(0)}/s (near cascade each frame)`,
+      `compiles in play ${shaderWatch.counts.play}` + (this.compiles ? ` (last ${((performance.now() - this.lastCompile) / 1000).toFixed(0)} s ago)` : '') + ` (load ${shaderWatch.counts.load}, bg ${shaderWatch.counts.background})  shadow maps ${(shadows / secs).toFixed(0)}/s`,
       `draws ${(this.calls / n).toFixed(0)} tris ${(this.tris / n / 1e6).toFixed(2)}M prog ${info.programs?.length ?? 0} geo ${info.memory.geometries} tex ${info.memory.textures}` + (mem ? ` heap ${(mem.usedJSHeapSize / 1048576).toFixed(0)}M` : ''),
       `peds ${peds} cars ${sim.vehicles.length} cops ${sim.police.size}+${cops}${sim.heli ? '+heli' : ''} fx ${sim.sparks.length + sim.tracers.length + sim.explosions.length}` +
         (this.view.cityShadow ? ` far ${(far / secs).toFixed(0)}/s` : '') + `  ${this.size.x}x${this.size.y}@${r.getPixelRatio().toFixed(2)}`,

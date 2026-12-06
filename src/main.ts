@@ -16,6 +16,7 @@ import { applyPhonePreset, applyUltraTouch, ULTRA_PHONE_WARNING, detectTouch, lo
 import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
+import { shaderWatch } from './render/shaderWatch';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -226,7 +227,7 @@ let fpsFrames = 0;
 let fpsWorst = 0;
 let loaderHidden = false;
 let alpha = 1;
-// Ultra compiles every shader first (behind the loading screen), so nothing freezes in play.
+// Every shader is compiled first (behind the loading screen), so nothing freezes in play.
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
   if (!loaderHidden) {
@@ -288,22 +289,8 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   audio.update(Math.min(0.1, frameDt));
   debug.end(frameDt);
 }, reportError);
-// Shaders not needed for the first view compile in the background: a small note while they do.
-let shaderNote: HTMLDivElement | null = null;
-const showShaderNote = (text: string | null) => {
-  if (text === null) {
-    shaderNote?.remove();
-    shaderNote = null;
-    return;
-  }
-  if (!shaderNote) {
-    shaderNote = document.createElement('div');
-    shaderNote.id = 'shadernote';
-    ui.appendChild(shaderNote);
-  }
-  shaderNote.textContent = text;
-};
-view.precompile(showLoading, showShaderNote).catch((err) => console.warn(err)).finally(begin);
+// Every shader is compiled behind the loading screen (see GameRenderer.precompile), then play starts.
+view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);
 (window as unknown as { perf?: Record<string, number | string> }).perf = debug.stats;
 
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.
@@ -315,4 +302,4 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 // Exposed for debugging in the browser console.
-(window as unknown as { game: unknown }).game = { sim, view, phone, input };
+(window as unknown as { game: unknown }).game = { sim, view, phone, input, shaderWatch };

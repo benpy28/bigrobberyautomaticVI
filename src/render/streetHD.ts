@@ -612,23 +612,26 @@ function signAtlas(names: string[]): THREE.CanvasTexture {
  */
 export function signMaterial(map: THREE.Texture, lit?: { uNight: { value: number }; night: number }): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map, roughness: 0.38, metalness: 0.15 });
+  // The glow level is a uniform: every lit sign shares one program.
+  const glow = { value: lit?.night ?? 0 };
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aCell;')
       .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv * aCell.zw + aCell.xy;');
     if (lit) {
       sh.uniforms.uSignNight = lit.uNight;
+      sh.uniforms.uSignGlow = glow;
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uSignNight;')
+        .replace('#include <common>', '#include <common>\nuniform float uSignNight;\nuniform float uSignGlow;')
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
           // Only the face (front-facing) is lit; the box behind it stays dark.
-          totalEmissiveRadiance += diffuseColor.rgb * ${lit.night.toFixed(2)} * smoothstep(0.15, 0.6, uSignNight) * (gl_FrontFacing ? 1.0 : 0.0);`,
+          totalEmissiveRadiance += diffuseColor.rgb * uSignGlow * smoothstep(0.15, 0.6, uSignNight) * (gl_FrontFacing ? 1.0 : 0.0);`,
         );
     }
   };
-  m.customProgramCacheKey = () => (lit ? `streetHD-sign-lit-${lit.night}` : 'streetHD-sign');
+  m.customProgramCacheKey = () => (lit ? 'streetHD-sign-lit' : 'streetHD-sign');
   return m;
 }
 

@@ -303,6 +303,21 @@ const GRIME = (amount: number, yLow: number, yHigh: number, scale = 3.0) => `
   sRough += g * 0.35;
 }`;
 
+/**
+ * The same grime with its amount, height band and scale in a uniform (`uGrime`): every grimy plain or
+ * painted material shares one program (it was one per amount / band: a dozen near-identical programs).
+ */
+const GRIME_DECL = 'uniform vec4 uGrime;\n';
+const GRIME_U = `
+{
+  float gN = sh_f(vOP * uGrime.w);
+  float gL = smoothstep(uGrime.z, uGrime.y, vOP.y);
+  float g = uGrime.x * (0.35 * gN + gL * (0.4 + 0.6 * gN));
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.5, 0.44), clamp(g, 0.0, 1.0));
+  sRough += g * 0.35;
+}`;
+const grimeU = (amount: number, yLow: number, yHigh: number, scale = 3.0): Record<string, THREE.IUniform> => ({ uGrime: { value: new THREE.Vector4(amount, yLow, yHigh, scale) } });
+
 const matCache = new Map<string, THREE.Material>();
 
 /**
@@ -326,14 +341,14 @@ function cached<M extends THREE.Material>(key: string, make: () => M): M {
 function pbr(color: number, rough: number, metal = 0, grime = 0, lo = 0.1, hi = 0.6, side: THREE.Side = THREE.FrontSide): THREE.MeshStandardMaterial {
   return cached(`pbr|${color}|${rough}|${metal}|${grime}|${lo}|${hi}|${side}`, () => {
     const m = new THREE.MeshStandardMaterial({ color, roughness: Math.max(0.12, rough), metalness: metal, side });
-    return grime > 0 ? surface(m, `g${grime}|${lo}|${hi}`, GRIME(grime, lo, hi)) : m;
+    return grime > 0 ? surface(m, 'grime', GRIME_U, grimeU(grime, lo, hi), GRIME_DECL) : m;
   });
 }
 
 /** Clear-coated paint (bike tanks, buggy cage, boat graphics). */
 function paint(color: number, grime = 0.25, metal = 0.25, side: THREE.Side = THREE.FrontSide): THREE.MeshPhysicalMaterial {
   return cached(`paint|${color}|${grime}|${metal}|${side}`, () =>
-    surface(new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: metal, clearcoat: 1, clearcoatRoughness: 0.14, side }), `paint${grime}`, GRIME(grime, 0.15, 0.7, 4)),
+    surface(new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: metal, clearcoat: 1, clearcoatRoughness: 0.14, side }), 'paintGrime', GRIME_U, grimeU(grime, 0.15, 0.7, 4), GRIME_DECL),
   );
 }
 
@@ -1664,8 +1679,9 @@ class XParts extends Parts {
 /** Varnished timber: grain along one axis. */
 function woodMat(color: number, along: 'x' | 'y' | 'z' = 'z'): THREE.MeshStandardMaterial {
   return cached(`wood|${color}|${along}`, () => {
-    const p = along === 'z' ? 'vec3(vOP.x * 40.0, vOP.y * 40.0, vOP.z * 2.0)' : along === 'y' ? 'vec3(vOP.x * 40.0, vOP.y * 2.0, vOP.z * 40.0)' : 'vec3(vOP.x * 2.0, vOP.y * 40.0, vOP.z * 40.0)';
-    return surface(new THREE.MeshStandardMaterial({ color, roughness: 0.42 }), 'wood' + along, `{ vec3 q = ${p}; float g = sh_f(q); float ring = sin(g * 18.0) * 0.5 + 0.5; diffuseColor.rgb *= 0.72 + 0.22 * ring + 0.15 * sh_n(q * 3.0); sRough += (1.0 - ring) * 0.15; }`);
+    // The grain direction is a uniform scale: one program for every direction.
+    const sc = new THREE.Vector3(along === 'x' ? 2 : 40, along === 'y' ? 2 : 40, along === 'z' ? 2 : 40);
+    return surface(new THREE.MeshStandardMaterial({ color, roughness: 0.42 }), 'wood', `{ vec3 q = vOP * uWoodScale; float g = sh_f(q); float ring = sin(g * 18.0) * 0.5 + 0.5; diffuseColor.rgb *= 0.72 + 0.22 * ring + 0.15 * sh_n(q * 3.0); sRough += (1.0 - ring) * 0.15; }`, { uWoodScale: { value: sc } }, 'uniform vec3 uWoodScale;\n');
   });
 }
 

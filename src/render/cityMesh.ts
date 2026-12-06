@@ -37,6 +37,8 @@ export interface CityView {
   terrain: TerrainView;
   /** Ultra: stream modelled interiors around and ahead of the camera (call once per frame). */
   streamInteriors?: (camera: THREE.Camera, dt: number) => void;
+  /** Ultra: stand-ins of every interior material for the shader precompile (interiorsHD.ts). */
+  interiorStandIns?: () => THREE.Object3D[];
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -878,5 +880,5 @@ export function buildCity(city: City, hd = false): CityView {
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns };
 }
