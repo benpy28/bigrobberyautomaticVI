@@ -12,7 +12,8 @@
  * physical BRDF, plus a bounce term; sky light falls off with distance from the front wall (daylight
  * through the door and the shop windows), and street lamps don't shine through walls.
  *
- * Built lazily per map chunk around the camera (a hidden trigger mesh watches the camera) and dropped
+ * Built lazily per map chunk around and ahead of the camera (`stream`, once a frame from the renderer,
+ * a few ms a frame; see streamPlan.ts) and dropped
  * again far away; nothing here reads or writes simulation state beyond the static city layout.
  */
 import * as THREE from 'three';
@@ -22,6 +23,7 @@ import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL, type Interactable, type Interio
 import { buildVehicle } from './vehicleModel';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { prof } from './frameProfiler';
+import { FrameBudget, planStream, type StreamChunk } from './streamPlan';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
@@ -891,40 +893,108 @@ function makeMats(U: Uniforms): Record<MK, THREE.Material> {
 const SMALL = new Set<MK>(['card', 'pouch', 'tag', 'pbottle', 'jar', 'tub', 'wrap', 'prodCan', 'bottle', 'prodBox', 'book', 'cloth']);
 const SMALL_R = 45;
 
+/** Per-instance data for one material + shape: grows in place (no boxed number arrays to collect). */
+class PartList {
+  n = 0;
+  m: Float32Array = new Float32Array(16 * 16);
+  c: Float32Array = new Float32Array(16 * 3);
+  a: Float32Array = new Float32Array(16 * 4);
+  b: Float32Array = new Float32Array(16 * 4);
+  constructor(
+    readonly mk: MK,
+    readonly gk: GK,
+  ) {}
+  push(e: ArrayLike<number>, r: number, g: number, bl: number, ra: readonly number[], rb: readonly number[]): void {
+    if (this.n * 16 >= this.m.length) {
+      const grow = (x: Float32Array): Float32Array => {
+        const y = new Float32Array(x.length * 2);
+        y.set(x);
+        return y;
+      };
+      this.m = grow(this.m);
+      this.c = grow(this.c);
+      this.a = grow(this.a);
+      this.b = grow(this.b);
+    }
+    const i = this.n++;
+    this.m.set(e, i * 16);
+    this.c[i * 3] = r;
+    this.c[i * 3 + 1] = g;
+    this.c[i * 3 + 2] = bl;
+    for (let k = 0; k < 4; k++) {
+      this.a[i * 4 + k] = ra[k];
+      this.b[i * 4 + k] = rb[k];
+    }
+  }
+}
+
 class Parts {
-  private lists = new Map<string, { mk: MK; gk: GK; m: number[]; c: number[]; a: number[]; b: number[] }>();
+  private lists = new Map<string, PartList>();
   roomA: [number, number, number, number] = [0, 0, 0, 0];
   roomB: [number, number, number, number] = [0, 0, 0, 0];
   private col = new THREE.Color();
   add(mk: MK, gk: GK, m: THREE.Matrix4, color: number): void {
     const key = `${mk}|${gk}`;
     let l = this.lists.get(key);
-    if (!l) this.lists.set(key, (l = { mk, gk, m: [], c: [], a: [], b: [] }));
-    for (let i = 0; i < 16; i++) l.m.push(m.elements[i]);
+    if (!l) this.lists.set(key, (l = new PartList(mk, gk)));
     this.col.setHex(color);
-    l.c.push(this.col.r, this.col.g, this.col.b);
-    l.a.push(...this.roomA);
-    l.b.push(...this.roomB);
+    l.push(m.elements, this.col.r, this.col.g, this.col.b, this.roomA, this.roomB);
   }
-  build(geos: Record<GK, THREE.BufferGeometry>, mats: Record<MK, THREE.Material>, into: THREE.Group): void {
+  /** The collected parts, trimmed to size (kept so a dropped chunk can come back cheaply). */
+  bake(): Baked[] {
+    const out: Baked[] = [];
     for (const l of this.lists.values()) {
-      const n = l.m.length / 16;
-      const geo = geos[l.gk].clone();
-      geo.setAttribute('aRoomA', new THREE.InstancedBufferAttribute(new Float32Array(l.a), 4));
-      geo.setAttribute('aRoomB', new THREE.InstancedBufferAttribute(new Float32Array(l.b), 4));
-      const mesh = new THREE.InstancedMesh(geo, mats[l.mk], n);
-      mesh.instanceMatrix.array.set(l.m);
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(l.c), 3);
-      mesh.castShadow = false;
-      mesh.receiveShadow = !(mats[l.mk] instanceof THREE.MeshBasicMaterial);
-      mesh.computeBoundingSphere();
-      mesh.computeBoundingBox();
-      if ((mats[l.mk] as THREE.Material).transparent) mesh.renderOrder = 2;
-      mesh.userData.small = SMALL.has(l.mk) || l.gk === 'garment';
-      into.add(mesh);
+      out.push({ mk: l.mk, gk: l.gk, m: l.m.slice(0, l.n * 16), c: l.c.slice(0, l.n * 3), a: l.a.slice(0, l.n * 4), b: l.b.slice(0, l.n * 4) });
     }
+    this.lists.clear();
+    return out;
   }
+}
+
+/** A chunk's parts as typed arrays: one instanced mesh each. */
+interface Baked {
+  mk: MK;
+  gk: GK;
+  m: Float32Array;
+  c: Float32Array;
+  a: Float32Array;
+  b: Float32Array;
+}
+
+/** One instanced mesh from baked parts. The base geometry's attributes are shared, not copied. */
+function bakedMesh(l: Baked, geos: Record<GK, THREE.BufferGeometry>, mats: Record<MK, THREE.Material>): THREE.InstancedMesh {
+  const n = l.m.length / 16;
+  const base = geos[l.gk];
+  const geo = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(base.attributes)) geo.setAttribute(name, attr);
+  geo.setIndex(base.index);
+  for (const g of base.groups) geo.addGroup(g.start, g.count, g.materialIndex);
+  geo.setAttribute('aRoomA', new THREE.InstancedBufferAttribute(l.a, 4));
+  geo.setAttribute('aRoomB', new THREE.InstancedBufferAttribute(l.b, 4));
+  const mesh = new THREE.InstancedMesh(geo, mats[l.mk], 0);
+  mesh.instanceMatrix = new THREE.InstancedBufferAttribute(l.m, 16);
+  mesh.count = n;
+  mesh.instanceColor = new THREE.InstancedBufferAttribute(l.c, 3);
+  mesh.castShadow = false;
+  mesh.receiveShadow = !(mats[l.mk] instanceof THREE.MeshBasicMaterial);
+  mesh.computeBoundingSphere();
+  mesh.computeBoundingBox();
+  if ((mats[l.mk] as THREE.Material).transparent) mesh.renderOrder = 2;
+  mesh.userData.small = SMALL.has(l.mk) || l.gk === 'garment';
+  return mesh;
+}
+
+/**
+ * Free a chunk mesh's own GPU buffers (instance matrix, colour, room attributes). The base shape's
+ * attributes are shared with every other chunk: they are taken off the geometry first, because
+ * BufferGeometry.dispose() frees every attribute the geometry holds.
+ */
+function freeBakedMesh(im: THREE.InstancedMesh): void {
+  const g = im.geometry;
+  for (const name of Object.keys(g.attributes)) if (name !== 'aRoomA' && name !== 'aRoomB') g.deleteAttribute(name);
+  g.setIndex(null);
+  g.dispose();
+  im.dispose();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2315,6 +2385,14 @@ function generic(o: Obj, c: number): void {
 const CELL = 96;
 const BUILD_R = 170;
 const DROP_R = 240;
+/** Seconds of camera travel to build ahead for (capped at LOOKAHEAD_MAX m). */
+const LOOKAHEAD = 3;
+const LOOKAHEAD_MAX = 150;
+/** Streaming time per frame (ms); a little more while a chunk close by is still missing. */
+const BUDGET = 3;
+const BUDGET_URGENT = 8;
+/** Dropped chunks whose parts are kept (typed arrays) so coming back only re-creates the meshes. */
+const KEEP_BAKED = 24;
 
 interface Chunk {
   group: THREE.Group;
@@ -2325,12 +2403,24 @@ interface Chunk {
   /** A build in progress (spread over frames): parts so far and the next building. */
   parts: Parts | null;
   next: number;
+  /** The finished parts (kept after a drop while the cache has room). */
+  baked: Baked[] | null;
+  /** Non-instanced objects the rooms added (dealership cars), re-added on a rebuild. */
+  extras: THREE.Object3D[];
+  /** Next baked list to turn into a mesh. */
+  mi: number;
+  /** When the chunk was last wanted (for the bake cache). */
+  used: number;
 }
 
 export interface InteriorsHDView {
   group: THREE.Group;
   /** One object per map chunk with a `boundingSphere` (the renderer hides far interiors with it). */
   chunks: THREE.Object3D[];
+  /** Once per frame (the renderer): stream chunks in and out around and ahead of the camera. */
+  stream(camera: THREE.Camera, dt: number): void;
+  /** Chunks built / being built / with kept parts (perf overlay). */
+  stats(): { built: number; pending: number; baked: number };
 }
 
 export function buildInteriorsHD(city: City, uNight: { value: number }): InteriorsHDView {
@@ -2362,7 +2452,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
     let c = cells.get(key);
     if (!c) {
-      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false, parts: null, next: 0 };
+      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false, parts: null, next: 0, baked: null, extras: [], mi: 0, used: 0 };
       cells.set(key, c);
     }
     c.buildings.push(i);
@@ -2382,82 +2472,128 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     (c.group as unknown as { boundingSphere: THREE.Sphere }).boundingSphere = sphere;
     root.add(c.group);
   }
+  const centres: StreamChunk[] = chunks.map((c) => ({ x: c.cx, z: c.cz }));
 
-  /** Build some of a chunk's rooms until the deadline; true once the chunk is finished. */
-  const buildChunk = (c: Chunk, deadline: number): boolean => {
-    const P = (c.parts ??= new Parts());
-    while (c.next < c.buildings.length) {
-      if (performance.now() > deadline) return false;
-      const bi = c.buildings[c.next++];
-      const b = city.buildings[bi];
-      if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
-      const r = makeRoom(b, bi);
-      P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
-      P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
-      shell(r, P);
-      furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
-      for (const m of mach.get(bi) ?? []) machine(r, P, m);
+  /**
+   * Build some of a chunk until the budget is spent; true once it is finished. Two steps, both
+   * resumable: lay out the rooms (one building at a time) into typed arrays, then make the instanced
+   * meshes (one at a time). A chunk that was dropped with its parts kept skips the first step.
+   */
+  const buildChunk = (c: Chunk, budget: FrameBudget): boolean => {
+    if (!c.baked) {
+      const P = (c.parts ??= new Parts());
+      while (c.next < c.buildings.length) {
+        if (budget.spent()) return false;
+        const bi = c.buildings[c.next++];
+        const b = city.buildings[bi];
+        if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
+        const r = makeRoom(b, bi);
+        P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
+        P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
+        shell(r, P);
+        furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
+        for (const m of mach.get(bi) ?? []) machine(r, P, m);
+      }
+      c.baked = P.bake();
+      c.extras = [...c.group.children];
+      c.parts = null;
+      c.next = 0;
+      c.mi = 0;
+    } else if (c.mi === 0) {
+      for (const e of c.extras) if (e.parent !== c.group) c.group.add(e);
     }
-    P.build(geos, mats, c.group);
+    while (c.mi < c.baked.length) {
+      if (budget.spent()) return false;
+      c.group.add(bakedMesh(c.baked[c.mi++], geos, mats));
+    }
     c.built = true;
-    c.parts = null;
-    c.next = 0;
     return true;
   };
   const dropChunk = (c: Chunk): void => {
     for (const ch of [...c.group.children]) {
       c.group.remove(ch);
-      if ((ch as THREE.InstancedMesh).isInstancedMesh) {
-        const im = ch as THREE.InstancedMesh;
-        im.geometry.dispose();
-        im.dispose();
-      }
+      if ((ch as THREE.InstancedMesh).isInstancedMesh) freeBakedMesh(ch as THREE.InstancedMesh);
     }
     c.built = false;
     c.parts = null;
     c.next = 0;
+    c.mi = 0;
+  };
+  /** Keep the parts of at most KEEP_BAKED chunks that aren't built (least recently wanted go first). */
+  const trimBaked = (): void => {
+    const kept = chunks.filter((c) => c.baked && !c.built && c.mi === 0);
+    if (kept.length <= KEEP_BAKED) return;
+    kept.sort((a, b) => a.used - b.used);
+    for (let i = 0; i < kept.length - KEEP_BAKED; i++) {
+      kept[i].baked = null;
+      kept[i].extras = [];
+    }
   };
 
-  // A trigger the renderer always draws (an empty draw): it sees the camera and streams chunks in and out.
-  const trigger = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
-  trigger.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0], 3));
-  trigger.frustumCulled = false;
-  trigger.name = 'interiorsHD-stream';
-  let lastFrame = -1;
+  const budget = new FrameBudget(() => performance.now());
+  const opts = { buildR: BUILD_R, dropR: DROP_R, lookahead: LOOKAHEAD, maxAhead: LOOKAHEAD_MAX };
   const t0 = performance.now();
-  trigger.onBeforeRender = (renderer, _scene, camera) => {
-    const frame = renderer.info.render.frame;
-    if (frame === lastFrame || !(camera as THREE.PerspectiveCamera).isPerspectiveCamera) return;
-    lastFrame = frame;
+  let lastX = NaN;
+  let lastZ = NaN;
+  let vx = 0;
+  let vz = 0;
+  let clock = 0;
+  const stream = (camera: THREE.Camera, dt: number): void => {
+    clock += dt;
     U.uITime.value = ((performance.now() - t0) / 1000) % 3600;
     const cx = camera.position.x;
     const cz = camera.position.z;
-    const want = chunks
-      .map((c) => ({ c, d: Math.hypot(c.cx - cx, c.cz - cz) }))
-      .sort((a, b) => a.d - b.d);
-    // A few milliseconds a frame for streaming (rooms are built one at a time, the chunk's meshes once
-    // it's done); a little more when a chunk close by is still missing. Never a long stall: this used
-    // to allow 30 ms, which showed as a hitch whenever you drove into a new part of town.
-    const now = performance.now();
-    const urgent = want.some(({ c, d }) => !c.built && d < 45);
-    const deadline = now + (urgent ? 8 : 3.5);
-    for (const { c, d } of want) {
-      if (!c.built && d < BUILD_R) {
-        if (performance.now() < deadline) {
-          const t = performance.now();
-          const doneNow = buildChunk(c, deadline);
-          prof.note(`interior chunk ${doneNow ? 'done' : 'part'} ${(performance.now() - t).toFixed(0)} ms`);
-        }
-      } else if ((c.built || c.parts) && d > DROP_R) dropChunk(c);
-      if (c.built) {
-        for (const ch of c.group.children) {
-          if (!ch.userData.small) continue;
-          const bs = (ch as THREE.InstancedMesh).boundingSphere;
-          ch.visible = !bs || Math.hypot(bs.center.x - cx, bs.center.z - cz) - bs.radius < SMALL_R;
-        }
+    // Camera velocity, smoothed; a jump (teleport, respawn, metro) is not a velocity.
+    if (dt > 0 && Number.isFinite(lastX)) {
+      const ivx = (cx - lastX) / dt;
+      const ivz = (cz - lastZ) / dt;
+      if (Math.hypot(ivx, ivz) < 120) {
+        const k = 1 - Math.exp(-dt * 4);
+        vx += (ivx - vx) * k;
+        vz += (ivz - vz) * k;
+      } else vx = vz = 0;
+    }
+    lastX = cx;
+    lastZ = cz;
+    const plan = planStream(centres, cx, cz, vx, vz, opts);
+    let urgent = false;
+    for (const i of plan.build) {
+      const c = chunks[i];
+      c.used = clock;
+      if (!c.built && Math.hypot(c.cx - cx, c.cz - cz) < 70) urgent = true;
+    }
+    budget.start(urgent ? BUDGET_URGENT : BUDGET);
+    for (const i of plan.build) {
+      const c = chunks[i];
+      if (c.built) continue;
+      if (budget.spent()) break;
+      const t = performance.now();
+      const doneNow = buildChunk(c, budget);
+      prof.note(`interior chunk ${doneNow ? 'done' : 'part'} ${(performance.now() - t).toFixed(0)} ms`);
+      if (!doneNow) break;
+    }
+    let dropped = false;
+    for (const i of plan.drop) {
+      const c = chunks[i];
+      if (c.built || c.parts || c.mi > 0) {
+        dropChunk(c);
+        dropped = true;
+      }
+    }
+    if (dropped) trimBaked();
+    for (const c of chunks) {
+      if (!c.built) continue;
+      for (const ch of c.group.children) {
+        if (!ch.userData.small) continue;
+        const bs = (ch as THREE.InstancedMesh).boundingSphere;
+        ch.visible = !bs || Math.hypot(bs.center.x - cx, bs.center.z - cz) - bs.radius < SMALL_R;
       }
     }
   };
-  root.add(trigger);
-  return { group: root, chunks: chunks.map((c) => c.group) };
+  const stats = () => ({
+    built: chunks.filter((c) => c.built).length,
+    pending: chunks.filter((c) => !c.built && (c.parts || c.mi > 0)).length,
+    baked: chunks.filter((c) => c.baked && !c.built).length,
+  });
+  return { group: root, chunks: chunks.map((c) => c.group), stream, stats };
 }

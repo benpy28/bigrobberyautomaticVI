@@ -35,6 +35,8 @@ export interface CityView {
   facade: THREE.MeshStandardMaterial;
   /** The ground (Ultra: its shader takes wetness, time, night and knocked-down lamps each frame). */
   terrain: TerrainView;
+  /** Ultra: stream modelled interiors around and ahead of the camera (call once per frame). */
+  streamInteriors?: (camera: THREE.Camera, dt: number) => void;
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -861,5 +863,5 @@ export function buildCity(city: City, hd = false): CityView {
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])] };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream };
 }

@@ -61,6 +61,9 @@ Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, sho
 (extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
 spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
+Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from the renderer, 3 ms a frame (8 when a chunk
+within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
+chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.
 
 ## Mobile (phones / tablets, landscape)
 

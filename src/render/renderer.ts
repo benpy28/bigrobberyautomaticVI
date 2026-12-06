@@ -720,6 +720,8 @@ export class GameRenderer {
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
     this.cullInteriors();
+    // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
+    this.cityView.streamInteriors?.(this.camera, frameDt);
     this.drawFallenProps();
     this.drawVehicles(frameDt);
     this.drawPeople();
