@@ -331,6 +331,26 @@ export function stepCorpse(p: PedState, dt: number, city: City): void {
   const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
   p.x = c.x;
   p.z = c.z;
+  // A body is stopped by walls like anyone else, lies on the ground (slopes, floors) and floats in water.
+  const ground = city.surfaceAt(p.x, p.z, p.y);
+  const wl = swimSurfaceAt(city, p.x, p.z, p.swimming ? -1e3 : Math.max(p.y, ground));
+  p.swimming = wl !== null;
+  p.y = wl !== null ? wl - 0.25 : ground;
+  pushOutOfWalls(p, city, p.y + 0.1, p.y + 1.2);
+}
+
+function pushOutOfWalls(p: PedState, city: City, y0: number, y1: number): void {
+  city.forEachSolidNear(p.x, p.z, 1, y0, y1, (b) => {
+    const hit = circleVsAABB(p.x, p.z, PED_RADIUS, b.box);
+    if (!hit.hit) return;
+    p.x += hit.px;
+    p.z += hit.pz;
+    const vn = p.vx * hit.nx + p.vz * hit.nz;
+    if (vn < 0) {
+      p.vx -= vn * hit.nx;
+      p.vz -= vn * hit.nz;
+    }
+  });
 }
 
 /** Make a ped flee from a point. Cowering (frozen) peds sometimes freeze instead of running. */
