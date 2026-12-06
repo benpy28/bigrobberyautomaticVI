@@ -7,7 +7,7 @@ import { clamp, dist2, forward, right, wrapAngle } from '../core/math';
 import { cornerSpeed } from './navigation';
 import { chooseNextNode } from '../world/graph';
 import type { City } from '../world/city';
-import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit } from '../vehicle/vehicle';
+import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit, speed } from '../vehicle/vehicle';
 import type { AiContext } from './context';
 
 export interface TrafficBrain {
@@ -26,10 +26,26 @@ export interface TrafficBrain {
   next: number;
   /** Indicator (read-only, for the renderer): -1 left, 1 right, 0 off. On before a turn and through it. */
   turnSignal: -1 | 0 | 1;
+  /** Seconds sat behind something that isn't going anywhere (a parked car, a wreck, a stopped player). */
+  blockedT?: number;
+  /** Set on the step a honk starts (the simulation reports horns from it). */
+  honked?: boolean;
+  /** Going round a stationary obstacle: who, and how far along ('back' = reversing for room first). */
+  overtake?: { id: number; phase: 'back' | 'pass'; t: number } | null;
 }
 
 export function createTrafficBrain(vehicleId: number, from: number, to: number): TrafficBrain {
   return { vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0 };
+}
+
+/** Seconds stuck behind a stationary obstacle before a driver honks and looks to go round. */
+export const OVERTAKE_AFTER = 4;
+/** Clear road needed in the lane they pull out into (m ahead of them, past the obstacle). */
+export const OVERTAKE_CLEAR = 45;
+
+/** Something worth going round: parked or abandoned, a wreck, or the player's car sitting there (not a car in a queue). */
+function stationaryObstacle(o: VehicleState): boolean {
+  return speed(o) < 0.5 && (!o.alive || o.driver === 'none' || o.driver === 'player');
 }
 
 export interface LaneGeometry {
@@ -81,10 +97,19 @@ export function spawnPose(city: City, a: number, b: number, t: number): { x: num
 }
 
 export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: number): VehicleInput {
-  const { city } = ctx;
   brain.panic = Math.max(0, brain.panic - dt);
+  const honking = brain.honk > 0;
   brain.honk = Math.max(0, brain.honk - dt);
   brain.brakingFor = 'none';
+  try {
+    return driveTraffic(brain, v, ctx, dt);
+  } finally {
+    brain.honked = brain.honk > 0 && !honking;
+  }
+}
+
+function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: number): VehicleInput {
+  const { city } = ctx;
 
   let g = laneGeometry(city, brain.from, brain.to);
   let along = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
@@ -124,6 +149,7 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   }
 
   // Traffic lights.
+  const stopLine = g.len - g.crossHalf - 2;
   if (!panicking) {
     const stopDist = toEnd - g.crossHalf - 2;
     if (stopDist > -0.5 && stopDist < 30) {
@@ -144,7 +170,9 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
   const f = forward(v.heading);
   const r = right(v.heading);
   const scan = 10 + Math.max(0, vf) * 0.9;
-  const consider = (ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen = 0.4) => {
+  let blocker: VehicleState | null = null;
+  let blockGap = Infinity;
+  const consider = (ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen = 0.4, o: VehicleState | null = null) => {
     const rx = ox - v.x;
     const rz = oz - v.z;
     if (rx * rx + rz * rz > scan * scan) return;
@@ -156,15 +184,63 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
     if (lim < target) {
       target = lim;
       brain.brakingFor = 'obstacle';
+      blocker = o;
+      blockGap = gap;
       if (isPlayer && gap < 6 && brain.honk === 0) brain.honk = 1.5;
     }
   };
+  const ot = brain.overtake ?? null;
   for (const o of ctx.vehicles) {
     if (o === v || dist2(o.x, o.z, v.x, v.z) > scan * scan) continue;
-    consider(o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2);
+    if (ot && o.id === ot.id) continue; // going round it
+    consider(o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
   }
   if (ctx.player.onFoot && ctx.player.alive) consider(ctx.player.x, ctx.player.z, 1.8, true);
   if (!panicking) for (const p of ctx.peds) if (p.alive) consider(p.x, p.z, 1.6, false);
+
+  // Stuck behind something that isn't going anywhere (not a queue at the lights): after a while,
+  // a honk, then round it through the next lane over once it's clear, and back into the lane.
+  const passOffset = Math.min(2 * g.lane, 3.3);
+  const block = blocker as VehicleState | null;
+  // A car sat at the stop line on a red is waiting for the lights, not abandoned.
+  const redAhead = city.lightState(brain.to, g.axis, ctx.time) !== 'green';
+  const atLights = (o: VehicleState) => redAhead && stopLine - ((o.x - g.x0) * g.dx + (o.z - g.z0) * g.dz) < 14;
+  if (!ot && !panicking && block && stationaryObstacle(block) && !atLights(block) && Math.abs(vf) < 1 && blockGap < 6) {
+    brain.blockedT = (brain.blockedT ?? 0) + dt;
+    if (brain.blockedT > OVERTAKE_AFTER) {
+      if (brain.blockedT - dt <= OVERTAKE_AFTER && brain.honk === 0) brain.honk = 0.6;
+      if (passClear(v, block, g, passOffset, toEnd, ctx)) {
+        brain.overtake = { id: block.id, phase: blockGap < 4.5 ? 'back' : 'pass', t: 0 };
+        brain.blockedT = 0;
+      }
+    }
+  } else if (!ot) brain.blockedT = 0;
+  const pass = brain.overtake ?? null;
+  if (pass) {
+    pass.t += dt;
+    const o = ctx.vehicles.find((q) => q.id === pass.id);
+    const lr = right(Math.atan2(g.dx, g.dz));
+    if (!o || pass.t > 14 || speed(o) > 2 || panicking) brain.overtake = null;
+    else {
+      const oAlong = (o.x - g.x0) * g.dx + (o.z - g.z0) * g.dz;
+      const myAlong = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
+      if (pass.phase === 'back') {
+        // Back up a little for room to pull out.
+        const room = oAlong - myAlong - o.spec.length / 2 - v.spec.length / 2;
+        if (room > 5.5 || pass.t > 2.5) pass.phase = 'pass';
+        else return { throttle: -0.8, steer: 0, handbrake: false, boost: false };
+      }
+      if (myAlong > oAlong + o.spec.length / 2 + v.spec.length / 2 + 3) brain.overtake = null; // past it: back into the lane
+      else {
+        const aim = Math.max(myAlong, 0) + 7;
+        const px0 = g.x0 + g.dx * aim - lr.x * passOffset;
+        const pz0 = g.z0 + g.dz * aim - lr.z * passOffset;
+        brain.turnSignal = -1; // pulling out round it
+        const inp = steerTowards(v, px0, pz0, Math.min(target, 7));
+        return inp;
+      }
+    }
+  }
 
   // Pull over towards the curb and slow right down when a siren comes up behind.
   let px = tx;
@@ -204,4 +280,36 @@ export function stepTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext
     brain.reverse = 1.4;
   }
   return input;
+}
+
+/**
+ * Is it safe to pull out round `block`? Room before the junction to get back in, and nothing in
+ * the lane they'd use (parked, or coming the other way) for a safe distance.
+ */
+function passClear(v: VehicleState, block: VehicleState, g: LaneGeometry, offset: number, toEnd: number, ctx: AiContext): boolean {
+  const lr = right(Math.atan2(g.dx, g.dz));
+  const myAlong = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
+  const bAlong = (block.x - g.x0) * g.dx + (block.z - g.z0) * g.dz;
+  if (toEnd - g.crossHalf - (bAlong - myAlong) - block.spec.length / 2 < v.spec.length + 6) return false;
+  for (const o of ctx.vehicles) {
+    if (o === v || o === block) continue;
+    const ox = o.x - g.x0;
+    const oz = o.z - g.z0;
+    const along = ox * g.dx + oz * g.dz - myAlong;
+    // Lateral position relative to the passing line (our lane shifted `offset` towards the centre).
+    const lat = ox * lr.x + oz * lr.z + offset;
+    if (Math.abs(lat) > 3.2) continue;
+    if (along > -8 && along < OVERTAKE_CLEAR) return false;
+    // Coming the other way fast enough to arrive while we're out there.
+    const closing = -(o.vx * g.dx + o.vz * g.dz);
+    if (along >= OVERTAKE_CLEAR && closing > 2 && along < OVERTAKE_CLEAR + closing * 6) return false;
+  }
+  // Nobody walking in that lane either.
+  for (const p of ctx.peds) {
+    if (!p.alive) continue;
+    const along = (p.x - g.x0) * g.dx + (p.z - g.z0) * g.dz - myAlong;
+    const lat = (p.x - g.x0) * lr.x + (p.z - g.z0) * lr.z + offset;
+    if (Math.abs(lat) < 2.5 && along > -2 && along < 25) return false;
+  }
+  return true;
 }
