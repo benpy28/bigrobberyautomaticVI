@@ -89,13 +89,15 @@ const U = {
   uNoise: { value: null as THREE.Texture | null },
   /** Emission of white-hot fire (scene radiance units, before exposure). */
   uFireK: { value: 4 },
+  /** Size of a pixel at 1 m (radians): streaks never get thinner than a pixel. */
+  uPix: { value: 0.002 },
 };
 
 const COMMON = /* glsl */ `
 uniform vec3 uSunDir, uSunCol, uSkyCol, uGndCol;
 uniform vec4 uLightPos[${MAX_LIGHTS}];
 uniform vec3 uLightCol[${MAX_LIGHTS}];
-uniform float uTime, uFireK;
+uniform float uTime, uFireK, uPix;
 uniform sampler2D uNoise;
 // Glowing soot / flame colour by temperature t (0 cold .. 1 white-hot), unit brightness at t = 1.
 vec3 blackbody(float t) {
@@ -130,8 +132,11 @@ varying vec3 vWorld;
 varying float vGround;
 varying float vSize;
 varying float vViewZ;
+varying float vCov;
+uniform float uPix;
 void main() {
   vUv = position.xy * 2.0;
+  vCov = 1.0;
   vB = iB;
   vC = iC;
   vSize = iA.w;
@@ -144,8 +149,11 @@ void main() {
   vec3 vv = (viewMatrix * vec4(iD.xyz, 0.0)).xyz;
   float L = length(vv.xy);
   vec2 dir = L > 1e-4 ? vv.xy / L : vec2(0.0, 1.0);
-  float len = max(iA.w * 2.0, L * iD.w);
-  off = vec2(-dir.y, dir.x) * position.x * iA.w * 2.0 + dir * (position.y - 0.5) * len;
+  float w0 = iA.w * 2.0;
+  float w = max(w0, -(viewMatrix * vec4(iA.xyz, 1.0)).z * uPix * 1.2);
+  vCov = w0 / w;
+  float len = max(w, L * iD.w);
+  off = vec2(-dir.y, dir.x) * position.x * w + dir * (position.y - 0.5) * len;
 #else
   float c = cos(iB.x), s = sin(iB.x);
   off = mat2(c, s, -s, c) * position.xy * iA.w;
@@ -167,6 +175,7 @@ varying vec3 vWorld;
 varying float vGround;
 varying float vSize;
 varying float vViewZ;
+varying float vCov;
 void main() {
   vec2 uv = vUv;
   float r2 = dot(uv, uv);
@@ -221,6 +230,7 @@ varying vec3 vWorld;
 varying float vGround;
 varying float vSize;
 varying float vViewZ;
+varying float vCov;
 void main() {
   vec2 uv = vUv;
   float age = vB.y;
@@ -228,7 +238,7 @@ void main() {
   float fade = smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.55, 1.0, age));
 #ifdef STRETCH
   float a = pow(max(1.0 - abs(uv.x), 0.0), 2.0) * (1.0 - smoothstep(0.4, 1.0, abs(uv.y)));
-  vec3 col = blackbody(vC.a * (1.0 - age * 0.5)) * uFireK * 1.4 * a * vB.z * fade;
+  vec3 col = blackbody(vC.a * (1.0 - age * 0.5)) * uFireK * 1.4 * a * vB.z * fade * vCov;
 #else
   float r2 = dot(uv, uv);
   if (r2 > 1.0) discard;
@@ -258,11 +268,12 @@ varying vec3 vWorld;
 varying float vGround;
 varying float vSize;
 varying float vViewZ;
+varying float vCov;
 void main() {
   vec2 uv = vUv;
   float age = vB.y;
   float a = (1.0 - smoothstep(0.2, 1.0, abs(uv.x))) * (1.0 - smoothstep(0.5, 1.0, abs(uv.y)));
-  a *= vB.z * (1.0 - smoothstep(0.6, 1.0, age)) * smoothstep(0.2, 1.0, vViewZ);
+  a *= vB.z * vCov * (1.0 - smoothstep(0.6, 1.0, age)) * smoothstep(0.2, 1.0, vViewZ);
   if (a < 0.003) discard;
   vec3 V = normalize(vWorld - cameraPosition);
   vec3 col = vC.rgb * (uSkyCol * 1.5 + uSunCol * 0.03 * (1.0 + 6.0 * pow(max(dot(V, uSunDir), 0.0), 8.0)));
@@ -515,7 +526,7 @@ void main() {
   if (a < 0.002) discard;
   vec3 V = normalize(vWorld - cameraPosition);
   // Drops refract the sky and glint when a light is behind them (strong forward scattering).
-  vec3 col = uSkyCol * 1.7 + uSunCol * 0.04 * (0.3 + 4.0 * pow(max(dot(V, uSunDir), 0.0), 6.0));
+  vec3 col = uSkyCol * 2.5 + uGndCol * 1.5 + uSunCol * 0.04 * (0.3 + 4.0 * pow(max(dot(V, uSunDir), 0.0), 6.0));
   for (int i = 0; i < ${MAX_LIGHTS}; i++) {
     float range = uLightPos[i].w;
     if (range <= 0.0) continue;
@@ -523,9 +534,9 @@ void main() {
     float d2 = dot(L, L);
     float win = clamp(1.0 - d2 / (range * range), 0.0, 1.0);
     float fs = pow(max(dot(L * inversesqrt(d2 + 1e-4), -V), 0.0), 5.0);
-    col += uLightCol[i] * win * (0.25 + 2.5 * fs) / (d2 + 1.0);
+    col += uLightCol[i] * win * (0.5 + 4.0 * fs) / (d2 + 1.0);
   }
-  gl_FragColor = vec4(min(col, vec3(20.0)), a * 0.55);
+  gl_FragColor = vec4(min(col, vec3(20.0)), a * 0.8);
 }
 `;
 
@@ -624,10 +635,9 @@ export class EffectsHD {
     uBox: { value: new THREE.Vector3(44, 26, 44) },
     uVel: { value: new THREE.Vector3(0, -9.5, 0) },
     uShutter: { value: 0.045 },
-    uPix: { value: 0.002 },
     uAmount: { value: 0 },
   };
-  private rainN = 16000;
+  private rainN = 24000;
   private rainShown = 0;
   private skids: THREE.InstancedMesh;
   private skidBorn: THREE.InstancedBufferAttribute;
@@ -815,6 +825,8 @@ export class EffectsHD {
     const ws = 1.4 + rain * 2.5 + Math.sin(this.time * 0.07) * 0.4;
     this.wind.set(Math.cos(wa) * ws, 0, Math.sin(wa) * ws);
     this.camera.getWorldDirection(this.fwd);
+    const h = window.innerHeight * Math.min(window.devicePixelRatio, 2);
+    U.uPix.value = (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)) / Math.max(h, 1);
 
     const city = sim.city;
     const b = city.buildingAt(camPos.x, camPos.z);
@@ -882,7 +894,7 @@ export class EffectsHD {
       const dark = rnd(0.08, 0.14);
       this.smoke.add({
         x: x + rnd(-1.5, 1.5), y: cy + rnd(0.5, 2.5), z: z + rnd(-1.5, 1.5), vx: rnd(-2, 2), vy: rnd(3, 7), vz: rnd(-2, 2),
-        life: rnd(6, 9), s0: rnd(2.5, 3.5), s1: rnd(8, 12), alpha: 0.85, heat: 0.35, cool: 0.5, drag: 0.9, buoy: 2.2, gy,
+        life: rnd(6, 9), s0: rnd(2.5, 3.5), s1: rnd(8, 12), alpha: 0.85, heat: 0.25, cool: 0.6, drag: 0.9, buoy: 2.2, gy,
         r: dark, g: dark * 0.95, b: dark * 0.9, delay: rnd(0.15, 0.7), wind: 0.8,
       });
     }
@@ -951,7 +963,7 @@ export class EffectsHD {
         const dark = rnd(0.08, 0.15);
         this.smoke.add({
           x: c.x + rnd(-1.2, 1.2), y: c.gy + rnd(0.8, 2), z: c.z + rnd(-1.2, 1.2), vy: rnd(2, 4), life: rnd(7, 11), s0: rnd(1.8, 2.8), s1: rnd(8, 13),
-          alpha: 0.75 * k + 0.15, heat: 0.18 * k, cool: 0.3, drag: 0.8, buoy: 2.4, gy: c.gy, r: dark, g: dark, b: dark * 0.95, wind: 1,
+          alpha: 0.75 * k + 0.15, heat: 0.1 * k, cool: 0.3, drag: 0.8, buoy: 2.4, gy: c.gy, r: dark, g: dark, b: dark * 0.95, wind: 1,
         });
       }
     }
@@ -1183,7 +1195,7 @@ export class EffectsHD {
       const dark = rnd(0.06, 0.11);
       this.smoke.add({
         x: v.x + f.x * len * along + rnd(-0.5, 0.5), y: v.y + sp.height + rnd(0.6, 1.2), z: v.z + f.z * len * along + rnd(-0.5, 0.5), vx: v.vx * 0.5, vy: rnd(2, 3.5), vz: v.vz * 0.5,
-        life: rnd(3, 5.5), s0: rnd(0.8, 1.2), s1: rnd(3.5, 6) * (0.6 + strength * 0.5), alpha: 0.85, heat: 0.22, cool: 0.35, drag: 1, buoy: 2.2, gy,
+        life: rnd(3, 5.5), s0: rnd(0.8, 1.2), s1: rnd(3.5, 6) * (0.6 + strength * 0.5), alpha: 0.85, heat: 0.14, cool: 0.4, drag: 1, buoy: 2.2, gy,
         r: dark, g: dark, b: dark, wind: 1,
       });
     }
@@ -1287,10 +1299,8 @@ export class EffectsHD {
     (this.rain.geometry as THREE.InstancedBufferGeometry).instanceCount = n;
     const u = this.rainU;
     u.uCam.value.set(cam.x, cam.y + 2, cam.z);
-    u.uVel.value.set(this.wind.x * 1.3, -9.5, this.wind.z * 1.3);
+    u.uVel.value.set(this.wind.x * 0.6, -9.5, this.wind.z * 0.6);
     u.uAmount.value = 0.6 + 0.4 * this.rainShown;
-    const h = window.innerHeight * Math.min(window.devicePixelRatio, 2);
-    u.uPix.value = (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2)) / Math.max(h, 1);
   }
 }
 
