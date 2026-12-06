@@ -255,4 +255,17 @@ describe('vehicle physics', () => {
     expect(b.vz).toBeGreaterThan(a.vz);
     expect(speed(a)).toBeLessThan(20);
   });
+
+  it('the jolt is each vehicle\'s whole change of speed, even when the hit lands on several contact circles', () => {
+    // A sedan's side meets both of a bike's circles at once: the shove is split, the rider feels all of it.
+    for (const dz of [-0.6, 0, 0.6]) {
+      const bike = createVehicle(1, 'bike', 0, dz, 0);
+      const car = createVehicle(2, 'sedan', -2.5, 0, Math.PI / 2);
+      car.vx = 14;
+      collideVehicles(car, bike);
+      expect(bike.jolt).toBeCloseTo(Math.hypot(bike.vx, bike.vz), 5);
+      expect(car.jolt).toBeCloseTo(Math.hypot(car.vx - 14, car.vz), 5);
+      expect(bike.jolt).toBeGreaterThan(10);
+    }
+  });
 });

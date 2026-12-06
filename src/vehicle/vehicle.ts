@@ -832,6 +832,15 @@ export function destroy(v: VehicleState): void {
 export function collideVehicles(a: VehicleState, b: VehicleState): number {
   if (Math.abs(a.y - b.y) > 1.6) return 0;
   let maxImpact = 0;
+  // Each car's total change of velocity over all the contacts in this hit (a car's side meets
+  // a bike's two circles: the shove is split between them, but the rider feels all of it).
+  let dax = 0;
+  let daz = 0;
+  let dbx = 0;
+  let dbz = 0;
+  let za: keyof DamageZones | null = null;
+  let zb: keyof DamageZones | null = null;
+  let bestJ = 0;
   for (const ca of collisionCircles(a)) {
     for (const cb of collisionCircles(b)) {
       const dx = cb.x - ca.x;
@@ -864,6 +873,15 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
       const j = (-(1 + e) * rel) / (1 / ma + 1 / mb + (ka * ka) / Ia + (kb * kb) / Ib);
       a.vx -= (j / ma) * nx;
       a.vz -= (j / ma) * nz;
+      dax -= (j / ma) * nx;
+      daz -= (j / ma) * nz;
+      dbx += (j / mb) * nx;
+      dbz += (j / mb) * nz;
+      if (j > bestJ) {
+        bestJ = j;
+        za = zoneAt(a, px, pz);
+        zb = zoneAt(b, px, pz);
+      }
       a.yawRate -= (j * ka) / Ia;
       b.vx += (j / mb) * nx;
       b.vz += (j / mb) * nz;
@@ -876,22 +894,22 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
       const impact = -rel;
       if (impact > maxImpact) {
         maxImpact = impact;
-        // Each car feels a jolt proportional to its own change in velocity.
-        const dva = j / ma;
-        const dvb = j / mb;
-        const za = zoneAt(a, px, pz);
-        const zb = zoneAt(b, px, pz);
-        if (dva > a.jolt) (a.jolt = dva), (a.joltZone = za);
-        if (dvb > b.jolt) (b.jolt = dvb), (b.joltZone = zb);
         if (impact > 5) {
+          const pza = zoneAt(a, px, pz);
+          const pzb = zoneAt(b, px, pz);
           partsImpact(a, px, pz, impact, Math.min(1.5, Math.sqrt(mb / ma)));
           partsImpact(b, px, pz, impact, Math.min(1.5, Math.sqrt(ma / mb)));
-          a.damage[za] = Math.min(1, a.damage[za] + (impact - 5) * 0.03 * (mb / ma) ** 0.5);
-          b.damage[zb] = Math.min(1, b.damage[zb] + (impact - 5) * 0.03 * (ma / mb) ** 0.5);
+          a.damage[pza] = Math.min(1, a.damage[pza] + (impact - 5) * 0.03 * (mb / ma) ** 0.5);
+          b.damage[pzb] = Math.min(1, b.damage[pzb] + (impact - 5) * 0.03 * (ma / mb) ** 0.5);
         }
       }
     }
   }
+  // Each car feels a jolt equal to its own change in velocity (zone: where the biggest shove landed).
+  const dva = Math.hypot(dax, daz);
+  const dvb = Math.hypot(dbx, dbz);
+  if (za && dva > a.jolt) (a.jolt = dva), (a.joltZone = za);
+  if (zb && dvb > b.jolt) (b.jolt = dvb), (b.joltZone = zb);
   if (maxImpact > 5) {
     crashDamage(a, (maxImpact - 5) * 1.8 * Math.sqrt(b.spec.mass / a.spec.mass));
     crashDamage(b, (maxImpact - 5) * 1.8 * Math.sqrt(a.spec.mass / b.spec.mass));
