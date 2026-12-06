@@ -7,7 +7,7 @@ import type { VehicleSpec } from '../vehicle/specs';
 import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
 import { softGlow } from './vehicleTex';
 import { buildSpecialHD, hasSpecialHD } from './vehicleSpecialHD';
-import { bodyHD, crackedHD, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
+import { bodyHD, crackedHD, DriverDoor, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
 
 /** Ultra detail for the model being built (set per buildVehicle call). */
 let HD = false;
@@ -33,6 +33,8 @@ export interface VehicleModel {
   placeHole?: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: string; glass: boolean }) => void;
   /** Shattered-glass material for this model's panes (HD bodies; the renderer falls back to its own). */
   cracked?: THREE.Material;
+  /** Ultra: the driver's door on its hinge (shown only while open; the renderer swings it). */
+  door?: DriverDoor;
   color: number;
   wheelRadius: number;
 }
@@ -95,6 +97,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   let axlesHD: number[] | null = null;
   let placeHole: VehicleModel['placeHole'];
   let cracked: THREE.Material | undefined;
+  let door: DriverDoor | undefined;
   let rimHD: RimDesign | undefined;
   let rimDust = 0;
   if (HD && hasBodyHD(spec)) {
@@ -109,6 +112,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     rimHD = out.rim;
     rimDust = out.rimDust;
     placeHole = out.placeHole;
+    door = out.door;
     cracked = crackedHD();
     // Only the lowrider has neons: a faint soft pool, the rest just sit on their contact shadow.
     if (spec.kind === 'lowrider') underglow = softUnderglow(root, W, L, color);
@@ -477,5 +481,5 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     }
   });
 
-  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, color, wheelRadius: wheelR };
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, door, color, wheelRadius: wheelR };
 }

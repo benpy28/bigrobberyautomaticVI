@@ -2290,6 +2290,70 @@ export interface BodyHD {
   rim: RimDesign;
   /** Brake dust on the wheels, 0..1. */
   rimDust: number;
+  /** The driver's door, hinged at its front edge (hidden while shut: the body's painted door shows). */
+  door?: DriverDoor;
+}
+
+/**
+ * The driver's (front-left, +x) door as a separate piece that only exists on screen while it's open:
+ * `pivot` (at the hinge line; rotation.y = -angle swings it out) holds the door skin, its inner trim
+ * and window; `hole` is the dark opening that covers the painted door in the body meanwhile. Both are
+ * hidden when shut, so a closed car draws nothing extra.
+ */
+export interface DriverDoor {
+  pivot: THREE.Group;
+  hole: THREE.Mesh;
+}
+
+/** Build the driver's door (shell panels only; doors open outward round a vertical hinge). */
+function driverDoor(body: THREE.Group, st: Style, pm: THREE.Material, look: Look): DriverDoor | undefined {
+  const d = st.d;
+  if (st.doors.length < 2) return undefined;
+  const z0 = st.doors[0], z1 = st.doors[1];
+  const len = z0 - z1;
+  if (len < 0.5) return undefined;
+  const yb = st.info.doorBottom - 0.04, yt = d.belt + 0.01;
+  const ym = (yb + yt) / 2, hgt = yt - yb;
+  // the side of the body over the door's length (widest point: the opening panel sits just proud of it)
+  let xMax = 0;
+  for (let i = 0; i <= 4; i++) for (const y of [yb + 0.05, ym, yt - 0.03]) xMax = Math.max(xMax, sectionX(d, z0 - (len * i) / 4, y));
+  const xh = sectionX(d, z0, ym);
+  const pivot = new THREE.Group();
+  pivot.position.set(xh, 0, z0);
+  const skin = new THREE.Mesh(roundedUnit(0.035, hgt, len), pm);
+  skin.scale.set(0.035, hgt, len);
+  skin.position.set(-0.018, ym, -len / 2);
+  skin.castShadow = true;
+  pivot.add(skin);
+  const trim = new THREE.Mesh(roundedUnit(0.05, hgt - 0.06, len - 0.08), material('plastic'));
+  trim.scale.set(0.05, hgt - 0.06, len - 0.08);
+  trim.position.set(-0.055, ym + 0.01, -len / 2 - 0.02);
+  pivot.add(trim);
+  if (!d.open) {
+    // the window and its thin frame, up to the roof line at the door's rear edge
+    const top = Math.min(glassTop(d, z1 + 0.15), glassTop(d, z0 - 0.35)) - 0.05;
+    const gh = top - yt;
+    if (gh > 0.15) {
+      const gz0 = z0 - 0.12, gz1 = z1 + 0.06;
+      const glass = new THREE.Mesh(glassFor(roundedUnit(0.012, gh, gz0 - gz1), look), GLASS);
+      glass.scale.set(0.012, gh, gz0 - gz1);
+      glass.position.set(-0.05, yt + gh / 2, (gz0 + gz1) / 2 - z0);
+      pivot.add(glass);
+      const frame = new THREE.Mesh(roundedUnit(0.03, 0.03, gz0 - gz1), material('satin'));
+      frame.scale.set(0.03, 0.03, gz0 - gz1);
+      frame.position.set(-0.05, top, (gz0 + gz1) / 2 - z0);
+      pivot.add(frame);
+    }
+  }
+  pivot.visible = false;
+  body.add(pivot);
+  // the opening: door shuts and seals onto the dark sill and trim inside
+  const hole = new THREE.Mesh(roundedUnit(0.02, hgt - 0.02, len - 0.04), material('under'));
+  hole.scale.set(0.02, hgt - 0.02, len - 0.04);
+  hole.position.set(xMax + 0.006, ym + 0.01, z0 - len / 2);
+  hole.visible = false;
+  body.add(hole);
+  return { pivot, hole };
 }
 
 /** Build the detailed body for `spec` into `body` (and its contact shadow into `root`). */
@@ -2430,7 +2494,8 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
       hole.add(ring);
     }
   };
-  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust };
+  const door = spec.body === 'bus' ? undefined : driverDoor(body, st, pm, look);
+  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust, door };
 }
 
 const glassGeos = new Map<string, THREE.BufferGeometry>();

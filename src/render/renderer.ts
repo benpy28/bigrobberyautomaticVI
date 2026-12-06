@@ -11,6 +11,8 @@ import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
 import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
+import { doorShown, newDoor, stepDoor } from './carDoor';
+import type { DoorState } from './carDoor';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
 import { WEAPONS } from '../player/player';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
@@ -57,7 +59,10 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState }>();
+  /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
+  private doorOpenUntil = new Map<number, number>();
+  private frameDt = 0;
   private effects = new Effects();
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
@@ -189,6 +194,8 @@ export class GameRenderer {
       sim.bus.on('speech', (e) => hd.noteSpeech(e.pedId * 31 + 7));
       sim.bus.on('driverEjected', (e) => hd.noteEjected(e.x, e.z));
     }
+    // the driver's door swings open while a driver is dragged out (and a moment after)
+    sim.bus.on('driverEjected', (e) => this.doorOpenUntil.set(e.vehicleId, this.elapsed + 0.9));
     if (this.ultra) this.scene.add(gunWallDisplay(sim.city));
     this.cityView = buildCity(sim.city, this.ultra);
     if (this.ultra) {
@@ -620,6 +627,7 @@ export class GameRenderer {
     const sim = this.sim;
     this.alpha = Math.min(1, Math.max(0, alpha));
     this.elapsed += frameDt;
+    this.frameDt = frameDt;
     const p = sim.player;
     // Recoil kick when a new shot fires.
     if (p.fireCooldown > this.lastShotCooldown + 0.01 && !WEAPONS[p.weapon].melee) this.recoil += WEAPONS[p.weapon].recoil;
@@ -1131,6 +1139,24 @@ export class GameRenderer {
         if (m.occupants[1]) {
           m.occupants[1].group.visible = npc && (unit ? !unit.crewOut : v.id % 3 === 0);
           m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);
+        }
+      }
+      // The driver's door: open while the player gets in or out or a driver is dragged out.
+      if (m.door) {
+        const md = sim.mode;
+        let want = md.vehicleId === v.id && (md.mode === 'entering' || md.mode === 'exiting');
+        const until = this.doorOpenUntil.get(v.id);
+        if (until !== undefined) {
+          if (until > this.elapsed) want = true;
+          else this.doorOpenUntil.delete(v.id);
+        }
+        const ds = (m.doorS ??= newDoor());
+        if (want || doorShown(ds)) {
+          const ang = stepDoor(ds, want, this.frameDt);
+          const show = doorShown(ds);
+          m.door.pivot.visible = show;
+          m.door.hole.visible = show && ds.a > 0.02;
+          m.door.pivot.rotation.y = -ang;
         }
       }
       applyDamage(m, v);
