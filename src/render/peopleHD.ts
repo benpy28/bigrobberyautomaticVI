@@ -587,6 +587,8 @@ export class PeopleRendererHD {
       jobs.push({ kind: 'hair', sex: Number(sex) as 0 | 1, style: style as HairStyle, detail: 0.0045, slot: 0 });
     }
     this.startWorker(jobs, specs);
+    // Named by level for the F3 draw breakdown (drawStats.ts).
+    for (const row of [...this.crowds, ...this.skirts]) row.forEach((c, l) => (c.mesh.name = `body${l}`));
     for (const c of [...this.crowds.flat(), ...this.skirts.flat()]) this.group.add(c.mesh);
     for (const r of this.hairs.values()) for (const x of r) this.group.add(x.mesh);
     const hatMats: Record<HatKind, THREE.Material> = {

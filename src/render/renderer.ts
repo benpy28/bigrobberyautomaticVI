@@ -653,8 +653,9 @@ export class GameRenderer {
   }
 
   /** Dev: draw calls and triangles per object group over the next frames (console: `await game.view.drawStats(30)`). */
-  async drawStats(frames = 30, depth = 2): Promise<DrawReport> {
+  async drawStats(frames = 30, depth = 2, quiet = false): Promise<DrawReport> {
     const r = await captureDraws(this.renderer, this.scene, frames, depth);
+    if (quiet) return r; // the F3 screen's breakdown
     console.table(r.main.slice(0, 40));
     console.table(r.shadow.slice(0, 30));
     console.info('totals', r.totals);

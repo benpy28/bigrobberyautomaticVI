@@ -51,6 +51,72 @@ function trisOf(geometry: THREE.BufferGeometry, object: THREE.Object3D, group: {
   return isLine ? 0 : Math.floor(n / 3) * (Number.isFinite(inst) ? inst : 1);
 }
 
+/** The F3 breakdown's groups, in display order. */
+export const DRAW_CATEGORIES = [
+  'buildings',
+  'interiors',
+  'street',
+  'ground+water',
+  'cars L0',
+  'cars L1',
+  'cars L2',
+  'people L0',
+  'people L1',
+  'people L2',
+  'people hair+gear',
+  'foliage',
+  'effects',
+  'sky+other',
+] as const;
+export type DrawCategory = (typeof DRAW_CATEGORIES)[number];
+
+const BUILDINGS = new Set(['facade', 'roofs', 'buildingDetail', 'trim', 'fireEscapes', 'dressBuildings', 'shopSigns', 'neon', 'blades', 'landmarks', 'fort']);
+const STREET = new Set(['streetHD', 'streetDressing', 'busShelters', 'metro', 'props', 'cctv', 'signals', 'transit']);
+const GROUND = new Set(['terrain', 'water', 'beach', 'roads', 'ground']);
+
+/** Which F3 group a draw label (`drawLabel`, depth 2) belongs to. */
+export function drawCategory(label: string): DrawCategory {
+  const [top, sub = ''] = label.split('/');
+  if (top === 'car0' || top === 'car1' || top === 'car2') return `cars L${top[3]}` as DrawCategory;
+  if (top === 'people') {
+    const m = /^body(\d)$/.exec(sub);
+    return m ? (`people L${m[1]}` as DrawCategory) : 'people hair+gear';
+  }
+  if (top === 'foliage') return 'foliage';
+  if (top === 'effects' || top === 'blood' || top === 'debris') return 'effects';
+  if (top === 'city') {
+    if (sub === 'interiorsHD' || sub === 'interiors' || sub === 'furniture') return 'interiors';
+    if (BUILDINGS.has(sub)) return 'buildings';
+    if (STREET.has(sub)) return 'street';
+    if (GROUND.has(sub)) return 'ground+water';
+  }
+  return 'sky+other';
+}
+
+export interface CategoryRow {
+  cat: DrawCategory;
+  draws: number;
+  tris: number;
+  shadowDraws: number;
+  shadowTris: number;
+}
+
+/** A census summed into the F3 groups (main pass and shadow maps), in display order, empty groups left out. */
+export function categoryTotals(r: Pick<DrawReport, 'main' | 'shadow'>): CategoryRow[] {
+  const by = new Map<DrawCategory, CategoryRow>(DRAW_CATEGORIES.map((cat) => [cat, { cat, draws: 0, tris: 0, shadowDraws: 0, shadowTris: 0 }]));
+  for (const row of r.main) {
+    const c = by.get(drawCategory(row.label))!;
+    c.draws += row.draws;
+    c.tris += row.tris;
+  }
+  for (const row of r.shadow) {
+    const c = by.get(drawCategory(row.label))!;
+    c.shadowDraws += row.draws;
+    c.shadowTris += row.tris;
+  }
+  return [...by.values()].filter((c) => c.draws + c.shadowDraws > 0);
+}
+
 function rows(map: Map<string, DrawRow>, frames: number): DrawRow[] {
   return [...map.values()]
     .map((r) => ({ label: r.label, draws: Math.round((r.draws / frames) * 10) / 10, tris: Math.round(r.tris / frames) }))

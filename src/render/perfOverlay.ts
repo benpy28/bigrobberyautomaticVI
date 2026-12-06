@@ -22,6 +22,7 @@ import type { Simulation, SimSection } from '../game/simulation';
 import type { GameRenderer } from './renderer';
 import { FRAME_SECTIONS, prof, type FrameSection } from './frameProfiler';
 import { shaderWatch } from './shaderWatch';
+import { categoryTotals, type CategoryRow } from './drawStats';
 
 const SIM_SECTIONS: SimSection[] = ['traffic', 'peds', 'police', 'vehicles', 'detection', 'player', 'spawning', 'other'];
 const STORE = 'debugScreen';
@@ -71,6 +72,9 @@ export class DebugScreen {
   private heapLast = 0;
   private size = new THREE.Vector2();
   readonly stats: Record<string, number | string> = {};
+  /** Draws and triangles by group (buildings, street, cars and people by level...), one frame a second. */
+  private census: CategoryRow[] = [];
+  private censusBusy = false;
   /** Given to the simulation while the screen is open (null otherwise: no cost). */
   private readonly hook = {
     now: () => performance.now(),
@@ -294,6 +298,20 @@ export class DebugScreen {
       `peds ${peds} cars ${sim.vehicles.length} cops ${sim.police.size}+${cops}${sim.heli ? '+heli' : ''} fx ${sim.sparks.length + sim.tracers.length + sim.explosions.length}` +
         (this.view.cityShadow ? ` far ${(far / secs).toFixed(0)}/s` : '') + `  ${this.size.x}x${this.size.y}@${r.getPixelRatio().toFixed(2)}`,
     ];
+    if (this.census.length) {
+      const m = (t: number) => `${(t / 1e6).toFixed(2)}M`.padStart(6);
+      lines.push(`${'by group'.padEnd(17)} main draws/tris   shadow`);
+      for (const c of this.census) lines.push(`${c.cat.padEnd(17)}${String(Math.round(c.draws)).padStart(5)} ${m(c.tris)}  ${String(Math.round(c.shadowDraws)).padStart(5)} ${m(c.shadowTris)}`);
+    }
+    // One frame's census per report (it labels every draw, so not every frame).
+    if (!this.censusBusy) {
+      this.censusBusy = true;
+      this.view
+        .drawStats(1, 2, true)
+        .then((r) => (this.census = categoryTotals(r)))
+        .catch(() => undefined)
+        .finally(() => (this.censusBusy = false));
+    }
     this.text.textContent = lines.join('\n');
     this.world.textContent = this.worldLines().join('\n');
     Object.assign(this.stats, {
