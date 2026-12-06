@@ -132,7 +132,16 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   and the tyre model runs sideways/backwards too (kinematic model only below ~4 m/s total speed); bikes use a
   grip-capped lean model (`bikeLateral`): stable, no slides, tight low-speed turns.
 - `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
-  for sirens), `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
+  for sirens). No gridlock (`tests/gridlock.test.ts`, watch helper `tests/helpers/gridlock.ts`): a car waits at
+  the line while its exit past the junction is queued (`exitBlocked`, brakingFor `'box'`; not for a car waiting on
+  us); two stopped cars in each other's way (nose to nose, or across each other in the box, e.g. opposing left
+  turns) are a standoff: `givesWay` picks the one to back off and hold (sirens, police and the player go first, then
+  the lower id), head-on the other keeps right and edges past (`dodge`); if neither can back up, it's overtaken like
+  a parked car. Overtaking an empty car or wreck: stopped cars across the road only count if they overlap the
+  passing line, and one left just short of the stop line is passed through the junction after a while (`squeeze`).
+  A car wedged at an angle (swung wide, half pulled out) backs off and re-aligns; repeated unsticks back off further
+  (heavies longer). People only block from in front of the bonnet (not pressed against the doors at a crossing).
+  The player standing in a lane still holds traffic up (horns, road rage), by design. `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
   lights), `navigation.ts` (road routing with turn penalties, lane discipline, corner braking,
   wall "whiskers", three-point turns; foot routing through doors and along sidewalks),
   `police.ts` (patrol / pursue / search / roadblock / leave, PIT aim, drive-by fire, cops on foot,
