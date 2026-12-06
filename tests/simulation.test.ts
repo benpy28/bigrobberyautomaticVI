@@ -588,14 +588,17 @@ describe('NPC reactions', () => {
     const sim = new Simulation(13);
     let alarms = 0;
     let fights = 0;
+    let maniacs = 0;
     for (let i = 0; i < 60 * 60 * 12; i++) {
       sim.step(emptyInput(), DT);
       if (i % 30 === 0) {
         if (sim.vehicles.some((v) => v.alarm > 0)) alarms++;
         if (sim.peds.some((p) => p.mode === 'fight')) fights++;
+        // (Somebody driving like a maniac is one of them too.)
+        if ([...sim.traffic.values()].some((b) => (b.panic ?? 0) > 0)) maniacs++;
       }
     }
-    expect(alarms + fights).toBeGreaterThan(0);
+    expect(alarms + fights + maniacs).toBeGreaterThan(0);
     expect(sim.wanted.stars).toBe(0);
   }, 120000);
 });

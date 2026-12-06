@@ -191,9 +191,9 @@ function corner(sim: Simulation, j: number): { x: number; z: number } {
 }
 
 /** Full simulation: the player stands at a spot and watches the junction; no car near one sits still too long. */
-function watchJunction(sim: Simulation, x: number, z: number, yaw: number, minutes: number, clock?: number, near?: number): ReturnType<GridlockWatch['longest']> {
+function watchJunction(sim: Simulation, x: number, z: number, yaw: number, minutes: number, clock?: number): ReturnType<GridlockWatch['longest']> {
   if (clock !== undefined) sim.clock = clock;
-  const w = new GridlockWatch(sim, 30, near ? { x, z, r: near } : null);
+  const w = new GridlockWatch(sim);
   for (let i = 0; i < 60 * 60 * minutes; i++) {
     sim.player.x = x;
     sim.player.z = z;
@@ -241,8 +241,9 @@ describe('no gridlock in a running city', () => {
     const z = n.z - sim.city.roadsZ[n.gz].width / 2 - 4;
     expect(sim.city.isOnRoad(x, z)).toBe(true);
     const health = sim.player.health;
-    // Watched within 60 m of you: this is about the cars held up by you, not a tangle across town.
-    const worst = watchJunction(sim, x, z, 0, 3, 16.65 / 24, 60);
+    // Watched city-wide. (A bus that couldn't make a right turn into a side street once wedged
+    // itself against the parked cars there 85 m away for 48 s.)
+    const worst = watchJunction(sim, x, z, 0, 3, 16.65 / 24);
     expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(GRIDLOCK_LIMIT);
     // Nobody drove into you.
     expect(sim.player.health).toBe(health);
@@ -252,6 +253,8 @@ describe('no gridlock in a running city', () => {
     [7, 0.3],
     [21, 0.75],
     [99, 0.45],
+    // (Two buses tangled in a junction here for 80 s; before that a wagon for 32 s.)
+    [123, 0.3],
   ])('seed %i: a busy junction near the start stays moving', (seed, clock) => {
     const sim = new Simulation(seed);
     // Stand at the junction nearest the start.
@@ -266,7 +269,7 @@ describe('no gridlock in a running city', () => {
       }
     });
     const c = corner(sim, best);
-    const worst = watchJunction(sim, c.x, c.z, (-3 * Math.PI) / 4, 2, clock);
+    const worst = watchJunction(sim, c.x, c.z, (-3 * Math.PI) / 4, 3, clock);
     expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(GRIDLOCK_LIMIT);
   }, 600_000);
 });

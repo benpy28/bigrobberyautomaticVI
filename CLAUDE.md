@@ -449,10 +449,24 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   them at walking pace (`PERSON_PASS_SPEED`) on whichever side fits on the road and is clear of parked or queued
   cars, oncoming traffic and other people, keeping the car's side `PERSON_GAP` (1.2 m) from the body; it backs up
   for room if there is some, and holds still rather than come closer than `PERSON_MIN_GAP` (`passPerson`,
-  `tests/standing.test.ts`). Not on a red with them just short of the stop line (it would queue in the oncoming
-  lane): it waits for the green. People walking across are still waited for, and police keep their own rules. A car stopped for someone standing
-  in the road doesn't count as a queue for `exitBlocked`. The gridlock tests include the player standing in the
-  road at the Wharf junction.
+  `tests/standing.test.ts`). Not with them just short of the stop line on a red, or with under `PASS_GREEN_LEFT`
+  (4 s) of green left (caught half way round it sat astride the centre line at the junction mouth and knotted up
+  the cars turning in): it waits for the green. People walking across are still waited for. Someone who stays
+  within `PINNED_R` (2 m) of one spot for 3.5 s counts as standing whatever their speed says (pinned against a
+  parked car they still "walk"). Patrol cars (police in traffic) go round people too (one sat in front of you for
+  good and backed the street up). A car stopped for someone standing in the road doesn't count as a queue for
+  `exitBlocked`. The gridlock tests include the player standing in each lane at the junction, watched city-wide.
+- People on foot who get nowhere for 3 s while trying to walk (`sidestep` in `peds.ts`: wedged between a van's
+  nose and a parked car) step aside for 1.5 s, the other way each time (`tests/sidestep.test.ts`).
+- Turning (`aimThroughTurn`, `tests/longvehicles.test.ts`): through a junction traffic follows an arc from its
+  lane into the new lane (radius up to `TURN_RADIUS`, never under the vehicle's own turning circle, speed capped
+  for the arc), so left turns don't cut into the lane of cars waiting at the line and long vehicles don't swing
+  across the street on right turns. The lookahead grows with the wheelbase (a bus over-steered into parked cars).
+  Turning circles: `wheelBase / tan(steerMax)`; buses and lorries have real-world locks (a bus ~7.5 m at the
+  rear axle) so they get round a 14 m side street. A car parked at the kerb clear of a vehicle's lane strip isn't
+  an obstacle for it, even if it's still a little crooked out of a turn (`clearOfLane`).
+- Vehicles spawned at rest sit on the ground (`settleVehicle`: height and slope tilt from the terrain, boats
+  on the water); people spawn at ground height (`tests/settle.test.ts`).
 - Horns: `sim.honks` (`collectHonks`: the player's while H is held, traffic on onset) for audio; people in the road ahead of a horn
   step aside.
 - No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:

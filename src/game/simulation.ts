@@ -1346,6 +1346,7 @@ export class Simulation {
           }
         }
         b.from = from;
+        b.prev = -1;
         b.to = best;
         b.next = -1;
         continue;

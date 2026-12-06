@@ -163,7 +163,7 @@ describe('traffic and someone standing in the road', () => {
     expect(r.minGap).toBeGreaterThan(0.9);
   });
 
-  it('police cars on patrol keep their own rules (no going round people)', () => {
+  it('a police car on patrol goes round them too (it sat there for good, and the street backed up behind it)', () => {
     const a = city.nodeAt[17][10];
     const b = city.nodeAt[17][11];
     const p0 = spawnPose(city, a, b, 0.1);
@@ -173,11 +173,17 @@ describe('traffic and someone standing in the road', () => {
     const brain = createTrafficBrain(1, a, b);
     const t0 = green(b);
     let edged = false;
-    for (let i = 0; i < 15 / DT; i++) {
+    let minGap = Infinity;
+    for (let i = 0; i < 20 / DT; i++) {
       const ctx: AiContext = { city, time: t0 + i * DT, rng: new Rng(4), vehicles: [car], peds: [], player: { x: pp.x, z: pp.z, vx: 0, vz: 0, heading: 0, vehicleId: null, onFoot: true, alive: true } };
       stepVehicle(car, stepTraffic(brain, car, ctx, DT), DT, city);
       if (brain.edge) edged = true;
+      minGap = Math.min(minGap, Math.hypot(car.x - pp.x, car.z - pp.z) - car.spec.width / 2);
     }
-    expect(edged).toBe(false);
+    expect(edged).toBe(true);
+    const g = laneGeometry(city, a, b);
+    // Past them, without touching them.
+    expect((car.x - pp.x) * g.dx + (car.z - pp.z) * g.dz).toBeGreaterThan(car.spec.length / 2);
+    expect(minGap).toBeGreaterThan(0.5);
   });
 });

@@ -24,6 +24,8 @@ export interface TrafficBrain {
   yielding: boolean;
   /** The turn already chosen for the next intersection (-1 = not yet). */
   next: number;
+  /** The node before `from` (-1 = none): the turn just taken, followed until we're out of the box. */
+  prev?: number;
   /** Indicator (read-only, for the renderer): -1 left, 1 right, 0 off. On before a turn and through it. */
   turnSignal: -1 | 0 | 1;
   /** Seconds sat behind something that isn't going anywhere (a parked car, a wreck, a stopped player). */
@@ -51,6 +53,10 @@ export interface TrafficBrain {
   passFail?: number;
   /** Seconds stopped for someone standing still in the road ahead (not crossing). */
   personT?: number;
+  /** Where the person we're stopped for was, and how long they've been within a metre of it (s). */
+  personX?: number;
+  personZ?: number;
+  personStill?: number;
   /** Edging round someone standing in the road, at walking pace (see PERSON_PASS_AFTER). */
   edge?: PersonPass | null;
 }
@@ -85,7 +91,7 @@ export function createTrafficBrain(vehicleId: number, from: number, to: number):
     vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0,
     blockedT: undefined, fuming: undefined, honked: undefined, overtake: undefined,
     blockerId: undefined, standoff: 0, giveWay: 0, unsticks: 0, passFail: 0, dodge: 0, dodgeId: -1, wedged: 0,
-    personT: 0, edge: null,
+    personT: 0, edge: null, prev: -1, personX: 0, personZ: 0, personStill: 0,
   };
 }
 
@@ -112,6 +118,10 @@ export const WEDGED_AFTER = 10;
  * first), an ordinary car edges round them if the other side is clear. Police drive their own way.
  */
 export const PERSON_PASS_AFTER = 3.5;
+/** Going round someone just short of the stop line only with this much green left (s). */
+const PASS_GREEN_LEFT = 4;
+/** Someone who stays within this of one spot (m) isn't getting anywhere, whatever their speed says. */
+const PINNED_R = 2;
 /** Seconds stopped for someone standing in the road before the honk. */
 export const PERSON_HONK_AFTER = 1.2;
 /** Gap kept between the car's side and the person's body going round them (m), and the body's radius. */
@@ -195,6 +205,8 @@ export interface LaneGeometry {
   lane: number;
   /** Half-width of the road being crossed at the destination intersection. */
   crossHalf: number;
+  /** Half-width of the road crossed at the start (the junction box this edge leaves from). */
+  startHalf: number;
   /** Half-width of the road this edge runs along. */
   roadHalf: number;
   cruise: number;
@@ -211,6 +223,7 @@ export function laneGeometry(city: City, a: number, b: number): LaneGeometry {
   // Travelling along Z happens on a N-S road (roadsX), along X on an E-W road (roadsZ).
   const road = axis === 'z' ? city.roadsX[na.gx] : city.roadsZ[na.gz];
   const cross = axis === 'z' ? city.roadsZ[nb.gz] : city.roadsX[nb.gx];
+  const start = axis === 'z' ? city.roadsZ[na.gz] : city.roadsX[na.gx];
   const r = right(Math.atan2(dx, dz));
   return {
     x0: na.x + r.x * road.lane,
@@ -223,6 +236,7 @@ export function laneGeometry(city: City, a: number, b: number): LaneGeometry {
     axis,
     lane: road.lane,
     crossHalf: cross.width / 2,
+    startHalf: start.width / 2,
     roadHalf: road.width / 2,
     cruise: road.avenue ? 16 : 12,
   };
@@ -300,6 +314,7 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   if (brain.next < 0) brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
   if (toEnd < g.crossHalf + 1) {
     const next = brain.next;
+    brain.prev = brain.from;
     brain.from = brain.to;
     brain.to = next;
     brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
@@ -309,10 +324,24 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   }
 
   const vf = forwardSpeed(v);
-  const look = 6 + Math.max(0, vf) * 0.45;
+  // (A long wheelbase needs a point further ahead: aiming just past a bus's bumper makes it
+  // over-steer, swing across the street and wedge itself against the parked cars.)
+  const look = 6 + Math.max(0, v.spec.wheelBase - 3) + Math.max(0, vf) * 0.45;
   const t = clamp(along + look, 0, g.len);
-  const tx = g.x0 + g.dx * t;
-  const tz = g.z0 + g.dz * t;
+  let tx = g.x0 + g.dx * t;
+  let tz = g.z0 + g.dz * t;
+  // Through a turn: follow an arc from lane to lane, not the corner of the two lane lines (a long
+  // car can't make that: it swung right across the street it turned into, and the rest cut the
+  // corner into the lane of cars waiting at the line there).
+  const rMin = (v.spec.wheelBase / Math.tan(Math.max(0.2, v.spec.steerMax))) * 1.05;
+  turnAim.before = -1;
+  if (toEnd < 40 && brain.next >= 0 && brain.next !== brain.from && aimThroughTurn(g, laneGeometry(city, brain.to, brain.next), v.x, v.z, look, rMin)) {
+    tx = turnAim.x;
+    tz = turnAim.z;
+  } else if (along < g.roadHalf + 25 && (brain.prev ?? -1) >= 0 && brain.prev !== brain.to && aimThroughTurn(laneGeometry(city, brain.prev!, brain.from), g, v.x, v.z, look, rMin)) {
+    tx = turnAim.x;
+    tz = turnAim.z;
+  }
 
   const panicking = brain.panic > 0;
   let target = g.cruise * (panicking ? 1.7 : 1);
@@ -324,6 +353,12 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
     if (turn > 0.3) {
       const vc = cornerSpeed(turn, lateralLimit(v.spec) * (panicking ? 0.85 : 0.55));
       target = Math.min(target, Math.sqrt(vc * vc + 2 * 4 * Math.max(0, toEnd - g.crossHalf)));
+    }
+    // And slow enough for the arc actually being driven, all the way round it (a bus missed a turn
+    // onto an avenue at 12 m/s, ending up across the side street beyond).
+    if (turnAim.before >= 0) {
+      const va = Math.sqrt(lateralLimit(v.spec) * (panicking ? 0.85 : 0.55) * turnAim.r);
+      target = Math.min(target, Math.sqrt(va * va + 2 * 4 * turnAim.before));
     }
     // Indicate ~35 m before a turn (positive heading change = left); keep it on through the junction.
     if (turn > 0.3 && toEnd < 35) brain.turnSignal = wrapAngle(Math.atan2(nb.x - nt.x, nb.z - nt.z) - Math.atan2(g.dx, g.dz)) > 0 ? -1 : 1;
@@ -380,7 +415,8 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   sc.blockGap = Infinity;
   sc.person = -2;
   sc.considering = -2;
-  sc.npc = v.driver === 'npc';
+  // (A patrol car in traffic drives like everyone else: it goes round someone standing in the road too.)
+  sc.npc = v.driver === 'npc' || v.driver === 'police';
   sc.berth = standingBerth(v.spec);
   const ot = brain.overtake ?? null;
   // Going round someone standing in the road: they're kept clear of by the pass itself (passPerson).
@@ -389,10 +425,17 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   brain.dodge = Math.max(0, (brain.dodge ?? 0) - dt);
   const dodging = brain.dodge > 0;
   const vs = ctx.vehicles;
+  // Where we are across our lane (right of the lane line), and whether we're more or less in it and
+  // pointing along it (just out of a turn, still a little crooked).
+  const myLat = -(v.x - g.x0) * g.dz + (v.z - g.z0) * g.dx;
+  const roughlyInLane = Math.abs(myLat) < 1.5 && Math.abs(wrapAngle(v.heading - Math.atan2(g.dx, g.dz))) < 0.5 && along > g.startHalf;
   for (let i = 0; i < vs.length; i++) {
     const o = vs[i];
     if (o === v || dist2(o.x, o.z, v.x, v.z) > scan * scan) continue;
     if (ot && o.id === ot.id) continue; // going round it
+    // A parked car beside the lane: we're straightening up into the lane, not driving on along our
+    // crooked nose into it. (Judged by the nose it stopped a van just out of a turn for good.)
+    if (roughlyInLane && o.driver === 'none' && clearOfLane(o, g, myLat, v.spec.width / 2)) continue;
     // Keeping right of a car met head-on: judge it from the line we're edging out along.
     if (dodging && o.id === brain.dodgeId) consider(sc, o.x - r.x * DODGE_SHIFT, o.z - r.z * DODGE_SHIFT, 2.3, false, o.spec.length / 2, o);
     else consider(sc, o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
@@ -480,13 +523,21 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // Someone standing still in the lane (not crossing): a honk, then round them at walking pace.
   const person = sc.person;
   sc.person = -2;
-  if (!edging && !ot && !panicking && v.driver === 'npc' && person > -2 && !block && brain.reverse <= 0 && (brain.giveWay ?? 0) <= 0 && Math.abs(vf) < 1 && blockGap < 6) {
+  if (!edging && !ot && !panicking && sc.npc && person > -2 && !block && brain.reverse <= 0 && (brain.giveWay ?? 0) <= 0 && Math.abs(vf) < 1 && blockGap < 6) {
     const who = person === -1 ? -1 : ctx.peds[person].id;
     const px = person === -1 ? ctx.player.x : ctx.peds[person].x;
     const pz = person === -1 ? ctx.player.z : ctx.peds[person].z;
     const pvx = person === -1 ? ctx.player.vx : ctx.peds[person].vx;
     const pvz = person === -1 ? ctx.player.vz : ctx.peds[person].vz;
-    if (pvx * pvx + pvz * pvz < STANDING * STANDING) {
+    // Not getting anywhere counts as standing too: someone pinned between us and a parked car
+    // still "walks" into it (a van waited 2 minutes for two people who couldn't get out of its way).
+    if ((px - (brain.personX ?? 0)) ** 2 + (pz - (brain.personZ ?? 0)) ** 2 < PINNED_R * PINNED_R) brain.personStill = (brain.personStill ?? 0) + dt;
+    else {
+      brain.personX = px;
+      brain.personZ = pz;
+      brain.personStill = 0;
+    }
+    if (pvx * pvx + pvz * pvz < STANDING * STANDING || brain.personStill > PERSON_PASS_AFTER) {
       const before = brain.personT ?? 0;
       brain.personT = before + dt;
       if (before < PERSON_HONK_AFTER && brain.personT >= PERSON_HONK_AFTER && brain.honk === 0) brain.honk = 0.8;
@@ -494,7 +545,9 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
       // the oncoming lane beside them.
       const offLine = Math.abs(wrapAngle(v.heading - Math.atan2(g.dx, g.dz))) > 1.6;
       const nearLine = !offLine && stopLine - ((px - g.x0) * g.dx + (pz - g.z0) * g.dz) < v.spec.length + 6;
-      if (brain.personT > PERSON_PASS_AFTER && nearLine && redAhead) brain.personT = PERSON_PASS_AFTER;
+      // (Or with the lights about to change: caught half way round on the red, a car sits astride
+      // the centre line at the junction mouth and knots up everyone turning in.)
+      if (brain.personT > PERSON_PASS_AFTER && nearLine && (redAhead || city.lightState(brain.to, g.axis, ctx.time + PASS_GREEN_LEFT) !== 'green')) brain.personT = PERSON_PASS_AFTER;
       else if (brain.personT > PERSON_PASS_AFTER) {
         passFail = PASS_NO_ROOM;
         brain.edge = planPersonPass(v, g, offLine, who, px, pz, ctx);
@@ -585,6 +638,98 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   return input;
 }
 
+/**
+ * A parked vehicle well to one side of the strip between where we are across the lane (`myLat`,
+ * right of the lane line) and the lane line itself, with room for our half width `hw`.
+ */
+function clearOfLane(o: VehicleState, g: LaneGeometry, myLat: number, hw: number): boolean {
+  const lat = -(o.x - g.x0) * g.dz + (o.z - g.z0) * g.dx;
+  // Its half extent across the lane (it may be parked at an angle).
+  const rel = o.heading - Math.atan2(g.dx, g.dz);
+  const half = Math.abs(Math.sin(rel)) * o.spec.length / 2 + Math.abs(Math.cos(rel)) * o.spec.width / 2;
+  const lo = Math.min(myLat, 0);
+  const hi = Math.max(myLat, 0);
+  const gap = lat > hi ? lat - hi : lat < lo ? lo - lat : -1;
+  return gap > half + hw + 0.1;
+}
+
+/** Radius (m) of an ordinary car's line through a turn (longer vehicles: their own turning circle). */
+const TURN_RADIUS = 6;
+
+/** Where aimThroughTurn says to steer for. */
+const turnAim = {
+  x: 0, z: 0,
+  /** The arc's radius, and how far ahead its start is (m, 0 on it, -1 past its end). */
+  r: 0, before: -1,
+};
+
+/**
+ * Pure pursuit through a turn from lane g1 into lane g2: the path is g1's lane line, a circular arc,
+ * then g2's. The arc is tight (TURN_RADIUS) where the junction box has room, never tighter than the
+ * car can turn (`rMin`): a bus starts its turn a little before the box.
+ * Sets turnAim to the point `look` metres on from the car along that path. False: not a turn
+ * (straight on, or a U-turn), nothing set.
+ */
+function aimThroughTurn(g1: LaneGeometry, g2: LaneGeometry, x: number, z: number, look: number, rMin: number): boolean {
+  const h1 = Math.atan2(g1.dx, g1.dz);
+  const th = wrapAngle(Math.atan2(g2.dx, g2.dz) - h1);
+  const a = Math.abs(th);
+  if (a < 0.3 || a > 2.4) return false;
+  // Where the lane lines cross (s along g1, u along g2).
+  const cr = g1.dx * g2.dz - g1.dz * g2.dx;
+  const wx = g2.x0 - g1.x0;
+  const wz = g2.z0 - g1.z0;
+  const sP = (wx * g2.dz - wz * g2.dx) / cr;
+  const px = g1.x0 + g1.dx * sP;
+  const pz = g1.z0 + g1.dz * sP;
+  const uP = (px - g2.x0) * g2.dx + (pz - g2.z0) * g2.dz;
+  // The box: entered on g1 a cross-road half-width before the junction, left on g2 past g1's road.
+  // A tight line (TURN_RADIUS) where the box allows: a wide sweep through the middle of the box put
+  // two cars turning left from opposite sides nose to nose in the centre.
+  const tanH = Math.tan(a / 2);
+  const room = Math.max(0.5, Math.min(sP - (g1.len - g1.crossHalf), g1.roadHalf - uP));
+  const r = Math.max(Math.min(room / tanH, TURN_RADIUS), rMin);
+  const tl = r * tanH;
+  const s1 = sP - tl;
+  const sg = th > 0 ? 1 : -1;
+  // Centre: to the inside of the turn (left of heading h is (cos h, -sin h); right is minus that).
+  const nx = sg * Math.cos(h1);
+  const nz = -sg * Math.sin(h1);
+  const cx = g1.x0 + g1.dx * s1 + nx * r;
+  const cz = g1.z0 + g1.dz * s1 + nz * r;
+  // How far along the path the car is.
+  const sCar = (x - g1.x0) * g1.dx + (z - g1.z0) * g1.dz;
+  let pos: number;
+  if (sCar < s1) pos = sCar - s1;
+  else {
+    // Heading on the arc whose inside normal points from the car to the centre.
+    const ex = cx - x;
+    const ez = cz - z;
+    const hh = sg > 0 ? Math.atan2(-ez, ex) : Math.atan2(ez, -ex);
+    const phi = sg * wrapAngle(hh - h1);
+    if (phi < 0) pos = 0;
+    else if (phi <= a) pos = r * phi;
+    else pos = r * a + (x - g2.x0) * g2.dx + (z - g2.z0) * g2.dz - (uP + tl);
+  }
+  // (A shorter look round the arc: one far ahead on it starts the turn early and cuts inside.)
+  turnAim.r = r;
+  turnAim.before = pos < 0 ? -pos : pos <= r * a ? 0 : -1;
+  const tp = pos + Math.min(look, Math.max(4, r * 0.5));
+  if (tp < 0) {
+    turnAim.x = g1.x0 + g1.dx * (s1 + tp);
+    turnAim.z = g1.z0 + g1.dz * (s1 + tp);
+  } else if (tp <= r * a) {
+    const hh = h1 + (sg * tp) / r;
+    turnAim.x = cx - sg * Math.cos(hh) * r;
+    turnAim.z = cz + sg * Math.sin(hh) * r;
+  } else {
+    const u = uP + tl + tp - r * a;
+    turnAim.x = g2.x0 + g2.dx * u;
+    turnAim.z = g2.z0 + g2.dz * u;
+  }
+  return true;
+}
+
 /** Out of line with the lane: well off to one side of it, or pointing across it. */
 function offLane(v: VehicleState, g: LaneGeometry): boolean {
   const lat = -(v.x - g.x0) * g.dz + (v.z - g.z0) * g.dx; // along right() of the lane heading
@@ -646,7 +791,7 @@ export function exitBlocked(v: VehicleState, brain: TrafficBrain, g: LaneGeometr
     if (along + half < 0 || along - half > need) continue;
     // (A car stopped for someone standing in the road will go round them, and may need us out of the
     // lane it pulls out into to do it: not a queue to hold back for.)
-    if (Math.abs(-ox * dz + oz * dx) < 2.4 && !(o.driver === 'npc' && waitingForPerson(o, ctx))) return o;
+    if (Math.abs(-ox * dz + oz * dx) < 2.4 && !((o.driver === 'npc' || o.driver === 'police') && waitingForPerson(o, ctx))) return o;
   }
   return null;
 }
