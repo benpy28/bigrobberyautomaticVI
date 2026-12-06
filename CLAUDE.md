@@ -14,6 +14,11 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
   "Graphics" button on the start screen cycles Low -> High -> Ultra, saved in localStorage: low = no shadows/AA, 0.8x
   resolution, shorter view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
 - Browser console: `window.game.sim` / `window.game.view` for debugging
+- F3 (in game, any setting) toggles the debug screen (`src/render/perfOverlay.ts`, `frameProfiler.ts`): frame-time split
+  (sim and its parts, render JS, shadow, scene, post, HUD, idle; GPU timers where supported) with a CPU/GPU-bound
+  verdict, draws/tris/programs/memory, a frame-time graph, player/world state and floating damage numbers (sim events
+  `pedHit` / `vehicleHit`). Remembered in localStorage; `?perf` opens it. Sim timing goes through the optional
+  `sim.profiler` hook (null = free).
 
 ## Architecture: simulation vs. rendering (the one hard rule)
 
