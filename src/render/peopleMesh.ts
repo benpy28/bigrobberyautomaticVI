@@ -326,7 +326,7 @@ export function bodySpec(bt: BodyType): BodySpec {
     else T(ellipsoid(s * 0.064, 1.33, 0.058, 0.088, 0.075, 0.046), B.chest, P.torso, 0.05);
   }
   // men: the upper chest stays full up to the collarbones (a flat plane, not a mound that falls away above)
-  if (!f) T(capsule(-0.11, 1.385, 0.042, 0.11, 1.385, 0.042, 0.03), B.chest, P.torso, 0.05);
+  if (!f) T(capsule(-0.11, 1.397, 0.04, 0.11, 1.397, 0.04, 0.03), B.chest, P.torso, 0.05);
   // shoulder girdle and trapezius
   const sh = J(B.shL);
   T(capsule(-sh[0] + 0.04, sh[1] - 0.03, -0.045, sh[0] - 0.04, sh[1] - 0.03, -0.045, lerp(0.046, 0.04, f)), B.chest, P.torso, 0.06);
@@ -338,10 +338,13 @@ export function bodySpec(bt: BodyType): BodySpec {
   // armpits: a hollow under each shoulder between the front (pectoral) and back (lat) folds, so the
   // arm reads as a limb hung from the shoulder rather than a fin fused down the side of the ribcage
   for (const s of [1, -1]) T(ellipsoid(s * (sh[0] + 0.004), sh[1] - 0.125, -0.032, 0.024, 0.05, 0.022), B.chest, P.torso, 0.022, R.body, { carve: true });
+  // the top of the chest (manubrium) sits high round the base of the neck, so the neck is ~9-10 cm from
+  // chin to notch, not 11-12
+  T(ellipsoid(0, lerp(1.43, 1.42, f), lerp(0.006, 0.0, f), lerp(0.075, 0.065, f), 0.035, lerp(0.045, 0.04, f)), B.chest, P.torso, 0.03);
   // collarbones: a low ridge from the notch at the top of the breastbone out to the shoulder, with the
-  // little dip (jugular notch) between their inner ends
-  for (const s of [1, -1]) T(capsule(s * 0.024, lerp(1.43, 1.422, f), lerp(0.043, 0.027, f), s * lerp(0.15, 0.135, f), lerp(1.45, 1.435, f), lerp(-0.008, -0.01, f), 0.006), B.chest, P.torso, 0.014);
-  T(ellipsoid(0, lerp(1.447, 1.437, f), lerp(0.052, 0.036, f), 0.01, 0.008, 0.007), B.chest, P.torso, 0.01, R.body, { carve: true });
+  // little dip (jugular notch) between their inner ends (men; on women it read as a dark hole)
+  for (const s of [1, -1]) T(capsule(s * 0.024, lerp(1.442, 1.432, f), lerp(0.04, 0.026, f), s * lerp(0.15, 0.135, f), lerp(1.458, 1.443, f), lerp(-0.01, -0.012, f), 0.0065), B.chest, P.torso, 0.014);
+  if (!f) T(ellipsoid(0, 1.458, 0.047, 0.008, 0.006, 0.005), B.chest, P.torso, 0.008, R.body, { carve: true });
   // neck (body version: a hair thinner at the top, where the head mesh overlaps it)
   const neckR0 = lerp(0.062, 0.052, f), neckR1 = lerp(0.055, 0.047, f);
   // (a little narrower than deep, so from the front it reads narrower than the jaw)
@@ -1130,7 +1133,9 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
     const x = raw.pos[v * 3], y = raw.pos[v * 3 + 1], z = raw.pos[v * 3 + 2];
     f(x, y, z);
     // (only the hair line on the scalp: the inside of a curtain of hair along the face stays whole)
-    edge.push(head(x, y, z) < thick + 0.006 && y > hairline(x, z, fem) - 0.02 ? -lastCut : 1);
+    // (a curtain of hair meets the scalp along the temples: only the forehead edge thins out there)
+    const curtain = style === 'long' || style === 'bob' || style === 'waves' || style === 'braids';
+    edge.push(head(x, y, z) < thick + 0.006 && y > hairline(x, z, fem) - 0.02 && (!curtain || z > 0.03) ? -lastCut : 1);
     // darker near the scalp and underneath
     const depth = clamp01(head(x, y, z) / Math.max(0.004, thick));
     ao.push(lerp(0.55, 1, depth) * (raw.nrm[v * 3 + 1] < -0.3 ? 0.8 : 1));

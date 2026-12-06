@@ -33,7 +33,7 @@ float pplNeckSD(vec3 p, int top) {
   bool collar = top == 2 || top == 3 || top == 7 || top == 14 || top == 12 || top == 8;
   if (collar) return min(v, (top == 12 ? 1.5 : 1.47) - p.y);
   float R = scoop ? 0.1 : 0.074;
-  float neckY = scoop ? 1.37 : 1.415, rise = scoop ? 0.04 : 0.025;
+  float neckY = scoop ? 1.38 : 1.428, rise = scoop ? 0.04 : 0.025;
   float openD = length(vec2(p.x, p.z + 0.018 - (scoop ? 0.025 : 0.0))) / R;
   float lim = clamp((p.y - neckY) / rise, 0.0, 1.0);
   float g = (p.y - neckY) / rise < 1.0 && p.y > neckY ? length(vec2(1.0 / R, 1.0 / rise)) : 1.0 / R;

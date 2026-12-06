@@ -420,9 +420,9 @@ void pplSurface(inout vec3 col) {
     float u = vAux.x, v = vAux.y;
     // the eye's opening: measured fissure width and height (relative to the mean for the sex)
     float k = clamp((u - 0.03) / (0.97 * (1.0 + FM_fissW)), -1.0, 1.0);
-    float open = mix(1.0, 1.12, fem) * (1.0 + FM_fissH);
-    float vu = 0.44 * open * pow(max(0.0, 1.0 - k * k), 0.6) - 0.03;
-    float vl = -0.36 * open * pow(max(0.0, 1.0 - k * k), 0.75) - 0.03;
+    float open = mix(1.0, 1.05, fem) * (1.0 + FM_fissH);
+    float vu = 0.37 * open * pow(max(0.0, 1.0 - k * k), 0.55) - 0.025; // the upper lid covers the top of the iris a little
+    float vl = -0.42 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03; // the lower lid touches the bottom of it
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
     float r = length(vec2(u - 0.02, v + 0.02));
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
