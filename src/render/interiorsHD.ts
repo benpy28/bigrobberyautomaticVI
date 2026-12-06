@@ -634,7 +634,10 @@ function interiorMaterial(
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nif (patMetal >= 0.0) metalnessFactor = patMetal;')
       .replace('#include <lights_fragment_end>', lampGLSL());
   };
-  m.customProgramCacheKey = () => `interiorHD-${key}`;
+  // One program per pattern: materials that differ only in roughness / metalness / opacity (uniforms)
+  // share it (was one per material key: a dozen identical programs to compile).
+  void key;
+  m.customProgramCacheKey = () => `interiorHD-${pat}`;
   return m;
 }
 
@@ -749,17 +752,20 @@ function glowMaterial(U: Uniforms, kind: Glow): THREE.MeshBasicMaterial {
     default:
       body = '';
   }
+  // Day / night level as a uniform so the glows without a pattern of their own share one program.
+  const uIGlow = { value: new THREE.Vector2(day, night) };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uINight = U.uINight;
     sh.uniforms.uITime = U.uITime;
+    sh.uniforms.uIGlow = uIGlow;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>\n${VERT_PARS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${VERT_BEGIN}`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${FRAG_PARS}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${body}\ndiffuseColor.rgb *= mix(${day.toFixed(2)}, ${night.toFixed(2)}, uINight);`);
+      .replace('#include <common>', `#include <common>\n${FRAG_PARS}\nuniform vec2 uIGlow;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${body}\ndiffuseColor.rgb *= mix(uIGlow.x, uIGlow.y, uINight);`);
   };
-  m.customProgramCacheKey = () => `interiorGlow-${kind}`;
+  m.customProgramCacheKey = () => `interiorGlow-${body ? kind : 'plain'}`;
   return m;
 }
 

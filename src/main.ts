@@ -288,7 +288,22 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   audio.update(Math.min(0.1, frameDt));
   debug.end(frameDt);
 }, reportError);
-view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);
+// Shaders not needed for the first view compile in the background: a small note while they do.
+let shaderNote: HTMLDivElement | null = null;
+const showShaderNote = (text: string | null) => {
+  if (text === null) {
+    shaderNote?.remove();
+    shaderNote = null;
+    return;
+  }
+  if (!shaderNote) {
+    shaderNote = document.createElement('div');
+    shaderNote.id = 'shadernote';
+    ui.appendChild(shaderNote);
+  }
+  shaderNote.textContent = text;
+};
+view.precompile(showLoading, showShaderNote).catch((err) => console.warn(err)).finally(begin);
 (window as unknown as { perf?: Record<string, number | string> }).perf = debug.stats;
 
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.

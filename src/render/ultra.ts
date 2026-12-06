@@ -83,8 +83,10 @@ const AdaptShader = {
     void main() {
       float s = 0.0;
       float w = 0.0;
+      // texelFetch, not texture2D: a sampled read in a loop makes the D3D compiler (ANGLE on Windows)
+      // unroll all 2304 reads, which took seconds to compile.
       for (int y = 0; y < 36; y++) for (int x = 0; x < 64; x++) {
-        vec2 m = texture2D(tMeter, (vec2(float(x), float(y)) + 0.5) / vec2(64.0, 36.0)).rg;
+        vec2 m = texelFetch(tMeter, ivec2(x, y), 0).rg;
         s += m.r;
         w += m.g;
       }

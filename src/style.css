@@ -206,3 +206,4 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
   background: rgba(10, 6, 24, 0.55); font: 700 11px/1.4 ui-monospace, Menlo, Consolas, monospace; color: #9dffb0; pointer-events: none; white-space: nowrap; z-index: 5; }
 #fps.ok { color: #ffd76a; }
 #fps.bad { color: #ff6a8a; }
+#shadernote { position: absolute; left: calc(env(safe-area-inset-left, 0px) + 8px); bottom: calc(env(safe-area-inset-bottom, 0px) + 6px); font: 11px/1.2 system-ui, sans-serif; color: rgba(255, 255, 255, 0.55); pointer-events: none; }

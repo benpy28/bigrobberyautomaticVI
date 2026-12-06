@@ -384,35 +384,43 @@ export class GameRenderer {
   }
 
   /**
-   * Ultra: compile every shader the game can need before play starts (behind the loading screen).
-   * ANGLE on Windows turns each new GLSL program into HLSL on first use: without this, the first
-   * police car, the first tank, the first burnt-out wreck... each froze a frame. One hidden model of
+   * Compile the shaders the game needs, the ones on screen first.
+   * ANGLE on Windows turns each new GLSL program into HLSL on first use and the D3D compiler is slow,
+   * so a program first met in play froze a frame (the first police car, the first tank, the first
+   * burnt-out wreck...). Ultra, behind the loading screen: the reflection map and one hidden model of
    * every vehicle kind (with each look a car can take on: burnt, bullet holes, cracked glass, dead
-   * lamps, sirens), the helicopter and every hidden mesh are made visible, compiled with
-   * compileAsync (parallel where the browser offers KHR_parallel_shader_compile), then one frame is
-   * drawn so the shadow-map and normal-pass variants exist too. Then it's all put back.
+   * lamps, sirens) are built, then only what is visible now is compiled (compileAsync: parallel where
+   * the browser offers KHR_parallel_shader_compile) and one frame is drawn (shadow-map and post
+   * variants), and play starts. Everything else (hidden meshes: helicopter, cones, crowds with nobody
+   * in them..., and the stand-in models) compiles in the background in small slices between frames,
+   * with a small note in the corner. High starts at once and does only the background part; Low
+   * (phones) skips it all.
+   * Nothing waits for it: a program needed before its slice comes up compiles on first use, as before.
    */
-  async precompile(onProgress?: (text: string) => void): Promise<void> {
-    if (!this.ultra || !this.cine) return;
+  async precompile(onProgress?: (text: string) => void, onBackground?: (text: string | null) => void): Promise<void> {
+    if (this.low) return;
     const t0 = performance.now();
-    onProgress?.('Preparing shaders\u2026');
-    // The reflection map first: materials compile with it in place (no recompile when it appears).
-    this.updateEnvironment(0);
+    const programs = () => this.renderer.info.programs?.length ?? 0;
+    const hd = this.ultra && !!this.cine;
+    if (hd) {
+      onProgress?.('Preparing shaders…');
+      // The reflection map first: materials compile with it in place (no recompile when it appears).
+      this.updateEnvironment(0);
+    }
     const extra = new THREE.Group();
     const kinds = Object.keys(SPECS) as VehicleKind[];
     const models: VehicleModel[] = [];
     let i = 0;
     for (const k of kinds) {
       const spec = SPECS[k];
-      const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, true);
+      const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, hd);
       // The far-detail merged copy of each kind is built now, not on the road.
-      prepareTemplate(spec, m);
-      m.root.position.set((i % 8) * 7 - 24, 0, Math.floor(i / 8) * 9);
+      if (hd) prepareTemplate(spec, m);
       extra.add(m.root);
       models.push(m);
       i++;
       // Keep the page responsive while the models are built.
-      if (i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+      if (hd && i % 8 === 0) await new Promise((r) => setTimeout(r, 0));
     }
     // Looks a car can take on later (materials swapped in at runtime).
     const looks = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
@@ -432,56 +440,66 @@ export class GameRenderer {
     // the same programs as these stand-ins.
     const dot = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
     dot.needsUpdate = true;
-    for (const tm of [true, false]) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm }));
-      sp.position.set(tm ? 2 : -2, 2, -2);
-      extra.add(sp);
-    }
-    // In front of the camera so the warm-up frame really draws it.
-    this.camera.updateMatrixWorld();
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
-    extra.position.copy(this.camera.position).addScaledVector(fwd, 45);
-    this.scene.add(extra);
-    // Everything that is hidden now (helicopter, cones, crowds with nobody in them...) and the
-    // stand-in models, compiled a small slice at a time with a break in between. One giant compile
-    // (and one giant warm-up frame) blocked the page for long enough that Chrome called it
-    // unresponsive on some PCs. A slice only compiles programs not seen before, so each is cheap.
-    const hidden: THREE.Object3D[] = [];
-    this.scene.traverse((o) => {
-      if (!o.visible) hidden.push(o);
-    });
-    const slices: THREE.Object3D[][] = [];
-    for (let k = 0; k < hidden.length; k += 24) slices.push(hidden.slice(k, k + 24));
-    const extras = extra.children.slice();
-    for (const o of extras) o.visible = false;
-    for (let k = 0; k < extras.length; k += 3) slices.push(extras.slice(k, k + 3));
-    // Never hold the player at the loading screen for long: whatever isn't done compiles in play.
-    const deadline = performance.now() + 15000;
-    onProgress?.('Compiling shaders\u2026');
-    for (let k = 0; k < slices.length && performance.now() < deadline; k++) {
-      const slice = slices[k];
-      for (const o of slice) o.visible = true;
+    for (const tm of [true, false]) extra.add(new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm })));
+    extra.updateMatrixWorld(true);
+
+    // What the camera can draw now: on Ultra compiled before play starts (High: on the first frame).
+    const shown = new Set<THREE.Object3D>();
+    this.scene.traverseVisible((o) => shown.add(o));
+    if (hd) {
+      onProgress?.('Compiling shaders…');
       try {
-        await this.renderer.compileAsync(this.scene, this.camera);
+        await this.renderer.compileAsync(objectList([...shown]), this.camera, this.scene);
       } catch (err) {
         console.warn('precompile', err);
       }
-      for (const o of slice) o.visible = false;
-      onProgress?.(`Compiling shaders\u2026 ${Math.round(((k + 1) / slices.length) * 100)}%`);
-      await new Promise((r) => setTimeout(r, 0));
+      // One real frame of the normal scene through the whole chain: shadow-map and post shaders.
+      try {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.cine!.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
+      } catch (err) {
+        console.warn('precompile frame', err);
+      }
+      this.cine!.resetExposure();
     }
-    for (const o of hidden) o.visible = false;
-    this.scene.remove(extra);
-    await new Promise((r) => setTimeout(r, 0));
-    // One real frame of the normal scene through the whole chain: shadow-map and post shaders.
-    try {
-      this.renderer.shadowMap.needsUpdate = true;
-      this.cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
-    } catch (err) {
-      console.warn('precompile frame', err);
-    }
-    this.cine.resetExposure();
-    console.info(`precompile: ${this.renderer.info.programs?.length ?? 0} programs in ${(performance.now() - t0).toFixed(0)} ms`);
+    const tStart = performance.now();
+    if (hd) console.info(`precompile: ${programs()} programs for the first view in ${(tStart - t0).toFixed(0)} ms`);
+
+    // The rest in the background: hidden meshes of the scene, then the stand-in models.
+    // One object per material and object type (thousands of hidden meshes share a few hundred
+    // materials): each compile call also walks the whole scene for its lights, so fewer is faster.
+    const rest: THREE.Object3D[] = [];
+    const seen = new Set<string>();
+    for (const o of shown) seen.add(programKey(o));
+    const take = (o: THREE.Object3D) => {
+      if (!((o as THREE.Mesh).isMesh || (o as THREE.Sprite).isSprite || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
+      const k = programKey(o);
+      if (seen.has(k)) return;
+      seen.add(k);
+      rest.push(o);
+    };
+    this.scene.traverse((o) => {
+      if (!shown.has(o)) take(o);
+    });
+    extra.traverse(take);
+    void (async () => {
+      // High: let the first frames (and their own compiles) go first.
+      if (!hd) await new Promise((r) => setTimeout(r, 1500));
+      const before = programs();
+      // Small slices with a pause between: never more than a few new programs in one frame's gap.
+      const SLICE = 16;
+      for (let k = 0; k < rest.length; k += SLICE) {
+        try {
+          await this.renderer.compileAsync(objectList(rest.slice(k, k + SLICE)), this.camera, this.scene);
+        } catch (err) {
+          console.warn('precompile', err);
+        }
+        if (programs() > before) onBackground?.(`Preparing shaders ${Math.round(Math.min(1, (k + SLICE) / rest.length) * 100)}%`);
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      onBackground?.(null);
+      console.info(`precompile: +${programs() - before} programs in the background (${rest.length} objects) in ${(performance.now() - tStart).toFixed(0)} ms (${programs()} total)`);
+    })();
   }
 
   /** Dev: draw calls and triangles per object group over the next frames (console: `await game.view.drawStats(30)`). */
@@ -1590,4 +1608,24 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = m.cracked ?? CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }
+}
+
+/** A stand-in root for renderer.compile(): exactly these objects (compile walks its root with traverse). */
+/** What decides which program an object gets: its materials, its type and its geometry's attributes. */
+function programKey(o: THREE.Object3D): string {
+  const m = o as THREE.Mesh;
+  const mats = Array.isArray(m.material) ? m.material : [m.material];
+  const im = o as THREE.InstancedMesh;
+  const g = m.geometry as THREE.BufferGeometry | undefined;
+  const attrs = g ? Object.keys(g.attributes).join(',') + (g.morphAttributes.position ? 'm' : '') : '';
+  return `${o.type}|${mats.map((x) => x?.uuid).join(',')}|${im.isInstancedMesh && im.instanceColor ? 'c' : ''}|${attrs}`;
+}
+
+function objectList(list: THREE.Object3D[]): THREE.Object3D {
+  return {
+    traverse: (cb: (o: THREE.Object3D) => void) => {
+      for (const o of list) cb(o);
+    },
+    traverseVisible: () => {},
+  } as unknown as THREE.Object3D;
 }
