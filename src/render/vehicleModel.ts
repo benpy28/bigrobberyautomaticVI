@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
 import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
 import { softGlow } from './vehicleTex';
+import { buildSpecialHD, hasSpecialHD } from './vehicleSpecialHD';
 import { bodyHD, crackedHD, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
 
 /** Ultra detail for the model being built (set per buildVehicle call). */
@@ -52,6 +53,8 @@ function softUnderglow(root: THREE.Group, W: number, L: number, color: number): 
 }
 
 export function buildVehicle(spec: VehicleSpec, color: number, detail = false): VehicleModel {
+  // Ultra: motorbikes, boats, the buggy, the cable car and the tank have their own models.
+  if (detail && hasSpecialHD(spec)) return buildSpecialHD(spec, color);
   HD = detail;
   // Ultra: tail lamps glow a little (running lights) so they read at night through the grade.
   if (HD) (BRAKE_OFF as THREE.MeshStandardMaterial).emissive?.setHex(0x7a0010);

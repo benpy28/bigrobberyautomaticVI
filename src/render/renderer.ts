@@ -23,6 +23,7 @@ import { CityShadow } from './cityShadow';
 import { UltraPipeline } from './ultra';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
+import { buildHeliHD } from './vehicleSpecialHD';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -197,6 +198,16 @@ export class GameRenderer {
     this.scene.add(this.spot, this.spot.target);
     this.spotCone = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.scene.add(this.spotCone);
+    if (this.ultra) {
+      // Ultra: a detailed helicopter (its tail fan follows the rotor, the searchlight follows the beam).
+      this.scene.remove(this.heli);
+      const hd = buildHeliHD(this.spot.target);
+      this.heli = hd.root;
+      this.heliRotor = hd.rotor;
+      this.heliTail = hd.tail;
+      this.heli.visible = false;
+      this.scene.add(this.heli);
+    }
 
     // CCTV cameras.
     for (const c of sim.cameras) {
