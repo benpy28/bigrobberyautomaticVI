@@ -162,7 +162,8 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   passing line, and one left just short of the stop line is passed through the junction after a while (`squeeze`).
   A car wedged at an angle (swung wide, half pulled out) backs off and re-aligns; repeated unsticks back off further
   (heavies longer). People only block from in front of the bonnet (not pressed against the doors at a crossing).
-  The player standing in a lane still holds traffic up (horns, road rage), by design. `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
+  Someone standing still in a lane (the player or a pedestrian; not someone crossing) is gone round: see "Traffic
+  manners". `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
   lights), `navigation.ts` (road routing with turn penalties, lane discipline, corner braking,
   wall "whiskers", three-point turns; foot routing through doors and along sidewalks),
   `police.ts` (patrol / pursue / search / roadblock / leave, PIT aim, drive-by fire, cops on foot,
@@ -443,6 +444,15 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   honks once, then goes round it through the next lane when it's clear for a safe distance and gets back
   in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light; hotheads
   (and anyone already wound up) stay behind your car and fume instead (road rage).
+- Someone standing still in the lane (the player on foot or a pedestrian): ordinary traffic stops further back
+  (`STANDING_BERTH`, more for long cars: `swingRoom`), honks after `PERSON_HONK_AFTER` (1.2 s) and after `PERSON_PASS_AFTER` (3.5 s) edges round
+  them at walking pace (`PERSON_PASS_SPEED`) on whichever side fits on the road and is clear of parked or queued
+  cars, oncoming traffic and other people, keeping the car's side `PERSON_GAP` (1.2 m) from the body; it backs up
+  for room if there is some, and holds still rather than come closer than `PERSON_MIN_GAP` (`passPerson`,
+  `tests/standing.test.ts`). Not on a red with them just short of the stop line (it would queue in the oncoming
+  lane): it waits for the green. People walking across are still waited for, and police keep their own rules. A car stopped for someone standing
+  in the road doesn't count as a queue for `exitBlocked`. The gridlock tests include the player standing in the
+  road at the Wharf junction.
 - Horns: `sim.honks` (`collectHonks`: the player's while H is held, traffic on onset) for audio; people in the road ahead of a horn
   step aside.
 - No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:

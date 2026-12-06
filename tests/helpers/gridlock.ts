@@ -19,7 +19,8 @@ export class GridlockWatch {
   private still = new Map<number, number>();
   /** Longest stop per car so far. */
   readonly worst = new Map<number, Jam>();
-  constructor(private sim: Simulation, private radius = 30) {}
+  /** `near`: only watch cars within `r` m of (x, z) (a test about one spot, not the whole city). */
+  constructor(private sim: Simulation, private radius = 30, private near: { x: number; z: number; r: number } | null = null) {}
 
   private nearJunction(v: VehicleState): boolean {
     const r = this.radius;
@@ -42,7 +43,8 @@ export class GridlockWatch {
       const u = this.sim.police.get(v.id);
       if (u && (u.crewOut || u.mode !== 'patrol')) continue;
       seen.add(v.id);
-      if (speed(v) >= 0.5 || b?.brakingFor === 'light' || !this.nearJunction(v)) {
+      const far = this.near !== null && Math.hypot(v.x - this.near.x, v.z - this.near.z) > this.near.r;
+      if (far || speed(v) >= 0.5 || b?.brakingFor === 'light' || !this.nearJunction(v)) {
         this.still.delete(v.id);
         continue;
       }

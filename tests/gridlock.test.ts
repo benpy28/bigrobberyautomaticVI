@@ -191,9 +191,9 @@ function corner(sim: Simulation, j: number): { x: number; z: number } {
 }
 
 /** Full simulation: the player stands at a spot and watches the junction; no car near one sits still too long. */
-function watchJunction(sim: Simulation, x: number, z: number, yaw: number, minutes: number, clock?: number): ReturnType<GridlockWatch['longest']> {
+function watchJunction(sim: Simulation, x: number, z: number, yaw: number, minutes: number, clock?: number, near?: number): ReturnType<GridlockWatch['longest']> {
   if (clock !== undefined) sim.clock = clock;
-  const w = new GridlockWatch(sim);
+  const w = new GridlockWatch(sim, 30, near ? { x, z, r: near } : null);
   for (let i = 0; i < 60 * 60 * minutes; i++) {
     sim.player.x = x;
     sim.player.z = z;
@@ -221,6 +221,31 @@ describe('no gridlock in a running city', () => {
     const c = corner(sim, j);
     const worst = watchJunction(sim, c.x, c.z, (-3 * Math.PI) / 4, 3, 16.65 / 24);
     expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(GRIDLOCK_LIMIT);
+  }, 600_000);
+
+  it.each([
+    ['in the lane coming up to it', -1],
+    ['in the lane leading away from it (cars turn in towards you)', 1],
+  ])('the same junction (16:39) with the player standing in the road %s: cars go round, no jam lasts', (_where, side) => {
+    // Standing still in the road was a 172 s jam: every car stopped for you, honked and waited for good.
+    const sim = new Simulation(1337);
+    let j = 0;
+    sim.city.traffic.nodes.forEach((n, i) => {
+      const m = sim.city.traffic.nodes[j];
+      if (Math.hypot(n.x - 237, n.z - 79) < Math.hypot(m.x - 237, m.z - 79)) j = i;
+    });
+    const n = sim.city.traffic.nodes[j];
+    expect(Math.hypot(n.x - 237, n.z - 79)).toBeLessThan(3);
+    // In a lane of the street to the south, just short of the junction box (northbound lane: west of the centre line).
+    const x = n.x + side * sim.city.roadsX[n.gx].lane;
+    const z = n.z - sim.city.roadsZ[n.gz].width / 2 - 4;
+    expect(sim.city.isOnRoad(x, z)).toBe(true);
+    const health = sim.player.health;
+    // Watched within 60 m of you: this is about the cars held up by you, not a tangle across town.
+    const worst = watchJunction(sim, x, z, 0, 3, 16.65 / 24, 60);
+    expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(GRIDLOCK_LIMIT);
+    // Nobody drove into you.
+    expect(sim.player.health).toBe(health);
   }, 600_000);
 
   it.each([
