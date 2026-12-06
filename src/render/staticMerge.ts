@@ -41,3 +41,39 @@ export function mergeStatic(group: THREE.Object3D): void {
     group.add(mesh);
   }
 }
+
+/**
+ * Merge loose static meshes (no parent transform) into one mesh per material, shadow flags, layers,
+ * attribute layout and square map cell of `cell` metres (by bounding-box centre), so whole cells off
+ * screen are still culled. Each mesh's own transform is baked into the merged geometry; materials
+ * that read world positions (the water) see exactly the same values. Mirrored meshes stay as they are.
+ */
+export function mergeByCell(meshes: THREE.Mesh[], cell: number): THREE.Mesh[] {
+  const buckets = new Map<string, { src: THREE.Mesh; geos: THREE.BufferGeometry[] }>();
+  const out: THREE.Mesh[] = [];
+  const c = new THREE.Vector3();
+  for (const m of meshes) {
+    m.updateMatrix();
+    if (Array.isArray(m.material) || m.matrix.determinant() < 0) { out.push(m); continue; }
+    const g = m.geometry.clone().applyMatrix4(m.matrix);
+    g.computeBoundingBox();
+    g.boundingBox!.getCenter(c);
+    const layout = Object.keys(g.attributes).sort().join(',') + (g.index ? 'i' : '');
+    const key = `${m.material.uuid}|${m.castShadow}|${m.receiveShadow}|${m.layers.mask}|${m.name}|${layout}|${Math.floor(c.x / cell)},${Math.floor(c.z / cell)}`;
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = { src: m, geos: [] }));
+    b.geos.push(g);
+  }
+  for (const b of buckets.values()) {
+    const geo = b.geos.length === 1 ? b.geos[0] : mergeGeometries(b.geos, false);
+    if (!geo) continue;
+    const mesh = new THREE.Mesh(geo, b.src.material);
+    mesh.castShadow = b.src.castShadow;
+    mesh.receiveShadow = b.src.receiveShadow;
+    mesh.layers.mask = b.src.layers.mask;
+    mesh.name = b.src.name;
+    mesh.renderOrder = b.src.renderOrder;
+    out.push(mesh);
+  }
+  return out;
+}

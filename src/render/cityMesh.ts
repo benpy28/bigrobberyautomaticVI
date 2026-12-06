@@ -9,7 +9,7 @@ import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
-import { mergeStatic } from './staticMerge';
+import { mergeByCell, mergeStatic } from './staticMerge';
 import { Building, City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
@@ -248,6 +248,7 @@ export function buildCity(city: City, hd = false): CityView {
   const quay = new BoxBatch();
   const quayLevel = hd ? quay.attr('aWater', 1) : [];
   const deck = new BoxBatch();
+  const sheets: THREE.Mesh[] = [];
   for (const w of city.water) {
     // The water surface: exactly the region's outline (islands cut out).
     const shape = new THREE.Shape(w.shape.outer.map((p) => new THREE.Vector2(p.x, -p.z)));
@@ -255,7 +256,7 @@ export function buildCity(city: City, hd = false): CityView {
     const sheet = new THREE.Mesh(new THREE.ShapeGeometry(shape, 1).rotateX(-Math.PI / 2), waterHD ? waterHD[w.kind] : waterMat);
     sheet.position.y = w.level;
     sheet.receiveShadow = true;
-    group.add(sheet);
+    sheets.push(sheet);
     // Channel walls below the street, following the banks (not where the water carries on under a bridge).
     const qc = hd ? 0x8a7d6c : 0x9c8a72;
     const o = w.open ?? {};
@@ -274,6 +275,8 @@ export function buildCity(city: City, hd = false): CityView {
       }
     }
   }
+  // One region per block made ~70 sheets: merge them per material in 600 m cells (same shader, world positions).
+  group.add(...mergeByCell(sheets, 600));
   // Bridges: a deck wherever a road (with its pavements) crosses a canal or the river.
   for (const w of city.water) {
     if (w.kind === 'lake' || !w.channel) continue;
@@ -294,7 +297,8 @@ export function buildCity(city: City, hd = false): CityView {
     quay.add((s.box.minX + s.box.maxX) / 2, top - 0.3, (s.box.minZ + s.box.maxZ) / 2, s.box.maxX - s.box.minX, 0.6, s.box.maxZ - s.box.minZ, 0xd2c4ad);
     if (hd) quayLevel.push(-1e4);
   }
-  group.add(quay.buildChunked(BOX, hd ? quayMaterial(uTime) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
+  // Quay walls are a few thousand plain boxes along the water: big chunks (a 180 m grid made ~55 draws).
+  group.add(quay.buildChunked(BOX, hd ? quayMaterial(uTime) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }, 540));
   group.add(deck.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: true }));
 
   // Interior floors, ceilings, roofs, door frames, awnings, neon, rooftop clutter.
