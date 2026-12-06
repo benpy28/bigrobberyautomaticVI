@@ -13,6 +13,7 @@
  * Quay walls get stone courses, a dark wet band and green weed at the waterline.
  */
 import * as THREE from 'three';
+import { coastGLSL } from '../world/coast';
 
 export interface WaterLampUniforms {
   uGLamps: { value: THREE.Texture };
@@ -27,8 +28,8 @@ export interface WaterOptions {
   bank: number;
   /** Ripple strength. */
   chop: number;
-  /** Bay only: x where the beach slope starts (the terrain there is -(x - slopeX) * 0.4). */
-  slopeX?: number;
+  /** Bay only: the coast's base x (the city's beach.maxX). The sea bed slopes down from 6 m inland of coastX(z) at 0.4. */
+  coast?: number;
 }
 
 /** Range of the street-lamp point lights near the camera (Ultra); marks them apart from flashes. */
@@ -92,13 +93,12 @@ vec2 wSlope(vec2 p, float t, float fp, float chop) {
 /** Water surface material (Ultra). `time` is a shared clock uniform. */
 export function waterMaterial(opts: WaterOptions, time: { value: number }, night: { value: number }, lamps: WaterLampUniforms | null): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: opts.color, roughness: 0.14, metalness: 0 });
-  const bay = opts.slopeX !== undefined;
+  const bay = opts.coast !== undefined;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uWTime = time;
     shader.uniforms.uWNight = night;
     shader.uniforms.uWBank = { value: opts.bank };
     shader.uniforms.uWChop = { value: opts.chop };
-    shader.uniforms.uWSlopeX = { value: opts.slopeX ?? 0 };
     if (lamps) Object.assign(shader.uniforms, lamps);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
@@ -108,7 +108,8 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
         '#include <common>',
         `#include <common>
         varying vec3 vWPos;
-        uniform float uWTime, uWNight, uWBank, uWChop, uWSlopeX;
+        uniform float uWTime, uWNight, uWBank, uWChop;
+        ${bay ? coastGLSL(opts.coast!) : ''}
         ${lamps ? 'uniform sampler2D uGLamps;\nuniform vec4 uGLampGrid;\nuniform vec2 uGLampN;' : ''}
         ${RIPPLES}`,
       )
@@ -119,7 +120,7 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
         float wShallow = 0.0;
         ${bay ? `{
           // Depth over the beach slope; the swell runs up it and leaves a band of foam.
-          float bed = -(vWPos.x - uWSlopeX) * 0.4;
+          float bed = -(vWPos.x - (coastX(vWPos.z) - 6.0)) * 0.4;
           float depth = vWPos.y - bed;
           wShallow = 1.0 - smoothstep(0.0, 1.6, depth);
           vec3 fn = wNoise(vWPos.xz * vec2(0.6, 0.25) + vec2(uWTime * 0.3, 0.0));

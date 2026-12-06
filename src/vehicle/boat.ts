@@ -15,11 +15,6 @@ export function isBoat(v: VehicleState): boolean {
   return v.spec.body === 'boat';
 }
 
-/** The open water off the beach (west edge is the shore). */
-export function waterBounds(city: City): { minX: number; maxX: number; minZ: number; maxZ: number } {
-  return { minX: city.beach.maxX + 1.5, maxX: city.beach.maxX + 420, minZ: city.bounds.minZ - 150, maxZ: city.bounds.maxZ + 150 };
-}
-
 export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city: City, time: number): void {
   v.impact = 0;
   v.jolt = 0;

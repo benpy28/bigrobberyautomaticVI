@@ -24,6 +24,7 @@
  * Render-only: reads the City, never changes it.
  */
 import * as THREE from 'three';
+import { coastGLSL } from '../world/coast';
 import { lampHeads } from './streetHD';
 import { BLOCKS, City, CORE, CORE_Z, DISTRICTS, DistrictId } from '../world/city';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
@@ -126,7 +127,7 @@ uniform sampler2D uGRoads;
 uniform sampler2D uGBlocks;
 uniform vec4 uGExt;    // minX, minZ, 1/W, 1/D
 uniform vec4 uGCity;   // city bounds minX, maxX, minZ, maxZ
-uniform vec4 uGBeach;  // beach minX, maxX
+uniform vec4 uGBeach;  // beach minX, maxX (maxX = the coast's base line)
 uniform vec4 uGCable;  // cable-car road centre, lane offset, z0, z1
 uniform vec2 uGN;      // road lookup width, blocks per side
 uniform float uWet;
@@ -907,7 +908,8 @@ GSurf gSand(vec2 p, vec3 baseMap, float fw) {
   float n4 = gNoiseAA(p * 40.0, fw * 40.0);
   vec3 c;
   if (beach) {
-    float shore = smoothstep(uGBeach.y - 14.0, uGBeach.y - 4.0, p.x);
+    float cx = coastX(p.y);
+    float shore = smoothstep(cx - 14.0, cx - 4.0, p.x);
     c = mix(vec3(0.46, 0.38, 0.24), vec3(0.24, 0.2, 0.13), shore) * (0.88 + 0.24 * n1);
     float warp = gFbm(p * 0.07, fw * 0.07);
     float ph = dot(p, vec2(0.92, 0.39)) * 4.5 + warp * 14.0;
@@ -1139,6 +1141,7 @@ GSurf gGround(vec3 baseMap, float fw) {
   gFaceN = normalize(vec3(-nIn.x, 0.12, -nIn.y));
   return s;
 }
+${coastGLSL('uGBeach.y')}
 `;
 
 /** Prepend globals that gGround writes (the face weight/normal) before the functions. */

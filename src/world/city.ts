@@ -6,7 +6,10 @@
  * Layout (top-down, +X east, +Z north):
  *   - A grid of BLOCKS x BLOCKS city blocks separated by roads. Every third road
  *     is a wide 4-lane avenue; the rest are 2-lane streets.
- *   - East of the last road is a beach and then the ocean (hard boundary).
+ *   - East of the last road is a beach and then the bay. The coast is curved
+ *     (`coastX(z)`, see coast.ts): coves, a headland and a rocky point.
+ *   - Water has natural outlines (`WaterRegion.shape`): the river and canals bend
+ *     between their bridges, lakes have bays and islands.
  *   - Districts are colour-coded and change building style.
  */
 import { FENCE_HEIGHT, MilitaryBase, planBase } from './military';
@@ -16,9 +19,11 @@ import { StaticGrid } from './spatial';
 import { WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
-import { terrainGradient, terrainHeight } from './terrain';
+import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
+import { blob, distToPoly, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
+import { coastMax, coastX } from './coast';
 
 export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
@@ -226,10 +231,19 @@ export interface Superblock {
 /** What a closed stretch of road became: lawn (parks and lake shores) or paving (pedestrian streets). */
 export type ClosedKind = 'park' | 'plaza';
 
-/** Inland water: canals and the river (bands across blocks and under road bridges) and lakes. */
+/**
+ * Inland water: canals and the river (one stretch per block, running on under the
+ * road bridges) and lakes. Each has a natural outline (`shape`): the river bends
+ * and widens between its bridges, canals curve gently, lakes have bays, points and
+ * islands. `box` is just the outline's bounding box (a quick first test).
+ */
 export interface WaterRegion {
   kind: 'canal' | 'river' | 'lake';
   box: AABB;
+  /** The water's exact outline (with islands as holes). */
+  shape: Shape;
+  /** Canals and the river: the straight channel under the bridges at either end (z range). */
+  channel?: { minZ: number; maxZ: number };
   /** Water surface height. */
   level: number;
   name: string;
@@ -266,11 +280,12 @@ function gapFor(axis: 'x' | 'z', i: number): number {
 }
 
 /**
- * The superblocks. Each sits between avenues (avenues are never closed), clear of the
- * original core, the canals, the river and Fort Bayview.
+ * The superblocks. Each is bounded by avenues, clear of the original core, the canals,
+ * the river and Fort Bayview. Mirror Lake is the big one: 6x6 blocks (the avenues
+ * that ran through it are gone), a natural lake with bays and two islands.
  */
 export const SUPERBLOCKS: Superblock[] = [
-  { name: 'Mirror Lake', kind: 'lake', bx0: 7, bz0: 8, bx1: 9, bz1: 10, island: true },
+  { name: 'Mirror Lake', kind: 'lake', bx0: 7, bz0: 8, bx1: 12, bz1: 13, island: true },
   { name: 'Crest Reservoir', kind: 'lake', bx0: 13, bz0: 17, bx1: 15, bz1: 19 },
   { name: 'Founders Park', kind: 'park', bx0: 13, bz0: 8, bx1: 15, bz1: 10, pond: true },
   { name: 'Kingsmere Common', kind: 'park', bx0: 1, bz0: 2, bx1: 3, bz1: 4 },
@@ -306,8 +321,10 @@ export class City {
   /** Driveable bounds (walls around the city, ocean on the east). */
   readonly bounds: AABB;
   readonly beach: AABB;
-  /** Where the land meets the bay (x). */
+  /** Where the hills fade out towards the bay (x). */
   readonly shoreX: number;
+  /** The shore path round each superblock lake (walkable rings, also painted on the ground). */
+  readonly lakePaths: Pt[][] = [];
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
   readonly solids: Solid[] = [];
   readonly grid: StaticGrid<Solid>;
@@ -339,11 +356,12 @@ export class City {
     this.beach = { minX: eastEdge, maxX: eastEdge + BEACH_WIDTH, minZ: firstZ.c - firstZ.width / 2, maxZ: lastZ.c + lastZ.width / 2 };
     this.bounds = {
       minX: first.c - first.width / 2,
-      maxX: this.beach.maxX,
+      // The furthest the land reaches into the bay (the headland); coastX(z) is the real edge.
+      maxX: coastMax(firstZ.c - firstZ.width / 2, lastZ.c + lastZ.width / 2, this.beach.maxX),
       minZ: firstZ.c - firstZ.width / 2,
       maxZ: lastZ.c + lastZ.width / 2,
     };
-    this.shoreX = this.beach.minX + 6;
+    this.shoreX = this.beach.maxX - SHORE_TO_COAST; // = beach.minX + 6
     this.planSuperblocks();
     this.generateBlocks(rng);
     // Fort Bayview takes the north-west corner block: clear what was built there
@@ -427,7 +445,7 @@ export class City {
     // Nothing standing in the water (lamps on a lake shore, palms on the river mouth...).
     for (let i = this.props.length - 1; i >= 0; i--) {
       const p = this.props[i];
-      if (this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) this.props.splice(i, 1);
+      if ((this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) || p.x > this.coastX(p.z) - 3) this.props.splice(i, 1);
     }
     if (this.base) {
       for (const f of this.base.fences) {
@@ -540,23 +558,62 @@ export class City {
       for (let a = 0; a <= 8; a++)
         for (let b = 0; b <= 8; b++) low = Math.min(low, this.terrain(inner.minX + ((inner.maxX - inner.minX) * a) / 8, inner.minZ + ((inner.maxZ - inner.minZ) * b) / 8));
       const level = low - WATER_DROP;
-      if (!q.island) {
-        this.water.push({ kind: 'lake', box: inner, level, name: q.name, moor: true, sb: true });
-        continue;
-      }
-      // A ring of water round an island (the middle block, with its pavement as the shore path).
-      const mid = this.roadsX[q.bx0 + 1];
-      const midEnd = this.roadsX[q.bx0 + 2];
-      const midZ = this.roadsZ[q.bz0 + 1];
-      const midZEnd = this.roadsZ[q.bz0 + 2];
-      const isl: AABB = { minX: mid.c + mid.width / 2, maxX: midEnd.c - midEnd.width / 2, minZ: midZ.c + midZ.width / 2, maxZ: midZEnd.c - midZEnd.width / 2 };
-      this.water.push(
-        { kind: 'lake', box: { ...inner, maxZ: isl.minZ }, level, name: q.name, moor: true, sb: true, open: { maxZ: true } },
-        { kind: 'lake', box: { ...inner, minZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true } },
-        { kind: 'lake', box: { minX: inner.minX, maxX: isl.minX, minZ: isl.minZ, maxZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true, maxZ: true, maxX: true } },
-        { kind: 'lake', box: { minX: isl.maxX, maxX: inner.maxX, minZ: isl.minZ, maxZ: isl.maxZ }, level, name: q.name, sb: true, open: { minZ: true, maxZ: true, minX: true } },
-      );
+      this.water.push(this.lakeRegion(q, inner, level));
     }
+  }
+
+  /**
+   * A superblock lake: a natural outline with bays and points inside a lawn margin
+   * (the shore path runs round it), and islands for the big one.
+   */
+  private lakeRegion(q: Superblock, inner: AABB, level: number): WaterRegion {
+    const big = (inner.maxX - inner.minX) > 300;
+    const margin = big ? 14 : 11;
+    const fit = { minX: inner.minX + margin, maxX: inner.maxX - margin, minZ: inner.minZ + margin, maxZ: inner.maxZ - margin };
+    const cx = (fit.minX + fit.maxX) / 2;
+    const cz = (fit.minZ + fit.maxZ) / 2;
+    const rx = (fit.maxX - fit.minX) / 2;
+    const rz = (fit.maxZ - fit.minZ) / 2;
+    const seed = q.bx0 * 31 + q.bz0 * 7;
+    const outer = blob(cx, cz, rx, rz, seed, {
+      wobble: big ? 0.2 : 0.14,
+      points: big ? 160 : 96,
+      fit,
+      // A couple of deep bays (negative) and a long point (positive) make it read as a natural lake.
+      bays: big
+        ? [{ angle: 0.5, depth: -0.32, width: 0.22 }, { angle: 2.6, depth: -0.26, width: 0.18 }, { angle: 4.3, depth: 0.14, width: 0.35 }, { angle: 5.4, depth: -0.2, width: 0.16 }]
+        : [{ angle: 1.9, depth: -0.18, width: 0.25 }],
+    });
+    const holes: Pt[][] = [];
+    if (q.island) {
+      // Two wooded islands, kept well inside the shore.
+      const spots = [{ x: cx - rx * 0.18, z: cz + rz * 0.12, r: 0.17 }, { x: cx + rx * 0.36, z: cz - rz * 0.3, r: 0.08 }];
+      spots.forEach((p, i) => {
+        let k = 1;
+        for (let tries = 0; tries < 8; tries++) {
+          const isl = blob(p.x, p.z, rx * p.r * k, rz * p.r * 0.8 * k, seed + 17 + i, { wobble: 0.22, points: 48 });
+          if (isl.every((v) => inPoly(outer, v.x, v.z) && distToPoly(outer, v.x, v.z) > 18)) {
+            holes.push(isl);
+            return;
+          }
+          k *= 0.8;
+        }
+      });
+    }
+    const shape: Shape = holes.length ? { outer, holes } : { outer };
+    // The shore path: a ring a few metres out from the water.
+    const ring: Pt[] = [];
+    for (let i = 0; i < outer.length; i += big ? 4 : 3) {
+      const p = outer[i];
+      const dx = p.x - cx;
+      const dz = p.z - cz;
+      const d = Math.hypot(dx, dz) || 1;
+      const x = Math.max(inner.minX + 2, Math.min(inner.maxX - 2, p.x + (dx / d) * 5));
+      const z = Math.max(inner.minZ + 2, Math.min(inner.maxZ - 2, p.z + (dz / d) * 5));
+      ring.push({ x, z });
+    }
+    this.lakePaths.push(ring);
+    return { kind: 'lake', box: polyBox(outer), shape, level, name: q.name, moor: true, sb: true };
   }
 
   /**
@@ -636,11 +693,54 @@ export class City {
   }
 
   /**
+   * The river or a canal through block (bx, bz): its centre line and half-width
+   * along x. Straight (the base width) under the bridges at both ends, it bends
+   * and widens or narrows in between: the river swings well over in Westgate and
+   * barely in the docks, the canals curve gently. Fixed per block (not seeded).
+   */
+  bandShape(bx: number, bz: number): { kind: 'canal' | 'river'; base: number; mid: number; zc: (x: number) => number; half: (x: number) => number } | null {
+    const band = this.bandFor(bx, bz);
+    if (!band) return null;
+    const z0 = this.roadsZ[bz];
+    const z1 = this.roadsZ[bz + 1];
+    const mid = (z0.c + z0.width / 2 + z1.c - z1.width / 2) / 2;
+    const ra = this.roadsX[bx];
+    const rb = this.roadsX[bx + 1];
+    const a = ra.c + ra.width / 2 + SIDEWALK + 2;
+    const b = rb.c - rb.width / 2 - SIDEWALK - 2;
+    const h1 = fract(Math.sin(bx * 12.9898 + bz * 78.233) * 43758.5453);
+    const h2 = fract(Math.sin(bx * 39.346 + bz * 11.135) * 24634.6345);
+    const sign = (bx + bz) % 2 ? 1 : -1;
+    const river = band.kind === 'river';
+    const amp = sign * (river ? (bx < 12 ? 9 + 5 * h1 : 2.5) : 3 + 2 * h1);
+    const widen = river ? (bx < 12 ? -0.1 + 0.55 * h2 : 0.15 * h2) : 0.3 * h2;
+    const bend = (x: number) => {
+      const t = (x - a) / (b - a);
+      if (t <= 0 || t >= 1) return 0;
+      const sn = Math.sin(Math.PI * t);
+      return sn * sn;
+    };
+    const base = band.width;
+    // The river mouth: past the coast road the banks open out across the beach into the bay.
+    const last = this.roadsX[BLOCKS];
+    const e0 = last.c + last.width / 2 + 3;
+    const reach = Math.max(10, coastX(mid, last.c + last.width / 2 + BEACH_WIDTH) - e0);
+    const mouth = (x: number) => (river && bx === BLOCKS - 1 && x > e0 ? Math.min(1, (x - e0) / reach) : 0);
+    return {
+      kind: band.kind,
+      base,
+      mid,
+      zc: (x) => mid + amp * bend(x) + 5 * mouth(x) * mouth(x),
+      half: (x) => (base / 2) * (1 + widen * bend(x)) + 24 * mouth(x) * mouth(x),
+    };
+  }
+
+  /**
    * Turn block bands and lakes into water regions (with the canal running on under
    * the road and pavement bridges) and wall them in with quays so you can't drive
    * or walk in. Canals and the river are split into one stretch per block, each a
    * little below the street there (the steps hide under the bridges), so the water
-   * follows the hills.
+   * follows the hills. Every outline is natural: the walls follow the curves.
    */
   private buildWater(): void {
     const rowsDone = new Set<number>();
@@ -651,20 +751,27 @@ export class City {
         const row = this.blocks.filter((q) => q.bz === b.bz && q.band).sort((p, q) => p.bx - q.bx);
         const river = b.bz === 5;
         const name = river ? 'the River Wend' : `Keizer Canal ${rowsDone.size - 1}`;
-        const zMin = b.band.minZ;
-        const zMax = b.band.maxZ;
         row.forEach((q, k) => {
+          const sh = this.bandShape(q.bx, q.bz)!;
           const first = k === 0;
           const last = k === row.length - 1;
           const minX = first ? q.box.minX - (this.roadsX[0].width / 2 + 2) : this.roadsX[q.bx].c;
           // The river runs on across the beach into the bay.
-          const maxX = last ? (river && q.bx === BLOCKS - 1 ? this.beach.maxX : q.box.maxX + 2) : this.roadsX[q.bx + 1].c;
+          const maxX = last ? (river && q.bx === BLOCKS - 1 ? this.coastX(sh.mid) + 14 : q.box.maxX + 2) : this.roadsX[q.bx + 1].c;
           let low = Infinity;
-          for (let a = 0; a <= 6; a++) low = Math.min(low, this.terrain(minX + ((Math.min(maxX, lastRoad.c) - minX) * a) / 6, (zMin + zMax) / 2));
+          for (let a = 0; a <= 6; a++) low = Math.min(low, this.terrain(minX + ((Math.min(maxX, lastRoad.c) - minX) * a) / 6, sh.mid));
           const moor = river ? q.bx === 2 || q.bx === 14 : q.bx === 2;
+          const xs: number[] = [];
+          for (let x = minX; x < maxX; x += 2.5) xs.push(x);
+          xs.push(maxX);
+          const top = xs.map((x) => ({ x, z: sh.zc(x) + sh.half(x) }));
+          const bottom = xs.map((x) => ({ x, z: sh.zc(x) - sh.half(x) })).reverse();
+          const outer = [...top, ...bottom];
           this.water.push({
             kind: river ? 'river' : 'canal',
-            box: { minX, maxX, minZ: zMin, maxZ: zMax },
+            box: polyBox(outer),
+            shape: { outer },
+            channel: { minZ: sh.mid - sh.base / 2, maxZ: sh.mid + sh.base / 2 },
             level: low - WATER_DROP,
             name,
             moor,
@@ -673,9 +780,12 @@ export class City {
         });
       }
       if (b.lake) {
-        const inner = { minX: b.box.minX + SIDEWALK, maxX: b.box.maxX - SIDEWALK, minZ: b.box.minZ + SIDEWALK, maxZ: b.box.maxZ - SIDEWALK };
+        const fit = { minX: b.box.minX + SIDEWALK + 3, maxX: b.box.maxX - SIDEWALK - 3, minZ: b.box.minZ + SIDEWALK + 3, maxZ: b.box.maxZ - SIDEWALK - 3 };
         const name = b.sb !== undefined ? 'Founders Pond' : 'Crest Lake';
-        this.water.push({ kind: 'lake', box: inner, level: this.terrain((inner.minX + inner.maxX) / 2, (inner.minZ + inner.maxZ) / 2) - WATER_DROP, name, moor: true });
+        const cx = (fit.minX + fit.maxX) / 2;
+        const cz = (fit.minZ + fit.maxZ) / 2;
+        const outer = blob(cx, cz, (fit.maxX - fit.minX) / 2, (fit.maxZ - fit.minZ) / 2, b.bx * 13 + b.bz, { fit, wobble: 0.18, points: 64, bays: [{ angle: 2.2, depth: -0.2, width: 0.3 }] });
+        this.water.push({ kind: 'lake', box: polyBox(outer), shape: { outer }, level: this.terrain(cx, cz) - WATER_DROP, name, moor: true });
       }
     }
     // Quays: a waist-high wall along every edge where pavement meets water.
@@ -693,61 +803,110 @@ export class City {
       this.solids.push({ box, minY: bottom, maxY: g + 0.6, kind: 'wall', building: -1, color: 0x8d7b68, glow: 0, collide: true });
     };
     const t = 0.35;
+    const follow = (pts: Pt[], closed: boolean) => {
+      for (const [p, q] of edgePieces(pts, 2, closed)) wall(pieceBox(p, q, t));
+    };
     for (const b of this.blocks) {
       const inX0 = b.box.minX + SIDEWALK;
       const inX1 = b.box.maxX - SIDEWALK;
       if (b.band) {
-        wall({ minX: inX0, maxX: inX1, minZ: b.band.minZ - t, maxZ: b.band.minZ });
-        wall({ minX: inX0, maxX: inX1, minZ: b.band.maxZ, maxZ: b.band.maxZ + t });
+        const sh = this.bandShape(b.bx, b.bz)!;
+        const along = (x0: number, x1: number, side: 1 | -1) => {
+          const pts: Pt[] = [];
+          for (let x = x0; x < x1; x += 2) pts.push({ x, z: sh.zc(x) + side * (sh.half(x) + t / 2) });
+          pts.push({ x: x1, z: sh.zc(x1) + side * (sh.half(x1) + t / 2) });
+          follow(pts, false);
+        };
+        along(inX0, inX1, 1);
+        along(inX0, inX1, -1);
         // Railings where the pavement crosses the water (footbridges).
-        wall({ minX: inX0 - t, maxX: inX0, minZ: b.band.minZ, maxZ: b.band.maxZ });
-        wall({ minX: inX1, maxX: inX1 + t, minZ: b.band.minZ, maxZ: b.band.maxZ });
-        // The river mouth: quays along the beach, and a railing on the coast road bridge.
+        for (const x of [inX0 - t / 2, inX1 + t / 2]) wall({ minX: x - t / 2, maxX: x + t / 2, minZ: sh.zc(x) - sh.half(x), maxZ: sh.zc(x) + sh.half(x) });
+        // The river mouth: banks along the beach, out to the water's edge.
         if (b.bz === 5 && b.bx === BLOCKS - 1) {
           const e = this.beach.minX;
-          wall({ minX: e, maxX: this.beach.maxX - 2, minZ: b.band.minZ - t, maxZ: b.band.minZ });
-          wall({ minX: e, maxX: this.beach.maxX - 2, minZ: b.band.maxZ, maxZ: b.band.maxZ + t });
+          const end = this.coastX(sh.mid) - 2;
+          along(e, end, 1);
+          along(e, end, -1);
         }
       }
-      if (b.lake) {
-        const iz0 = b.box.minZ + SIDEWALK;
-        const iz1 = b.box.maxZ - SIDEWALK;
-        wall({ minX: inX0 - t, maxX: inX0, minZ: iz0, maxZ: iz1 });
-        wall({ minX: inX1, maxX: inX1 + t, minZ: iz0, maxZ: iz1 });
-        wall({ minX: inX0, maxX: inX1, minZ: iz0 - t, maxZ: iz0 });
-        wall({ minX: inX0, maxX: inX1, minZ: iz1, maxZ: iz1 + t });
-      }
     }
-    // Superblock lakes: a quay all round the shore (and round the island).
+    // Lakes and ponds: a low wall all round the shore, and round each island.
     for (const w of this.water) {
-      if (!w.sb) continue;
-      const o = w.open ?? {};
-      const x = w.box;
-      if (!o.minZ) wall({ minX: x.minX - t, maxX: x.maxX + t, minZ: x.minZ - t, maxZ: x.minZ });
-      if (!o.maxZ) wall({ minX: x.minX - t, maxX: x.maxX + t, minZ: x.maxZ, maxZ: x.maxZ + t });
-      // Ring pieces: the west/east strips border the island on their inner side.
-      if (!o.minX) wall({ minX: x.minX - t, maxX: x.minX, minZ: x.minZ, maxZ: x.maxZ });
-      if (!o.maxX) wall({ minX: x.maxX, maxX: x.maxX + t, minZ: x.minZ, maxZ: x.maxZ });
-    }
-    for (const q of this.superblocks) {
-      if (!q.island) continue;
-      const isl = this.islandOf(q);
-      if (!isl) continue;
-      wall({ minX: isl.minX - t, maxX: isl.maxX + t, minZ: isl.minZ - t, maxZ: isl.minZ });
-      wall({ minX: isl.minX - t, maxX: isl.maxX + t, minZ: isl.maxZ, maxZ: isl.maxZ + t });
-      wall({ minX: isl.minX - t, maxX: isl.minX, minZ: isl.minZ, maxZ: isl.maxZ });
-      wall({ minX: isl.maxX, maxX: isl.maxX + t, minZ: isl.minZ, maxZ: isl.maxZ });
+      if (w.kind !== 'lake') continue;
+      follow(w.shape.outer.map((p) => outward(p, w.shape.outer, t / 2)), true);
+      for (const h of w.shape.holes ?? []) follow(h.map((p) => outward(p, h, -t / 2)), true);
     }
   }
 
-  /** The island in a superblock lake (its middle block). */
+  /** The bounding box of the (first) island in a superblock lake, or null. */
   islandOf(q: Superblock): AABB | null {
     if (!q.island) return null;
-    const a = this.roadsX[q.bx0 + 1];
-    const b = this.roadsX[q.bx0 + 2];
-    const c = this.roadsZ[q.bz0 + 1];
-    const d = this.roadsZ[q.bz0 + 2];
-    return { minX: a.c + a.width / 2, maxX: b.c - b.width / 2, minZ: c.c + c.width / 2, maxZ: d.c - d.width / 2 };
+    const w = this.water.find((r) => r.sb && r.name === q.name);
+    const h = w?.shape.holes?.[0];
+    return h ? polyBox(h) : null;
+  }
+
+  /**
+   * Places to tie up boats on a stretch of water: points in the water a little
+   * off the shore (or the south quay), each with a heading along the bank, where a
+   * hull `length` x `width` sits entirely on water. Up to `n`, at least `gap` apart.
+   */
+  berths(w: WaterRegion, n: number, length = 6, width = 2.6, gap = 9): { x: number; z: number; heading: number }[] {
+    const out: { x: number; z: number; heading: number }[] = [];
+    const fits = (x: number, z: number, h: number) => {
+      const fx = Math.sin(h);
+      const fz = Math.cos(h);
+      const L = length / 2;
+      const W = width / 2 + 0.4;
+      for (const [a, b] of [[L, 0], [-L, 0], [0, W], [0, -W], [L, W], [L, -W], [-L, W], [-L, -W]]) {
+        const px = x + fx * a + fz * b;
+        const pz = z + fz * a - fx * b;
+        if (this.waterAt(px, pz) !== w || this.isBridge(px, pz)) return false;
+      }
+      return true;
+    };
+    const poly = w.shape.outer;
+    // Start from the southernmost point of the shore and work round.
+    let start = 0;
+    poly.forEach((p, i) => {
+      if (p.z < poly[start].z) start = i;
+    });
+    for (let k = 0; k < poly.length && out.length < n; k++) {
+      const i = (start + k) % poly.length;
+      const a = poly[i];
+      const b = poly[(i + 1) % poly.length];
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (len < 0.5) continue;
+      const h = Math.atan2(b.x - a.x, b.z - a.z);
+      for (const off of [width / 2 + 1, width / 2 + 2.5, width / 2 + 4]) {
+        // Try both sides of the edge (the water's side depends on the winding).
+        let placed = false;
+        for (const side of [1, -1]) {
+          const mx = (a.x + b.x) / 2 + Math.cos(h) * off * side;
+          const mz = (a.z + b.z) / 2 - Math.sin(h) * off * side;
+          if (out.some((o) => Math.hypot(o.x - mx, o.z - mz) < gap)) continue;
+          if (fits(mx, mz, h)) {
+            out.push({ x: mx, z: mz, heading: h });
+            placed = true;
+            break;
+          }
+        }
+        if (placed) break;
+      }
+    }
+    return out;
+  }
+
+  /** Where the sand meets the sea at z (the bay is east of this line). */
+  coastX(z: number): number {
+    return coastX(z, this.beach.maxX);
+  }
+
+  /** The coastline sampled every few metres from south to north (well past both ends of the city). */
+  coastline(step = 6): Pt[] {
+    const out: Pt[] = [];
+    for (let z = this.bounds.minZ - 400; z <= this.bounds.maxZ + 400; z += step) out.push({ x: this.coastX(z), z });
+    return out;
   }
 
   /** Middle of the river (z). */
@@ -758,14 +917,17 @@ export class City {
 
   /** Water surface height at a point (ocean, river, canal or lake), or null on land. Bridges count as water underneath. */
   waterLevelAt(x: number, z: number): number | null {
-    if (x > this.beach.maxX - 2.5 && x < this.beach.maxX + 420 && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) return -0.25;
-    for (const w of this.water) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w.level;
-    return null;
+    if (x > this.beach.minX && z > this.bounds.minZ - 150 && z < this.bounds.maxZ + 150) {
+      const c = this.coastX(z);
+      if (x > c - 2.5 && x < c + 420) return -0.25;
+    }
+    const w = this.waterAt(x, z);
+    return w ? w.level : null;
   }
 
   /** Inland water region at a point (under bridges included), or null. */
   waterAt(x: number, z: number): WaterRegion | null {
-    for (const w of this.water) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
+    for (const w of this.water) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ && inShape(w.shape, x, z)) return w;
     return null;
   }
 
@@ -816,8 +978,15 @@ export class City {
         const blk: Block = { bx, bz, box, district, park: park && !band && !lake, lake };
         if (sb >= 0) blk.sb = sb;
         if (band) {
-          const mid = (box.minZ + box.maxZ) / 2;
-          blk.band = { minZ: mid - band.width / 2, maxZ: mid + band.width / 2 };
+          // Buildings keep clear of the whole bend (the envelope of the water across the block).
+          const sh = this.bandShape(bx, bz)!;
+          let z0 = Infinity;
+          let z1 = -Infinity;
+          for (let x = box.minX; x <= box.maxX; x += 1) {
+            z0 = Math.min(z0, sh.zc(x) - sh.half(x));
+            z1 = Math.max(z1, sh.zc(x) + sh.half(x));
+          }
+          blk.band = { minZ: z0, maxZ: z1 };
         }
         this.blocks.push(blk);
         if (!blk.park && !lake) this.fillBlock(rng, box, district, blk.band);
@@ -1000,7 +1169,47 @@ export class City {
     }
     for (let z = this.beach.minZ + 10; z < this.beach.maxZ; z += 18) {
       this.props.push({ kind: 'palm', x: this.beach.minX + 4 + rng.range(0, 6), z, rot: rng.range(0, 6.28) });
-      this.props.push({ kind: 'palm', x: this.beach.maxX - 10 - rng.range(0, 8), z: z + 7, rot: rng.range(0, 6.28) });
+      // The back row follows the curve of the shore.
+      const x = Math.max(this.beach.minX + 12, this.coastX(z + 7) - 10 - rng.range(0, 8));
+      this.props.push({ kind: 'palm', x, z: z + 7, rot: rng.range(0, 6.28) });
+    }
+    this.woodland(new Rng(this.seed ^ 0x77d1));
+  }
+
+  /**
+   * Woods round the edges of the map (west, north and south, past the last road)
+   * and trees on the headland and the point: clumps, not rows. Out of reach of
+   * traffic, so they're scenery that softens the city's square outline.
+   */
+  private woodland(rng: Rng): void {
+    const b = this.bounds;
+    const clump = (cx: number, cz: number, r: number, n: number) => {
+      for (let i = 0; i < n; i++) {
+        const a = rng.range(0, Math.PI * 2);
+        const d = r * Math.sqrt(rng.next());
+        const x = cx + Math.sin(a) * d;
+        const z = cz + Math.cos(a) * d;
+        // Off the city (past the edge roads), on dry land.
+        const outside = x < b.minX - 6 || z < b.minZ - 6 || z > b.maxZ + 6;
+        if (!outside || x > this.coastX(z) - 8 || this.waterAt(x, z)) continue;
+        this.props.push({ kind: 'palm', x, z, rot: rng.range(0, 6.28) });
+      }
+    };
+    // West edge.
+    for (let z = b.minZ - 120; z < b.maxZ + 120; z += rng.range(55, 95)) clump(b.minX - rng.range(22, 110), z, rng.range(14, 30), rng.int(8, 18));
+    // North and south edges.
+    for (let x = b.minX - 60; x < this.beach.minX; x += rng.range(60, 100)) {
+      clump(x, b.maxZ + rng.range(22, 110), rng.range(14, 30), rng.int(8, 18));
+      clump(x, b.minZ - rng.range(22, 110), rng.range(14, 30), rng.int(8, 18));
+    }
+    // Wind-bent trees on the headland and the rocky point (inside the bounds, on the sand side of the coast).
+    for (const [z, n] of [[770, 26], [-820, 10]] as const) {
+      for (let i = 0; i < n; i++) {
+        const zz = z + rng.range(-55, 55);
+        const x = rng.range(this.beach.maxX + 4, this.coastX(zz) - 14);
+        if (x < this.beach.maxX + 2 || this.waterLevelAt(x, zz) !== null) continue;
+        this.props.push({ kind: 'palm', x, z: zz, rot: rng.range(0, 6.28) });
+      }
     }
   }
 
@@ -1090,6 +1299,45 @@ export class City {
       link(g(b.bx, b.bz, 3), g(b.bx, b.bz + 1, 0));
       link(g(b.bx, b.bz, 2), g(b.bx, b.bz + 1, 1));
     }
+    // The shore path round each superblock lake: a ring of nodes, joined to the
+    // corners round the edge of the park.
+    const dry = (ax: number, az: number, bx: number, bz: number) => {
+      const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 1.5);
+      for (let i = 0; i <= n; i++) if (this.waterAt(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n)) return false;
+      return true;
+    };
+    for (const ring of this.lakePaths) {
+      const ids: number[] = [];
+      for (const p of ring) {
+        const w = this.water.find((q) => q.sb && q.box.minX - 30 < p.x && q.box.maxX + 30 > p.x && q.box.minZ - 30 < p.z && q.box.maxZ + 30 > p.z);
+        if (this.waterAt(p.x, p.z) || (w && distToPoly(w.shape.outer, p.x, p.z) < 2)) {
+          ids.push(-1);
+          continue;
+        }
+        ids.push(this.peds.addNode(p.x, p.z, -1, -1));
+      }
+      for (let i = 0; i < ids.length; i++) {
+        const a = ids[i];
+        const b = ids[(i + 1) % ids.length];
+        if (a >= 0 && b >= 0 && dry(ring[i].x, ring[i].z, ring[(i + 1) % ids.length].x, ring[(i + 1) % ids.length].z)) link(a, b);
+      }
+      // Paths in from the corners round the park.
+      const box = polyBox(ring);
+      for (const n of [...this.peds.nodes]) {
+        if (n.gx < 0 || n.x < box.minX - 40 || n.x > box.maxX + 40 || n.z < box.minZ - 40 || n.z > box.maxZ + 40) continue;
+        let best = -1;
+        let bd = 45;
+        ids.forEach((id, i) => {
+          if (id < 0) return;
+          const d = Math.hypot(ring[i].x - n.x, ring[i].z - n.z);
+          if (d < bd && dry(n.x, n.z, ring[i].x, ring[i].z)) {
+            bd = d;
+            best = id;
+          }
+        });
+        if (best >= 0) link(n.id, best);
+      }
+    }
   }
 
   /** Natural terrain height (hills), without buildings. */
@@ -1138,7 +1386,7 @@ export class City {
   groundKind(x: number, z: number): SurfaceKind {
     const bd = this.bounds;
     if (x >= this.beach.minX) {
-      if (x > this.beach.maxX - 2.5 || this.waterAt(x, z)) return 'water';
+      if (x > this.coastX(z) - 2.5 || this.waterAt(x, z)) return 'water';
       return 'sand';
     }
     if (x < bd.minX || z < bd.minZ || z > bd.maxZ) return 'grass';
@@ -1282,8 +1530,9 @@ export class City {
 
   /** Clamp a position inside the world bounds. Returns the clamped value and whether it was clamped. */
   clampToBounds(x: number, z: number, r: number): { x: number; z: number; hitX: boolean; hitZ: boolean } {
-    const cx = clamp(x, this.bounds.minX + r, this.bounds.maxX - r);
     const cz = clamp(z, this.bounds.minZ + r, this.bounds.maxZ - r);
+    // East: the water's edge, wherever the coast is.
+    const cx = clamp(x, this.bounds.minX + r, Math.min(this.bounds.maxX, this.coastX(cz)) - r);
     return { x: cx, z: cz, hitX: cx !== x, hitZ: cz !== z };
   }
 
@@ -1291,6 +1540,26 @@ export class City {
   lightState(id: number, axis: 'x' | 'z', time: number): LightState {
     return lightStateAt(time + this.lightOffset[id], axis);
   }
+}
+
+function fract(v: number): number {
+  return v - Math.floor(v);
+}
+
+/** A polygon vertex pushed `d` metres outwards (away from the polygon's centre; negative = inwards). */
+function outward(p: Pt, poly: Pt[], d: number): Pt {
+  let cx = 0;
+  let cz = 0;
+  for (const q of poly) {
+    cx += q.x;
+    cz += q.z;
+  }
+  cx /= poly.length;
+  cz /= poly.length;
+  const dx = p.x - cx;
+  const dz = p.z - cz;
+  const l = Math.hypot(dx, dz) || 1;
+  return { x: p.x + (dx / l) * d, z: p.z + (dz / l) * d };
 }
 
 /** Index of the road whose strip contains v, or -1. */

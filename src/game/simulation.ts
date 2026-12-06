@@ -73,6 +73,8 @@ export const VIEW_HALF_ANGLE = 1.15;
 export const PED_DRAW = 250;
 /** People this far in front of a car that honks react to it (m). */
 export const HORN_REACH = 15;
+/** How far from a boat you can step ashore (m from the hull's centre). */
+export const LANDING_REACH = 5;
 /** Kerbside parking: spots within PARK_FILL get their car; cars go again past PARK_DESPAWN. */
 export const PARK_FILL = 125;
 export const PARK_DESPAWN = 170;
@@ -367,16 +369,17 @@ export class Simulation {
       this.keyed.add(b.id);
       this.moored.add(b.id);
     });
-    // Jet skis and speedboats moored at the quay of every canal, the river and each lake.
-    this.city.water.forEach((w, wi) => {
+    // Jet skis and speedboats moored at the quay of every canal, the river and each lake
+    // (the big lake gets a few more), tied up along the shore.
+    this.city.water.forEach((w) => {
       if (!w.moor) return;
-      const kinds: VehicleKind[] = w.kind === 'river' ? ['jetski', 'speedboat', 'jetski'] : w.kind === 'lake' ? ['jetski', 'speedboat'] : ['jetski', 'speedboat'];
+      const big = w.kind === 'lake' && w.box.maxX - w.box.minX > 300;
+      const kinds: VehicleKind[] = w.kind === 'river' ? ['jetski', 'speedboat', 'jetski'] : big ? ['speedboat', 'jetski', 'fishingboat', 'speedboat', 'jetski'] : ['jetski', 'speedboat'];
+      const spots = this.city.berths(w, kinds.length, 7.5, 2.8, big ? 40 : 9);
       kinds.forEach((k, i) => {
-        const spec = SPECS[k];
-        // Along the south quay, heading east, near the west end (lakes: the south shore).
-        const x = w.box.minX + 30 + i * (spec.length + 3) + (w.kind === 'lake' ? -10 : 0) + wi * 0;
-        const z = w.box.minZ + spec.width / 2 + 0.6;
-        const b = this.spawnVehicle(k, x, z, Math.PI / 2);
+        const s = spots[i];
+        if (!s) return;
+        const b = this.spawnVehicle(k, s.x, s.z, s.heading);
         b.driver = 'none';
         b.y = w.level;
         this.keyed.add(b.id);
@@ -1265,6 +1268,8 @@ export class Simulation {
         this.rage.delete(id);
         continue;
       }
+      // Just been in a real crash: they pull up first (and a hothead has it out with you on foot).
+      if (this.crashedDrivers.has(id)) continue;
       const temper = this.temperOf(id);
       const tx = pv ? pv.x : this.px;
       const tz = pv ? pv.z : this.pz;
@@ -3311,9 +3316,12 @@ export class Simulation {
     return true;
   }
 
-  /** Where you step ashore from a boat (the nearest quay, bank or the beach), or null if too far out. */
+  /**
+   * Where you step ashore from a boat: the nearest dry spot (a quay, a bank, an island or the
+   * beach) within LANDING_REACH of the hull's centre, clear of walls, or null if too far out.
+   */
   landingFor(v: { x: number; z: number }): { x: number; z: number } | null {
-    return landingNear(this.city, v.x, v.z, 4);
+    return landingNear(this.city, v.x, v.z, LANDING_REACH);
   }
 
 
@@ -3464,8 +3472,9 @@ export class Simulation {
     if (!boat && onWater && this.wanted.stars >= 3) {
       // Launch from the marina for the bay, or from a dock on the canal / river / lake you're on.
       const here = pv ? this.city.waterAt(pv.x, pv.z) : null;
-      const m = here ? { x: here.box.minX + 12, z: (here.box.minZ + here.box.maxZ) / 2 } : this.marina;
-      const b = this.spawnVehicle('policeboat', m.x, m.z, Math.PI / 2);
+      const dock = here ? this.city.berths(here, 1, 8, 3)[0] : undefined;
+      const m = dock ?? this.marina;
+      const b = this.spawnVehicle('policeboat', m.x, m.z, dock ? dock.heading : Math.PI / 2);
       if (here) b.y = here.level;
       b.driver = 'police';
       b.siren = true;

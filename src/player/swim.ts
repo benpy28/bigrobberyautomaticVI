@@ -6,6 +6,7 @@
  * Space) or by swimming into a low bank (the beach).
  */
 import type { City, WaterRegion } from '../world/city';
+import { distToPoly, inShape } from '../world/shapes';
 
 /** Swimming speed (m/s) and flat-out crawl (drains energy). */
 export const SWIM_SPEED = 1.2;
@@ -25,21 +26,34 @@ export const SWIM_SPRINT_DRAIN = 0.6;
  * The beach shallows (the first metres of the bay) are wading depth, not swimming.
  */
 export function swimSurfaceAt(city: City, x: number, z: number, y: number): number | null {
-  // Same answers as city.waterLevelAt / waterAt, through a coarse grid (this runs for every person every step).
+  // Same answers as city.waterLevelAt / waterAt (the exact outlines and the curved coast), through a
+  // cached grid: this runs for every person every step.
+  const g = grid(city);
+  // The bay first (as waterLevelAt: the river mouth is sea), then the inland water.
+  if (x > g.coastMin - 2.5 && x > city.beach.minX && z > city.bounds.minZ - 150 && z < city.bounds.maxZ + 150) {
+    const c = city.coastX(z); // only near the coast (cheap: a few exp)
+    if (x > c - 2.5 && x < c + 420) return x < c ? null : -0.25; // the beach shallows: wading, not swimming
+  }
   const inland = inlandWaterAt(city, x, z);
-  const ocean = x > city.beach.maxX - 2.5 && x < city.beach.maxX + 420 && z > city.bounds.minZ - 150 && z < city.bounds.maxZ + 150;
-  const level = ocean ? -0.25 : inland ? inland.level : null;
-  if (level === null) return null;
-  if (!inland && x < city.beach.maxX) return null;
-  if (inland && y > level + 0.5 && city.isBridge(x, z)) return null;
+  if (!inland) return null;
+  const level = inland.level;
+  if (y > level + 0.5 && city.isBridge(x, z)) return null;
   return level;
 }
 
 const CELL = 32;
-const waterGrids = new WeakMap<City, { n: number; cells: Map<number, WaterRegion[]> }>();
+/** Fine cells: each is either all one region (or all land), or straddles an edge and is tested exactly. */
+const FINE = 4;
+const MIXED = 0;
+interface WaterGrid {
+  n: number;
+  cells: Map<number, WaterRegion[]>;
+  fine: Map<number, WaterRegion | null | typeof MIXED>;
+  coastMin: number;
+}
+const waterGrids = new WeakMap<City, WaterGrid>();
 
-/** city.waterAt through a 32 m grid of the regions (built once per city). */
-export function inlandWaterAt(city: City, x: number, z: number): WaterRegion | null {
+function grid(city: City): WaterGrid {
   let g = waterGrids.get(city);
   if (!g || g.n !== city.water.length) {
     const cells = new Map<number, WaterRegion[]>();
@@ -53,48 +67,89 @@ export function inlandWaterAt(city: City, x: number, z: number): WaterRegion | n
         }
       }
     }
-    g = { n: city.water.length, cells };
+    let coastMin = Infinity;
+    for (let z = city.bounds.minZ - 150; z <= city.bounds.maxZ + 150; z += 2) coastMin = Math.min(coastMin, city.coastX(z));
+    g = { n: city.water.length, cells, fine: new Map(), coastMin: coastMin - 1 };
     waterGrids.set(city, g);
   }
-  const list = g.cells.get((Math.floor(x / CELL) + 4096) * 8192 + (Math.floor(z / CELL) + 4096));
-  if (!list) return null;
-  for (const w of list) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ) return w;
+  return g;
+}
+
+function exactAt(list: readonly WaterRegion[], x: number, z: number): WaterRegion | null {
+  for (const w of list) if (x >= w.box.minX && x <= w.box.maxX && z > w.box.minZ && z < w.box.maxZ && inShape(w.shape, x, z)) return w;
   return null;
 }
 
+/** city.waterAt (exact outlines, islands as holes) through a 32 m grid of the regions and a lazy 4 m cache. */
+export function inlandWaterAt(city: City, x: number, z: number): WaterRegion | null {
+  const g = grid(city);
+  const list = g.cells.get((Math.floor(x / CELL) + 4096) * 8192 + (Math.floor(z / CELL) + 4096));
+  if (!list) return null;
+  const fi = Math.floor(x / FINE);
+  const fj = Math.floor(z / FINE);
+  const fk = (fi + 65536) * 131072 + (fj + 65536);
+  let f = g.fine.get(fk);
+  if (f === undefined) {
+    // Uniform if no region's box edge or outline comes within the cell's half-diagonal of its centre.
+    const cx = (fi + 0.5) * FINE;
+    const cz = (fj + 0.5) * FINE;
+    const r = FINE * 0.75;
+    let uniform = true;
+    for (const w of list) {
+      const b = w.box;
+      if (cx + r < b.minX || cx - r > b.maxX || cz + r < b.minZ || cz - r > b.maxZ) continue;
+      if (cx - r < b.minX || cx + r > b.maxX || cz - r < b.minZ || cz + r > b.maxZ) { uniform = false; break; }
+      if (distToPoly(w.shape.outer, cx, cz) < r || (w.shape.holes ?? []).some((h) => distToPoly(h, cx, cz) < r)) { uniform = false; break; }
+    }
+    f = uniform ? exactAt(list, cx, cz) : MIXED;
+    g.fine.set(fk, f);
+  }
+  return f === MIXED ? exactAt(list, x, z) : f;
+}
+
 /**
- * Where to step ashore from the water at (x, z): the nearest quay, bank or the beach within
- * `reach` metres of the water's edge, or null if it's too far (out in the middle).
+ * Where to step ashore from the water at (x, z): the nearest dry spot (a quay, a bank, an
+ * island or the beach) within `reach` metres, clear of buildings and walls, a step past the
+ * edge; or null if there's none that close (out in the middle).
  */
 export function landingNear(city: City, x: number, z: number, reach: number): { x: number; z: number } | null {
-  const w = city.waterAt(x, z);
-  if (!w) {
-    // The bay: only near the beach.
-    if (x > city.beach.maxX + reach * 2) return null;
-    return { x: city.beach.maxX - 1, z: Math.max(city.beach.minZ + 1, Math.min(city.beach.maxZ - 1, z)) };
-  }
-  const options = [
-    { d: z - w.box.minZ, x, z: w.box.minZ - 1.0 },
-    { d: w.box.maxZ - z, x, z: w.box.maxZ + 1.0 },
-  ];
-  if (w.kind === 'lake') {
-    options.push({ d: x - w.box.minX, x: w.box.minX - 1.0, z }, { d: w.box.maxX - x, x: w.box.maxX + 1.0, z });
-  }
-  options.sort((a, b) => a.d - b.d);
-  for (const o of options) {
-    if (o.d > reach) break;
-    // Not into a building or another stretch of water.
-    if (city.buildingAt(o.x, o.z) >= 0 || city.waterAt(o.x, o.z)) continue;
-    return { x: o.x, z: o.z };
+  const free = (px: number, pz: number) => {
+    if (inlandWaterAt(city, px, pz) || px > city.coastX(pz) - 2.6 || city.buildingAt(px, pz) >= 0) return false;
+    if (px < city.bounds.minX + 1 || pz < city.bounds.minZ + 1 || pz > city.bounds.maxZ - 1) return false;
+    const gy = city.groundHeight(px, pz);
+    let blocked = false;
+    city.forEachSolidNear(px, pz, 0.5, gy + 0.2, gy + 1.6, (s) => {
+      if (!blocked && px > s.box.minX - 0.45 && px < s.box.maxX + 0.45 && pz > s.box.minZ - 0.45 && pz < s.box.maxZ + 0.45) blocked = true;
+    });
+    return !blocked;
+  };
+  for (let r = 0.5; r <= reach + 1e-6; r += Math.max(0.5, r * 0.08)) {
+    let best: { x: number; z: number } | null = null;
+    let bestD = Infinity;
+    const n = Math.min(160, Math.max(32, Math.ceil((Math.PI * 2 * r) / 2)));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
+      const sx = Math.sin(a);
+      const cz = Math.cos(a);
+      const px = x + sx * r;
+      const pz = z + cz * r;
+      if (!free(px, pz)) continue;
+      // Step on a little further, onto solid ground clear of the edge.
+      const x2 = x + sx * (r + 1);
+      const z2 = z + cz * (r + 1);
+      const p = free(x2, z2) ? { x: x2, z: z2 } : { x: px, z: pz };
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    if (best) return best;
   }
   return null;
 }
 
 /** The nearest way out for someone swimming at (x, z), searching outward (for people who need to find a bank). */
 export function nearestBank(city: City, x: number, z: number): { x: number; z: number } | null {
-  for (const r of [CLIMB_REACH, 6, 15, 40, 120]) {
-    const l = landingNear(city, x, z, r);
-    if (l) return l;
-  }
-  return null;
+  return landingNear(city, x, z, 120);
 }

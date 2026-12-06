@@ -39,22 +39,24 @@ export function busStops(city: City): BusStop[] {
     for (let i = 0; i + 1 < city.roadsZ.length; i += 2) {
       const a = city.roadsZ[i];
       const b = city.roadsZ[i + 1];
+      if (!city.segmentOpen('x', ri, i)) continue; // closed (through a park or lake)
       const z = (a.c + a.width / 2 + b.c - b.width / 2) / 2;
       add(r.c - lane, z - 8, 0, 1, r.c - r.width / 2 - 1.6, z - 8);
       add(r.c + lane, z + 8, 0, -1, r.c + r.width / 2 + 1.6, z + 8);
     }
   });
   // E-W avenues (along X). Heading +X keeps to +Z.
-  for (const r of city.roadsZ) {
-    if (!r.avenue) continue;
+  city.roadsZ.forEach((r, rj) => {
+    if (!r.avenue) return;
     const lane = r.width / 2 - 3.5;
     for (let i = 0; i + 1 < city.roadsX.length; i += 2) {
       const a = city.roadsX[i];
       const b = city.roadsX[i + 1];
+      if (!city.segmentOpen('z', rj, i)) continue;
       const x = (a.c + a.width / 2 + b.c - b.width / 2) / 2;
       add(x - 8, r.c + lane, 1, 0, x - 8, r.c + r.width / 2 + 1.6);
       add(x + 8, r.c - lane, -1, 0, x + 8, r.c - r.width / 2 - 1.6);
     }
-  }
+  });
   return out;
 }

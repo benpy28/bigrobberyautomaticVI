@@ -41,7 +41,7 @@ export function buildTerrain(city: City, hd = false): TerrainView {
   const b = city.bounds;
   const margin = 170;
   const minX = b.minX - margin;
-  const maxX = city.beach.maxX + 30;
+  const maxX = city.bounds.maxX + 40;
   const minZ = b.minZ - margin;
   const maxZ = b.maxZ + margin;
   const W = maxX - minX;
@@ -57,8 +57,9 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     const x = pos.getX(i);
     const z = pos.getZ(i);
     let h = city.terrain(x, z);
-    // Shore slopes down under the bay.
-    if (x > city.beach.maxX - 6) h = -Math.min(4, (x - (city.beach.maxX - 6)) * 0.4);
+    // Shore slopes down under the bay (rocks on the headland drop away just as steeply).
+    const cxs = city.coastX(z);
+    if (x > cxs - 6) h = Math.min(h, -Math.min(4, (x - (cxs - 6)) * 0.4));
     // Canals, the river and lakes: a channel under the water (bridges are drawn as decks).
     const w = city.waterAt(x, z);
     if (w) h = Math.min(h, w.level - 1.4);
@@ -126,6 +127,12 @@ const PAVING: Record<DistrictId, number> = {
  * Ultra: a surface-class mask on the same mapping as the colour canvas.
  * R = open road asphalt, G = paved (pavements, plazas), B = grass; black = sand / dirt / gravel.
  */
+/** A closed street inside a superblock lake's park (its old line runs into the water): no straight path painted. */
+function lakeParkTest(city: City): (b: { minX: number; maxX: number; minZ: number; maxZ: number }) => boolean {
+  const lakes = city.superblocks.filter((q) => q.kind === 'lake').map((q) => city.superblockInner(q));
+  return (b) => lakes.some((l) => b.maxX > l.minX - 6 && b.minX < l.maxX + 6 && b.maxZ > l.minZ - 6 && b.minZ < l.maxZ + 6);
+}
+
 function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
   const S = 4096;
   const c = document.createElement('canvas');
@@ -138,6 +145,7 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
     g.fillStyle = color;
     g.fillRect((x0 - minX) * sx, (z0 - minZ) * sz, (x1 - x0) * sx, (z1 - z0) * sz);
   };
+  const underLake = lakeParkTest(city);
   const ROAD = '#ff0000';
   const PAVED = '#00ff00';
   const GRASS = '#0000ff';
@@ -168,6 +176,7 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
     if (a.kind === 'plaza') rect(b.minX, b.minZ, b.maxX, b.maxZ, PAVED);
     else {
       rect(b.minX, b.minZ, b.maxX, b.maxZ, GRASS);
+      if (underLake(b)) continue;
       const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
       const cx = (b.minX + b.maxX) / 2;
       const cz = (b.minZ + b.maxZ) / 2;
@@ -175,7 +184,35 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
       else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, DIRT);
     }
   }
-  for (const w of city.water) rect(w.box.minX, w.box.minZ, w.box.maxX, w.box.maxZ, DIRT);
+  const poly = (pts: { x: number; z: number }[], holes: { x: number; z: number }[][] = []) => {
+    g.beginPath();
+    for (const ring of [pts, ...holes]) {
+      ring.forEach((p, i) => (i ? g.lineTo((p.x - minX) * sx, (p.z - minZ) * sz) : g.moveTo((p.x - minX) * sx, (p.z - minZ) * sz)));
+      g.closePath();
+    }
+  };
+  for (const w of city.water) {
+    g.fillStyle = DIRT;
+    poly(w.shape.outer, w.shape.holes);
+    g.fill('evenodd');
+  }
+  // Islands are grass; shore paths gravel.
+  g.fillStyle = GRASS;
+  for (const w of city.water) for (const h of w.shape.holes ?? []) {
+    poly(h);
+    g.fill();
+  }
+  g.strokeStyle = DIRT;
+  g.lineWidth = 2.6 * sx;
+  for (const ring of city.lakePaths) {
+    poly(ring);
+    g.stroke();
+  }
+  // Coastal hills: scrub over rock.
+  for (let z = minZ; z < maxZ; z += 4) {
+    const cxs = city.coastX(z);
+    for (let x = city.beach.maxX - 6; x < cxs; x += 4) if (city.terrain(x, z) > 1.2) rect(x, z, x + 4, z + 4, GRASS);
+  }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 8;
@@ -211,8 +248,17 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   // Asphalt everywhere inside the city; blocks painted on top.
   rect(bd.minX, bd.minZ, city.beach.minX, bd.maxZ, '#34343b');
   // Sand + wet sand along the bay.
-  rect(city.beach.minX, bd.minZ - 200, city.beach.maxX + 30, bd.maxZ + 200, '#e8d4a6');
-  rect(city.beach.maxX - 10, bd.minZ - 200, city.beach.maxX + 30, bd.maxZ + 200, '#c9b17f');
+  const underLake = lakeParkTest(city);
+  rect(city.beach.minX, bd.minZ - 200, maxX, bd.maxZ + 200, '#e8d4a6');
+  // Wet sand from just above the waterline out, following the curve of the coast; scrub on the rocky hills.
+  for (let z = minZ; z < maxZ; z += 2) {
+    const cxs = city.coastX(z);
+    rect(cxs - 10, z, maxX, z + 2, '#c9b17f');
+    for (let x = city.beach.maxX - 6; x < cxs - 4; x += 3) {
+      const h = city.terrain(x, z);
+      if (h > 1.2) rect(x, z, x + 3, z + 2, h > 6 ? '#7d8a52' : '#a79a6a');
+    }
+  }
 
   for (const k of city.blocks) {
     const tint = new THREE.Color(0xbdb8b0).lerp(new THREE.Color(DISTRICTS[k.district].mapColor), 0.1);
@@ -257,6 +303,7 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       }
     } else {
       rect(b.minX, b.minZ, b.maxX, b.maxZ, '#5a9a4a');
+      if (underLake(b)) continue;
       // A gravel path down the middle.
       const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
       const cx = (b.minX + b.maxX) / 2;
@@ -264,6 +311,31 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       if (alongZ) rect(cx - 1.4, b.minZ, cx + 1.4, b.maxZ, '#cbbf9a');
       else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, '#cbbf9a');
     }
+  }
+
+  // Water beds (mud), grassy islands and the gravel shore paths round the lakes.
+  const poly = (pts: { x: number; z: number }[], holes: { x: number; z: number }[][] = []) => {
+    g.beginPath();
+    for (const ring of [pts, ...holes]) {
+      ring.forEach((p, i) => (i ? g.lineTo(X(p.x), Z(p.z)) : g.moveTo(X(p.x), Z(p.z))));
+      g.closePath();
+    }
+  };
+  for (const w of city.water) {
+    g.fillStyle = '#4d4a3c';
+    poly(w.shape.outer, w.shape.holes);
+    g.fill('evenodd');
+    g.fillStyle = '#4f8f42';
+    for (const h of w.shape.holes ?? []) {
+      poly(h);
+      g.fill();
+    }
+  }
+  g.strokeStyle = '#cbbf9a';
+  g.lineWidth = 2.6 * sx;
+  for (const ring of city.lakePaths) {
+    poly(ring);
+    g.stroke();
   }
 
   // Ultra draws markings, kerbs and grime procedurally in the ground shader.

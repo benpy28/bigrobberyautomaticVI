@@ -104,14 +104,28 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     Hardcoded road indices for the core are offset by 16 (x) and 8 (z); pick random spawn nodes from a
     ring near the player (`nodesNear`), never from the whole map.
     Not a uniform grid: block depths vary outside the core (`GAPS_X` / `GAPS_Z`, the core keeps 60 m).
-    `SUPERBLOCKS` merge 3x3 (or 3x2) blocks between avenues into Mirror Lake (with an island), Crest
-    Reservoir, Founders Park (pond), Kingsmere Common and Tulip Green; the streets inside are closed.
+    `SUPERBLOCKS` merge blocks between avenues into Mirror Lake (6x6 blocks, the inner avenues closed: a
+    ~450 m natural lake with bays, two wooded islands, a shore path, five moored boats, lake police at 3+
+    stars), Crest Reservoir, Founders Park (pond), Kingsmere Common and Tulip Green; streets inside are closed.
     About 12 side streets in the old neighbourhoods are pedestrianised (paving + trees). Closed stretches
     are in `city.closed` (`segmentOpen`, `closedAreas`): no traffic edge, not `isOnRoad`, painted as lawn
     or paving; junctions with no links left are skipped by `graph.nearest` and `nodesNear`. The River Wend
     (block row 5) runs right across the city through the docks and out across the beach into the bay.
     Canals and the river are split into one water region per block, each a little below the street there
     (levels step under the bridges); compare water bodies by `name`, and only `moor` stretches get boats.
+    **No water is a rectangle**: every `WaterRegion` has an exact outline (`shape`, polygon + island
+    holes; `box` is only its bounding box) and `waterAt` / `waterLevelAt` / quay walls / the minimap /
+    the water meshes all use it (`src/world/shapes.ts`: `blob`, `inShape`, `edgePieces`). Canals and the
+    river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
+    `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
+    out across the beach at its mouth); lakes and ponds are seeded blobs with bays. Boats moor at
+    `city.berths(w, n, ...)` and you step ashore at the nearest dry, clear spot within `LANDING_REACH`.
+  - `coast.ts` — the coast is a curve, not the line `beach.maxX`: `city.coastX(z)` (= `beach.maxX` +
+    `coastOffset(z)`): Gull Head (a broad headland with a hill, in the north), Rook Point (a rocky point
+    in the south), Shell Cove and Driftwood Cove, a long gentle wave; it stays put round the pier and
+    marina. `coastGLSL` gives the ground and bay shaders the same line. The bay is water east of
+    `coastX(z) - 2.5`; cars are clamped at it; `bounds.maxX` is the furthest point of land. Woodland
+    clumps (tree props) grow outside the west, north and south edges and on the headland and the point.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
     furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,

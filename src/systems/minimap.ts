@@ -55,10 +55,27 @@ export class Minimap {
     const Z = (z: number) => this.base.height - (z - this.oz) * SCALE; // north up
     g.fillStyle = '#1a6f86';
     g.fillRect(0, 0, this.base.width, this.base.height);
+    // Countryside round the city (the land runs on past the edge roads).
+    g.fillStyle = '#4a5a3c';
+    g.fillRect(0, 0, X(c.beach.minX), this.base.height);
     g.fillStyle = '#2a2833';
     g.fillRect(X(b.minX), Z(b.maxZ), (c.beach.minX - b.minX) * SCALE, (b.maxZ - b.minZ) * SCALE);
+    // The beach, out to the curved coast (headland, point and coves), past both ends of the city.
     g.fillStyle = '#e9d29c';
-    g.fillRect(X(c.beach.minX), Z(c.beach.maxZ), (c.beach.maxX - c.beach.minX) * SCALE, (c.beach.maxZ - c.beach.minZ) * SCALE);
+    const coast = c.coastline(8);
+    g.beginPath();
+    g.moveTo(X(c.beach.minX), Z(coast[0].z));
+    for (const p of coast) g.lineTo(X(p.x), Z(p.z));
+    g.lineTo(X(c.beach.minX), Z(coast[coast.length - 1].z));
+    g.closePath();
+    g.fill();
+    // Woods past the edge of the city.
+    g.fillStyle = 'rgba(48,96,44,0.85)';
+    for (const p of c.props) if (p.kind === 'palm' && (p.x < b.minX || p.z < b.minZ || p.z > b.maxZ)) g.fillRect(X(p.x) - 2, Z(p.z) - 2, 4, 4);
+    // Scrub on the coastal hills.
+    g.fillStyle = 'rgba(110,130,70,0.55)';
+    for (let z = b.minZ - 200; z < b.maxZ + 200; z += 6)
+      for (let x = c.beach.maxX - 6; x < c.coastX(z) - 3; x += 6) if (c.terrain(x, z) > 1.5) g.fillRect(X(x), Z(z + 6), 6 * SCALE + 1, 6 * SCALE + 1);
     for (const k of c.blocks) {
       const col = DISTRICTS[k.district].mapColor;
       g.fillStyle = k.park ? '#3d8a48' : `rgb(${(col >> 16) & 255},${(col >> 8) & 255},${col & 255})`;
@@ -83,8 +100,25 @@ export class Minimap {
     }
     g.globalAlpha = 1;
     // Canals, the river and lakes.
-    g.fillStyle = '#1a6f86';
-    for (const w of c.water) g.fillRect(X(w.box.minX), Z(w.box.maxZ), (w.box.maxX - w.box.minX) * SCALE, (w.box.maxZ - w.box.minZ) * SCALE);
+    const ring = (pts: { x: number; z: number }[]) => {
+      pts.forEach((p, i) => (i ? g.lineTo(X(p.x), Z(p.z)) : g.moveTo(X(p.x), Z(p.z))));
+      g.closePath();
+    };
+    for (const w of c.water) {
+      g.fillStyle = '#1a6f86';
+      g.beginPath();
+      ring(w.shape.outer);
+      for (const h of w.shape.holes ?? []) ring(h);
+      g.fill('evenodd');
+    }
+    // Shore paths round the lakes.
+    g.strokeStyle = 'rgba(214,200,160,0.7)';
+    g.lineWidth = 1.5;
+    for (const p of c.lakePaths) {
+      g.beginPath();
+      ring(p);
+      g.stroke();
+    }
     // Fort Bayview.
     if (c.base) {
       const y = c.base.yard;

@@ -3,6 +3,7 @@
  * symbol, a legend, you, your last car, the job marker and police you can see.
  * Mouse moves the map, the wheel zooms, M or Esc closes. The game is paused while it's open.
  */
+import { COAST_BUMPS } from '../world/coast';
 import type { Simulation } from '../game/simulation';
 import { clampMapZoom, ICON_LABEL, MapIconKind } from './mapIcons';
 import { drawMapIcon } from './mapDraw';
@@ -196,9 +197,16 @@ export class FullMap {
       };
       for (const q of sim.city.superblocks) {
         const b = sim.city.superblockInner(q);
-        // Lakes with an island: put the name on the south shore water, not the island.
-        const wz = q.island ? b.minZ + 22 : (b.minZ + b.maxZ) / 2;
-        label(q.name, (b.minX + b.maxX) / 2, wz, q.kind === 'lake' ? '#9fe8ff' : '#b6f5a8');
+        const lake = sim.city.water.find((w) => w.sb && w.name === q.name);
+        // Lakes with islands: put the name on open water in the south of the lake, not on an island.
+        const at = lake ? { x: (lake.box.minX + lake.box.maxX) / 2, z: lake.box.minZ + (lake.box.maxZ - lake.box.minZ) * (q.island ? 0.22 : 0.5) } : { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
+        label(q.name, at.x, at.z, q.kind === 'lake' ? '#9fe8ff' : '#b6f5a8');
+      }
+      // Headlands on the land side of the coast, coves out on the water.
+      for (const k of COAST_BUMPS) {
+        if (!k.name) continue;
+        const cx = sim.city.coastX(k.z);
+        label(k.name, k.amp > 0 ? cx - 30 : cx + 45, k.z, k.amp > 0 ? '#f3e3b0' : '#9fe8ff');
       }
       const river = sim.city.water.filter((w) => w.kind === 'river');
       for (const k of [3, 12, 20]) {

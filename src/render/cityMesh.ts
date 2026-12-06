@@ -8,7 +8,7 @@ import { metroStations } from '../world/metro';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
-import { Building, City, LIGHT_CYCLE, SIDEWALK, WATER_DROP } from '../world/city';
+import { Building, City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
@@ -242,30 +242,36 @@ export function buildCity(city: City, hd = false): CityView {
   const quayLevel = hd ? quay.attr('aWater', 1) : [];
   const deck = new BoxBatch();
   for (const w of city.water) {
-    const sx = w.box.maxX - w.box.minX;
-    const sz = w.box.maxZ - w.box.minZ;
-    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(sx, sz).rotateX(-Math.PI / 2), waterHD ? waterHD[w.kind] : waterMat);
-    sheet.position.set((w.box.minX + w.box.maxX) / 2, w.level, (w.box.minZ + w.box.maxZ) / 2);
+    // The water surface: exactly the region's outline (islands cut out).
+    const shape = new THREE.Shape(w.shape.outer.map((p) => new THREE.Vector2(p.x, -p.z)));
+    for (const h of w.shape.holes ?? []) shape.holes.push(new THREE.Path(h.map((p) => new THREE.Vector2(p.x, -p.z))));
+    const sheet = new THREE.Mesh(new THREE.ShapeGeometry(shape, 1).rotateX(-Math.PI / 2), waterHD ? waterHD[w.kind] : waterMat);
+    sheet.position.y = w.level;
     sheet.receiveShadow = true;
     group.add(sheet);
-    // Channel walls below the street (not where the water carries on).
-    const g = w.level + WATER_DROP;
-    const o = w.open ?? {};
-    const cx = (w.box.minX + w.box.maxX) / 2;
-    const cz = (w.box.minZ + w.box.maxZ) / 2;
+    // Channel walls below the street, following the banks (not where the water carries on under a bridge).
     const qc = hd ? 0x8a7d6c : 0x9c8a72;
-    if (!o.minZ) { quay.add(cx, g - 1.55, w.box.minZ, sx, 3, 0.5, qc); if (hd) quayLevel.push(w.level); }
-    if (!o.maxZ) { quay.add(cx, g - 1.55, w.box.maxZ, sx, 3, 0.5, qc); if (hd) quayLevel.push(w.level); }
-    if (w.kind === 'lake') {
-      if (!o.minX) { quay.add(w.box.minX, g - 1.55, cz, 0.5, 3, sz, qc); if (hd) quayLevel.push(w.level); }
-      if (!o.maxX) { quay.add(w.box.maxX, g - 1.55, cz, 0.5, 3, sz, qc); if (hd) quayLevel.push(w.level); }
+    const o = w.open ?? {};
+    const rings = [w.shape.outer, ...(w.shape.holes ?? [])];
+    for (const ring of rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        // River and canal stretches: skip the straight ends where they run on (vertical edges at minX / maxX).
+        if (w.kind !== 'lake' && Math.abs(a.x - b.x) < 0.01 && ((o.minX && Math.abs(a.x - w.box.minX) < 0.01) || (o.maxX && Math.abs(a.x - w.box.maxX) < 0.01))) continue;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 0.05) continue;
+        const g = city.terrain((a.x + b.x) / 2, (a.z + b.z) / 2);
+        quay.add((a.x + b.x) / 2, (g + w.level) / 2 - 0.9, (a.z + b.z) / 2, len + 0.3, g - w.level + 1.8, 0.5, qc, 0, Math.atan2(b.x - a.x, b.z - a.z) - Math.PI / 2);
+        if (hd) quayLevel.push(w.level);
+      }
     }
   }
   // Bridges: a deck wherever a road (with its pavements) crosses a canal or the river.
   for (const w of city.water) {
-    if (w.kind === 'lake') continue;
-    const dz = w.box.maxZ - w.box.minZ;
-    const cz = (w.box.minZ + w.box.maxZ) / 2;
+    if (w.kind === 'lake' || !w.channel) continue;
+    const dz = w.channel.maxZ - w.channel.minZ;
+    const cz = (w.channel.minZ + w.channel.maxZ) / 2;
     for (const r of city.roadsX) {
       const x0 = Math.max(w.box.minX, r.c - r.width / 2 - SIDEWALK);
       const x1 = Math.min(w.box.maxX, r.c + r.width / 2 + SIDEWALK);
@@ -791,7 +797,7 @@ export function buildCity(city: City, hd = false): CityView {
 
   for (let i = 0; i < 4; i++) {
     const z = beach.minZ + 60 + i * ((beach.maxZ - beach.minZ - 120) / 3);
-    const x = beach.maxX - 14;
+    const x = Math.max(beach.minX + 8, city.coastX(z) - 14);
     const tower = new THREE.Group();
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
       const leg = new THREE.Mesh(BOX, mat(0xffffff));
@@ -811,9 +817,18 @@ export function buildCity(city: City, hd = false): CityView {
     tower.position.set(x, 0, z);
     group.add(tower);
   }
-  const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 90).rotateX(-Math.PI / 2);
+  // The bay: a sheet whose west edge follows the curve of the coast (10 m inland, under the sand).
+  const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 180).rotateX(-Math.PI / 2);
+  {
+    const op = oceanGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < op.count; i++) {
+      const wz = op.getZ(i) + cz;
+      const u = op.getX(i) + 450; // 0..900 from the shore out
+      op.setX(i, city.coastX(wz) - 10 + u - (beach.maxX + 450 - 10));
+    }
+  }
   const oceanMat = hd
-    ? waterMaterial({ color: 0x0b2630, bank: 1, chop: 1.3, slopeX: beach.maxX - 6 }, uTime, uNight, lampU)
+    ? waterMaterial({ color: 0x0b2630, bank: 1, chop: 1.3, coast: beach.maxX }, uTime, uNight, lampU)
     : new THREE.MeshStandardMaterial({ color: 0x1aa6b7, roughness: 0.15, metalness: 0.3, transparent: true, opacity: 0.92 });
   const oceanBase = oceanMat.onBeforeCompile;
   oceanMat.onBeforeCompile = (shader, r) => {

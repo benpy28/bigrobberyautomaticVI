@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Simulation } from '../src/game/simulation';
+import { LANDING_REACH, Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { dist } from '../src/core/math';
 
@@ -15,8 +15,9 @@ function onCanalJetski() {
   const canal = sim.city.water.find((w) => w.kind === 'canal' && w.moor)!;
   const ski = sim.vehicles.find((v) => v.spec.kind === 'jetski' && sim.city.waterAt(v.x, v.z) === canal)!;
   // Walk up to it on the quay and climb on.
-  sim.player.x = ski.x;
-  sim.player.z = canal.box.minZ - 1;
+  const quay = sim.landingFor(ski)!;
+  sim.player.x = quay.x;
+  sim.player.z = quay.z;
   sim.player.y = sim.city.groundHeight(sim.player.x, sim.player.z);
   sim.step(emptyInput(), DT);
   sim.step({ ...emptyInput(), interact: true }, DT);
@@ -39,10 +40,19 @@ describe('waterways', () => {
     const { sim, canal, ski } = onCanalJetski();
     expect(sim.playerVehicle).toBe(ski);
     const x0 = ski.x;
+    // The canal bends: steer along its centre line (stretch by stretch).
+    const c = sim.city;
+    const shapeAt = (x: number) => {
+      let i = 0;
+      while (i + 1 < c.roadsX.length - 1 && c.roadsX[i + 1].c <= x) i++;
+      const bz = c.blocks.find((b) => b.band && c.waterAt(b.box.minX + 1, (b.box.minZ + b.box.maxZ) / 2)?.name === canal.name)!.bz;
+      return c.bandShape(Math.min(i, c.roadsX.length - 2), bz)!;
+    };
     for (let i = 0; i < 60 * 12; i++) {
-      // Keep it pointed down the canal.
-      ski.heading = Math.PI / 2;
-      ski.z = Math.min(Math.max(ski.z, canal.box.minZ + 1), canal.box.maxZ - 1);
+      const sh = shapeAt(ski.x);
+      const ahead = shapeAt(ski.x + 6).zc(ski.x + 6);
+      ski.heading = Math.atan2(6, ahead - ski.z);
+      ski.z = Math.min(Math.max(ski.z, sh.zc(ski.x) - sh.half(ski.x) + 1), sh.zc(ski.x) + sh.half(ski.x) - 1);
       sim.step({ ...emptyInput(), moveZ: 1 }, DT);
       expect(sim.city.waterAt(ski.x, ski.z)?.name).toBe(canal.name);
       // Riding on the water of whichever stretch it's in (levels step under the bridges).
@@ -52,13 +62,15 @@ describe('waterways', () => {
   });
 
   it('you step off onto the quay, not into the canal', () => {
-    const { sim, canal } = onCanalJetski();
+    const { sim, ski } = onCanalJetski();
     run(sim, 0.5);
+    const at = { x: ski.x, z: ski.z };
     sim.step({ ...emptyInput(), interact: true }, DT);
     run(sim, 1.5);
     expect(sim.mode.mode).toBe('onFoot');
-    expect(sim.city.waterAt(sim.player.x, sim.player.z)).toBeNull();
-    expect(Math.min(Math.abs(sim.player.z - canal.box.minZ), Math.abs(sim.player.z - canal.box.maxZ))).toBeLessThan(2);
+    expect(sim.city.waterLevelAt(sim.player.x, sim.player.z)).toBeNull();
+    // Right beside where the boat was: on the quay, not across the canal.
+    expect(dist(sim.player.x, sim.player.z, at.x, at.z)).toBeLessThan(LANDING_REACH + 1.5);
   });
 
   it('wanted on a canal: the water police launch on that canal', () => {

@@ -77,8 +77,14 @@ describe('map shape', () => {
   it('the River Wend runs unbroken from the west edge into the bay', () => {
     const river = city.water.filter((w) => w.kind === 'river').sort((a, b) => a.box.minX - b.box.minX);
     expect(river.length).toBe(BLOCKS);
-    const z = (river[0].box.minZ + river[0].box.maxZ) / 2;
-    for (let x = river[0].box.minX + 1; x < city.beach.maxX + 20; x += 3) expect(city.waterLevelAt(x, z)).not.toBeNull();
+    // Follow the bends of the river: its centre line is water all the way out past the coast.
+    const mid = (x: number) => {
+      let i = 0;
+      while (i + 1 < BLOCKS && city.roadsX[i + 1].c <= x) i++;
+      return city.bandShape(i, 5)!.zc(x);
+    };
+    for (let x = river[0].box.minX + 1; x < city.coastX(mid(city.beach.maxX)) + 20; x += 3) expect(city.waterLevelAt(x, mid(x)), `x ${x}`).not.toBeNull();
+    const z = mid(city.beach.minX + 20);
     // Each stretch sits a little below the street beside it; the level only steps under a bridge.
     for (const w of river) {
       const g = city.terrain((w.box.minX + Math.min(w.box.maxX, city.beach.minX)) / 2, w.box.minZ - 2);
