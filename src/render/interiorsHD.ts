@@ -2033,6 +2033,7 @@ function podiumCar(o: Obj, r: Room, idx: number, group: THREE.Group, cars: Map<s
   const dia = Math.min(W, D);
   o.p('gloss', 'cyl', 0, H / 2, 0, dia, H, dia, 0xe9e9e7);
   o.p('emit', 'cyl', 0, H * 0.3, 0, dia + 0.02, 0.03, dia + 0.02, 0xdde8ff);
+  if (typeof document === 'undefined') return; // (headless: no car textures)
   const key = `${r.bi}:${idx}`;
   let car = cars.get(key);
   if (!car) {
@@ -2311,6 +2312,9 @@ interface Chunk {
   cx: number;
   cz: number;
   built: boolean;
+  /** A build in progress (spread over frames): parts so far and the next building. */
+  parts: Parts | null;
+  next: number;
 }
 
 export interface InteriorsHDView {
@@ -2348,7 +2352,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
     let c = cells.get(key);
     if (!c) {
-      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false };
+      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false, parts: null, next: 0 };
       cells.set(key, c);
     }
     c.buildings.push(i);
@@ -2369,9 +2373,12 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     root.add(c.group);
   }
 
-  const buildChunk = (c: Chunk): void => {
-    const P = new Parts();
-    for (const bi of c.buildings) {
+  /** Build some of a chunk's rooms until the deadline; true once the chunk is finished. */
+  const buildChunk = (c: Chunk, deadline: number): boolean => {
+    const P = (c.parts ??= new Parts());
+    while (c.next < c.buildings.length) {
+      if (performance.now() > deadline) return false;
+      const bi = c.buildings[c.next++];
       const b = city.buildings[bi];
       if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
       const r = makeRoom(b, bi);
@@ -2383,6 +2390,9 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     }
     P.build(geos, mats, c.group);
     c.built = true;
+    c.parts = null;
+    c.next = 0;
+    return true;
   };
   const dropChunk = (c: Chunk): void => {
     for (const ch of [...c.group.children]) {
@@ -2394,6 +2404,8 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
       }
     }
     c.built = false;
+    c.parts = null;
+    c.next = 0;
   };
 
   // A trigger the renderer always draws (an empty draw): it sees the camera and streams chunks in and out.
@@ -2410,18 +2422,17 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     U.uITime.value = ((performance.now() - t0) / 1000) % 3600;
     const cx = camera.position.x;
     const cz = camera.position.z;
-    let budget = 1;
     const want = chunks
       .map((c) => ({ c, d: Math.hypot(c.cx - cx, c.cz - cz) }))
       .sort((a, b) => a.d - b.d);
+    // A few milliseconds a frame for streaming; the chunk you're standing in (after a teleport) at once.
+    const now = performance.now();
+    const urgent = want.some(({ c, d }) => !c.built && d < 70);
+    const deadline = now + (urgent ? 400 : 5);
     for (const { c, d } of want) {
       if (!c.built && d < BUILD_R) {
-        // The chunk you're in (and its neighbours) at once; the rest one per frame.
-        if (d < 90 || budget > 0) {
-          buildChunk(c);
-          if (d >= 90) budget--;
-        }
-      } else if (c.built && d > DROP_R) dropChunk(c);
+        if (performance.now() < deadline) buildChunk(c, deadline);
+      } else if ((c.built || c.parts) && d > DROP_R) dropChunk(c);
       if (c.built) {
         for (const ch of c.group.children) {
           if (!ch.userData.small) continue;
