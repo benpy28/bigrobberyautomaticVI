@@ -38,6 +38,7 @@ import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, vi
 import { CurbSpot, curbSpots, FUEL_PRICE, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
+import { isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
 import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
@@ -1943,18 +1944,20 @@ export class Simulation {
    */
   private stepCrashInjuries(): void {
     for (const v of this.vehicles) {
-      if (v.jolt < 6) continue;
+      const bike = isBike(v.spec);
+      if (v.jolt < (bike ? RIDER_HURT_JOLT : 6)) continue;
       if (v === this.playerVehicle && !this.death) {
-        const bike = v.spec.body === 'bike';
         // Seatbelts and airbags: a bad crash hurts a lot, but one hit only kills at truly huge speeds.
         // In a car only a real high-speed crash hurts you (a ~50 km/h change of speed or more).
-        let hurt = bike ? (v.jolt - 4) * 4 : (v.jolt - CRASH_HURT_JOLT) * 2.6;
-        const cap = PLAYER_MAX_HEALTH * (v.jolt > 38 ? 0.95 : bike ? 0.7 : 0.55);
-        hurt = Math.min(hurt, cap);
+        // A rider has none of that: no cap, and a real hit throws you off (rider.ts).
+        const hurt = bike ? riderCrashHurt(v.jolt) : Math.min((v.jolt - CRASH_HURT_JOLT) * 2.6, PLAYER_MAX_HEALTH * (v.jolt > 38 ? 0.95 : 0.55));
         if (hurt > 0) this.hurtPlayer(hurt);
         if (v.jolt > 9) this.effectsShake = Math.max(this.effectsShake, Math.min(1, v.jolt / 25));
-        const eject = bike ? v.jolt > 9 : v.jolt > 24 && v.joltZone === 'front';
+        const eject = bike ? riderThrown(v.jolt) : v.jolt > 24 && v.joltZone === 'front';
         if (eject) this.ejectPlayer(v);
+      } else if (bike && (v.driver === 'npc' || v.driver === 'police')) {
+        if (riderThrown(v.jolt)) this.throwRider(v);
+        else v.occupantHealth -= riderCrashHurt(v.jolt);
       } else if (v.driver === 'npc' || v.driver === 'police') {
         v.occupantHealth -= Math.max(0, v.jolt - 9) * 4;
         if (v.occupantHealth <= 0) this.killDriverInCrash(v);
@@ -1965,13 +1968,48 @@ export class Simulation {
   /** Camera shake request for the renderer (crashes). */
   effectsShake = 0;
 
+  /**
+   * An NPC rider comes off the bike in a crash: they land beside it, hurt as if a
+   * car had hit them on foot (it may kill them), and the bike slides on riderless.
+   */
+  private throwRider(v: VehicleState): void {
+    const cop = v.driver === 'police';
+    this.traffic.delete(v.id);
+    this.police.delete(v.id);
+    v.driver = 'none';
+    v.siren = false;
+    this.keyed.add(v.id);
+    const sp = speed(v);
+    const d = sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
+    const p = this.spawnPed(v.x + d.x * 1.2, v.z + d.z * 1.2, cop ? 'cop' : 'civ');
+    p.armed = false;
+    const killed = hurtPed(p, npcRiderHurt(v.jolt), d.x * v.jolt * 0.6, d.z * v.jolt * 0.6);
+    if (!killed) scare(p, v.x, v.z, 1, 14);
+    // If you knocked them off, it's on you.
+    if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
+      if (killed) {
+        this.stats.kills++;
+        this.lastVehicularKill = p.id;
+        this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
+      } else {
+        if (!cop) this.recentlyHit.set(p.id, this.time);
+        this.crime(cop ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
+      }
+    }
+  }
+
   private ejectPlayer(v: VehicleState): void {
     const p = this.player;
     v.driver = 'none';
     this.mode = initialModeState();
-    const f = forward(v.heading);
-    p.x = v.x + f.x * (v.spec.length / 2 + 0.6);
-    p.z = v.z + f.z * (v.spec.length / 2 + 0.6);
+    // Off a bike you fly the way it was going (a side hit sends you sideways).
+    const sp = speed(v);
+    const f = isBike(v.spec) && sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
+    // A rider lands beside the bike; a driver goes out through the windscreen.
+    const r = right(v.heading);
+    const off = isBike(v.spec) ? { x: r.x * 1.1, z: r.z * 1.1 } : { x: f.x * (v.spec.length / 2 + 0.6), z: f.z * (v.spec.length / 2 + 0.6) };
+    p.x = v.x + off.x;
+    p.z = v.z + off.z;
     p.y = v.y + 1.2;
     // You keep going at the speed the car was doing before the hit.
     const before = Math.max(8, v.jolt * 0.8);
