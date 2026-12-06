@@ -5,7 +5,8 @@
  * flat boxes and lets roads climb the hills naturally.
  */
 import * as THREE from 'three';
-import { City, CORE, CORE_Z, DISTRICTS } from '../world/city';
+import { City, CORE, CORE_Z, DISTRICTS, DistrictId, SIDEWALK } from '../world/city';
+import { GroundLamps, groundMaterialHD, GroundUniforms } from './groundShader';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 
@@ -16,9 +17,19 @@ export interface TerrainView {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** Ultra only: the ground shader's live inputs (wetness 0..1 and a clock for rain ripples). */
+  uniforms?: GroundUniforms;
+  /** Ultra only: street-lamp light baked into the ground shader. */
+  lamps?: GroundLamps;
+  /**
+   * Feed the ground shader each frame (no-op below Ultra): road wetness 0..1, a clock in
+   * seconds, the sky's night factor 0..1, and the knocked-over props (their lamps go dark).
+   * Only reads its arguments; never touches the simulation.
+   */
+  update(wet: number, time: number, night?: number, fallen?: ReadonlyMap<number, unknown>): void;
 }
 
-export function buildTerrain(city: City): TerrainView {
+export function buildTerrain(city: City, hd = false): TerrainView {
   const b = city.bounds;
   const margin = 170;
   const minX = b.minX - margin;
@@ -48,14 +59,100 @@ export function buildTerrain(city: City): TerrainView {
   }
   geo.computeVertexNormals();
 
-  const tex = paintGround(city, minX, maxX, minZ, maxZ);
+  const tex = paintGround(city, minX, maxX, minZ, maxZ, hd);
+  if (hd) {
+    const { material, uniforms, lamps } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ), { minX, maxX, minZ, maxZ }, PAVING);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.receiveShadow = true;
+    return {
+      mesh, minX, maxX, minZ, maxZ, uniforms, lamps,
+      update(wet: number, time: number, night = 0, fallen?: ReadonlyMap<number, unknown>) {
+        uniforms.uWet.value = wet;
+        uniforms.uGTime.value = time;
+        uniforms.uGNight.value = night;
+        if (fallen) {
+          for (const p of lamps.offList()) if (!fallen.has(p)) lamps.setLamp(p, true);
+          for (const p of fallen.keys()) if (!lamps.isOff(p)) lamps.setLamp(p, false);
+        }
+      },
+    };
+  }
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
-  return { mesh, minX, maxX, minZ, maxZ };
+  return { mesh, minX, maxX, minZ, maxZ, update() {} };
 }
 
-function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
+/**
+ * Pavement style per district for the Ultra ground shader:
+ * 0 concrete slabs, 1 clinker bricks, 2 flagstones, 3 lawn parkway + scored concrete,
+ * 5 big concrete dock panels (4 = plaza pavers, used on pedestrianised streets).
+ */
+const PAVING: Record<DistrictId, number> = {
+  downtown: 0, heights: 2, harbor: 5, coral: 0, lantern: 1, canals: 1, westgate: 2, palmcrest: 3, strip: 5,
+};
+
+/**
+ * Ultra: a surface-class mask on the same mapping as the colour canvas.
+ * R = open road asphalt, G = paved (pavements, plazas), B = grass; black = sand / dirt / gravel.
+ */
+function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
+  const S = 4096;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  const sx = S / (maxX - minX);
+  const sz = S / (maxZ - minZ);
+  const rect = (x0: number, z0: number, x1: number, z1: number, color: string) => {
+    g.fillStyle = color;
+    g.fillRect((x0 - minX) * sx, (z0 - minZ) * sz, (x1 - x0) * sx, (z1 - z0) * sz);
+  };
+  const ROAD = '#ff0000';
+  const PAVED = '#00ff00';
+  const GRASS = '#0000ff';
+  const DIRT = '#000000';
+  rect(minX, minZ, maxX, maxZ, GRASS);
+  const bd = city.bounds;
+  rect(bd.minX, bd.minZ, city.beach.minX, bd.maxZ, ROAD);
+  rect(city.beach.minX, bd.minZ - 200, maxX, bd.maxZ + 200, DIRT);
+  for (const k of city.blocks) {
+    const b = k.box;
+    rect(b.minX, b.minZ, b.maxX, b.maxZ, PAVED);
+    if (k.park) rect(b.minX + 3, b.minZ + 3, b.maxX - 3, b.maxZ - 3, GRASS);
+    else if (k.district === 'palmcrest' && !k.lake) rect(b.minX + SIDEWALK, b.minZ + SIDEWALK, b.maxX - SIDEWALK, b.maxZ - SIDEWALK, GRASS);
+    if (k.park) {
+      // Gravel paths corner to corner.
+      g.strokeStyle = DIRT;
+      g.lineWidth = 2.2 * sx;
+      g.beginPath();
+      g.moveTo((b.minX + 3 - minX) * sx, (b.minZ + 3 - minZ) * sz);
+      g.lineTo((b.maxX - 3 - minX) * sx, (b.maxZ - 3 - minZ) * sz);
+      g.moveTo((b.maxX - 3 - minX) * sx, (b.minZ + 3 - minZ) * sz);
+      g.lineTo((b.minX + 3 - minX) * sx, (b.maxZ - 3 - minZ) * sz);
+      g.stroke();
+    }
+  }
+  for (const a of city.closedAreas()) {
+    const b = a.box;
+    if (a.kind === 'plaza') rect(b.minX, b.minZ, b.maxX, b.maxZ, PAVED);
+    else {
+      rect(b.minX, b.minZ, b.maxX, b.maxZ, GRASS);
+      const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      if (alongZ) rect(cx - 1.4, b.minZ, cx + 1.4, b.maxZ, DIRT);
+      else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, DIRT);
+    }
+  }
+  for (const w of city.water) rect(w.box.minX, w.box.minZ, w.box.maxX, w.box.maxZ, DIRT);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.NoColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number, hd = false): THREE.CanvasTexture {
   const S = 3072;
   const c = document.createElement('canvas');
   c.width = S;
@@ -90,10 +187,11 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   for (const k of city.blocks) {
     const tint = new THREE.Color(0xbdb8b0).lerp(new THREE.Color(DISTRICTS[k.district].mapColor), 0.1);
     rect(k.box.minX, k.box.minZ, k.box.maxX, k.box.maxZ, `#${tint.getHexString()}`);
+    if (hd && k.district === 'palmcrest' && !k.park && !k.lake) rect(k.box.minX + SIDEWALK, k.box.minZ + SIDEWALK, k.box.maxX - SIDEWALK, k.box.maxZ - SIDEWALK, '#5a9a4a');
     // Curb line.
-    g.strokeStyle = '#8f8a84';
+    if (!hd) g.strokeStyle = '#8f8a84';
     g.lineWidth = Math.max(1, 0.3 * sx);
-    g.strokeRect(X(k.box.minX), Z(k.box.minZ), (k.box.maxX - k.box.minX) * sx, (k.box.maxZ - k.box.minZ) * sz);
+    if (!hd) g.strokeRect(X(k.box.minX), Z(k.box.minZ), (k.box.maxX - k.box.minX) * sx, (k.box.maxZ - k.box.minZ) * sz);
     if (k.park) {
       rect(k.box.minX + 3, k.box.minZ + 3, k.box.maxX - 3, k.box.maxZ - 3, '#5a9a4a');
       g.strokeStyle = '#cbbf9a';
@@ -137,6 +235,9 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, '#cbbf9a');
     }
   }
+
+  // Ultra draws markings, kerbs and grime procedurally in the ground shader.
+  if (hd) return canvasTexture(c);
 
   // Lane markings.
   const line = (x0: number, z0: number, x1: number, z1: number, color: string, w: number, dash: number[] = []) => {
@@ -211,6 +312,10 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
     for (let j = 0; j < 6; j++) g.fillRect(X(x + Math.sin(i * 3 + j) * 0.6), Z(z + Math.cos(i * 5 + j) * 0.6), 1.2, 1.2);
   }
 
+  return canvasTexture(c);
+}
+
+function canvasTexture(c: HTMLCanvasElement): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
