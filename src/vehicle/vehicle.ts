@@ -11,6 +11,11 @@
  *    changes with a brief torque cut), aerodynamic drag and rolling resistance
  *    tuned so each car tops out at its listed speed.
  *  - Brakes limited by tyre grip (ABS); the handbrake locks the rear wheels.
+ *  - Big slides: past the peak slip angle a tyre keeps ~80% of its grip, and the
+ *    tyre model runs whichever way the car is pointing (sideways, backwards), so a
+ *    spin or a drift scrubs speed over seconds; only parking speeds (by total
+ *    speed) use the kinematic model. Locked rear wheels oppose the contact patch's
+ *    motion and unlock progressively when the handbrake is released.
  *  - Crashes: rigid-body impulses at the contact point (cars spin realistically),
  *    per-zone damage (front/rear/left/right) that cuts power, pulls the steering
  *    and breaks lights, plus occupant injuries reported via `crash`.
@@ -28,6 +33,19 @@ export const GRAVITY = 9.81;
 export const AIR_GRAVITY = 16;
 const SUBSTEPS = 4;
 const ROLLING = 0.015;
+/** A tyre sliding well past its peak slip angle keeps this share of its peak grip. */
+const SLIDE_GRIP = 0.8;
+/** Slip angle (rad) past the peak over which grip falls to the sliding value. */
+const SLIDE_SPAN = 0.6;
+/** Locked (handbraked) rear tyres: friction along / across the wheel, as a share of mu. */
+const LOCK_LONG = 0.75;
+const LOCK_LAT = 0.45;
+/** Total speeds (m/s) between which the parking-speed kinematic model hands over to the tyre model. */
+const KIN_LO = 2;
+const KIN_HI = 4;
+/** Motorbikes: share of tyre grip a corner may use, and how fast (1/s) the bike leans into a turn. */
+const BIKE_LEAN_GRIP = 0.85;
+const BIKE_LEAN_RATE = 7;
 
 export type Driver = 'none' | 'player' | 'npc' | 'police';
 export type Drivetrain = 'fwd' | 'rwd' | 'awd';
@@ -109,6 +127,8 @@ export interface VehicleState {
   holes: BulletHole[];
   /** Holes in the fuel tank (it drains). */
   leak: number;
+  /** Rear wheels locked by the handbrake, 0..1 (eases off after release so grip returns progressively). */
+  rearLock: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -119,7 +139,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     boosting: false, handbrake: false, airborne: false, airTime: 0, pitch: 0, roll: 0,
     skidding: false, slip: 0, driver: 'none', alive: true, burning: 0, siren: false, impact: 0, jolt: 0, joltZone: null,
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
-    glass: 0, holes: [], leak: 0,
+    glass: 0, holes: [], leak: 0, rearLock: 0,
   };
 }
 
@@ -309,6 +329,37 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   if (v.burning > 7) destroy(v);
 }
 
+/**
+ * Lateral tyre force for a slip angle: linear up to the peak, then a sliding
+ * tyre keeps most of its grip (SLIDE_GRIP of the peak once well past it), so a
+ * big slide scrubs speed smoothly instead of grabbing or letting go.
+ */
+function lateralForce(C: number, alpha: number, max: number): number {
+  const lin = -C * alpha;
+  if (Math.abs(lin) <= max) return lin;
+  const peak = max / Math.max(1e-6, C);
+  const over = clamp((Math.abs(alpha) - peak) / SLIDE_SPAN, 0, 1);
+  return -Math.sign(alpha) * max * (1 - (1 - SLIDE_GRIP) * over);
+}
+
+/**
+ * Motorbikes ride on a lean model instead of the four-wheel tyre model (a short,
+ * light bike on that model is twitchy and slides out). The bike turns at the
+ * rate its steering asks for, capped by what the tyres can hold at this speed,
+ * and leans into it with a short lag, so it never oversteers; the tyres then
+ * kill any sideways motion as fast as grip allows. A locked rear wheel (the
+ * handbrake) lowers the grip so you can still back it in. Sets v.yawRate and
+ * returns the lateral acceleration (left positive).
+ */
+function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta: number, mu: number, lock: number, h: number): number {
+  const latMax = mu * GRAVITY * (1 - 0.45 * lock);
+  const wKin = (vF / v.spec.wheelBase) * Math.tan(delta);
+  const wCap = (latMax * BIKE_LEAN_GRIP) / Math.max(2, spd);
+  const wT = clamp(wKin, -wCap, wCap);
+  v.yawRate += (wT - v.yawRate) * Math.min(1, h * BIKE_LEAN_RATE);
+  return clamp(v.yawRate * vF - vL * 10, -latMax, latMax);
+}
+
 /** One tyre-model integration sub-step. */
 function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): void {
   const s = v.spec;
@@ -329,16 +380,27 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   const dmg = v.damage;
   const pull = (dmg.right - dmg.left) * 0.06; // bent suspension pulls to one side
   const delta = (-v.steer * s.steerMax) / (1 + (spd * spd) / 700) + pull;
+  // Direction the wheels roll, smoothed through zero (a car sliding sideways has no
+  // clear "forwards": hard sign flips there would make the forces chatter).
+  const roll = clamp(vF / 0.5, -1, 1);
 
   // Axle loads with longitudinal weight transfer.
   const transfer = (m * v.ax * cgH) / L;
   const Nf = Math.max(m * GRAVITY * 0.15, (m * GRAVITY * b) / L - transfer);
   const Nr = Math.max(m * GRAVITY * 0.15, (m * GRAVITY * a) / L + transfer);
 
+  // Handbrake: the rear wheels lock quickly and unlock progressively (grip comes back
+  // over a few tenths of a second, so letting go mid-drift doesn't snap the car straight).
+  v.rearLock = v.handbrake ? Math.min(1, (v.rearLock || 0) + h / 0.08) : Math.max(0, (v.rearLock || 0) - h / 0.3);
+  const lock = v.rearLock;
+  const parked = v.handbrake && spd <= 0.3;
+
   // ---- Longitudinal forces.
   const dt = drivetrain(s);
   // A smashed front end means a damaged engine; an empty tank means no engine at all.
   const power = v.fuel <= 0 && usesFuel(s.kind) ? 0 : 1 - 0.6 * dmg.front;
+  // Sliding sideways (or spun round): the pedals act on the wheels, they don't pick a gear.
+  const sideways = spd > 3 && Math.abs(vL) > Math.abs(vF);
   let Fdrive = 0;
   let Fbrake = 0;
   if (v.throttle > 0.01) {
@@ -350,7 +412,7 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
       Fdrive = m * tractive * v.throttle * power;
     }
   } else if (v.throttle < -0.01) {
-    if (vF > 0.4) Fbrake = brakeDecel(s) * m * -v.throttle;
+    if (vF > 0.4 || sideways) Fbrake = brakeDecel(s) * m * -v.throttle;
     else if (vF > -s.reverseMax) Fdrive = m * engineAccel(s) * 0.45 * v.throttle * power; // reverse gear
   }
   // Stability control (modern cars): cut power when the car starts sliding sideways.
@@ -361,39 +423,45 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   let wheelspin = false;
   if (Math.abs(Fdrive) > mu * drivenN) {
     // Modern cars have traction control; muscle cars and bikes let you spin them up.
-    const tc = s.kind !== 'muscle' && s.kind !== 'bike' && s.kind !== 'lowrider';
+    // (Motorbikes get it too: a power slide on two wheels is a crash, not fun.)
+    const tc = s.kind !== 'muscle' && s.kind !== 'lowrider';
     Fdrive = Math.sign(Fdrive) * mu * drivenN * (tc ? 0.97 : 0.85);
     wheelspin = !tc || Math.abs(vF) < 3;
   }
   // Split drive / brake forces per axle.
   let FxF = dt === 'fwd' ? Fdrive : dt === 'awd' ? Fdrive * 0.4 : 0;
   let FxR = dt === 'rwd' ? Fdrive : dt === 'awd' ? Fdrive * 0.6 : 0;
-  const dirF = Math.sign(vF) || 1;
-  FxF -= Fbrake * 0.62 * dirF;
-  FxR -= Fbrake * 0.38 * dirF;
-  if (v.handbrake && Math.abs(vF) > 0.3) FxR = -dirF * mu * Nr * 0.75; // locked rear wheels
-  if (v.handbrake && Math.abs(vF) <= 0.3) {
+  FxF -= Fbrake * 0.62 * roll;
+  FxR -= Fbrake * 0.38 * roll;
+  if (parked) {
     vF = 0;
     FxF = 0;
     FxR = 0;
   }
+  // Locked rear wheels slide: friction opposes the contact patch's motion (mostly
+  // along the wheel, less across it), whichever way the car is pointing.
+  const vrL = vL - w * b;
+  const vr = Math.max(0.5, Math.hypot(vF, vrL));
+  if (lock > 0 && !parked) FxR += ((-LOCK_LONG * mu * Nr * vF) / vr - FxR) * lock;
   FxF = clamp(FxF, -mu * Nf, mu * Nf);
   FxR = clamp(FxR, -mu * Nr, mu * Nr);
 
   // ---- Lateral forces from slip angles, limited by the friction circle.
-  let FyF: number;
-  let FyR: number;
-  const lowSpeed = vF < 4; // parking speeds and all reversing use the kinematic model
-  if (lowSpeed) {
-    // Kinematic blend at parking speeds (slip angles are ill-defined near 0).
-    const wKin = (vF / L) * Math.tan(delta);
-    w = w + (wKin - w) * Math.min(1, h * 12);
-    vL *= Math.exp(-12 * h);
-    FyF = 0;
-    FyR = 0;
-  } else {
-    const af = Math.atan2(vL + w * a, Math.abs(vF)) - delta * Math.sign(vF);
-    const ar = Math.atan2(vL - w * b, Math.abs(vF));
+  // Slip angles are ill-defined near a standstill, so parking speeds blend into a
+  // kinematic model. The blend goes by the car's total speed, never the forward
+  // speed alone: a car sliding sideways or backwards keeps its momentum and the
+  // tyres scrub it off (the old forward-speed test zeroed a sideways slide at once).
+  const kin = clamp((KIN_HI - spd) / (KIN_HI - KIN_LO), 0, 1);
+  let FyF = 0;
+  let FyR = 0;
+  const bike = s.body === 'bike';
+  if (bike) {
+    FyR = bikeLateral(v, vF, vL, spd, delta, mu * (1 - 0.32 * ((v.flats & 1 ? 1 : 0) + (v.flats & 4 ? 1 : 0)) / 2), lock, h) * m - FxF * Math.sin(delta);
+    w = v.yawRate;
+  } else if (kin < 1) {
+    const vLat = Math.max(0.5, Math.abs(vF));
+    const af = Math.atan2(vL + w * a, vLat) - delta * clamp(vF / 2, -1, 1);
+    const ar = Math.atan2(vL - w * b, vLat);
     // Burst tyres: a rim on the road has little grip and a soft, vague response.
     const flatF = (v.flats & 1 ? 1 : 0) + (v.flats & 2 ? 1 : 0);
     const flatR = (v.flats & 4 ? 1 : 0) + (v.flats & 8 ? 1 : 0);
@@ -401,10 +469,18 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
     const Cr = Nr * 7.5 * (1 - 0.3 * flatR);
     const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF)) * (1 - 0.32 * flatF);
     let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR)) * (1 - 0.32 * flatR);
-    if (v.handbrake) maxR *= 0.45; // a sliding tyre has little side grip
     if (wheelspin && dt !== 'fwd') maxR *= 0.55;
-    FyF = clamp(-Cf * af, -maxF, maxF);
-    FyR = clamp(-Cr * ar, -maxR, maxR);
+    FyF = lateralForce(Cf, af, maxF);
+    FyR = lateralForce(Cr, ar, maxR);
+    if (lock > 0 && !parked) FyR += (((-LOCK_LAT * mu * Nr * vrL) / vr) * (1 - 0.32 * flatR) - FyR) * lock;
+    FyF *= 1 - kin;
+    FyR *= 1 - kin;
+  }
+  if (kin > 0 && !bike) {
+    const wKin = (vF / L) * Math.tan(delta);
+    w += (wKin - w) * Math.min(1, h * 12 * kin);
+    // Sideways creep dies out, but no faster than the tyres can grip.
+    vL -= Math.sign(vL) * Math.min(Math.abs(vL) * 12 * h, mu * GRAVITY * h) * kin;
   }
 
   // ---- Resistances.
@@ -423,14 +499,13 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   // Gravity along the hill: climbing slows you, descending speeds you up.
   const gF = -GRAVITY * v.slopeF / Math.sqrt(1 + v.slopeF * v.slopeF);
   const gL = GRAVITY * v.slopeR / Math.sqrt(1 + v.slopeR * v.slopeR); // rises to the right pushes you left
-  const parked = v.handbrake && Math.abs(vF) <= 0.3;
   const axl = Fx / m + (parked ? 0 : gF);
   vF += (axl + w * vL) * h;
-  vL += (Fy / m + (lowSpeed ? 0 : gL) - w * vF) * h;
-  if (!lowSpeed) w += ((a * (FyF * cd + FxF * sd) - b * FyR) / yawInertia(s)) * h;
+  vL += (Fy / m + gL * (1 - kin) - w * vF) * h;
+  if (!bike) w += (((a * (FyF * cd + FxF * sd) - b * FyR) / yawInertia(s)) * (1 - kin)) * h;
   // Light yaw damping (tyre self-aligning, suspension).
   w *= Math.exp(-0.4 * h);
-  if (Math.abs(v.throttle) < 0.01 && !v.handbrake && Math.abs(vF) < 0.25) vF = 0;
+  if (Math.abs(v.throttle) < 0.01 && !v.handbrake && Math.abs(vF) < 0.25 && Math.abs(vL) < 0.5) vF = 0;
 
   v.ax = damp(v.ax, axl, 20, h);
   v.yawRate = w;
@@ -441,7 +516,7 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, grip: number): voi
   v.vz = nf.z * vF - nr.z * vL;
   v.slip = -vL;
   v.wheelspin = wheelspin;
-  v.skidding = Math.abs(vL) > 2.2 || (v.handbrake && Math.abs(vF) > 4) || (wheelspin && Math.abs(vF) < 15) || (Fbrake > 0 && Math.abs(vF) > 12 && Fbrake > mu * (Nf + Nr) * 0.95);
+  v.skidding = Math.abs(vL) > 2.2 || (v.handbrake && spd > 4) || (wheelspin && Math.abs(vF) < 15) || (Fbrake > 0 && Math.abs(vF) > 12 && Fbrake > mu * (Nf + Nr) * 0.95);
 }
 
 /** Ground following, crests (airtime) and hard landings. */

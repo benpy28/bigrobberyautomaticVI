@@ -116,7 +116,9 @@ spoked wheels; `roundBox` replaces box() for the other body styles), facade reli
 - `src/vehicle/` — `specs.ts` (20 vehicle kinds incl. bike, bus, armored van, 3 police kinds) and
   `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
   body (slip), handbrake drift, nitro, crest airtime, sub-stepped building collision with damage,
-  vehicle–vehicle impulses (PIT spin), visual pitch/roll.
+  vehicle–vehicle impulses (PIT spin), visual pitch/roll. A slide never stops dead: sliding tyres keep ~80% grip
+  and the tyre model runs sideways/backwards too (kinematic model only below ~4 m/s total speed); bikes use a
+  grip-capped lean model (`bikeLateral`): stable, no slides, tight low-speed turns.
 - `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
   for sirens), `peds.ts` (wander/idle/flee/cower/watch/call/fight, clerks, wait at crosswalks for the
   lights), `navigation.ts` (road routing with turn penalties, lane discipline, corner braking,
@@ -177,6 +179,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - Driving is never a crime: no nitro (real cars), no speeding / red-light / phone stops
   (`MOVING_VIOLATIONS = false`), no reckless-driving charge for clipping cars. Running people over is.
   In a car only crashes with a jolt over `CRASH_HURT_JOLT` (14 m/s) hurt you.
+  Motorbikes have no cap (`src/vehicle/rider.ts`): scrapes under ~20 km/h, thrown off from ~25 km/h, badly
+  hurt at 40, usually dead at 70+ into something solid; a car hitting you knocks you off. NPC riders are
+  thrown off too and hurt like a pedestrian hit (`throwRider`).
 - Officers are proportionate and smart (`tests/policesmart.test.ts`): below 3 stars they only shoot at a dangerous
   suspect (`sim.isDangerous()`: gun out, shooting in the last 30 s, a killing in the last 2 min); an unarmed driver is
   chased and arrested, not shot. Below 3 stars a pursuer shadows your car at `followGap` (22 m at 1 star, 16 m at 2)
