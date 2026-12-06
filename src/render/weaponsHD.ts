@@ -382,7 +382,7 @@ function pistol(): WeaponModel {
   s.cylZ(0.0045, 0.0045, 0.135, 0.1392, 0, 0.058, F.bore, 12);
   return {
     id: 'pistol', cls: 'pistol', body, moving: { geo: s.build(), kind: 'slide' }, rake: rk, sightY: 0.078, butt: 0,
-    support: { c: [0.03, -0.012, 0.014], f: [-0.35, -0.8, 0.5], t: [0.1, 0.35, 1] },
+    support: { c: [0.014, -0.012, 0.022], f: [0, -0.7, 0.7], t: [0, 0.7, 0.7] },
     muzzle: [0, 0.058, 0.14], eject: [-0.013, 0.066, 0.03], casing: 'pistol',
   };
 }
@@ -447,7 +447,7 @@ function revolver(): WeaponModel {
   c.cylZ(0.004, 0.004, 0.05, 0.056, 0, 0, F.stainless, 10);
   return {
     id: 'revolver', cls: 'pistol', body, moving: { geo: c.build(), kind: 'cylinder', axis: [0, by - 0.0142, 0] }, rake: rk, sightY: 0.088, butt: 0,
-    support: { c: [0.03, -0.014, 0.012], f: [-0.35, -0.8, 0.5], t: [0.1, 0.35, 1] },
+    support: { c: [0.015, -0.014, 0.02], f: [0, -0.7, 0.7], t: [0, 0.7, 0.7] },
     muzzle: [0, by, 0.216], eject: null, casing: null,
   };
 }
@@ -490,7 +490,7 @@ function smg(): WeaponModel {
   k.box(0.046, 0.09, 0.01, 0, by - 0.022, -0.207, F.rubber, 0.003);
   return {
     id: 'smg', cls: 'long', body: k.build(), rake: rk, sightY: by + 0.036, butt: -0.212,
-    support: { c: [0.006, -0.04, 0.09], f: [-0.4, 0.05, 1], t: [0.05, 1, 0.1] },
+    support: { c: [0.002, -0.03, 0.09], f: [-0.25, 0, 1], t: [0, 1, 0] },
     muzzle: [0, by, 0.29], eject: [-0.018, by + 0.004, 0.07], casing: 'pistol',
   };
 }
@@ -523,11 +523,11 @@ function pumpShotgun(): WeaponModel {
   const stock = smoothOutline([
     [0.0, by + 0.012],
     [-0.08, by - 0.002],
-    [-0.36, by - 0.006],
-    [-0.372, by - 0.02],
-    [-0.374, -0.085],
-    [-0.36, -0.094],
-    [-0.24, -0.068],
+    [-0.31, by - 0.006],
+    [-0.322, by - 0.02],
+    [-0.324, -0.085],
+    [-0.31, -0.094],
+    [-0.21, -0.068],
     [-0.11, -0.048],
     [-0.05, -0.045],
     [-0.022, -0.026],
@@ -540,7 +540,7 @@ function pumpShotgun(): WeaponModel {
   // checkering on the grip
   const chk = rake([[-0.035, -0.032], [-0.008, 0.008], [0.004, 0.025], [-0.02, 0.03], [-0.045, -0.01]], 0);
   k.prof(chk, 0.0385, 0, F.walnutCheck, 0.002);
-  k.box(0.038, 0.163, 0.02, 0, -0.012, -0.383, F.rubber, 0.005);
+  k.box(0.038, 0.163, 0.02, 0, -0.012, -0.333, F.rubber, 0.005);
   const body = k.build();
   // pump (moves along the magazine tube)
   const p = new Kit();
@@ -548,8 +548,8 @@ function pumpShotgun(): WeaponModel {
   for (let i = 0; i < 9; i++) p.cylZ(0.0222, 0.0222, 0.285 + i * 0.016, 0.292 + i * 0.016, 0, by - 0.024, F.walnut, 24, true);
   p.cylZ(0.019, 0.0215, 0.452, 0.458, 0, by - 0.024, F.walnut, 24);
   return {
-    id: 'shotgun', cls: 'long', body, moving: { geo: p.build(), kind: 'pump' }, rake: rk, sightY: by + 0.017, butt: -0.393,
-    support: { c: [0.012, by - 0.058, 0.35], f: [-1, 0.45, 0.05], t: [0.1, 0.2, 1] },
+    id: 'shotgun', cls: 'long', body, moving: { geo: p.build(), kind: 'pump' }, rake: rk, sightY: by + 0.017, butt: -0.343,
+    support: { c: [0.002, by - 0.03, 0.31], f: [-1, 0.15, 0], t: [0, 0, 1] },
     muzzle: [0, by, 0.662], eject: [-0.018, by - 0.004, 0.11], casing: 'shell',
   };
 }
@@ -597,7 +597,7 @@ function autoShotgun(): WeaponModel {
   k.box(0.036, 0.14, 0.018, 0, by - 0.035, -0.33, F.rubber, 0.005);
   return {
     id: 'autoshotgun', cls: 'long', body: k.build(), rake: rk, sightY: by + 0.042, butt: -0.34,
-    support: { c: [0.006, by - 0.064, 0.33], f: [-0.4, 0.05, 1], t: [0.0, 1, 0.1] },
+    support: { c: [0.002, by - 0.06, 0.33], f: [-0.25, 0, 1], t: [0, 1, 0] },
     muzzle: [0, by, 0.502], eject: [-0.021, by + 0.006, 0.03], casing: 'shell',
   };
 }
@@ -672,7 +672,7 @@ function rifle(): WeaponModel {
   k.box(0.012, 0.008, 0.03, 0, by + 0.02, 0.45, F.anod, 0.002);
   return {
     id: 'rifle', cls: 'long', body: k.build(), rake: rk, sightY: sy + 0.002, butt: -0.287,
-    support: { c: [0.012, by - 0.044, 0.33], f: [-1, 0.5, 0.05], t: [0.1, 0.2, 1] },
+    support: { c: [0.002, by - 0.008, 0.25], f: [-1, 0.15, 0], t: [0, 0, 1] },
     muzzle: [0, by, 0.617], eject: [-0.016, by - 0.002, 0.07], casing: 'rifle',
   };
 }
@@ -715,14 +715,14 @@ function lmg(): WeaponModel {
   triggerGuard(k, 0.024, 0.095, 0.004, 0.03, 0.016, F.poly, 0.005);
   trigger(k, 0.045, 0.01, 0.03, F.parkDark);
   k.prof(
-    smoothOutline([[-0.08, 0.1], [-0.25, 0.1], [-0.4, 0.098], [-0.415, 0.09], [-0.415, -0.035], [-0.395, -0.042], [-0.28, -0.01], [-0.16, 0.022], [-0.08, 0.03]]),
+    smoothOutline([[-0.08, 0.1], [-0.22, 0.1], [-0.33, 0.098], [-0.345, 0.09], [-0.345, -0.035], [-0.325, -0.042], [-0.24, -0.01], [-0.15, 0.022], [-0.08, 0.03]]),
     0.046,
     0,
     F.poly,
     0.008,
   );
-  k.prof(rrect(-0.33, 0.0, -0.17, 0.065, 0.02).reverse(), 0.048, 0, F.parkDark, 0.002); // thumbhole shadow
-  k.box(0.046, 0.14, 0.018, 0, 0.03, -0.424, F.rubber, 0.005);
+  k.prof(rrect(-0.28, 0.01, -0.16, 0.065, 0.02).reverse(), 0.048, 0, F.parkDark, 0.002); // thumbhole shadow
+  k.box(0.046, 0.14, 0.018, 0, 0.03, -0.354, F.rubber, 0.005);
   // ammunition box (soft pouch look) under the left of the receiver
   k.box(0.07, 0.11, 0.13, 0.03, -0.035, 0.115, F.polyOd, 0.012);
   k.box(0.072, 0.012, 0.134, 0.03, 0.017, 0.115, F.odDark, 0.004);
@@ -737,8 +737,8 @@ function lmg(): WeaponModel {
     k.box(0.014, 0.014, 0.012, p.x, p.y, p.z - 0.024, F.parkDark, 0.003);
   }
   return {
-    id: 'lmg', cls: 'long', body: k.build(), rake: rk, sightY: 0.158, butt: -0.433,
-    support: { c: [0.014, by - 0.052, 0.31], f: [-1, 0.5, 0.05], t: [0.1, 0.2, 1] },
+    id: 'lmg', cls: 'long', body: k.build(), rake: rk, sightY: 0.158, butt: -0.363,
+    support: { c: [0.002, by - 0.012, 0.27], f: [-1, 0.15, 0], t: [0, 0, 1] },
     muzzle: [0, by, 0.782], eject: [-0.005, 0.03, 0.1], casing: 'rifle',
   };
 }
@@ -777,17 +777,17 @@ function sniper(): WeaponModel {
   k.box(0.05, 0.02, 0.03, 0, by - 0.035, 0.6, F.parkDark, 0.004);
   // skeleton stock with cheek riser, monopod, pad
   k.prof(
-    smoothOutline([[-0.05, by + 0.02], [-0.2, by + 0.04], [-0.43, by + 0.04], [-0.45, by + 0.02], [-0.45, -0.1], [-0.43, -0.11], [-0.38, -0.075], [-0.25, -0.02], [-0.12, 0.01], [-0.05, 0.0]]),
+    smoothOutline([[-0.05, by + 0.02], [-0.18, by + 0.04], [-0.35, by + 0.04], [-0.37, by + 0.02], [-0.37, -0.1], [-0.35, -0.11], [-0.3, -0.075], [-0.22, -0.02], [-0.12, 0.01], [-0.05, 0.0]]),
     0.044,
     0,
     F.earth,
     0.008,
-    [smoothOutline([[-0.13, by - 0.02], [-0.37, by - 0.01], [-0.38, -0.04], [-0.27, -0.01], [-0.15, 0.03]])],
+    [smoothOutline([[-0.13, by - 0.02], [-0.3, by - 0.01], [-0.31, -0.04], [-0.23, -0.01], [-0.15, 0.03]])],
   );
-  k.box(0.04, 0.03, 0.2, 0, by + 0.058, -0.32, F.earth, 0.008);
-  k.cylY(0.007, 0.007, -0.12, -0.04, 0, -0.38, F.parkDark, 10);
-  k.box(0.04, 0.008, 0.03, 0, -0.124, -0.38, F.rubber, 0.003);
-  k.box(0.046, 0.16, 0.02, 0, -0.025, -0.46, F.rubber, 0.006);
+  k.box(0.04, 0.03, 0.17, 0, by + 0.058, -0.26, F.earth, 0.008);
+  k.cylY(0.007, 0.007, -0.12, -0.04, 0, -0.31, F.parkDark, 10);
+  k.box(0.04, 0.008, 0.03, 0, -0.124, -0.31, F.rubber, 0.003);
+  k.box(0.046, 0.16, 0.02, 0, -0.025, -0.38, F.rubber, 0.006);
   // the scope: rings, tube, bells, turrets, glass
   const sy = by + 0.085;
   for (const z of [0.02, 0.22]) {
@@ -811,8 +811,8 @@ function sniper(): WeaponModel {
   k.cylX(0.016, 0.015, 0.04, sy, 0.12, F.knurl, 24);
   k.box(0.04, 0.03, 0.06, 0, sy, 0.12, F.anod, 0.008);
   return {
-    id: 'sniper', cls: 'long', body: k.build(), rake: rk, sightY: sy, butt: -0.47,
-    support: { c: [0.014, by - 0.075, 0.3], f: [-1, 0.5, 0.05], t: [0.1, 0.2, 1] },
+    id: 'sniper', cls: 'long', body: k.build(), rake: rk, sightY: sy, butt: -0.39,
+    support: { c: [0.002, by - 0.022, 0.24], f: [-1, 0.15, 0], t: [0, 0, 1] },
     muzzle: [0, by, 1.157], eject: [-0.028, by, 0.07], casing: 'big',
   };
 }
@@ -853,7 +853,7 @@ function launcher(): WeaponModel {
   k.cylX(0.008, ox + 0.017, ox + 0.025, oy + 0.01, 0.06, F.knurl, 16);
   return {
     id: 'launcher', cls: 'launcher', body: k.build(), rake: rk, sightY: oy + 0.004, butt: -0.6,
-    support: { c: [0.006, ty - R - 0.05, 0.25], f: [-0.4, 0.05, 1], t: [0.0, 1, 0.1] },
+    support: { c: [0.002, ty - R - 0.04, 0.25], f: [-0.25, 0, 1], t: [0, 1, 0] },
     muzzle: [0, ty, 0.52], eject: null, casing: null,
   };
 }
@@ -899,7 +899,7 @@ function minigun(): WeaponModel {
   b.cylZ(0.012, 0.012, 0.17, 0.62, 0, 0, F.parkDark, 12);
   return {
     id: 'minigun', cls: 'heavy', body, moving: { geo: b.build(), kind: 'barrels', axis: [0, ay, 0] }, rake: rk, sightY: ay + 0.16, butt: 0,
-    support: { c: [0.0, ay + 0.17, 0.05], f: [1, -0.5, 0], t: [0, 0, 1] },
+    support: { c: [0.0, ay + 0.152, 0.04], f: [1, 0, 0], t: [0, 0, 1] },
     muzzle: [0, ay, 0.702], eject: [-0.02, ay - 0.07, 0.05], casing: 'rifle',
   };
 }
@@ -1192,12 +1192,12 @@ const WEAPON_SURFACE = /* glsl */ `
 }
 `;
 
-let material: THREE.MeshPhysicalMaterial | null = null;
+let material: THREE.MeshStandardMaterial | null = null;
 
 /** The one material every weapon and held object uses (vertex colour + aux attributes). */
-export function weaponMaterial(): THREE.MeshPhysicalMaterial {
+export function weaponMaterial(): THREE.MeshStandardMaterial {
   if (material) return material;
-  const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.5, metalness: 0.5, envMapIntensity: 1.0 });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.5, metalness: 0.5, envMapIntensity: 1.0 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec4 aux;\nvarying vec4 vAux;\nvarying vec3 vObj;')

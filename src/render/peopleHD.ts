@@ -960,10 +960,19 @@ export class PeopleRendererHD {
       let poleR = chestLocal(-1, -1, 0);
       let poleL = chestLocal(1, -1, 0);
       let support = !!m.support;
-      if (cls === 'pistol') {
-        P.set(-0.03, eyeY - 0.085 - m.sightY, 0.47);
-        this.addR(B.chest, 0.02, 0.02, 0);
-        this.addR(B.head, 0.04, 0, 0);
+      if (cls === 'pistol' && mode === 'aim') {
+        // isosceles: both arms forward from the shoulders, the sights on the eye line
+        P.set(-0.025, eyeY - 0.07 - m.sightY, 0.5);
+        this.addR(B.chest, 0.04, 0.03, 0);
+        this.addR(B.head, 0.06, 0, 0);
+        poleR = chestLocal(-1, -0.8, -0.2);
+        poleL = chestLocal(1, -0.8, -0.2);
+      } else if (cls === 'pistol') {
+        // low ready: two hands on the gun, muzzle down in front
+        Fw.set(0.08, -0.7, 0.71).normalize();
+        P.set(-0.04, shY - 0.33, 0.3);
+        poleR = chestLocal(-1, -1, -0.3);
+        poleL = chestLocal(1, -1, -0.3);
       } else if (cls === 'long' && mode === 'aim') {
         // cheek on the stock, the butt in the shoulder pocket, left side bladed forward
         this.addR(B.chest, 0.03, -0.3, 0);
@@ -1091,7 +1100,7 @@ export class PeopleRendererHD {
     } else if (pose === 'walk' && idle > 0.6 && !p.gun && tr.idle === 1 && tr.outfit[7] !== 3 && tr.outfit[7] !== 7) {
       // hands in the front pockets
       for (const s of [1, -1]) armIK(s, chestLocal(s * 0.135 * tr.build, -0.37, 0.07), chestLocal(s, -0.2, -0.8), chestLocal(-s * 0.15, -1, 0.3), chestLocal(0, 0, 1));
-    } else if (pose === 'walk' && hm && hm.model.cls !== 'pistol' && hm.model.cls !== 'knife') {
+    } else if (pose === 'walk' && hm && hm.model.cls !== 'knife') {
       // long guns at the low ready, heavy ones on the hip, the launcher on the shoulder, a bat over it
       holdGun(hm, 'carry');
     } else if (pose === 'walk' && hm) {
