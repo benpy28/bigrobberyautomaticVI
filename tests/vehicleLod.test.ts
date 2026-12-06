@@ -48,3 +48,15 @@ describe('vehicle LOD templates', () => {
     expect(lodTemplates() - before).toBe(kinds.length);
   }, 60000);
 });
+
+describe('new car models per frame', () => {
+  it('near cars and the player car at once, far ones within the budget, out-of-range ones later', () => {
+    const { admitBuild, BUILD_BUDGET_MS, BUILD_NOW_DIST } = L;
+    expect(admitBuild(50, 10, 700, false)).toBe(true);
+    expect(admitBuild(50, BUILD_NOW_DIST + 1, 700, false)).toBe(false);
+    expect(admitBuild(50, 900, 700, true)).toBe(true);
+    expect(admitBuild(0, 300, 700, false)).toBe(true);
+    expect(admitBuild(BUILD_BUDGET_MS + 0.1, 300, 700, false)).toBe(false);
+    expect(admitBuild(0, 701, 700, false)).toBe(false);
+  });
+});

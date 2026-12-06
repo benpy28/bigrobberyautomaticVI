@@ -33,7 +33,7 @@ import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
-import { applyLod, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, lodLevel, newLodState, prepareTemplate, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -1062,6 +1062,38 @@ export class GameRenderer {
     }
   }
 
+  private pendingV: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
+  /**
+   * Models for cars that just appeared (or were resprayed): nearest first, the near ones and the
+   * player's at once, the rest within a small time budget per frame (vehicleLod.ts `admitBuild`).
+   * A new area spawns a dozen cars in one step; building them all in one frame was a hitch.
+   */
+  private buildNewVehicles(): void {
+    const cam = this.camera.position;
+    const pend = this.pendingV;
+    pend.length = 0;
+    for (const v of this.sim.vehicles) {
+      const m = this.vehicles.get(v.id);
+      if (m && m.color === v.color) continue;
+      if (m) {
+        // Resprayed: rebuild the model in the new colour.
+        this.scene.remove(m.root);
+        this.vehicles.delete(v.id);
+      }
+      pend.push({ v, d: Math.hypot(v.x - cam.x, v.z - cam.z) });
+    }
+    if (!pend.length) return;
+    pend.sort((a, b) => a.d - b.d);
+    const t0 = performance.now();
+    for (const { v, d } of pend) {
+      if (!admitBuild(performance.now() - t0, d, this.carDraw, v === this.sim.playerVehicle)) continue;
+      const m = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
+      this.vehicles.set(v.id, m);
+      this.scene.add(m.root);
+    }
+    pend.length = 0;
+  }
+
   private drawVehicles(dt: number): void {
     const sim = this.sim;
     const seen = this.seenV;
@@ -1072,20 +1104,12 @@ export class GameRenderer {
     const cam = this.camera.position;
     const cf = this.dirV;
     this.headPool?.begin();
+    this.buildNewVehicles();
     for (const v of sim.vehicles) {
       seen.add(v.id);
-      let m = this.vehicles.get(v.id);
-      if (m && m.color !== v.color) {
-        // Resprayed: rebuild the model in the new colour.
-        this.scene.remove(m.root);
-        this.vehicles.delete(v.id);
-        m = undefined;
-      }
-      if (!m) {
-        m = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
-        this.vehicles.set(v.id, m);
-        this.scene.add(m.root);
-      }
+      const m = this.vehicles.get(v.id);
+      // Not built yet (out of range, or waiting for its turn in the build budget).
+      if (!m) continue;
       const vp = this.vPose(v);
       m.root.position.set(vp[0], vp[1], vp[2]);
       const camD = Math.hypot(vp[0] - this.camera.position.x, vp[2] - this.camera.position.z);

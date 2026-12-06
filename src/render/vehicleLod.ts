@@ -271,6 +271,22 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
   return true;
 }
 
+/** Time (ms) per frame for building the models of cars that just appeared. */
+export const BUILD_BUDGET_MS = 3;
+/** Within this distance (m) a new car is built at once, budget or not (it may be in plain view). */
+export const BUILD_NOW_DIST = 45;
+
+/**
+ * Build a new car's model this frame? Candidates come nearest first. The player's car and near
+ * ones always; ones beyond the draw distance wait until they come into range; the rest while the
+ * frame's budget lasts (they appear a frame or two later, far away).
+ */
+export function admitBuild(spentMs: number, dist: number, drawDist: number, must: boolean): boolean {
+  if (must || dist < BUILD_NOW_DIST) return true;
+  if (dist > drawDist) return false;
+  return spentMs < BUILD_BUDGET_MS;
+}
+
 /** Number of kinds with a merged template (for the perf overlay). */
 export function lodTemplates(): number {
   return templates.size;
