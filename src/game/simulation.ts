@@ -2103,7 +2103,11 @@ export class Simulation {
         if (eject) this.ejectPlayer(v);
       } else if (bike && (v.driver === 'npc' || v.driver === 'police')) {
         if (riderThrown(v.jolt)) this.throwRider(v);
-        else v.occupantHealth -= riderCrashHurt(v.jolt);
+        else {
+          v.occupantHealth -= riderCrashHurt(v.jolt);
+          // Knocks too small to throw them off still add up: on no health they come off, dead.
+          if (v.occupantHealth <= 0) this.throwRider(v, true);
+        }
       } else if (v.driver === 'npc' || v.driver === 'police') {
         v.occupantHealth -= Math.max(0, v.jolt - 9) * 4;
         if (v.occupantHealth <= 0) this.killDriverInCrash(v);
@@ -2118,7 +2122,7 @@ export class Simulation {
    * An NPC rider comes off the bike in a crash: they land beside it, hurt as if a
    * car had hit them on foot (it may kill them), and the bike slides on riderless.
    */
-  private throwRider(v: VehicleState): void {
+  private throwRider(v: VehicleState, fatal = false): void {
     const cop = v.driver === 'police';
     this.traffic.delete(v.id);
     this.police.delete(v.id);
@@ -2129,7 +2133,7 @@ export class Simulation {
     const d = sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
     const p = this.spawnPed(v.x + d.x * 1.2, v.z + d.z * 1.2, cop ? 'cop' : 'civ');
     p.armed = false;
-    const killed = hurtPed(p, npcRiderHurt(v.jolt), d.x * v.jolt * 0.6, d.z * v.jolt * 0.6);
+    const killed = hurtPed(p, fatal ? p.health + 1 : npcRiderHurt(v.jolt), d.x * v.jolt * 0.6, d.z * v.jolt * 0.6);
     if (!killed) scare(p, v.x, v.z, 1, 14);
     // If you knocked them off, it's on you.
     if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {

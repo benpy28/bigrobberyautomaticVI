@@ -98,6 +98,20 @@ describe('motorbike riders in crashes', () => {
     expect(fallen.length).toBeGreaterThan(0);
     expect(fallen.some((p) => !p.alive || p.health < 60)).toBe(true);
   });
+
+  it('an NPC rider worn down by knocks too small to throw them off still comes off when hurt enough', () => {
+    const { sim, bike: mine } = onBike();
+    mine.driver = 'none';
+    mine.x += 1e4;
+    const rider = sim.spawnVehicle('scooter', mine.x - 1e4 + 30, mine.z, 0);
+    rider.driver = 'npc';
+    rider.occupantHealth = 10;
+    rider.jolt = 6.5; // under the throw-off jolt, but a 16-point knock
+    (sim as unknown as { stepCrashInjuries(): void }).stepCrashInjuries();
+    // A rider on no health can't ride on: they come off (and here, don't survive it).
+    expect(rider.driver).toBe('none');
+    expect(sim.peds.some((p) => !p.alive && Math.hypot(p.x - rider.x, p.z - rider.z) < 4)).toBe(true);
+  });
 });
 
 describe('motorbike handling', () => {
