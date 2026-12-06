@@ -1132,10 +1132,12 @@ export class GameRenderer {
         const uniform = v.spec.kind === 'swat' ? 0x1f2937 : v.spec.kind === 'guard' ? 0x4b5320 : 0x1e3a8a;
         const dead = !!v.deadDriver;
         const d0 = m.occupants[0].group;
-        d0.visible = (npc || dead) && !sim.cableCars.has(v.id);
+        // the player sits at the wheel too (seen through the glass and the open door)
+        const me = v.driver === 'player' && v.alive;
+        d0.visible = (npc || dead || me) && !sim.cableCars.has(v.id);
         // Slumped over the wheel.
         d0.rotation.set(dead ? 0.55 : 0, 0, dead ? 0.35 : 0);
-        m.occupants[0].shirt.color.setHex(v.driver === 'police' || v.deadDriver === 'cop' ? uniform : SHIRTS[v.id % SHIRTS.length]);
+        m.occupants[0].shirt.color.setHex(me ? 0xff2fa8 : v.driver === 'police' || v.deadDriver === 'cop' ? uniform : SHIRTS[v.id % SHIRTS.length]);
         if (m.occupants[1]) {
           m.occupants[1].group.visible = npc && (unit ? !unit.crewOut : v.id % 3 === 0);
           m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);

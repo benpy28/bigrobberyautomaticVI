@@ -2302,11 +2302,67 @@ export interface BodyHD {
  */
 export interface DriverDoor {
   pivot: THREE.Group;
-  hole: THREE.Mesh;
+  hole: THREE.Group;
+}
+
+/** The view into the cabin through an open door: seat side and backrest, carpet, sill, dash end. */
+let openingTex: THREE.CanvasTexture | null = null;
+function openingTexture(): THREE.CanvasTexture {
+  if (openingTex) return openingTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  // u: 0 at the front (hinge) .. 1 at the B-pillar; canvas top = top of the opening
+  const bg = g.createLinearGradient(0, 0, 0, 128);
+  bg.addColorStop(0, '#0d0d0f');
+  bg.addColorStop(0.6, '#1c1c1f');
+  bg.addColorStop(1, '#141416');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 256, 128);
+  // end of the dashboard and the footwell
+  g.fillStyle = '#121214';
+  g.fillRect(0, 0, 40, 62);
+  g.fillStyle = '#232326';
+  g.fillRect(0, 96, 80, 20);
+  const rr = (x: number, y: number, w: number, h: number, r: number, fill: string | CanvasGradient) => {
+    g.fillStyle = fill;
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.fill();
+  };
+  // backrest (rear), then the cushion with its bolster catching the light
+  const back = g.createLinearGradient(160, 0, 240, 0);
+  back.addColorStop(0, '#3b3b41');
+  back.addColorStop(1, '#2a2a2f');
+  rr(168, 6, 62, 78, 12, back);
+  const cush = g.createLinearGradient(0, 56, 0, 96);
+  cush.addColorStop(0, '#5a5a62');
+  cush.addColorStop(0.25, '#45454c');
+  cush.addColorStop(1, '#2c2c31');
+  rr(86, 58, 150, 36, 10, cush);
+  // seat base and runners
+  g.fillStyle = '#0e0e10';
+  g.fillRect(96, 94, 130, 8);
+  // carpet and the sill's kick plate
+  g.fillStyle = '#1b1b1d';
+  g.fillRect(0, 102, 256, 14);
+  g.fillStyle = '#7b7d82';
+  g.fillRect(0, 116, 256, 5);
+  g.fillStyle = '#2a2b2e';
+  g.fillRect(0, 121, 256, 7);
+  openingTex = new THREE.CanvasTexture(c);
+  openingTex.colorSpace = THREE.SRGBColorSpace;
+  openingTex.anisotropy = 4;
+  return openingTex;
 }
 
 /** Build the driver's door (shell panels only; doors open outward round a vertical hinge). */
-function driverDoor(body: THREE.Group, st: Style, pm: THREE.Material, look: Look): DriverDoor | undefined {
+function driverDoor(body: THREE.Group, st: Style, color: number, look: Look): DriverDoor | undefined {
   const d = st.d;
   if (st.doors.length < 2) return undefined;
   const z0 = st.doors[0], z1 = st.doors[1];
@@ -2320,37 +2376,45 @@ function driverDoor(body: THREE.Group, st: Style, pm: THREE.Material, look: Look
   const xh = sectionX(d, z0, ym);
   const pivot = new THREE.Group();
   pivot.position.set(xh, 0, z0);
-  const skin = new THREE.Mesh(roundedUnit(0.035, hgt, len), pm);
-  skin.scale.set(0.035, hgt, len);
-  skin.position.set(-0.018, ym, -len / 2);
-  skin.castShadow = true;
-  pivot.add(skin);
-  const trim = new THREE.Mesh(roundedUnit(0.05, hgt - 0.06, len - 0.08), material('plastic'));
-  trim.scale.set(0.05, hgt - 0.06, len - 0.08);
-  trim.position.set(-0.055, ym + 0.01, -len / 2 - 0.02);
-  pivot.add(trim);
+  const add = (parent: THREE.Object3D, m: THREE.Material, x: number, y: number, z: number, w: number, h: number, l: number, geo?: THREE.BufferGeometry) => {
+    const mesh = new THREE.Mesh(geo ?? roundedUnit(w, h, l), m);
+    mesh.scale.set(w, h, l);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  };
+  // outer skin in the car's paint (clear-coat), the trim panel inside: grey, an armrest, a pocket
+  add(pivot, paintHD(color), -0.025, ym, -len / 2, 0.05, hgt, len).castShadow = true;
+  const trimM = std('doorTrim', () => new THREE.MeshStandardMaterial({ color: 0x4a4947, roughness: 0.8 }));
+  add(pivot, trimM, -0.06, ym + 0.01, -len / 2 - 0.01, 0.03, hgt - 0.05, len - 0.07);
+  add(pivot, material('plasticOld'), -0.085, ym + hgt * 0.12, -len * 0.55, 0.05, 0.05, len * 0.55);
+  add(pivot, material('plastic'), -0.08, yb + hgt * 0.22, -len * 0.45, 0.03, hgt * 0.22, len * 0.6);
+  add(pivot, material('satin'), -0.08, ym + hgt * 0.3, -0.18, 0.02, 0.03, 0.09);
   if (!d.open) {
-    // the window and its thin frame, up to the roof line at the door's rear edge
-    const top = Math.min(glassTop(d, z1 + 0.15), glassTop(d, z0 - 0.35)) - 0.05;
+    // the window in a thin frame, up to the roof line
+    const top = glassTop(d, (z0 + z1) / 2) - 0.05;
     const gh = top - yt;
     if (gh > 0.15) {
-      const gz0 = z0 - 0.12, gz1 = z1 + 0.06;
-      const glass = new THREE.Mesh(glassFor(roundedUnit(0.012, gh, gz0 - gz1), look), GLASS);
-      glass.scale.set(0.012, gh, gz0 - gz1);
-      glass.position.set(-0.05, yt + gh / 2, (gz0 + gz1) / 2 - z0);
-      pivot.add(glass);
-      const frame = new THREE.Mesh(roundedUnit(0.03, 0.03, gz0 - gz1), material('satin'));
-      frame.scale.set(0.03, 0.03, gz0 - gz1);
-      frame.position.set(-0.05, top, (gz0 + gz1) / 2 - z0);
-      pivot.add(frame);
+      const gz0 = z0 - 0.1, gz1 = z1 + 0.05, gl = gz0 - gz1, gc = (gz0 + gz1) / 2 - z0;
+      add(pivot, GLASS, -0.04, yt + gh / 2, gc, 0.012, gh, gl, glassFor(roundedUnit(0.012, gh, gl), look));
+      const fm = paintHD(color);
+      add(pivot, fm, -0.04, top + 0.015, gc, 0.035, 0.03, gl + 0.06);
+      add(pivot, material('satin'), -0.04, yt + gh / 2, gz1 - z0 - 0.015, 0.035, gh + 0.03, 0.03);
+      add(pivot, material('satin'), -0.04, yt + gh / 2, gz0 - z0 + 0.015, 0.035, gh + 0.03, 0.03);
     }
   }
   pivot.visible = false;
   body.add(pivot);
-  // the opening: door shuts and seals onto the dark sill and trim inside
-  const hole = new THREE.Mesh(roundedUnit(0.02, hgt - 0.02, len - 0.04), material('under'));
-  hole.scale.set(0.02, hgt - 0.02, len - 0.04);
-  hole.position.set(xMax + 0.006, ym + 0.01, z0 - len / 2);
+  // the opening: the cabin seen through it (seat, carpet, sill), the B-pillar's edge behind it
+  const hole = new THREE.Group();
+  const view = new THREE.Mesh(
+    new THREE.PlaneGeometry(len - 0.03, hgt - 0.01).rotateY(Math.PI / 2),
+    std('doorOpening', () => new THREE.MeshStandardMaterial({ map: openingTexture(), roughness: 0.9 })),
+  );
+  view.position.set(xMax + 0.008, ym + 0.005, z0 - len / 2);
+  hole.add(view);
+  add(hole, std('doorSeal', () => new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.7 })), xMax + 0.005, ym, z1 + 0.012, 0.02, hgt, 0.03);
+  add(hole, std('doorSeal', () => new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.7 })), xMax + 0.005, ym, z0 - 0.012, 0.02, hgt, 0.03);
   hole.visible = false;
   body.add(hole);
   return { pivot, hole };
@@ -2494,7 +2558,7 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
       hole.add(ring);
     }
   };
-  const door = spec.body === 'bus' ? undefined : driverDoor(body, st, pm, look);
+  const door = spec.body === 'bus' ? undefined : driverDoor(body, st, color, look);
   return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust, door };
 }
 
