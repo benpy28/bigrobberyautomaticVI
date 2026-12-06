@@ -940,6 +940,8 @@ GSurf gSand(vec2 p, vec3 baseMap, float fw) {
   return s;
 }
 
+const float KERB_SHIFT = 0.3;
+
 GSurf gGround(vec3 baseMap, float fw) {
   vec2 wp = vGPos.xz;
   vec4 m = texture2D(uGMask, gUv(wp));
@@ -967,7 +969,15 @@ GSurf gGround(vec3 baseMap, float fw) {
   float hk = camH > H + 0.25 ? H / camH : 0.0;
   if (hk == 0.0) H = 0.0;
   // The raised point under the view ray, dropped back onto the surface along the normal.
-  vec2 wpR = wp + (cameraPosition.xz - wp) * hk - gN.xz * H;
+  // The true offset grows with distance (d * H / camH: 1.5 m at 30 m from a 3 m camera), but nothing
+  // else stands on that raised plane (people, posts and walls are on the real ground), so everything
+  // shifted by it swam against them and changed shape as the camera came closer or backed off. The
+  // offset is capped (KERB_SHIFT, reached ~6 m out) and only the kerb itself uses it: the kerb face,
+  // the kerb stones and the tactile strip. Paving, lawns and road paint are drawn where they are.
+  vec2 kOff = (cameraPosition.xz - wp) * hk - gN.xz * H;
+  float kLen = length(kOff);
+  if (kLen > KERB_SHIFT) { kOff *= KERB_SHIFT / kLen; hk *= KERB_SHIFT / kLen; }
+  vec2 wpR = wp + kOff;
   float sd0 = gSd(wp, RX, RZ);
   float sdR = gSd(wpR, RX, RZ);
   float fwR = fw * (1.0 - hk);
@@ -1002,7 +1012,7 @@ GSurf gGround(vec3 baseMap, float fw) {
   }
 
   if (wRaised > 0.001) {
-    vec2 p = wpR;
+    vec2 p = wp;
     vec2 qP = vec2(abs(p.x - RX.x) - RX.y * 0.5, abs(p.y - RZ.x) - RZ.y * 0.5);
     bool inBand = qP.x < 0.0 || qP.y < 0.0;
     float across = min(qP.x, qP.y);
@@ -1044,7 +1054,7 @@ GSurf gGround(vec3 baseMap, float fw) {
           * smoothstep(0.6 - 0.5 * fw, 0.6 + 0.5 * fw, other) * (1.0 - smoothstep(3.0 - 0.5 * fw, 3.0 + 0.5 * fw, other));
         if (tac > 0.0) {
           vec3 tc = gDI.x > 6.5 && gDI.x < 7.5 ? vec3(0.4, 0.3, 0.2) : (gDI.x > 5.5 && gDI.x < 6.5 ? vec3(0.32, 0.31, 0.3) : vec3(0.52, 0.38, 0.05));
-          vec2 dg = fract(p / 0.066) - 0.5;
+          vec2 dg = fract(wpR / 0.066) - 0.5;
           float dome = (1.0 - smoothstep(0.18, 0.3, length(dg))) * (1.0 - smoothstep(0.01, 0.025, fw));
           tc *= (0.82 + 0.25 * gNoiseAA(p * 3.0, fw * 3.0)) * (1.0 - 0.25 * gNoiseAA(p * 0.9, fw * 0.9));
           tc *= 1.0 - 0.5 * max(gJoints(p.x, 0.4, 0.008, fw), gJoints(p.y, 0.4, 0.008, fw));
@@ -1064,25 +1074,30 @@ GSurf gGround(vec3 baseMap, float fw) {
     }
     if (kerbTop > 0.001) {
       GSurf k;
+      // The kerb stones sit on the (capped) parallax-raised plane, like the kerb face.
+      vec2 pk = wpR;
+      vec2 qK = vec2(abs(pk.x - RX.x) - RX.y * 0.5, abs(pk.y - RZ.x) - RZ.y * 0.5);
+      float acrossK = min(qK.x, qK.y);
+      float alongK = qK.x < qK.y ? pk.y : pk.x;
       k.metal = 0.0; k.pud = 0.0;
-      vec3 c = gGranite(vec2(along, across * 2.0), fw);
+      vec3 c = gGranite(vec2(alongK, acrossK * 2.0), fw);
       // Some stones replaced with plain concrete; chips knocked out of the arris; oil and rust stains.
-      float stone = floor(along);
-      float hst = gHash(vec2(stone, floor(across * 0.1) + float(ix) * 3.0 + float(iz) * 7.0));
-      if (hst < 0.12) c = vec3(0.3, 0.295, 0.28) * (0.88 + 0.2 * gNoiseAA(p * 12.0, fw * 12.0));
-      float chip = (1.0 - smoothstep(0.02, 0.07, sdR)) * smoothstep(0.62, 0.75, gNoise(vec2(along * 6.0, 1.0)));
+      float stone = floor(alongK);
+      float hst = gHash(vec2(stone, floor(acrossK * 0.1) + float(ix) * 3.0 + float(iz) * 7.0));
+      if (hst < 0.12) c = vec3(0.3, 0.295, 0.28) * (0.88 + 0.2 * gNoiseAA(pk * 12.0, fw * 12.0));
+      float chip = (1.0 - smoothstep(0.02, 0.07, sdR)) * smoothstep(0.62, 0.75, gNoise(vec2(alongK * 6.0, 1.0)));
       c *= 1.0 - 0.45 * chip;
-      c = mix(c, vec3(0.06, 0.05, 0.045), smoothstep(0.7, 0.85, gFbm(p * 1.7 + 3.0, fw * 1.7)) * 0.5);
-      vec4 kp = gKerbPaint(p, RX, RZ, along, fw);
-      c = mix(c, kp.rgb * (0.8 + 0.3 * gNoiseAA(p * 20.0, fw * 20.0)), kp.a * (1.0 - smoothstep(0.18, 0.26, sdR)));
-      c *= 1.0 - 0.7 * gJoints(along, 1.0, 0.008, fw);
-      c *= 1.0 - 0.5 * gBand(across - 0.3, 0.008, fw);
+      c = mix(c, vec3(0.06, 0.05, 0.045), smoothstep(0.7, 0.85, gFbm(pk * 1.7 + 3.0, fw * 1.7)) * 0.5);
+      vec4 kp = gKerbPaint(pk, RX, RZ, alongK, fw);
+      c = mix(c, kp.rgb * (0.8 + 0.3 * gNoiseAA(pk * 20.0, fw * 20.0)), kp.a * (1.0 - smoothstep(0.18, 0.26, sdR)));
+      c *= 1.0 - 0.7 * gJoints(alongK, 1.0, 0.008, fw);
+      c *= 1.0 - 0.5 * gBand(acrossK - 0.3, 0.008, fw);
       k.col = c * mix(1.0, 0.6, uWet);
       k.rough = mix(0.7, 0.33, uWet);
       // Rounded arris on the road side.
       float bev = 1.0 - smoothstep(0.0, 0.035, sdR);
-      k.tilt = gSdDir(p, RX, RZ) * bev * 2.5;
-      k.h = -0.003 * gJoints(along, 1.0, 0.008, fw);
+      k.tilt = gSdDir(pk, RX, RZ) * bev * 2.5;
+      k.h = -0.003 * gJoints(alongK, 1.0, 0.008, fw);
       gAdd(s, k, kerbTop * wRaised);
     }
     if (wG > 0.001) {
