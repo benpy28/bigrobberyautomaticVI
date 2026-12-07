@@ -30,7 +30,7 @@ import { SPECS, VehicleKind, VehicleSpec } from './specs';
 import { PARTS, partsImpact } from './parts';
 import { kerbStep, springKerb } from './kerbs';
 import { rollKick, rollStep } from './rollover';
-import { surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
+import { SURFACES, surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
 /** Extra gravity used only for airtime so jumps feel weighty rather than floaty. */
@@ -303,6 +303,20 @@ export function collisionCircles(v: VehicleState): { x: number; z: number; r: nu
   ];
   if (off > r * 0.8) out.push({ x: v.x, z: v.z, r });
   return out;
+}
+
+/**
+ * The cross-slope that pushes the car sideways (rises to the right, positive). `v.slopeR` is the
+ * hillside's (the renderer tilts the body by it). A road across a hillside here leans with the
+ * hill (5-12%, far more than a real road's crossfall), and hands-off that pushed the player's car
+ * into a steady turn downhill (about a degree every 2 s, metres of drift per 100 m): at motorway
+ * speed on keyboard steering, an undamaged car swerved into the kerb. A real driver holds a
+ * touch of steering against it without thinking; AI drivers do (`steerTowards`' slope hold), a
+ * keyboard can't. So on paved ground the player's car is held straight; on loose ground (grass,
+ * dirt, sand...) the hill still pushes it about.
+ */
+export function sideSlope(v: VehicleState): number {
+  return v.driver === 'player' && !SURFACES[v.surface].loose ? 0 : v.slopeR;
 }
 
 function yawInertia(s: VehicleSpec): number {
@@ -636,7 +650,8 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   const Fy = FxF * sd + FyF * cd + FyR;
   // Gravity along the hill: climbing slows you, descending speeds you up.
   const gF = -GRAVITY * v.slopeF / Math.sqrt(1 + v.slopeF * v.slopeF);
-  const gL = GRAVITY * v.slopeR / Math.sqrt(1 + v.slopeR * v.slopeR); // rises to the right pushes you left
+  const sR = sideSlope(v);
+  const gL = GRAVITY * sR / Math.sqrt(1 + sR * sR); // rises to the right pushes you left
   const axl = Fx / m + (parked ? 0 : gF);
   vF += (axl + w * vL) * h;
   vL += (Fy / m + gL * (1 - kin) - w * vF) * h;
