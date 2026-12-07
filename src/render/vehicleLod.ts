@@ -117,7 +117,8 @@ function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
     // (Indicator / reversing overlays from carLamps.ts are added later too.)
     // Per-car extras (roof bars, spoilers, cabin clutter) stay live meshes: the template must not depend
     // on them, or each combination built (and merged) a template of its own the first time it drove past.
-    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && !o.userData.lampOverlay && !o.userData.perCar && o.name !== 'lod-part') out.push(o as THREE.Mesh);
+    // A door's pieces and its opening (doorRig.ts) are made the first time it opens: never merged.
+    if ((o as THREE.Mesh).isMesh && !o.userData.base?.hole && !o.userData.lampOverlay && !o.userData.perCar && !o.userData.door && o.name !== 'lod-part') out.push(o as THREE.Mesh);
   });
   return out;
 }
@@ -178,7 +179,8 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
       p = p.parent;
     }
     // Wheels have a coarser stand-in for the merged copy (vehicleHD.ts: same outline, far fewer triangles).
-    const g = farGeometry(mesh.geometry) ?? mesh.geometry;
+    // (a body mesh a door is cut from: its whole geometry, doors shut)
+    const g = farGeometry(mesh.geometry) ?? (mesh.userData.doorFull as THREE.BufferGeometry | undefined) ?? mesh.geometry;
     if (!g.attributes.position || g.morphAttributes.position) return;
     const mt = mesh.material as THREE.Material;
     if (!g.boundingSphere) g.computeBoundingSphere();

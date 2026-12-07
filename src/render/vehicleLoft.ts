@@ -447,9 +447,11 @@ export function glassTop(d: Design, z: number): number {
 }
 
 const MG = 18; // points up each side of the glasshouse section
+/** The roof rail: how far the side glass's top edge stays below the side/roof corner line (arc length). */
+export const SIDE_RAIL = 0.035;
 
-/** Right half of a glasshouse section, belt -> roof centre, with arc positions and the corner. */
-function glassRing(d: Design, z: number, gw: number): { pts: [number, number][]; s: number[]; sc: number } {
+/** The exact glasshouse section curve (right half, belt -> roof centre), its arc lengths and the corner. */
+function glassCurve(d: Design, z: number, gw: number): { q: [number, number][]; acc: number[]; sc: number } {
   const top = glassTop(d, z);
   const h = Math.max(0.0005, top - d.belt);
   const q = quarter(gw, h, d.nGlass, 160).map(([x, y]) => [x * (1 - (d.tumble * y) / Math.max(0.05, d.roof - d.belt)), d.belt + y] as [number, number]);
@@ -462,11 +464,30 @@ function glassRing(d: Design, z: number, gw: number): { pts: [number, number][];
     acc.push(acc[i - 1] + Math.hypot(dx, dy));
     if (sc < 0 && -dx > dy) sc = acc[i - 1];
   }
+  if (sc < 0) sc = acc[acc.length - 1] * 0.5;
+  return { q, acc, sc };
+}
+
+/** Right half of a glasshouse section, belt -> roof centre, with arc positions and the corner. */
+function glassRing(d: Design, z: number, gw: number): { pts: [number, number][]; s: number[]; sc: number } {
+  const { q, acc, sc } = glassCurve(d, z, gw);
   const total = acc[acc.length - 1];
-  if (sc < 0) sc = total * 0.5;
   const pts = resample(q, MG);
   const s = pts.map((_, i) => (i / (MG - 1)) * total);
   return { pts, s, sc };
+}
+
+/**
+ * Where a door's window frame ends on the glasshouse side at station z: the point `margin` (arc
+ * length) above the side glass's top edge, towards the roof. Returns its height and half-width.
+ */
+export function sideCut(d: Design, z: number, margin: number): [number, number] {
+  const { q, acc, sc } = glassCurve(d, z, sectionX(d, z, d.belt) - (d.glassInset ?? 0.002));
+  const s = clamp(sc - SIDE_RAIL + margin, 0, acc[acc.length - 1]);
+  let k = 1;
+  while (k < acc.length - 1 && acc[k] < s) k++;
+  const t = clamp((s - acc[k - 1]) / Math.max(1e-9, acc[k] - acc[k - 1]), 0, 1);
+  return [q[k - 1][1] + (q[k][1] - q[k - 1][1]) * t, q[k - 1][0] + (q[k][0] - q[k - 1][0]) * t];
 }
 
 export interface GlassKeys {
@@ -501,7 +522,7 @@ export function buildGlasshouse(kit: Kit, d: Design, keys: GlassKeys): void {
   const pil: boolean[][] = [];
   const wA = 0.045; // A-pillar half width
   const wC = 0.05;
-  const wTop = 0.035; // roof rail above the side glass
+  const wTop = SIDE_RAIL; // roof rail above the side glass
   const lean = Math.sqrt(1 + d.dloLean * d.dloLean);
   for (const z of zs) {
     const gw = sectionX(d, z, d.belt) - (d.glassInset ?? 0.002);

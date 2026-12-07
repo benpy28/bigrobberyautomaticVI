@@ -20,7 +20,9 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { VehicleSpec } from '../vehicle/specs';
 import { CHROME, CYL, GLASS, glow, mat, RIM } from './materials';
-import { buildGlasshouse, buildLower, Design, glassTop, Kit, Outline, patch, section, sectionX } from './vehicleLoft';
+import { buildGlasshouse, buildLower, Design, glassTop, Kit, Outline, patch, section, sectionX, sideCut } from './vehicleLoft';
+import { appendSoup, doorBottom, doorOutline, doorStations, emptySoup, inDoor, soupCount, splitSoup, type DoorShape, type Field, type Soup } from './doorCut';
+import { BodyCut, DoorRig, type DoorMaker } from './doorRig';
 import { contactShadow, fitText, liveryTexture, LiverySpec, plateAtlas, PLATE_COUNT, signTexture, tyreBumpMap } from './vehicleTex';
 
 // ------------------------------------------------------------------ materials
@@ -378,6 +380,9 @@ function hashf(n: number): number {
   return (x % 10007) / 10007;
 }
 
+/** How far a door's edge keeps clear of a wheel opening (m beyond the arch radius). */
+export const DOOR_ARCH_GAP = 0.07;
+
 const PAINT_VERT = /* glsl */ `
 attribute vec3 bodyPos;
 attribute vec3 bodyN;
@@ -446,14 +451,22 @@ if ( vWin > 0.0 ) discard;
   float side = smoothstep( 0.55, 0.8, abs( vBN.x ) );
   float top = smoothstep( 0.5, 0.75, vBN.y );
   float gw = uSeam2.w;
-  // Doors: vertical shut lines and the bottom edge.
+  // Doors: vertical shut lines and the bottom edge; near a wheel opening the door's edge follows
+  // an arc round it (DOOR_ARCH_GAP: the same outline the door is cut along, doorCut.ts).
   if ( side > 0.0 && bp.y > uSeam2.y && bp.y < uSeam2.z ) {
+    float ra = uArch.z + ${DOOR_ARCH_GAP.toFixed(3)};
+    float dF = length( vec2( bp.z - uArch.x, bp.y - uArch.w ) ) - ra;
+    float dR = length( vec2( bp.z - uArch.y, bp.y - uArch.w ) ) - ra;
+    float clear = step( 0.0, min( dF, dR ) );
     float d = min( min( abs( bp.z - uSeam.x ), abs( bp.z - uSeam.y ) ), min( abs( bp.z - uSeam.z ), abs( bp.z - uSeam.w ) ) );
-    pGap = max( pGap, gapLine( d, gw ) * side );
+    pGap = max( pGap, gapLine( d, gw ) * side * clear );
     float zlo = min( uSeam.x, min( uSeam.y, min( uSeam.z, uSeam.w ) ) );
     float zhi = max( uSeam.x, uSeam.y );
     zhi = max( zhi, uSeam.z < 50.0 ? uSeam.z : zhi );
-    if ( bp.z > zlo && bp.z < zhi ) pGap = max( pGap, gapLine( bp.y - uSeam2.x, gw ) * side );
+    if ( bp.z > zlo && bp.z < zhi ) {
+      pGap = max( pGap, gapLine( bp.y - uSeam2.x, gw ) * side * clear );
+      pGap = max( pGap, gapLine( min( abs( dF ), abs( dR ) ), gw ) * side * step( uSeam2.x, bp.y ) );
+    }
   }
   // Bonnet: across the cowl and along the wings.
   if ( uHood.x < 50.0 && bp.z > uHood.x - 0.01 && bp.y > uSeam2.z - 0.25 ) {
@@ -840,7 +853,7 @@ function finishFor(spec: VehicleSpec, color: number): 'metal' | 'solid' | 'matte
   return WHITE_ISH(color) || color === 0x111111 || color === 0x111827 || hashf(color) < 0.35 ? 'solid' : 'metal';
 }
 
-function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
+export function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
   const L = spec.length;
   const W = spec.width;
   const H = spec.height;
@@ -1099,6 +1112,12 @@ function styleFor(spec: VehicleSpec, color: number, wheelR: number): Style {
     rim = 'truck';
   }
   if (b === 'truck' || b === 'bus' || b === 'van' || b === 'pickup') d.ar = wheelR + 0.07;
+  // The front door's rear shut line runs along the B-pillar's front edge: the pillar stays on the
+  // body when the door opens (doorRig.ts), the door takes its window frame with it.
+  if (doors.length >= 2) {
+    const p = d.pillars.find((pz) => Math.abs(pz - doors[1]) < 0.12);
+    if (p !== undefined) doors[1] = p + d.pillarW / 2 + 0.002;
+  }
 
   const s0 = section(d, (d.zfb + d.zrb) / 2);
   const hwH = sectionX(d, d.zfb + 0.3, d.belt - 0.05) * 0.8;
@@ -1309,6 +1328,8 @@ interface Part {
   role: string;
   pos: THREE.Vector3;
   lower: boolean;
+  /** Vertices of the left door, the rest of the body, the right door, in that order (doorCut.ts). */
+  split?: [number, number, number];
 }
 
 interface Template {
@@ -1320,12 +1341,16 @@ interface Template {
   plateR: THREE.Vector3 | null;
   extras: (body: THREE.Group, root: THREE.Group, color: number) => { sirenRed: THREE.Mesh[]; sirenBlue: THREE.Mesh[] };
   anchors: Anchors;
+  /** The front doors' shapes (left, right), when the body has them. */
+  doors: (DoorCutSpec | null)[];
+  /** Their extra pieces (edges, inner card, opening), built the first time one opens. */
+  doorKits: (DoorKit | null | undefined)[];
 }
 
 const templates = new Map<string, Template>();
 
 /** Turn the kit's buckets into centred geometries (bodyPos keeps the absolute body-space copy). */
-function bake(kit: Kit, L: number): Part[] {
+function bake(kit: Kit, L: number, splits?: Map<string, [number, number, number]>): Part[] {
   const parts: Part[] = [];
   for (const [key, t] of kit.buckets) {
     if (!t.pos.length) continue;
@@ -1365,7 +1390,7 @@ function bake(kit: Kit, L: number): Part[] {
     g.setAttribute('win', new THREE.BufferAttribute(new Float32Array(t.win), 1));
     g.setAttribute('win2', new THREE.BufferAttribute(new Float32Array(t.win2), 1));
     g.computeBoundingSphere();
-    parts.push({ geo: g, mat: m, role, pos: c, lower });
+    parts.push({ geo: g, mat: m, role, pos: c, lower, split: splits?.get(key) });
   }
   return parts;
 }
@@ -1383,10 +1408,13 @@ export function releaseKindHD(kind: string): void {
     for (const [k, g] of glassGeos) {
       if (!k.startsWith(prefix)) continue;
       glassGeos.delete(k);
+      dropRanges(g.uuid);
       g.dispose();
     }
+    dropRanges(p.geo.uuid);
     p.geo.dispose();
   }
+  for (const k of t.doorKits) for (const p of [...(k?.door ?? []), ...(k?.hole ?? [])]) p.geo.dispose();
   if (t.livery) {
     // The kind's paints map this livery: they go with it (not disposed: their program stays shared).
     for (const k of [...paintCache.keys()]) if (k.startsWith(kind + '|')) paintCache.delete(k);
@@ -1402,7 +1430,8 @@ function template(spec: VehicleSpec, color: number, wheelR: number): Template {
   const kit = new Kit(spec.length / 2, spec.width / 2);
   const res = buildBody(kit, spec, st);
   const lv = liveryFor(spec, st);
-  const parts = bake(kit, spec.length);
+  const doors = spec.body === 'bus' ? [null, null] : [doorCutSpec(st, 1), doorCutSpec(st, -1)];
+  const parts = bake(kit, spec.length, carveDoors(kit, doors));
   // The buckets (plain number arrays, several MB a kind) are copied into the parts: let them go even
   // though closures made while building (the per-car extras) keep the builder's scope alive.
   kit.buckets.clear();
@@ -1417,7 +1446,7 @@ function template(spec: VehicleSpec, color: number, wheelR: number): Template {
     p.geo.setAttribute('gwipe', new THREE.BufferAttribute(w, 4));
     p.geo.setAttribute('gscr', new THREE.BufferAttribute(sc, 2));
   }
-  t = { parts, st, livery: lv ? liveryTexture(lv) : null, axles: st.d.axles, plateF: res.plateF, plateR: res.plateR, extras: res.extras, anchors: res.anchors };
+  t = { parts, st, livery: lv ? liveryTexture(lv) : null, axles: st.d.axles, plateF: res.plateF, plateR: res.plateR, extras: res.extras, anchors: res.anchors, doors, doorKits: [undefined, undefined] };
   if (spec.body === 'truck' && spec.kind !== 'armored') t.axles = [spec.wheelBase / 2, -spec.wheelBase / 2 + 0.2, -spec.wheelBase / 2 - 1.1];
   templates.set(key, t);
   return t;
@@ -2319,134 +2348,385 @@ export interface BodyHD {
   rim: RimDesign;
   /** Brake dust on the wheels, 0..1. */
   rimDust: number;
-  /** The driver's door, hinged at its front edge (hidden while shut: the body's painted door shows). */
-  door?: DriverDoor;
+  /** The front doors on their hinges (left = the driver's, right), cut from this body (doorRig.ts). */
+  doors: (DoorRig | undefined)[];
+}
+
+// ------------------------------------------------------------------ doors
+
+/** How far the door's window frame reaches past the side glass towards the roof (its black surround). */
+const FRAME_MARGIN = 0.03;
+/** Depth of the painted jambs round the opening. */
+const JAMB = 0.11;
+
+/** Where a front door is cut from the body: its side-view shape and the fields that bound it (doorCut.ts). */
+interface DoorCutSpec {
+  side: 1 | -1;
+  shape: DoorShape;
+  fields: Field[];
+  hinge: THREE.Vector3;
+  lean: number;
+  /** Highest point of the window frame. */
+  yTop: number;
+}
+
+/** A front door's region, from the body's shut lines (the same ones the paint shader draws). */
+function doorCutSpec(st: Style, sx: 1 | -1): DoorCutSpec | null {
+  const d = st.d;
+  if (st.doors.length < 2) return null;
+  const z0 = st.doors[0];
+  const z1 = st.doors[1];
+  if (z0 - z1 < 0.5) return null;
+  const shape: DoorShape = { z0, z1, yb: st.info.doorBottom, belt: d.belt, arches: d.axles.map((a) => [a, d.wheelR, d.ar + DOOR_ARCH_GAP] as [number, number, number]) };
+  // Top of the window frame along the door (a table: the glasshouse curve is costly to evaluate).
+  const zA = z1 - 0.05;
+  const n = Math.ceil((z0 - zA + 0.05) / 0.01) + 1;
+  const top = new Float64Array(n);
+  let yTop = d.belt;
+  for (let i = 0; i < n; i++) {
+    const z = Math.min(d.zfb - 0.001, Math.max(d.zrb + 0.001, zA + i * 0.01));
+    top[i] = d.open ? d.belt + 0.07 : sideCut(d, z, FRAME_MARGIN)[0];
+    yTop = Math.max(yTop, top[i]);
+  }
+  const topAt = (z: number) => {
+    const f = Math.min(n - 1.001, Math.max(0, (z - zA) / 0.01));
+    const i = Math.floor(f);
+    return top[i] + (top[i + 1] - top[i]) * (f - i);
+  };
+  const hw = d.W / 2;
+  const fields: Field[] = [
+    (_x, _y, z) => z0 - z,
+    (_x, _y, z) => z - z1,
+    (_x, y) => y - shape.yb,
+    (x) => sx * x - 0.3 * hw,
+    (_x, y, z) => topAt(z) - y,
+  ];
+  for (const [az, ay, r] of shape.arches) fields.push((_x, y, z) => Math.hypot(z - az, y - ay) - r);
+  if (d.dloLean > 0.2 && !d.open) {
+    // A coupe's window leans forward at the back: the frame follows it, the C-pillar stays.
+    const k = Math.sqrt(1 + d.dloLean * d.dloLean);
+    fields.push((_x, y, z) => (y <= d.belt ? 1 : (z - (d.dloRear + (y - d.belt) * d.dloLean)) / k + FRAME_MARGIN));
+  }
+  // The hinge line: just inside the skin at the door's front edge, leaning in with the body side.
+  const yLo = doorBottom(shape, z0);
+  let xh = 0;
+  for (let i = 0; i <= 6; i++) xh = Math.max(xh, sectionX(d, z0, yLo + ((d.belt - yLo) * i) / 6));
+  const lean = Math.min(0.12, Math.max(0, Math.atan2(sectionX(d, z0, yLo) - sectionX(d, z0, d.belt), d.belt - yLo) * 0.5));
+  return { side: sx, shape, fields, hinge: new THREE.Vector3(sx * (xh - 0.035), (yLo + d.belt) / 2, z0), lean, yTop };
+}
+
+/** Bodywork buckets a door can take triangles from (besides those on its own side). */
+const DOOR_SHARED = new Set(['paint|lower|M', 'paint|gh|MC', 'liner||MC', 'gloss||MC', 'chrome||M']);
+
+/**
+ * Cut the front doors out of the kit's buckets: each bucket's triangles are reordered as
+ * [left door | the rest | right door] (clipped along the doors' outlines), so one draw range shows
+ * the body without either door. Returns the vertex counts per bucket that has a door in it.
+ */
+function carveDoors(kit: Kit, doors: (DoorCutSpec | null)[]): Map<string, [number, number, number]> {
+  const out = new Map<string, [number, number, number]>();
+  for (const [key, t] of kit.buckets) {
+    const region = key.split('|')[2] ?? '';
+    const parts: [Soup, Soup, Soup] = [emptySoup(), t, emptySoup()];
+    for (let s = 0; s < 2; s++) {
+      const dc = doors[s];
+      if (!dc || !(region.endsWith(s ? 'R' : 'L') || DOOR_SHARED.has(key))) continue;
+      const r = splitSoup(parts[1], dc.fields);
+      parts[s * 2] = r.inside;
+      parts[1] = r.outside;
+    }
+    const nL = soupCount(parts[0]);
+    const nR = soupCount(parts[2]);
+    if (!nL && !nR) continue;
+    const all = parts[0];
+    appendSoup(all, parts[1]);
+    appendSoup(all, parts[2]);
+    t.pos = all.pos;
+    t.nrm = all.nrm;
+    t.uv = all.uv;
+    t.win = all.win;
+    t.win2 = all.win2;
+    out.set(key, [nL, soupCount(all) - nL - nR, nR]);
+  }
+  return out;
+}
+
+/** A door's own pieces and its opening (per kind and side): edges, inner card, jambs, the cabin behind. */
+interface DoorKit {
+  door: Part[];
+  hole: Part[];
+}
+
+/** Quads between two polylines A and B (same length), facing `face(i)`, into `kit` under `key(i)`. */
+function strip(kit: Kit, key: (i: number) => string, A: THREE.Vector3[], B: THREE.Vector3[], face: (i: number) => THREE.Vector3): void {
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  for (let i = 0; i + 1 < A.length; i++) {
+    const n = face(i);
+    const a = A[i], b = A[i + 1], c = B[i + 1], e = B[i];
+    e1.subVectors(b, a);
+    e2.subVectors(e, a);
+    const k = key(i);
+    if (e1.cross(e2).dot(n) >= 0) {
+      kit.tri(k, a, b, c, n, n, n);
+      kit.tri(k, a, c, e, n, n, n);
+    } else {
+      kit.tri(k, a, c, b, n, n, n);
+      kit.tri(k, a, e, c, n, n, n);
+    }
+  }
+}
+
+/** Build the parts of a door the body doesn't have: its edges and inner card, the opening's jambs and cabin. */
+function buildDoorKit(st: Style, dc: DoorCutSpec, L: number): DoorKit {
+  const d = st.d;
+  const s = dc.shape;
+  const sx = dc.side;
+  const outer = (z: number, y: number) => sectionX(d, z, Math.min(y, d.belt));
+  const gwAt = (z: number) => sectionX(d, z, d.belt) - (d.glassInset ?? 0.002);
+  // The door's thickness, skin to inner card: deep at the bottom, at the glass line at the top.
+  const thick = (z: number, y: number) => {
+    const tb = Math.max(0.03, outer(z, d.belt) - (gwAt(z) - 0.012));
+    const t0 = Math.max(tb + 0.035, 0.1);
+    const f = Math.min(1, Math.max(0, (y - s.yb) / Math.max(0.05, s.belt - s.yb)));
+    return t0 + (tb - t0) * f;
+  };
+  const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  const dk = new Kit(L / 2, d.W / 2);
+  const hk = new Kit(L / 2, d.W / 2);
+  // The outline (rear edge down, along the bottom and the arcs, front edge up) and its inward normals.
+  const ol = doorOutline(s);
+  const inward: THREE.Vector3[] = [];
+  for (let i = 0; i + 1 < ol.length; i++) {
+    const tz = ol[i + 1][0] - ol[i][0];
+    const ty = ol[i + 1][1] - ol[i][1];
+    const l = Math.hypot(tz, ty) || 1;
+    inward.push(V(0, tz / l, -ty / l));
+  }
+  const at = (f: (z: number, y: number) => number) => ol.map(([z, y]) => V(sx * f(z, y), y, z));
+  const skin = at((z, y) => outer(z, y));
+  const card = at((z, y) => outer(z, y) - thick(z, y));
+  const jamb = at((z, y) => outer(z, y) - JAMB);
+  const far = ol.map(([z, y]) => V(-sx * (outer(z, y) - 0.07), y, z));
+
+  // ---- the door: shut faces round its edge (painted), the inner card, the waist seal, the trim.
+  strip(dk, () => 'paint||D', skin, card, (i) => inward[i].clone().negate());
+  const zs = doorStations(s, 0.03);
+  const R = 10;
+  const into = V(-sx, 0, 0);
+  const grid: THREE.Vector3[][] = zs.map((z) => {
+    const y0 = doorBottom(s, z);
+    const row: THREE.Vector3[] = [];
+    for (let j = 0; j <= R; j++) {
+      const y = y0 + ((s.belt - y0) * j) / R;
+      row.push(V(sx * (outer(z, y) - thick(z, y)), y, z));
+    }
+    return row;
+  });
+  const band = s.belt - Math.min(0.14, (s.belt - s.yb) * 0.3);
+  for (let i = 0; i + 1 < grid.length; i++) {
+    const A = grid[i];
+    const B = grid[i + 1];
+    // Moulded plastic below, a cloth band under the window.
+    strip(dk, (j) => ((A[j].y + A[j + 1].y) / 2 > band ? 'liner||D' : 'plasticOld||D'), A, B, () => into);
+  }
+  // Waist seal: from the card's top edge up to the shell's inner edge, under the glass.
+  {
+    const A: THREE.Vector3[] = [];
+    const B: THREE.Vector3[] = [];
+    for (const z of zs) {
+      const xc = outer(z, s.belt) - thick(z, s.belt);
+      // Height of the shell where it comes in to the card's line (the shoulder curves in above the belt).
+      let lo = s.belt;
+      let hi = section(d, z).yTop;
+      for (let k = 0; k < 20; k++) {
+        const m = (lo + hi) / 2;
+        if (sectionX(d, z, m) > xc) lo = m;
+        else hi = m;
+      }
+      A.push(V(sx * xc, s.belt, z));
+      B.push(V(sx * xc, lo + 0.004, z));
+    }
+    strip(dk, () => 'rubber||D', A, B, () => into);
+  }
+  // Trim on the card: armrest with a pull, the release handle, a speaker, a map pocket, window switches.
+  const len = s.z0 - s.z1;
+  const hgt = s.belt - s.yb;
+  const cardX = (z: number, y: number) => outer(z, y) - thick(z, y);
+  const fits = (z: number, y: number, rz: number, ry: number) => inDoor(s, z - rz, y - ry) && inDoor(s, z + rz, y - ry) && inDoor(s, z - rz, y + ry) && inDoor(s, z + rz, y + ry);
+  const trim = (m: string, z: number, y: number, w: number, h: number, l: number, out: number, geo?: THREE.BufferGeometry, rz = 0) => {
+    dk.add(m, '', geo ?? roundedUnit(w, h, l), xf(sx * (cardX(z, y) - out), y, z, w, h, l, 0, 0, rz), 'D');
+  };
+  const ya = s.belt - Math.min(0.22, hgt * 0.38);
+  const za0 = s.z1 + Math.min(0.12, len * 0.1);
+  const za1 = s.z0 - Math.min(0.32, len * 0.28);
+  if (za1 - za0 > 0.2 && fits((za0 + za1) / 2, ya, (za1 - za0) / 2, 0.03)) {
+    const zc = (za0 + za1) / 2;
+    trim('plasticOld', zc, ya - 0.01, 0.1, 0.06, za1 - za0, 0.04);
+    trim('liner', zc - 0.03, ya + 0.025, 0.08, 0.02, za1 - za0 - 0.1, 0.045);
+    trim('satin', za1 - 0.12, ya + 0.08, 0.03, 0.03, 0.2, 0.045);
+    trim('satin', za1 - 0.06, ya + 0.034, 0.05, 0.012, 0.1, 0.05);
+  }
+  {
+    const zh = s.z0 - 0.2;
+    const yh = s.belt - 0.08;
+    if (fits(zh, yh, 0.07, 0.02)) {
+      trim('satin', zh, yh, 0.03, 0.06, 0.17, 0.01);
+      trim('chrome', zh, yh, 0.025, 0.025, 0.12, 0.02);
+    }
+  }
+  const ysp = s.yb + Math.min(0.17, hgt * 0.3);
+  const mid = (s.z0 + s.z1) / 2;
+  for (const zsp of [s.z0 - 0.22, s.z1 + 0.25, mid]) {
+    if (!fits(zsp, ysp, 0.09, 0.09)) continue;
+    // A speaker in the lower card (a grille over a dark cone), a map pocket along from it.
+    trim('satin', zsp, ysp, 0.17, 0.03, 0.17, 0.012, CYL16, Math.PI / 2);
+    trim('satin', zsp, ysp, 0.14, 0.03, 0.14, 0.02, CYL16, Math.PI / 2);
+    const front = zsp > mid;
+    const zp0 = front ? s.z1 + 0.08 : zsp + 0.14;
+    const zp1 = front ? zsp - 0.14 : s.z0 - 0.15;
+    const lp = zp1 - zp0;
+    if (lp > 0.2 && fits((zp0 + zp1) / 2, ysp - 0.02, lp / 2, 0.06)) trim('plasticOld', (zp0 + zp1) / 2, ysp - 0.02, 0.05, 0.12, lp, 0.025);
+    break;
+  }
+  // Hinges at the front edge.
+  const yf = doorBottom(s, s.z0);
+  for (const f of [0.22, 0.72]) {
+    const y = yf + (s.belt - yf) * f;
+    dk.add('satin', '', roundedUnit(0.05, 0.07, 0.05), xf(sx * (outer(s.z0, y) - 0.05), y, s.z0 - 0.012, 0.05, 0.07, 0.05), 'D');
+  }
+
+  // ---- the opening: painted jambs, a scuff plate on the sill, the cabin behind (floor, walls, far door).
+  strip(hk, () => 'paint||D', skin, jamb, (i) => inward[i]);
+  strip(hk, (i) => (inward[i].y > 0.6 ? 'floor||D' : 'cabin||D'), jamb, far, (i) => inward[i]);
+  {
+    const A: THREE.Vector3[] = [];
+    const B: THREE.Vector3[] = [];
+    for (const [z, y] of ol) {
+      if (Math.abs(y - s.yb) > 1e-6 || z < s.z1 + 0.01 || z > s.z0 - 0.01) continue;
+      A.push(V(sx * (outer(z, y) - 0.012), y + 0.003, z));
+      B.push(V(sx * (outer(z, y) - JAMB + 0.015), y + 0.003, z));
+    }
+    if (A.length > 1) strip(hk, () => 'steel||D', A, B, () => V(0, 1, 0));
+  }
+  {
+    const back = V(sx, 0, 0);
+    const fg = zs.map((z) => {
+      const y0 = doorBottom(s, z);
+      return [0, 1, 2, 3, 4].map((j) => {
+        const y = y0 + ((s.belt - y0) * j) / 4;
+        return V(-sx * (outer(z, y) - 0.07), y, z);
+      });
+    });
+    for (let i = 0; i + 1 < fg.length; i++) {
+      const A = fg[i];
+      const B = fg[i + 1];
+      strip(hk, () => 'plasticOld||D', A, B, () => back);
+    }
+  }
+  return { door: bake(dk, L), hole: bake(hk, L) };
+}
+
+const doorRanges = new Map<string, THREE.BufferGeometry>();
+/** `src` drawing only [start, start + count): the same buffers (no copy), a different draw range. */
+function rangeGeo(src: THREE.BufferGeometry, start: number, count: number): THREE.BufferGeometry {
+  if (start === 0 && count >= src.attributes.position.count) return src;
+  const key = `${src.uuid}|${start}|${count}`;
+  let g = doorRanges.get(key);
+  if (g) return g;
+  g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(src.attributes)) g.setAttribute(name, a);
+  g.setDrawRange(start, count);
+  g.boundingSphere = src.boundingSphere;
+  g.boundingBox = src.boundingBox;
+  doorRanges.set(key, g);
+  return g;
 }
 
 /**
- * The driver's (front-left, +x) door as a separate piece that only exists on screen while it's open:
- * `pivot` (at the hinge line; rotation.y = -angle swings it out) holds the door skin, its inner trim
- * and window; `hole` is the dark opening that covers the painted door in the body meanwhile. Both are
- * hidden when shut, so a closed car draws nothing extra.
+ * The inside face of `src`'s triangles [start, start + count): a copy with the winding and normals
+ * turned round (the shell's glass is one-sided; an open door shows its window from inside).
  */
-export interface DriverDoor {
-  pivot: THREE.Group;
-  hole: THREE.Group;
-}
-
-/** The view into the cabin through an open door: seat side and backrest, carpet, sill, dash end. */
-let openingTex: THREE.CanvasTexture | null = null;
-function openingTexture(): THREE.CanvasTexture {
-  if (openingTex) return openingTex;
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const g = c.getContext('2d')!;
-  // u: 0 at the front (hinge) .. 1 at the B-pillar; canvas top = top of the opening
-  const bg = g.createLinearGradient(0, 0, 0, 128);
-  bg.addColorStop(0, '#0d0d0f');
-  bg.addColorStop(0.6, '#1c1c1f');
-  bg.addColorStop(1, '#141416');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 128);
-  // end of the dashboard and the footwell
-  g.fillStyle = '#121214';
-  g.fillRect(0, 0, 40, 62);
-  g.fillStyle = '#232326';
-  g.fillRect(0, 96, 80, 20);
-  const rr = (x: number, y: number, w: number, h: number, r: number, fill: string | CanvasGradient) => {
-    g.fillStyle = fill;
-    g.beginPath();
-    g.moveTo(x + r, y);
-    g.arcTo(x + w, y, x + w, y + h, r);
-    g.arcTo(x + w, y + h, x, y + h, r);
-    g.arcTo(x, y + h, x, y, r);
-    g.arcTo(x, y, x + w, y, r);
-    g.fill();
-  };
-  // backrest (rear), then the cushion with its bolster catching the light
-  const back = g.createLinearGradient(160, 0, 240, 0);
-  back.addColorStop(0, '#3b3b41');
-  back.addColorStop(1, '#2a2a2f');
-  rr(168, 6, 62, 78, 12, back);
-  const cush = g.createLinearGradient(0, 56, 0, 96);
-  cush.addColorStop(0, '#5a5a62');
-  cush.addColorStop(0.25, '#45454c');
-  cush.addColorStop(1, '#2c2c31');
-  rr(86, 58, 150, 36, 10, cush);
-  // seat base and runners
-  g.fillStyle = '#0e0e10';
-  g.fillRect(96, 94, 130, 8);
-  // carpet and the sill's kick plate
-  g.fillStyle = '#1b1b1d';
-  g.fillRect(0, 102, 256, 14);
-  g.fillStyle = '#7b7d82';
-  g.fillRect(0, 116, 256, 5);
-  g.fillStyle = '#2a2b2e';
-  g.fillRect(0, 121, 256, 7);
-  openingTex = new THREE.CanvasTexture(c);
-  openingTex.colorSpace = THREE.SRGBColorSpace;
-  openingTex.anisotropy = 4;
-  return openingTex;
-}
-
-/** Build the driver's door (shell panels only; doors open outward round a vertical hinge). */
-function driverDoor(body: THREE.Group, st: Style, color: number, look: Look): DriverDoor | undefined {
-  const d = st.d;
-  if (st.doors.length < 2) return undefined;
-  const z0 = st.doors[0], z1 = st.doors[1];
-  const len = z0 - z1;
-  if (len < 0.5) return undefined;
-  const yb = st.info.doorBottom - 0.04, yt = d.belt + 0.01;
-  const ym = (yb + yt) / 2, hgt = yt - yb;
-  // the side of the body over the door's length (widest point: the opening panel sits just proud of it)
-  let xMax = 0;
-  for (let i = 0; i <= 4; i++) for (const y of [yb + 0.05, ym, yt - 0.03]) xMax = Math.max(xMax, sectionX(d, z0 - (len * i) / 4, y));
-  const xh = sectionX(d, z0, ym);
-  const pivot = new THREE.Group();
-  pivot.position.set(xh, 0, z0);
-  const add = (parent: THREE.Object3D, m: THREE.Material, x: number, y: number, z: number, w: number, h: number, l: number, geo?: THREE.BufferGeometry) => {
-    const mesh = new THREE.Mesh(geo ?? roundedUnit(w, h, l), m);
-    mesh.scale.set(w, h, l);
-    mesh.position.set(x, y, z);
-    parent.add(mesh);
-    return mesh;
-  };
-  // outer skin in the car's paint (clear-coat), the trim panel inside: grey, an armrest, a pocket
-  add(pivot, paintHD(color), -0.025, ym, -len / 2, 0.05, hgt, len).castShadow = true;
-  const trimM = std('doorTrim', () => new THREE.MeshStandardMaterial({ color: 0x4a4947, roughness: 0.8 }));
-  add(pivot, trimM, -0.06, ym + 0.01, -len / 2 - 0.01, 0.03, hgt - 0.05, len - 0.07);
-  add(pivot, material('plasticOld'), -0.085, ym + hgt * 0.12, -len * 0.55, 0.05, 0.05, len * 0.55);
-  add(pivot, material('plastic'), -0.08, yb + hgt * 0.22, -len * 0.45, 0.03, hgt * 0.22, len * 0.6);
-  add(pivot, material('satin'), -0.08, ym + hgt * 0.3, -0.18, 0.02, 0.03, 0.09);
-  if (!d.open) {
-    // the window in a thin frame, up to the roof line
-    const top = glassTop(d, (z0 + z1) / 2) - 0.05;
-    const gh = top - yt;
-    if (gh > 0.15) {
-      const gz0 = z0 - 0.1, gz1 = z1 + 0.05, gl = gz0 - gz1, gc = (gz0 + gz1) / 2 - z0;
-      add(pivot, GLASS, -0.04, yt + gh / 2, gc, 0.012, gh, gl, glassFor(roundedUnit(0.012, gh, gl), look));
-      const fm = paintHD(color);
-      add(pivot, fm, -0.04, top + 0.015, gc, 0.035, 0.03, gl + 0.06);
-      add(pivot, material('satin'), -0.04, yt + gh / 2, gz1 - z0 - 0.015, 0.035, gh + 0.03, 0.03);
-      add(pivot, material('satin'), -0.04, yt + gh / 2, gz0 - z0 + 0.015, 0.035, gh + 0.03, 0.03);
+function backGeo(src: THREE.BufferGeometry, start: number, count: number): THREE.BufferGeometry {
+  const key = `${src.uuid}|back|${start}|${count}`;
+  let g = doorRanges.get(key);
+  if (g) return g;
+  g = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(src.attributes)) {
+    const k = a.itemSize;
+    const arr = new Float32Array(count * k);
+    for (let v = 0; v < count; v++) {
+      // Swap each triangle's 2nd and 3rd corners.
+      const r = v % 3;
+      const from = start + v + (r === 1 ? 1 : r === 2 ? -1 : 0);
+      for (let c = 0; c < k; c++) arr[v * k + c] = a.getComponent(from, c) * (name === 'normal' ? -1 : 1);
     }
+    g.setAttribute(name, new THREE.BufferAttribute(arr, k));
   }
-  pivot.visible = false;
-  body.add(pivot);
-  // the opening: the cabin seen through it (seat, carpet, sill), the B-pillar's edge behind it
-  const hole = new THREE.Group();
-  const view = new THREE.Mesh(
-    new THREE.PlaneGeometry(len - 0.03, hgt - 0.01).rotateY(Math.PI / 2),
-    std('doorOpening', () => new THREE.MeshStandardMaterial({ map: openingTexture(), roughness: 0.9 })),
-  );
-  view.position.set(xMax + 0.008, ym + 0.005, z0 - len / 2);
-  hole.add(view);
-  add(hole, std('doorSeal', () => new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.7 })), xMax + 0.005, ym, z1 + 0.012, 0.02, hgt, 0.03);
-  add(hole, std('doorSeal', () => new THREE.MeshStandardMaterial({ color: 0x0c0c0d, roughness: 0.7 })), xMax + 0.005, ym, z0 - 0.012, 0.02, hgt, 0.03);
-  hole.visible = false;
-  body.add(hole);
-  return { pivot, hole };
+  g.computeBoundingSphere();
+  doorRanges.set(key, g);
+  return g;
+}
+
+/** Forget (and free) the draw-range views of a geometry that is going away. */
+function dropRanges(uuid: string): void {
+  for (const [k, g] of doorRanges) {
+    if (!k.startsWith(uuid + '|')) continue;
+    doorRanges.delete(k);
+    g.dispose();
+  }
+}
+
+/** Ultra: builds a front door from its kind's cut (once per car, the first time it opens). */
+class DoorMakerHD implements DoorMaker {
+  constructor(
+    private readonly t: Template,
+    private readonly s: number,
+    private readonly paint: THREE.Material,
+    /** Body meshes with a cut: the mesh, its part, its full geometry. */
+    private readonly cuts: [THREE.Mesh, Part, THREE.BufferGeometry][],
+    /** The lower body's paint mesh (dents and burns show on the door's edges too). */
+    private readonly lower: THREE.Mesh | null,
+  ) {}
+
+  make(rig: DoorRig): void {
+    const t = this.t;
+    const dc = t.doors[this.s]!;
+    let kit = t.doorKits[this.s];
+    if (!kit) kit = t.doorKits[this.s] = buildDoorKit(t.st, dc, t.st.d.L);
+    // The door's share of the body: the same buffers, its own draw range, the body mesh's material.
+    for (const [mesh, p, full] of this.cuts) {
+      const [nL, nRest, nR] = p.split!;
+      const n = this.s ? nR : nL;
+      if (!n) continue;
+      const piece = new THREE.Mesh(rangeGeo(full, this.s ? nL + nRest : 0, n), mesh.material);
+      const base = mesh.userData.base as { p: THREE.Vector3; s: THREE.Vector3 } | undefined;
+      piece.position.copy(base?.p ?? p.pos);
+      piece.scale.copy(base?.s ?? mesh.scale);
+      piece.castShadow = mesh.castShadow;
+      piece.receiveShadow = mesh.receiveShadow;
+      rig.addPiece(piece, mesh);
+      if (p.mat === 'glass') {
+        const back = new THREE.Mesh(backGeo(full, this.s ? nL + nRest : 0, n), mesh.material);
+        back.position.copy(piece.position);
+        back.scale.copy(piece.scale);
+        rig.addPiece(back, mesh);
+      }
+    }
+    const mk = (p: Part) => {
+      const m = new THREE.Mesh(p.geo, p.mat === 'paint' ? this.paint : material(p.mat));
+      m.position.copy(p.pos);
+      m.receiveShadow = true;
+      return m;
+    };
+    const src = (p: Part) => (p.mat === 'paint' && this.lower ? this.lower : undefined);
+    for (const p of kit.door) {
+      const m = mk(p);
+      m.castShadow = p.mat === 'paint' || p.mat === 'plasticOld';
+      rig.addPiece(m, src(p));
+    }
+    for (const p of kit.hole) rig.addOpening(mk(p), src(p));
+  }
 }
 
 /** Build the detailed body for `spec` into `body` (and its contact shadow into `root`). */
@@ -2463,6 +2743,7 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
   const sirenBlue: THREE.Mesh[] = [];
   const detail: THREE.Mesh[] = [];
   let lowerMesh: THREE.Mesh | null = null;
+  const cuts: [THREE.Mesh, Part, THREE.BufferGeometry][] = [];
   for (const p of t.parts) {
     const m = new THREE.Mesh(p.mat === 'glass' ? glassFor(p.geo, look) : p.geo, p.mat === 'paint' ? pm : material(look.oldPlastic && p.mat === 'plastic' ? 'plasticOld' : p.mat));
     m.position.copy(p.pos);
@@ -2478,6 +2759,7 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
     if (p.role === 'sirenR') sirenRed.push(m);
     if (p.role === 'sirenB') sirenBlue.push(m);
     if (p.role === 'detail') detail.push(m);
+    if (p.split) cuts.push([m, p, m.geometry]);
     body.add(m);
   }
   // Plates.
@@ -2590,8 +2872,24 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
       hole.add(ring);
     }
   };
-  const door = spec.body === 'bus' ? undefined : driverDoor(body, st, color, look);
-  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust, door };
+  // The front doors: cut from this body (the shared geometry is already split, carveDoors), built
+  // the first time one opens. Shut, the body draws exactly as before.
+  const doors: (DoorRig | undefined)[] = [undefined, undefined];
+  if (cuts.length) {
+    const bodyCut = new BodyCut();
+    for (const [m, p, full] of cuts) {
+      const [nL, nRest, nR] = p.split!;
+      m.userData.doorFull = full;
+      bodyCut.meshes.push({ mesh: m, geo: [full, rangeGeo(full, nL, nRest + nR), rangeGeo(full, 0, nL + nRest), rangeGeo(full, nL, nRest)] });
+    }
+    for (let s = 0; s < 2; s++) {
+      const dc = t.doors[s];
+      if (!dc) continue;
+      const sh = dc.shape;
+      doors[s] = new DoorRig(body, bodyCut, dc.side, dc.hinge, dc.lean, { z0: sh.z0, z1: sh.z1, y0: sh.yb, y1: dc.yTop }, new DoorMakerHD(t, s, pm, cuts, lowerMesh));
+    }
+  }
+  return { placeHole, paint, brake, sirenRed, sirenBlue, seat: { ...st.seat }, axles: t.axles, rim: look.rim, rimDust: look.rimDust, doors };
 }
 
 const glassGeos = new Map<string, THREE.BufferGeometry>();

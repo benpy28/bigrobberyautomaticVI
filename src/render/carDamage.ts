@@ -5,7 +5,9 @@
  *    the car's motion: a door swings open and slams about as you corner and brake, a popped
  *    bonnet flaps in the wind, the boot lid bounces, a bumper hangs off one end and drags
  *    along the road throwing sparks. Only damaged cars get these meshes (a handful at most).
- *  - Where a door or the bonnet is gone (or hanging open) a dark opening shows.
+ *  - Where a door or the bonnet is gone (or hanging open) a dark opening shows. A front door is the
+ *    model's own door (doorRig.ts: the panel cut from the body, its opening): it hangs on its hinge
+ *    here, and once torn off its opening stays.
  *  - Debris lying in the road: two instanced meshes for the whole city (panels/bumpers/
  *    doors/mirrors as boxes, hubcaps as discs), capped by the sim at 30 pieces.
  */
@@ -16,6 +18,7 @@ import type { VehicleState } from '../vehicle/vehicle';
 import { BOX, mat } from './materials';
 import type { GroundFx } from './groundFx';
 import type { VehicleModel } from './vehicleModel';
+import type { DoorRig } from './doorRig';
 
 const OPENING = mat(0x0b0b0c, { rough: 0.95 });
 const UNDERSIDE = mat(0x26262a, { rough: 0.8, metal: 0.3 });
@@ -30,6 +33,8 @@ interface Hinge {
 
 interface Dangle {
   hinges: Map<PartId, Hinge>;
+  /** Front doors hanging loose on the model's own door rig: angle and rate. */
+  rigs: Map<PartId, { a: number; w: number }>;
   holes: Map<PartId, THREE.Mesh>;
   /** Surface heights/sides found on this model (body space). */
   hoodY: number;
@@ -85,6 +90,7 @@ export function updateDangling(m: VehicleModel, v: VehicleState, dt: number, tim
     const L = v.spec.length;
     dg = {
       hinges: new Map(),
+      rigs: new Map(),
       holes: new Map(),
       hoodY: probe(m, _v.set(0, H + 1.5, L * 0.32), new THREE.Vector3(0, -1, 0), 'y', H * 0.58),
       bootY: probe(m, _v.set(0, H + 1.5, -L * 0.4), new THREE.Vector3(0, -1, 0), 'y', H * 0.6),
@@ -94,11 +100,15 @@ export function updateDangling(m: VehicleModel, v: VehicleState, dt: number, tim
     m.body.userData.dangle = dg;
   }
   if (dg.key !== key) rebuild(m, v, dg);
-  if (!dg.hinges.size) return;
+  if (!dg.hinges.size && !dg.rigs.size) return;
   const paint = (m.paint[0]?.material as THREE.Material) ?? OPENING;
   const sp = Math.hypot(v.vx, v.vz);
   const fwd = Math.sin(v.heading) * v.vx + Math.cos(v.heading) * v.vz;
   const lat = v.yawRate * fwd; // sideways acceleration (left positive)
+  for (const [p, h] of dg.rigs) {
+    swingDoor(h, p, v, lat, sp, dt);
+    rigFor(m, p)?.pose(h.a, true, true);
+  }
   for (const [p, h] of dg.hinges) {
     if (h.mesh.material !== paint && v.alive) h.mesh.material = paint;
     // Spring towards a resting angle, damped, pushed about by the car's motion.
@@ -107,12 +117,9 @@ export function updateDangling(m: VehicleModel, v: VehicleState, dt: number, tim
     let lo = 0;
     let hi = 1.3;
     if (p.startsWith('door')) {
-      rest = 0.55;
-      // Brake: it swings forward (open); accelerate: it slams back. Corners fling it out or in.
-      const left = p.endsWith('L');
-      push = -v.ax * 1.4 + (left ? lat : -lat) * 0.6 - sp * sp * 0.004;
-      hi = 1.35;
-      lo = 0.05;
+      swingDoor(h, p, v, lat, sp, dt);
+      apply(p, h);
+      continue;
     } else if (p === 'bonnet') {
       // Popped: the wind lifts it at speed and it flaps.
       rest = 0.18 + Math.min(0.9, sp * sp * 0.0012);
@@ -149,6 +156,27 @@ export function updateDangling(m: VehicleModel, v: VehicleState, dt: number, tim
   }
 }
 
+/** A loose door on its hinge: a spring to half open, flung about by the car's motion. */
+function swingDoor(h: { a: number; w: number }, p: PartId, v: VehicleState, lat: number, sp: number, dt: number): void {
+  // Brake: it swings forward (open); accelerate: it slams back. Corners fling it out or in.
+  const push = -v.ax * 1.4 + (p.endsWith('L') ? lat : -lat) * 0.6 - sp * sp * 0.004;
+  const acc = -40 * (h.a - 0.55) - 7 * h.w + push;
+  h.w += acc * dt;
+  h.a += h.w * dt;
+  if (h.a > 1.35) {
+    h.a = 1.35;
+    if (h.w > 0) h.w *= -0.35;
+  } else if (h.a < 0.05) {
+    h.a = 0.05;
+    if (h.w < 0) h.w *= -0.35;
+  }
+}
+
+/** The model's own front door (doorRig.ts), if it has one for this part. */
+function rigFor(m: VehicleModel, p: PartId): DoorRig | undefined {
+  return p === 'doorFL' ? m.door : p === 'doorFR' ? m.doorR : undefined;
+}
+
 /** Set the pivot rotation for a hinge angle. */
 function apply(p: PartId, h: Hinge): void {
   if (p === 'doorFL' || p === 'doorRL') h.pivot.rotation.set(0, -h.a, 0);
@@ -167,6 +195,17 @@ function rebuild(m: VehicleModel, v: VehicleState, dg: Dangle): void {
   const paint = (m.paint[0]?.material as THREE.Material) ?? OPENING;
   for (const p of HINGED) {
     const st = partState(v, p);
+    const rig = rigFor(m, p);
+    if (rig) {
+      // The real door hangs open on its hinge; torn off, its opening stays (the door lies in the road).
+      if (st === 'loose') {
+        if (!dg.rigs.has(p)) dg.rigs.set(p, { a: 0.3, w: 0 });
+      } else {
+        dg.rigs.delete(p);
+        rig.pose(0, false, st === 'detached');
+      }
+      continue;
+    }
     const has = dg.hinges.get(p);
     if (st === 'loose' && !has) {
       const pivot = new THREE.Group();

@@ -74,8 +74,8 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; kind?: string; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
-  /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; kind?: string; lod?: LodState; doorS?: DoorState; doorSR?: DoorState; crewOut?: boolean; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
+  /** Front doors held open until this time (a driver dragged out, a crew getting out), by vehicle id * 2 + side (0 left, 1 right). */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
   /** Gunshot wounds per person (render-only: where they were hit, for marks and flinches). */
@@ -268,7 +268,11 @@ export class GameRenderer {
       this.blood.hit(e.x, e.y, e.z, dx, dz, strength);
     });
     // the driver's door swings open while a driver is dragged out (and a moment after)
-    sim.bus.on('driverEjected', (e) => this.doorOpenUntil.set(e.vehicleId, this.elapsed + 0.9));
+    sim.bus.on('driverEjected', (e) => {
+      this.doorOpenUntil.set(e.vehicleId * 2, this.elapsed + 0.9);
+      // A passenger (renderer.ts draws one in every third car) gets out the other side and runs.
+      if (e.vehicleId % 3 === 0 && !sim.police.has(e.vehicleId)) this.doorOpenUntil.set(e.vehicleId * 2 + 1, this.elapsed + 0.9);
+    });
     // Phone budget: High's city (no facade relief, street dressing or modelled interiors), Ultra-lit.
     const cityHD = this.ultra && budget.cityHD;
     if (cityHD) {
@@ -1669,7 +1673,9 @@ export class GameRenderer {
         }
         if (!st.failed) {
           // An untouched parked car is the same picture merged: from closer, and shadows near only.
-          const lv = lodLevel(st.level, camD, parked);
+          // (full detail while a door swings, or near one torn off: the merged copy has its doors shut)
+          const doorLive = m.door?.shown || m.doorR?.shown || ((m.door?.open || m.doorR?.open) && camD < 120);
+          const lv = lodLevel(st.level, doorLive ? 0 : camD, parked);
           if (lv !== st.level || m.burnt !== st.burnt || parked !== st.nearShadow) applyLod(v.spec, m, st, lv, m.burnt, parked);
           // (dev: the draw census files each car under its level)
           m.root.name = st.level === 0 ? 'car0' : st.level === 1 ? 'car1' : 'car2';
@@ -1729,28 +1735,39 @@ export class GameRenderer {
           m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);
         }
       }
-      // The driver's door: open while the player gets in or out or a driver is dragged out.
-      // A driver's door that's hanging loose or gone (parts.ts) is drawn by carDamage.ts instead.
-      const flDoor = partState(v, 'doorFL');
-      if (m.door && flDoor !== 'intact' && flDoor !== 'dented') {
-        m.door.pivot.visible = false;
-        m.door.hole.visible = false;
-        if (m.doorS) m.doorS = newDoor();
-      } else if (m.door) {
-        const md = sim.mode;
-        let want = md.vehicleId === v.id && (md.mode === 'entering' || md.mode === 'exiting');
-        const until = this.doorOpenUntil.get(v.id);
-        if (until !== undefined) {
-          if (until > this.elapsed) want = true;
-          else this.doorOpenUntil.delete(v.id);
+      // The front doors (doorRig.ts): the driver's swings open while the player gets in or out or a
+      // driver is dragged out, both while a police crew gets out or back in, the passenger's when a
+      // jacked car's passenger flees. One hanging loose or torn off (parts.ts) is carDamage.ts's.
+      if (m.door || m.doorR) {
+        const unit = sim.police.get(v.id);
+        if (unit && unit.crewOut !== !!m.crewOut) {
+          m.crewOut = unit.crewOut;
+          this.doorOpenUntil.set(v.id * 2, this.elapsed + 0.9);
+          this.doorOpenUntil.set(v.id * 2 + 1, this.elapsed + 0.9);
         }
-        const ds = (m.doorS ??= newDoor());
-        if (want || doorShown(ds)) {
-          const ang = stepDoor(ds, want, this.frameDt);
-          const show = doorShown(ds);
-          m.door.pivot.visible = show;
-          m.door.hole.visible = show && ds.a > 0.02;
-          m.door.pivot.rotation.y = -ang;
+        const md = sim.mode;
+        const me = md.vehicleId === v.id && (md.mode === 'entering' || md.mode === 'exiting');
+        for (let s = 0; s < 2; s++) {
+          const rig = s ? m.doorR : m.door;
+          if (!rig) continue;
+          const ds = s ? (m.doorSR ??= newDoor()) : (m.doorS ??= newDoor());
+          const ps = partState(v, s ? 'doorFR' : 'doorFL');
+          if (ps === 'loose' || ps === 'detached') {
+            ds.a = ds.hold = 0;
+            ds.shut = -1;
+            continue;
+          }
+          let want = s === 0 && me;
+          const until = this.doorOpenUntil.get(v.id * 2 + s);
+          if (until !== undefined) {
+            if (until > this.elapsed) want = true;
+            else this.doorOpenUntil.delete(v.id * 2 + s);
+          }
+          if (want || doorShown(ds) || rig.shown || rig.open) {
+            const ang = stepDoor(ds, want, this.frameDt);
+            const show = doorShown(ds);
+            rig.pose(ang, show, show);
+          }
         }
       }
       applyDamage(m, v);
@@ -1824,7 +1841,7 @@ export class GameRenderer {
    * A parked car nobody has touched: not moving, no damage of any kind, doors shut. Its merged copy
    * (vehicleLod.ts) looks the same, so it can be used from much closer.
    */
-  private untouchedParked(v: import('../vehicle/vehicle').VehicleState, m: VehicleModel & { burnt: boolean; doorS?: DoorState }): boolean {
+  private untouchedParked(v: import('../vehicle/vehicle').VehicleState, m: VehicleModel & { burnt: boolean }): boolean {
     if (!this.sim.parked.has(v.id) || v.driver !== 'none' || !v.alive || m.burnt || v.alarm > 0) return false;
     if (v.vx !== 0 || v.vz !== 0 || v.tip !== 0 || v.flats !== 0 || v.glass !== 0) return false;
     const d = v.damage;
@@ -1832,8 +1849,8 @@ export class GameRenderer {
     for (let i = 0; i < v.parts.length; i++) if (v.parts[i] !== 0) return false;
     const ud = m.body.userData;
     if ((ud.holes as unknown[] | undefined)?.length || ud.dents) return false;
-    if (m.doorS && doorShown(m.doorS)) return false;
-    return !this.doorOpenUntil.has(v.id);
+    if (m.door?.open || m.doorR?.open) return false;
+    return !this.doorOpenUntil.has(v.id * 2) && !this.doorOpenUntil.has(v.id * 2 + 1);
   }
 
   private drawPeople(): void {

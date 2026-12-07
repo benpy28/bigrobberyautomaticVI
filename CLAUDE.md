@@ -362,6 +362,11 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   mirrors and lamps (panels capped at `BULLET_PANEL_CAP`). Fallen parts are debris on the road (`DebrisField`, max 30,
   cars knock them about); a dragging bumper adds drag. Renderer `carDamage.ts`: hinge springs for loose parts, sparks
   from a dragging bumper (a loose or missing driver's door replaces the `carDoor.ts` hinge), smashed lamps go dark one by one in `carLamps.ts`, debris in one instanced batch; Ultra dents the paint (`dentPaint`).
+  Front doors are the body's own panels: Ultra clips them out of the lofted shell (`doorCut.ts`, pure + tested:
+  shut lines, sill, arcs clear of the wheel arches, window frame) and reorders each bucket so a draw range leaves
+  them out; `doorRig.ts` swings the cut panel (same paint, dents, holes, glass) with its inner card on a hinge
+  leaning with the body side and shows the opening's jambs and cabin. High cuts a box door the same way. Nothing
+  is built until a door first opens; shut cars draw exactly as before (LOD merges the full geometry).
 - **Kerbs** (`src/vehicle/kerbs.ts`): pavements are flush in the geometry and walking height; `city.raisedAt` is the
   kerb-step query. A wheel crossing it kicks the body through a damped spring (sports cars bounce, trucks thud,
   off-roaders soak it up), and the player gets a jolt capped at `KERB_MAX_JOLT` (well below any injury), a little speed

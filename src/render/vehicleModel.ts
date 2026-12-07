@@ -5,9 +5,11 @@
 import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
 import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { softGlow } from './vehicleTex';
 import { buildSpecialHD, hasSpecialHD } from './vehicleSpecialHD';
-import { bodyHD, crackedHD, DriverDoor, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
+import { bodyHD, crackedHD, hasBodyHD, paintHD, RimDesign, roundBox, seatedHD, wheelHD } from './vehicleHD';
+import { BodyCut, DoorRig, type DoorMaker } from './doorRig';
 
 /** Ultra detail for the model being built (set per buildVehicle call). */
 let HD = false;
@@ -33,8 +35,9 @@ export interface VehicleModel {
   placeHole?: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: string; glass: boolean }) => void;
   /** Shattered-glass material for this model's panes (HD bodies; the renderer falls back to its own). */
   cracked?: THREE.Material;
-  /** Ultra: the driver's door on its hinge (shown only while open; the renderer swings it). */
-  door?: DriverDoor;
+  /** The front doors on their hinges, left (the driver's) and right: drawn only while open (doorRig.ts). */
+  door?: DoorRig;
+  doorR?: DoorRig;
   color: number;
   wheelRadius: number;
 }
@@ -52,6 +55,160 @@ function softUnderglow(root: THREE.Group, W: number, L: number, color: number): 
   g.position.y = 0.04;
   root.add(g);
   return g;
+}
+
+// ------------------------------------------------------------------ High / Low front doors
+
+/** Where a box body's front doors are (left side; the right mirrors it). */
+interface BoxDoor {
+  /** Front (hinge) and rear edges. */
+  z0: number;
+  z1: number;
+  /** Bottom edge, belt line, top of the door (top of its window frame). */
+  yb: number;
+  belt: number;
+  top: number;
+  /** The body side's half-width, and the window's (cabins are narrower than the body). */
+  x: number;
+  winX: number;
+  /** A cabin glass box whose side over the door goes with it. */
+  glass?: THREE.Mesh;
+  /** Side panes (left, right) the door's window replaces at the front. */
+  panes?: THREE.Mesh[];
+}
+
+const OPENING = mat(0x0b0b0c, { rough: 0.95 });
+const DOOR_CARD = mat(0x3d3e42, { rough: 0.85 });
+const SILL = mat(0x8a8d92, { rough: 0.4, metal: 0.6 });
+const SEAT_SIDE = mat(0x34353a, { rough: 0.9 });
+
+/**
+ * A unit box (the cabin glass) without the side pane between u1 and u0 (z, unit coordinates) on the
+ * left (mask bit 1, +x) and/or right (bit 2) face: the door's window has swung out with it.
+ */
+const paneCache = new Map<string, THREE.BufferGeometry>();
+function cutPane(u1: number, u0: number, mask: number): THREE.BufferGeometry {
+  const key = `${u1.toFixed(3)}|${u0.toFixed(3)}|${mask}`;
+  let g = paneCache.get(key);
+  if (g) return g;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const uv: number[] = [];
+  // A rectangle on one face: corners a, b, c, d (counter-clockwise seen from outside), normal n.
+  const quad = (a: number[], b: number[], c: number[], d: number[], n: number[]) => {
+    for (const p of [a, b, c, a, c, d]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+      uv.push(p[2] + 0.5, p[1] + 0.5);
+    }
+  };
+  const h = 0.5;
+  const side = (sx: number, za: number, zb: number) => {
+    // A strip of the x = sx * h face from za to zb (za < zb).
+    if (zb - za < 1e-4) return;
+    if (sx > 0) quad([h, -h, zb], [h, -h, za], [h, h, za], [h, h, zb], [1, 0, 0]);
+    else quad([-h, -h, za], [-h, -h, zb], [-h, h, zb], [-h, h, za], [-1, 0, 0]);
+  };
+  for (const sx of [1, -1]) {
+    if (mask & (sx > 0 ? 1 : 2)) {
+      side(sx, -h, Math.max(-h, Math.min(h, u1)));
+      side(sx, Math.max(-h, Math.min(h, u0)), h);
+    } else side(sx, -h, h);
+  }
+  quad([-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h], [0, 1, 0]);
+  quad([-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h], [0, -1, 0]);
+  quad([-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h], [0, 0, 1]);
+  quad([h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h], [0, 0, -1]);
+  g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.computeBoundingSphere();
+  paneCache.set(key, g);
+  return g;
+}
+
+/** A unit box cut off at z = u (unit coordinates): the part behind it. */
+function truncPane(u: number): THREE.BufferGeometry {
+  const key = `t|${u.toFixed(3)}`;
+  let g = paneCache.get(key);
+  if (!g) {
+    const z1 = Math.max(-0.5, Math.min(0.5, u));
+    g = new THREE.BoxGeometry(1, 1, Math.max(0.001, z1 + 0.5)).translate(0, 0, (z1 - 0.5) / 2);
+    paneCache.set(key, g);
+  }
+  return g;
+}
+
+const boxDoorGeos = new Map<string, THREE.BufferGeometry>();
+
+/** High / Low: a front door cut from the box body: the panel, its window and frame, the inner card; the opening. */
+class DoorMakerBox implements DoorMaker {
+  constructor(
+    private readonly b: BoxDoor,
+    private readonly sx: 1 | -1,
+    /** The body's paint mesh (the door follows its material). */
+    private readonly paint: THREE.Mesh,
+  ) {}
+
+  make(rig: DoorRig): void {
+    const { z0, z1, yb, belt, top, x, winX } = this.b;
+    const sx = this.sx;
+    const len = z0 - z1;
+    const zc = (z0 + z1) / 2;
+    const pm = this.paint.material as THREE.Material;
+    // Boxes gathered per material and merged: one draw per material (cached per door shape).
+    const key = `${sx}|${z0}|${z1}|${yb}|${belt}|${top}|${x}|${winX}`;
+    const door = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const open = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const add = (to: Map<THREE.Material, THREE.BufferGeometry[]>, m: THREE.Material, cx: number, cy: number, cz: number, w: number, h: number, l: number) => {
+      const list = to.get(m) ?? [];
+      to.set(m, list);
+      list.push(BOX.clone().scale(w, h, l).translate(sx * cx, cy, cz));
+    };
+    const piece = (m: THREE.Material, cx: number, cy: number, cz: number, w: number, h: number, l: number) => add(door, m, cx, cy, cz, w, h, l);
+    // The panel, a hair proud of the side it was cut from, and the inner card with an armrest.
+    piece(pm, x - 0.03, (yb + belt) / 2, zc, 0.064, belt - yb, len - 0.012);
+    piece(DOOR_CARD, x - 0.064, (yb + belt) / 2, zc, 0.006, belt - yb - 0.04, len - 0.05);
+    piece(DARK, x - 0.09, belt - Math.min(0.2, (belt - yb) * 0.4), zc - len * 0.08, 0.05, 0.05, len * 0.5);
+    piece(DARK, x + 0.012, belt - 0.07, z1 + Math.min(0.2, len * 0.25), 0.02, 0.03, 0.14);
+    if (top > belt + 0.1) {
+      // The window: the glass in a dark frame, set in to the cabin's side, on a painted sill.
+      const gz0 = z0 - 0.04;
+      const gz1 = z1 + 0.04;
+      const wx = Math.min(winX, x - 0.01);
+      piece(pm, (x + wx) / 2 - 0.01, belt + 0.012, zc, x - wx + 0.03, 0.028, len - 0.012);
+      piece(GLASS, wx, (belt + top) / 2, (gz0 + gz1) / 2, 0.02, top - belt - 0.02, gz0 - gz1);
+      piece(DARK, wx, top + 0.01, (gz0 + gz1) / 2, 0.035, 0.035, gz0 - gz1 + 0.07);
+      piece(DARK, wx, (belt + top) / 2, gz1 - 0.017, 0.035, top - belt, 0.035);
+      piece(DARK, wx, (belt + top) / 2, gz0 + 0.017, 0.035, top - belt, 0.035);
+    } else if (top > belt) piece(pm, x - 0.03, (belt + top) / 2, zc, 0.064, top - belt, len - 0.012);
+    // The opening: dark, a scuff plate on the sill, the seat's side, painted shut faces.
+    const hole = (m: THREE.Material, cx: number, cy: number, cz: number, w: number, h: number, l: number) => add(open, m, cx, cy, cz, w, h, l);
+    const ht = Math.max(belt, top) - yb;
+    hole(OPENING, x + 0.003, yb + ht / 2, zc, 0.006, ht, len - 0.01);
+    hole(SILL, x + 0.007, yb + 0.02, zc, 0.006, 0.035, len - 0.06);
+    hole(SEAT_SIDE, x + 0.007, yb + (belt - yb) * 0.6, z1 + len * 0.42, 0.004, (belt - yb) * 0.32, Math.min(0.55, len * 0.6));
+    hole(pm, x + 0.008, yb + ht / 2, z0 - 0.018, 0.01, ht, 0.03);
+    hole(pm, x + 0.008, yb + ht / 2, z1 + 0.018, 0.01, ht, 0.03);
+    // The paint follows the body's material (dents, burns); the rest are shared materials.
+    let k = 0;
+    for (const [to, put] of [[door, (mm: THREE.Mesh, f?: THREE.Mesh) => rig.addPiece(mm, f)], [open, (mm: THREE.Mesh, f?: THREE.Mesh) => rig.addOpening(mm, f)]] as const) {
+      for (const [m, list] of to) {
+        const gk = `${key}|${k++}`;
+        let g = boxDoorGeos.get(gk);
+        if (!g) {
+          g = mergeGeometries(list, false)!;
+          boxDoorGeos.set(gk, g);
+        }
+        for (const l of list) l.dispose();
+        const mesh = new THREE.Mesh(g, m);
+        const painted = m === pm;
+        mesh.castShadow = painted && to === door;
+        put(mesh, painted ? this.paint : undefined);
+      }
+    }
+  }
 }
 
 export function buildVehicle(spec: VehicleSpec, color: number, detail = false): VehicleModel {
@@ -97,7 +254,10 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   let axlesHD: number[] | null = null;
   let placeHole: VehicleModel['placeHole'];
   let cracked: THREE.Material | undefined;
-  let door: DriverDoor | undefined;
+  let door: DoorRig | undefined;
+  let doorR: DoorRig | undefined;
+  /** High / Low: where the front doors are cut from the box body. */
+  let boxDoor: BoxDoor | null = null;
   let rimHD: RimDesign | undefined;
   let rimDust = 0;
   if (HD && hasBodyHD(spec)) {
@@ -112,7 +272,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     rimHD = out.rim;
     rimDust = out.rimDust;
     placeHole = out.placeHole;
-    door = out.door;
+    [door, doorR] = out.doors;
     cracked = crackedHD();
     // Only the lowrider has neons: a faint soft pool, the rest just sit on their contact shadow.
     if (spec.kind === 'lowrider') underglow = softUnderglow(root, W, L, color);
@@ -134,8 +294,16 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
         // Bumpers.
         box(body, DARK, 0, base + 0.18, L / 2 + 0.03, W * 0.96, 0.22, 0.12);
         box(body, DARK, 0, base + 0.18, -L / 2 - 0.03, W * 0.96, 0.22, 0.12);
-        box(body, GLASS, 0, base + bh + ch * 0.45, cabOff, W * 0.86, ch * 0.9, cabLen);
+        const cabGlass = box(body, GLASS, 0, base + bh + ch * 0.45, cabOff, W * 0.86, ch * 0.9, cabLen);
         P(0, base + bh + ch * 0.93, cabOff, W * 0.84, ch * 0.14, cabLen * 0.92);
+        // Front doors: from the cabin's front to the B-pillar (two-door bodies: most of the cabin).
+        const two = spec.body === 'coupe' || spec.body === 'super';
+        const z0 = cabOff + cabLen / 2 - 0.04;
+        const open = spec.kind === 'convertible';
+        boxDoor = {
+          z0, z1: Math.max(two ? cabOff - cabLen / 2 + 0.12 : cabOff + cabLen * 0.02, z0 - (two ? 1.5 : 1.25)),
+          yb: base + 0.08, belt: base + bh, x: W / 2, top: open ? base + bh : base + bh + ch * 0.84, winX: W * 0.43, glass: open ? undefined : cabGlass,
+        };
         // Hood line + grille.
         box(body, DARK, 0, base + bh * 0.55, L / 2 + 0.01, W * 0.5, bh * 0.35, 0.04, false);
         lights(base + bh * 0.72, L / 2 + 0.02, -L / 2 - 0.02, W);
@@ -218,8 +386,9 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const cabLen = L * 0.32;
       const cabZ = L * 0.1;
       seat = { x: W * 0.2, y: base + bh - 0.1, z: cabZ, scale: 1 };
-      box(body, GLASS, 0, base + bh + (H - bh) * 0.45, cabZ, W * 0.9, (H - bh) * 0.9, cabLen);
+      const cabGlass = box(body, GLASS, 0, base + bh + (H - bh) * 0.45, cabZ, W * 0.9, (H - bh) * 0.9, cabLen);
       P(0, base + H - 0.06, cabZ, W * 0.9, 0.12, cabLen);
+      boxDoor = { z0: cabZ + cabLen / 2 - 0.04, z1: cabZ - cabLen / 2 + 0.1, yb: base + 0.08, belt: base + bh, x: W / 2, top: base + bh + (H - bh) * 0.84, winX: W * 0.45, glass: cabGlass };
       // Bed walls.
       const bedZ = -L * 0.25;
       P(-W / 2 + 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
@@ -238,8 +407,9 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       seat = { x: W * 0.22, y: base + H * 0.42, z: L / 2 - 0.75, scale: 1 };
       P(0, base + H / 2, -0.1, W, H, L - 0.2);
       box(body, GLASS, 0, base + H * 0.7, L / 2 - 0.12, W * 0.9, H * 0.35, 0.06);
-      box(body, GLASS, W / 2 + 0.005, base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25);
-      box(body, GLASS, -W / 2 - 0.005, base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25);
+      const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25));
+      // Front doors under the cab's side windows (clear of the side stripes further back).
+      boxDoor = { z0: L * 0.425 + 0.04, z1: L * 0.27, yb: base + 0.1, belt: base + H * 0.55, x: W / 2, top: base + H * 0.85, winX: W / 2 - 0.01, panes };
       box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
       box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
       if (spec.kind === 'ambulance') {
@@ -271,6 +441,8 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       seat = { x: W * 0.22, y: base + H * 0.4, z: L / 2 - cabL * 0.45, scale: 1 };
       P(0, base + H * 0.42, L / 2 - cabL / 2, W, H * 0.84, cabL);
       box(body, GLASS, 0, base + H * 0.65, L / 2 + 0.01, W * 0.9, H * 0.25, 0.04);
+      // Cab doors above the front wheel (the cab has no side windows here: an all-steel door).
+      boxDoor = { z0: L / 2 - 0.3, z1: L / 2 - cabL + 0.15, yb: wheelR * 2 + 0.06, belt: base + H * 0.78, x: W / 2, top: base + H * 0.78, winX: W / 2 };
       const cargoMat = spec.kind === 'armored' ? mat(0x8a96a3, { metal: 0.7, rough: 0.35 }) : mat(0xf2f2f2);
       box(body, cargoMat, 0, base + H / 2 + 0.05, -cabL / 2, W, H, L - cabL - 0.1);
       if (spec.kind === 'armored') {
@@ -481,5 +653,24 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     }
   });
 
-  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, door, color, wheelRadius: wheelR };
+  if (boxDoor && paint.length) {
+    const bd: BoxDoor = boxDoor;
+    const cut = new BodyCut();
+    if (bd.glass) {
+      const g = bd.glass;
+      // The cabin glass loses the pane over an open door (unit box, z across its length).
+      const u0 = (bd.z0 - g.position.z) / g.scale.z;
+      const u1 = (bd.z1 - g.position.z) / g.scale.z;
+      cut.meshes.push({ mesh: g, geo: [g.geometry, cutPane(u1, u0, 1), cutPane(u1, u0, 2), cutPane(u1, u0, 3)] });
+    }
+    for (const [i, pane] of (bd.panes ?? []).entries()) {
+      // A van's side window ends where the door's starts.
+      const short = truncPane((bd.z1 - pane.position.z) / pane.scale.z);
+      cut.meshes.push({ mesh: pane, geo: i === 0 ? [pane.geometry, short, pane.geometry, short] : [pane.geometry, pane.geometry, short, short] });
+    }
+    door = new DoorRig(body, cut, 1, new THREE.Vector3(bd.x - 0.03, (bd.yb + bd.belt) / 2, bd.z0), 0, { z0: bd.z0, z1: bd.z1, y0: bd.yb, y1: bd.top }, new DoorMakerBox(bd, 1, paint[0]));
+    doorR = new DoorRig(body, cut, -1, new THREE.Vector3(-(bd.x - 0.03), (bd.yb + bd.belt) / 2, bd.z0), 0, { z0: bd.z0, z1: bd.z1, y0: bd.yb, y1: bd.top }, new DoorMakerBox(bd, -1, paint[0]));
+  }
+
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, door, doorR, color, wheelRadius: wheelR };
 }
