@@ -495,7 +495,7 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 ## The army
 
-`src/world/military.ts`: Fort Bayview takes the north-west corner block (its buildings are generated then
+`src/world/military.ts`: Fort Bayview takes the south-west corner block (its buildings are generated then
 cleared so the rest of the city is unchanged): chain-link fence with a south gate, guard booth, soldiers
 on posts, two parked tanks. Trespassing 5 s = 3 stars; getting into a tank = 4 stars at once. Your tank:
 heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to

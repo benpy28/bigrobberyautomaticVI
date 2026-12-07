@@ -43,4 +43,18 @@ describe('the news', () => {
     for (let i = 0; i < 60 * 30; i++) sim.step(emptyInput(), 1 / 60);
     expect(sim.news.some((n) => !n.you)).toBe(true);
   });
+
+  it('"killed by police" only when police fire killed you', () => {
+    const sim = quiet();
+    sim.wanted.setMinimum(2);
+    sim.hurtPlayer(9999, { cause: 'crash' });
+    sim.step(emptyInput(), 1 / 60);
+    expect(sim.news.some((n) => n.text.includes('confrontation with police'))).toBe(false);
+    const sim2 = quiet();
+    sim2.wanted.setMinimum(2);
+    sim2.player.health = 1;
+    for (let i = 0; i < 200 && !sim2.death; i++) (sim2 as unknown as { policeShot(x: number, y: number, z: number, c: number): void }).policeShot(sim2.player.x + 10, 1.4, sim2.player.z, 1);
+    sim2.step(emptyInput(), 1 / 60);
+    expect(sim2.news.some((n) => n.text.includes('confrontation with police'))).toBe(true);
+  });
 });

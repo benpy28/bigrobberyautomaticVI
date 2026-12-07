@@ -2448,10 +2448,15 @@ export class Simulation {
     this.alarm(x, z, GUNSHOT_SCARE);
     this.crewDefends(x, z);
     if (!hit) return;
+    const hp = this.player.health;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
     else this.hurtPlayer(this.rng.range(7, 12), { x, z, cause: 'shot' });
+    if (this.player.health < hp) this.policeHurtAt = this.time;
   }
+
+  /** Last time police fire hurt you (for the news when you die). */
+  private policeHurtAt = -99;
 
   /**
    * A round hits the car you're in. It holes the bodywork, bursts a tyre, holes the
@@ -4025,7 +4030,9 @@ export class Simulation {
     const tx = this.px + Math.cos(a) * miss;
     const tz = this.pz + Math.sin(a) * miss;
     this.tracers.push({ ax: v.x, ay: v.y + 2.1, az: v.z, bx: tx, by: this.city.groundHeight(tx, tz) + 0.5, bz: tz, ttl: 0.18, police: true });
+    const hp = this.player.health;
     this.explode(tx, this.city.groundHeight(tx, tz) + 0.5, tz, 6, 90, false);
+    if (this.player.health < hp) this.policeHurtAt = this.time;
   }
   private tankCds = new Map<number, number>();
   /** Last time you rammed each police car. */
@@ -6259,7 +6266,7 @@ export class Simulation {
   private checkDeath(dt: number): void {
     if (this.death) return;
     if (this.player.health <= 0) {
-      this.pushNews(deathHeadline(this.wanted.stars), true);
+      this.pushNews(deathHeadline(this.wanted.stars, this.time - this.policeHurtAt < 1.5), true);
       this.death = { kind: 'flatlined', timer: 4 };
       this.bus.emit('playerWasted', {});
       this.bailOut();

@@ -94,8 +94,10 @@ export function arrestHeadline(stars: number): string {
   return stars >= 4 ? 'Suspect in custody after dramatic city-wide pursuit' : 'Suspect arrested and taken to the station';
 }
 
-export function deathHeadline(stars: number): string {
-  return stars > 0 ? 'Suspect killed in confrontation with police' : 'Person rushed to Bayview Medical';
+/** You died: "killed by police" only when it was police fire (or a police tank's shell) that did it. */
+export function deathHeadline(stars: number, byPolice = false): string {
+  if (byPolice) return 'Suspect killed in confrontation with police';
+  return stars > 0 ? 'Wanted suspect rushed to Bayview Medical, dead on arrival' : 'Person rushed to Bayview Medical';
 }
 
 export function weatherHeadline(kind: 'clear' | 'fog' | 'rain', rng: Rng): string {
