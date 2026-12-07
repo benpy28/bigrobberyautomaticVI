@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { forward, right } from '../src/core/math';
 import { weaponIndex, type WeaponId } from '../src/player/player';
 import type { VehicleState } from '../src/vehicle/vehicle';
-import { bodyLift } from '../src/vehicle/bodyBox';
+import { frontSeats, seatWorld } from '../src/ai/drivers';
 
 const DT = 1 / 60;
 
@@ -32,17 +31,12 @@ function parked(sim: Simulation, police = false): VehicleState {
   return car;
 }
 
-/** Where the driver's head and chest are drawn (the seated model in vehicleModel.ts, Low/High). */
+/** Where the driver's head and chest are (drivers.ts frontSeats: where the Ultra model draws them). */
 function driverPoint(car: VehicleState, part: 'head' | 'chest') {
-  const H = car.spec.height;
-  const lift = bodyLift(car.spec);
-  const seatY = lift + H * 0.55 - 0.12;
-  const y = car.y + seatY + (part === 'head' ? 0.64 : 0.3);
-  const f = forward(car.heading);
-  const r = right(car.heading);
-  const lf = -car.spec.length * 0.04;
-  const lr = -car.spec.width * 0.2; // driver sits on the left
-  return { x: car.x + f.x * lf + r.x * lr, y, z: car.z + f.z * lf + r.z * lr };
+  const s = frontSeats(car.spec)[0];
+  const p = seatWorld(car, s);
+  // 'chest': the top of the chest, the part that shows above the door (the middle is behind it).
+  return { x: p.x, y: car.y + (part === 'head' ? s.head : s.y + 0.15), z: p.z };
 }
 
 /** Stand the player `d` metres from the driver in direction (ux, uz) and fire `weapon` at the target, `n` times at most. */
@@ -88,7 +82,7 @@ describe('shooting people in cars', () => {
     });
   }
 
-  it('a round in the chest through the side window wounds the driver (visible hit)', () => {
+  it('a round in the upper chest through the side window wounds the driver (visible hit)', () => {
     const sim = quiet();
     const car = parked(sim);
     const hits: { part: string }[] = [];
@@ -110,7 +104,7 @@ describe('shooting people in cars', () => {
     for (const w of ['shotgun', 'sniper'] as WeaponId[]) {
       const sim = quiet();
       const car = parked(sim);
-      shoot(sim, car, 1, 0, w === 'shotgun' ? 5 : 12, 'head', w, 3);
+      shoot(sim, car, 1, 0, w === 'shotgun' ? 5 : 10, 'head', w, 3);
       expect(car.deadDriver, w).toBe('civ');
     }
   });

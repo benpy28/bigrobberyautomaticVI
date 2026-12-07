@@ -37,6 +37,26 @@ export function beltLine(spec: BodySpec): number {
 }
 
 /**
+ * Height above v.y of the bottom of the side windows and windscreen (the drawn glass, Ultra model
+ * vehicleHD.ts `d.belt`): a round that enters the body above this goes through glass. Cars use
+ * the beltline; a bus is glazed from the driver's waist up (0.78 m above the floor line), vans
+ * and lorry cabs from 0.4 of the body height. The beltline (0.55 H) stopped rounds aimed at a
+ * bus driver's head as bodywork.
+ */
+export function glassLine(spec: Pick<VehicleSpec, 'body' | 'height' | 'kind'>): number {
+  const lift = bodyLift(spec);
+  switch (spec.body) {
+    case 'bus': return lift + 0.78;
+    case 'van': return lift + spec.height * (spec.kind === 'minivan' ? 0.42 : 0.4);
+    case 'truck': return lift + spec.height * 0.4;
+    case 'pickup': return lift + spec.height * 0.5;
+    case 'super': return lift + spec.height * 0.44;
+    case 'coupe': return lift + spec.height * 0.52;
+    default: return beltLine(spec);
+  }
+}
+
+/**
  * Where the cabin (glasshouse up to the roof) runs along the car, as [rear, front] metres
  * forward of the centre, or null when the whole body is roof-high (vans, buses, trucks,
  * the cable car) or there's no cabin (bikes, boats, the tank, the buggy).

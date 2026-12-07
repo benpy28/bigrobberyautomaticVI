@@ -22,7 +22,7 @@ import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
-import { beltLine, bodyTop } from '../vehicle/bodyBox';
+import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { insideBase } from '../world/military';
@@ -202,6 +202,9 @@ export function limbCanKill(health: number, maxHealth: number, wounds: number): 
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
+/** Top of a motorbike rider's helmet above the bike's base (vehicleModel.ts: helmet centre 0.26 + 1.75, 0.32 tall). */
+export const RIDER_TOP = 2.15;
+
 export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
 
 /**
@@ -1495,13 +1498,15 @@ export class Simulation {
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
-      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + bodyTop(v.spec), tMax);
+      // A rider sits up above a motorbike's body: their head is well over spec.height.
+      const top = v.spec.body === 'bike' && v.driver !== 'none' ? Math.max(bodyTop(v.spec), RIDER_TOP) : bodyTop(v.spec);
+      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + top, tMax);
       if (t < 0) continue;
       const y = s.oy + s.dy * t;
-      // Above the beltline is glass: it shatters, and the round hurts whoever it passes (front seats).
-      // Heights are the drawn body's (bodyBox.ts: the shell sits on its wheels), so a round aimed at a
-      // driver's head meets the glass instead of passing over a box that stops at spec.height.
-      const window = y > v.y + beltLine(v.spec) && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
+      // Above the bottom of the glass it shatters, and the round hurts whoever it passes (front seats).
+      // Heights are the drawn body's (bodyBox.ts: the shell sits on its wheels; a bus is glazed from
+      // the driver's waist up), so a round aimed at a driver's head meets the glass.
+      const window = y > v.y + glassLine(v.spec) && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
       const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
       // Tyres: low down, at an axle, at the edge of the car.
       const px = s.ox + s.dx * t - v.x;
@@ -1510,7 +1515,11 @@ export class Simulation {
       const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
       const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && v.spec.body !== 'tank' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
       if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
-      else if (exposed) consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult()));
+      else if (exposed) {
+        // The helmet is the top 0.33 m of the rider (vehicleModel.ts): a head shot there, else the body.
+        const part = y > v.y + RIDER_TOP - 0.33 ? 'head' : 'torso';
+        consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], part));
+      }
       else if (window) {
         const dl = Math.hypot(s.dx, s.dy, s.dz) || 1;
         const live = (v.driver === 'npc' || v.driver === 'police') && !v.deadDriver;

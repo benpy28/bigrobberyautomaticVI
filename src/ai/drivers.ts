@@ -11,7 +11,7 @@
  *    Calm drivers honk and shout; hotheads come after you, try to ram you, and
  *    get out to fight (now and then with a gun) when you stop.
  */
-import type { VehicleSpec } from '../vehicle/specs';
+import type { VehicleKind, VehicleSpec } from '../vehicle/specs';
 import { bodyLift } from '../vehicle/bodyBox';
 export { JACK_MAX_SPEED } from '../core/stateMachine';
 /** Extra seconds of struggle when the driver holds on to the wheel. */
@@ -37,17 +37,88 @@ export interface Seat {
   head: number;
 }
 
+/**
+ * Where the seated driver is drawn in each kind (the Ultra model, vehicleHD.ts `bodyHD().seat`):
+ * [metres forward of the centre, metres left of the centre line, seat height above v.y, figure scale].
+ * The seated figure's chest is 0.26 x scale above the seat, its head 0.7 x scale.
+ * `tests/seats.test.ts` checks this against the model, so a change there shows up here.
+ * (A bus driver sits right behind the windscreen and low, behind a glass side that starts at
+ * the waist; a lorry driver sits high up in the cab. The old one-formula-fits-all seat put the
+ * bus driver's head below where the sim thought the glass started: bus drivers couldn't be shot.)
+ */
+const DRAWN_SEAT: Partial<Record<VehicleKind, readonly [number, number, number, number]>> = {
+  compact: [-0.22, 0.34, 0.83, 0.79],
+  hatch: [-0.15, 0.36, 0.81, 0.76],
+  sedan: [0.21, 0.38, 0.83, 0.79],
+  taxi: [0.19, 0.38, 0.85, 0.81],
+  muscle: [-0.52, 0.40, 0.73, 0.74],
+  lowrider: [0.43, 0.40, 0.73, 0.64],
+  sports: [0.10, 0.40, 0.67, 0.65],
+  supercar: [-0.01, 0.42, 0.51, 0.79],
+  suv: [0.31, 0.42, 1.22, 1.00],
+  pickup: [0.43, 0.42, 1.23, 1.00],
+  van: [0.68, 0.48, 1.65, 1.00],
+  limo: [1.31, 0.42, 0.83, 0.79],
+  bus: [4.50, 0.73, 1.01, 1.00],
+  truck: [2.91, 0.60, 2.31, 1.00],
+  armored: [2.07, 0.58, 1.80, 1.00],
+  cruiser: [0.22, 0.40, 0.85, 0.81],
+  interceptor: [0.06, 0.40, 0.73, 0.74],
+  wagon: [0.20, 0.37, 0.87, 0.84],
+  minivan: [0.19, 0.44, 1.15, 1.00],
+  convertible: [0.04, 0.38, 0.71, 0.71],
+  roadster: [0.01, 0.35, 0.53, 0.87],
+  hotrod: [-0.08, 0.36, 0.77, 0.80],
+  classic: [0.33, 0.40, 0.83, 0.79],
+  luxury: [0.29, 0.40, 0.84, 0.80],
+  electric: [-0.15, 0.37, 0.85, 0.81],
+  microcar: [-0.36, 0.30, 0.83, 0.79],
+  crossover: [0.32, 0.39, 1.08, 0.93],
+  offroad: [0.14, 0.40, 1.41, 1.00],
+  boxtruck: [2.43, 0.58, 2.14, 1.00],
+  icecream: [0.51, 0.48, 1.85, 1.00],
+  ambulance: [0.88, 0.51, 1.96, 1.00],
+  towtruck: [0.45, 0.44, 1.58, 1.00],
+  garbage: [3.16, 0.60, 2.31, 1.00],
+  rally: [-0.14, 0.37, 0.83, 0.79],
+  gt: [-0.01, 0.40, 0.55, 0.91],
+  guard: [0.27, 0.46, 1.41, 1.00],
+  swat: [0.25, 0.48, 1.79, 1.00],
+};
+
+/** Chest and head heights of the seated figure above its seat, per unit of figure scale. */
+export const SEATED_CHEST = 0.26;
+export const SEATED_HEAD = 0.7;
+
+/**
+ * The driver's seated figure in model space, for the renderer (vehicleModel.ts `seat`): x to the
+ * left, y up from the root, z forward, and the figure's scale. null: no table entry (bikes, boats,
+ * the buggy, the tank, the cable car). Every model should draw its seated people here, so what
+ * you aim at is what the rounds hit.
+ */
+export function drawnSeat(kind: VehicleKind): { x: number; y: number; z: number; scale: number } | null {
+  const d = DRAWN_SEAT[kind];
+  return d ? { x: d[1], y: d[2], z: d[0], scale: d[3] } : null;
+}
+
 /** Where the front seats are in this kind of car (driver first, front-left; then the passenger). */
-export function frontSeats(spec: Pick<VehicleSpec, 'body' | 'length' | 'width' | 'height'>): Seat[] {
+export function frontSeats(spec: Pick<VehicleSpec, 'kind' | 'body' | 'length' | 'width' | 'height'>): Seat[] {
+  const d = DRAWN_SEAT[spec.kind];
+  if (d) {
+    const [lf, side, y0, k] = d;
+    const y = y0 + SEATED_CHEST * k;
+    const head = y0 + SEATED_HEAD * k;
+    return [
+      { lf, lr: -side, y, head },
+      { lf, lr: side, y, head },
+    ];
+  }
+  // Anything else (the buggy, boats): on the seat at about the beltline.
   const L = spec.length;
   const W = spec.width;
   const H = spec.height;
-  const cab = spec.body === 'van' || spec.body === 'bus' || spec.body === 'truck';
-  const lf = cab ? L / 2 - (spec.body === 'bus' ? 1.3 : 0.9) : spec.body === 'pickup' ? L * 0.1 : spec.body === 'hatch' ? -L * 0.1 : -L * 0.04;
-  // Where the seated models are drawn (vehicleModel.ts / vehicleHD.ts): on the seat at about the
-  // beltline, chest ~0.3 m up, head ~0.3 m above that (between the Low/High and Ultra figures).
-  const lift = bodyLift(spec);
-  const y = lift + (cab ? H * (spec.body === 'bus' ? 0.32 : 0.42) + 0.3 : H * 0.55 + 0.15);
+  const lf = spec.body === 'hatch' ? -L * 0.1 : -L * 0.04;
+  const y = bodyLift(spec) + H * 0.55 + 0.15;
   const head = y + 0.32;
   return [
     { lf, lr: -W * 0.21, y, head },
@@ -88,7 +159,7 @@ export interface OccupantHit {
  * whose head or chest it passes close to. null: nobody (the window just shatters).
  */
 export function occupantHitPart(
-  v: { x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'body' | 'length' | 'width' | 'height'> },
+  v: { x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'kind' | 'body' | 'length' | 'width' | 'height'> },
   occupied: readonly boolean[],
   ox: number, oy: number, oz: number, dx: number, dy: number, dz: number,
 ): OccupantHit | null {
@@ -116,7 +187,7 @@ export function occupantHitPart(
  * seat i has someone in it.
  */
 export function occupantHit(
-  v: { x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'body' | 'length' | 'width' | 'height'> },
+  v: { x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'kind' | 'body' | 'length' | 'width' | 'height'> },
   occupied: readonly boolean[],
   ox: number, oy: number, oz: number, dx: number, dy: number, dz: number,
 ): number {

@@ -79,7 +79,7 @@ describe('people inside cars', () => {
     expect(car.occupantHealth).toBe(hp);
     expect(car.driver).toBe('npc');
     // The same shot level with the driver's head goes through them.
-    const s2 = { ...shot, ox: car.x - r.x * 7 + f.x * frontSeats(car.spec)[0].lf, oz: car.z - r.z * 7 + f.z * frontSeats(car.spec)[0].lf, oy: car.y + frontSeats(car.spec)[0].y };
+    const s2 = { ...shot, ox: car.x - r.x * 7 + f.x * frontSeats(car.spec)[0].lf, oz: car.z - r.z * 7 + f.z * frontSeats(car.spec)[0].lf, oy: car.y + frontSeats(car.spec)[0].head };
     sh.hitscan(s2);
     expect(car.occupantHealth).toBeLessThan(hp);
   });
