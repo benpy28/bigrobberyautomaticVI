@@ -36,6 +36,15 @@ export interface SearchState {
   lostFor: number;
   /** Building the suspect was in (or ducking into) when they were lost; -1 if none. */
   building?: number;
+  /** Building whose roof the suspect was last seen on (or went up the fire escape of); -1 if none. */
+  roof?: number;
+}
+
+/** The foot of a fire escape (officers on foot watch the ladders of a roof the suspect went up on). */
+export interface LadderFoot {
+  building: number;
+  x: number;
+  z: number;
 }
 
 /** How long a checked point stays "clear" before it is worth checking again. */
@@ -60,6 +69,21 @@ export class SearchCoordinator {
   readonly claimed = new Map<string, number>();
   private footSpots: SearchPoint[] = [];
   private rooms = new Map<number, SearchPoint[]>();
+  private ladders: SearchPoint[] = [];
+  private ladderBuilding: number[] = [];
+
+  /** Fire escapes (roofs.ts): their feet become search points when the suspect was last seen on a roof. */
+  setLadders(list: readonly LadderFoot[]): void {
+    this.ladders = list.map((l, i) => ({ key: `l${i}`, kind: 'foot' as const, x: l.x, z: l.z }));
+    this.ladderBuilding = list.map((l) => l.building);
+  }
+
+  /** Ladder feet to watch for a suspect last seen on the roof of `roof`: its own, else the nearest ones. */
+  roofPoints(roof: number, x: number, z: number): SearchPoint[] {
+    const own = this.ladders.filter((_l, i) => this.ladderBuilding[i] === roof);
+    if (own.length) return own;
+    return this.ladders.filter((l) => dist(l.x, l.z, x, z) < 60);
+  }
 
   constructor(private readonly city: City) {
     // Pre-compute places someone on foot could hide: open ground inside blocks
@@ -133,6 +157,8 @@ export class SearchCoordinator {
     if (forFoot) {
       // The building they were last seen going into comes first.
       if (s.building !== undefined && s.building >= 0) out.push(...this.roomPoints(s.building));
+      // Up on a roof: the ladders down come first (they wait at the foot; the helicopter has the roof).
+      if (s.roof !== undefined && s.roof >= 0) out.push(...this.roofPoints(s.roof, s.lastX, s.lastZ));
       for (const p of this.footSpots) if (dist(p.x, p.z, c.x, c.z) < r * 0.7) out.push(p);
       return out;
     }
@@ -169,6 +195,7 @@ export class SearchCoordinator {
       let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * 40;
       // Clear the building they ran into before anything else.
       if (forFoot && s.building !== undefined && s.building >= 0 && p.key.startsWith(`b${s.building}:`)) score += 400 - dist(ux, uz, p.x, p.z);
+      if (forFoot && s.roof !== undefined && s.roof >= 0 && p.key.startsWith('l')) score += 450 - dist(ux, uz, p.x, p.z);
       if (!forFoot) score += p.kind === 'perimeter' ? (s.lostFor < 25 ? 30 : 0) : s.lostFor < 25 ? 0 : 20;
       if (toC > r) score -= 40;
       if (score > bestScore) {

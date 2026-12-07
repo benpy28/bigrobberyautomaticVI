@@ -445,7 +445,17 @@ export interface PoliceIntel {
   hidden?: boolean;
   /** Hot pursuit: a live chase that lost sight of the suspect only seconds ago. */
   chasing?: boolean;
+  /** The suspect is up on a roof: officers on foot wait at the foot of this fire escape (they don't climb after you). */
+  ladderX?: number;
+  ladderZ?: number;
+  /** Hands up, no gun: officers walk up and cuff you instead of shooting. */
+  surrendered?: boolean;
 }
+
+/** An officer cuffs you only right beside you: this close on the ground... */
+export const ARREST_REACH = 1.8;
+/** ...and at about the same height (a suspect on a roof or an upper floor can't be cuffed from the street). */
+export const ARREST_HEIGHT = 1.2;
 
 export interface PoliceAction {
   input: VehicleInput;
@@ -656,7 +666,7 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     if (intel.liveFix && intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
     // Below 3 stars only at a dangerous suspect (armed, shooting, a killing), whatever their record.
-    const armedThreat = intel.stars >= 3 || (intel.dangerous ?? true);
+    const armedThreat = !intel.surrendered && (intel.stars >= 3 || (intel.dangerous ?? true));
     if (u.seesPlayer && armedThreat && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0 && npcGunReady(u.gun)) {
       u.shootCd = ctx.rng.range(0.8, 1.4);
       npcGunFired(u.gun, 'pistol');
@@ -732,8 +742,14 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
       tz = bank.z;
     }
   }
+  if ((sees || intel.liveFix) && intel.ladderX !== undefined && intel.ladderZ !== undefined) {
+    // Up on a roof: wait at the foot of the ladder (the helicopter has the roof).
+    tx = intel.ladderX + ((p.id % 3) - 1) * 1.2;
+    tz = intel.ladderZ;
+  }
   const d = dist(p.x, p.z, tx, tz);
-  const lethal = intel.stars >= (intel.lethalFrom ?? 2) && (intel.dangerous ?? true);
+  const dp = dist(p.x, p.z, player.x, player.z);
+  const lethal = intel.stars >= (intel.lethalFrom ?? 2) && (intel.dangerous ?? true) && !intel.surrendered;
   // Keep a firing distance when shooting; close in to cuff otherwise.
   const keep = lethal && sees ? 8 : searching ? 0.5 : 0.9;
   let tvx = 0;
@@ -775,13 +791,15 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   }
   integrate(p, tvx, tvz, dt, city);
   if (sees) p.heading = Math.atan2(player.x - p.x, player.z - p.z);
-  if (sees && lethal && p.fireCooldown === 0 && d < 45 && npcGunReady(p)) {
+  if (sees && lethal && p.fireCooldown === 0 && dp < 45 && npcGunReady(p)) {
     p.fireCooldown = ctx.rng.range(0.7, 1.3);
     p.muzzle = 0.06;
     npcGunFired(p, p.gun ?? 'pistol');
-    res.shoot = clamp(0.55 - d / 70 - intel.playerSpeed / 60, 0.05, 0.5);
+    res.shoot = clamp(0.55 - dp / 70 - intel.playerSpeed / 60, 0.05, 0.5);
   }
-  res.arresting = d < 1.8 && intel.playerSpeed < 3 && !player.swimming;
+  // Cuffs need the officer right next to you (3D: not from the street below a roof), seeing you, above ground.
+  const dy = Math.abs((intel.playerY ?? p.y) - p.y);
+  res.arresting = sees && !intel.hidden && dp < ARREST_REACH && dy < ARREST_HEIGHT && intel.playerSpeed < 3 && !player.swimming;
   return res;
 }
 

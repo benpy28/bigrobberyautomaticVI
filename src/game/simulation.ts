@@ -50,7 +50,7 @@ import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JO
 import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
-  PoliceUnit, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
+  PoliceUnit, ARREST_HEIGHT, ARREST_REACH, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
 } from '../ai/police';
 import { HELI_CRUISE_Y } from '../ai/heli';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
@@ -305,6 +305,8 @@ export class Simulation {
   private roadblockTimer = 10;
   private gunfireTimer = 0;
   private arrestTimer = 0;
+  /** Hands up (H held on foot, no gun out): officers come and cuff you rather than shoot. */
+  handsUp = false;
   private lastPlayerHit = new Map<number, number>();
   /** Cars caught in a blast that go up a moment later (chain reactions): id -> time due. */
   private chainBlasts = new Map<number, number>();
@@ -337,6 +339,7 @@ export class Simulation {
     this.turf = turfOf(this.city);
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
+    this.search.setLadders(this.fireEscapes);
     this.streetProps = new StreetProps(this.city);
     this.foliage = new Foliage(this.city);
     // AI shortcuts go round poles, trees, hedges and bushes.
@@ -624,7 +627,64 @@ export class Simulation {
       playerY: this.player.y,
       hidden: !!this.metro,
       chasing: !this.liveFix && this.wanted.stars > 0 && this.time - this.lastFixAt < HOT_PURSUIT,
+      ladderX: this.roofSeen?.x,
+      ladderZ: this.roofSeen?.z,
+      surrendered: this.handsUp,
     };
+  }
+
+  /** Up on a roof (or an upper floor) or on a fire escape: out of reach of officers on the street. */
+  playerUpHigh(): boolean {
+    if (this.climbing) return true;
+    return this.mode.mode === 'onFoot' && !this.riding && !this.metro && this.player.y > this.city.groundHeight(this.px, this.pz) + 2.5;
+  }
+
+  /** The fire escape down from the roof at (x, z): that building's own, else the nearest within 80 m. */
+  ladderFor(x: number, z: number): FireEscape | null {
+    const b = this.city.buildingAt(x, z);
+    let best: FireEscape | null = null;
+    let bd = 80;
+    for (const e of this.fireEscapes) {
+      if (b >= 0 && e.building === b) return e;
+      const d = dist(e.x, e.z, x, z);
+      if (d < bd) {
+        bd = d;
+        best = e;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Seen up on a roof: officers on foot wait at the foot of the fire escape and the helicopter is
+   * called (from 2 stars). Kept 2 minutes after the last sighting there; cleared when seen back down.
+   */
+  roofSeen: { x: number; z: number; building: number; at: number } | null = null;
+
+  private stepRoofWatch(): void {
+    if (this.wanted.stars === 0 || this.death) {
+      this.roofSeen = null;
+      return;
+    }
+    if (this.liveFix) {
+      if (this.playerUpHigh()) {
+        const e = this.climbing?.esc ?? this.ladderFor(this.px, this.pz);
+        if (e) this.roofSeen = { x: e.x, z: e.z, building: e.building, at: this.time };
+      } else this.roofSeen = null;
+    } else if (this.roofSeen && this.time - this.roofSeen.at > 120) this.roofSeen = null;
+  }
+
+  /** Can this officer cuff you right now? Right beside you (3D), seeing you, and you above ground. */
+  private cuffReach(p: PedState): boolean {
+    if (!p.alive || this.death || this.metro || this.climbing || this.wanted.stars === 0 || this.player.swimming) return false;
+    if (!this.copsSeeing.has(p.id)) return false;
+    if (this.riding) {
+      // On the bus: at the door once it has stopped.
+      const rv = this.vehicleById(this.riding.vehicleId);
+      return !!rv && speed(rv) < 0.6 && dist(p.x, p.z, this.px, this.pz) < rv.spec.width / 2 + 2 && Math.abs(p.y - rv.y) < 1.5;
+    }
+    if (!this.playerOnFoot || this.playerSpeed() >= 3) return false;
+    return dist(p.x, p.z, this.px, this.pz) < ARREST_REACH && Math.abs(p.y - this.player.y) < ARREST_HEIGHT;
   }
 
   // ---------------------------------------------------------- perception
@@ -2127,7 +2187,7 @@ export class Simulation {
         }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
         if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
-        if (act.arresting && this.playerOnFoot && !this.player.swimming && !this.death && this.wanted.stars > 0) this.arrestTimer += dt;
+        if ((act.arresting || this.riding) && this.cuffReach(p)) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
     this.lap('peds');
@@ -2473,7 +2533,9 @@ export class Simulation {
       st.lastVx = vel.vx;
       st.lastVz = vel.vz;
       st.lostFor = 0;
-      st.building = this.buildingNearPlayer();
+      const high = this.playerUpHigh();
+      st.building = high ? -1 : this.buildingNearPlayer();
+      st.roof = high ? (this.climbing?.esc.building ?? this.city.buildingAt(this.px, this.pz)) : -1;
       if (this.wanted.stars === 0 || this.liveFix) this.search.reset();
       return;
     }
@@ -2518,6 +2580,8 @@ export class Simulation {
     for (const p of this.peds) {
       if (p.role !== 'cop' || !p.alive || this.copsSeeing.has(p.id)) continue;
       const arrived = p.coverX !== undefined && p.coverZ !== undefined && dist(p.x, p.z, p.coverX, p.coverZ) < 1.8;
+      // Watching the foot of a fire escape: they stay put (nobody comes down that ladder unseen).
+      if (arrived && st.roof !== undefined && st.roof >= 0 && (this.footTasks.get(p.id) ?? '').startsWith('l')) continue;
       if (p.coverX === undefined || arrived) {
         if (arrived) this.search.markChecked(this.footTasks.get(p.id) ?? '', this.time);
         const t = this.search.assign(100000 + p.id, p.x, p.z, st, stars, true, this.time);
@@ -2795,6 +2859,7 @@ export class Simulation {
         u.taskKey = null;
       }
     }
+    this.stepRoofWatch();
     this.stepSearch(dt);
 
     // Witnesses and CCTV.
@@ -5372,7 +5437,8 @@ export class Simulation {
       this.spawnRoadblock();
     }
     // Helicopter.
-    if (stars >= HELI_FROM_STARS && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
+    const roofCall = stars >= 2 && this.roofSeen !== null;
+    if ((stars >= HELI_FROM_STARS || roofCall) && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
       const st = this.nearestStation(this.px, this.pz);
       if (st) {
         this.heli = createHelicopter(st.x, st.z, st.building.base + st.building.height + 2);
@@ -5663,8 +5729,8 @@ export class Simulation {
     }
     // Arrest: cops in contact with an on-foot player, or a car pinned with cops beside it.
     const pv = this.playerVehicle;
-    if (pv && this.wanted.stars > 0 && speed(pv) < 1.5) {
-      const near = this.peds.some((p) => p.role === 'cop' && p.alive && dist(p.x, p.z, pv.x, pv.z) < 3.4);
+    if (pv && this.wanted.stars > 0 && speed(pv) < 1.5 && !this.metro) {
+      const near = this.peds.some((p) => p.role === 'cop' && p.alive && dist(p.x, p.z, pv.x, pv.z) < 3.4 && Math.abs(p.y - pv.y) < 2);
       if (near) this.arrestTimer += dt;
     }
     if (this.arrestTimer > 0 && this.arrestTimer === this.lastArrest) this.arrestTimer = Math.max(0, this.arrestTimer - dt * 2);
