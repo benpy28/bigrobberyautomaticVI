@@ -558,7 +558,9 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
   }
   if (u.mode === 'respond') {
     const d = dist(v.x, v.z, u.searchX, u.searchZ);
-    if (d > 16 && u.onScene === 0) act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, v.spec.maxSpeed * (u.roadblockAt ? 0.9 : 0.6), dt, true);
+    // As close as the roads go (the scene can be in a courtyard or a park): stopped near it counts as there.
+    u.holdT = d < 70 && speed(v) < 0.5 ? u.holdT + dt : 0;
+    if (d > 16 && u.onScene === 0 && u.holdT < 2) act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, v.spec.maxSpeed * (u.roadblockAt ? 0.9 : 0.6), dt, true);
     else {
       u.onScene += dt;
       act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };

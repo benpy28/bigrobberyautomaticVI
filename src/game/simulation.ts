@@ -53,6 +53,7 @@ import {
   PoliceUnit, ARREST_HEIGHT, ARREST_REACH, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
 } from '../ai/police';
 import { HELI_CRUISE_Y } from '../ai/heli';
+import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
@@ -65,6 +66,8 @@ import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, 
 const HOT_PURSUIT = 6;
 /** An owner who just got out sees you take their car from this far (m). */
 export const OWNER_SEES = 30;
+/** Seconds after someone last hit or shot at you that hitting back counts as self-defence. */
+export const SELF_DEFENCE_WINDOW = 5;
 /** Gunshots that aren't yours send people within this range (m) running or ducking. */
 export const GUNSHOT_SCARE = 45;
 /** Officers aboard the police helicopter. */
@@ -990,6 +993,7 @@ export class Simulation {
     this.stepBrandishing(input, dt);
     this.lap('detection');
     this.stepFighters(dt);
+    this.stepNpcJustice(dt);
     this.stepDodging(dt);
     this.stepAmbientEvents(dt);
     this.lap('other');
@@ -1852,6 +1856,8 @@ export class Simulation {
 
   private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
     const cop = p.role === 'cop';
+    // Someone attacking you right now: hitting back is self-defence, not a crime (police are never "attackers").
+    const defending = this.selfDefence(p);
     this.angerCrew(p);
     p.maxHealth ??= p.health;
     p.wounds = (p.wounds ?? 0) + 1;
@@ -1873,12 +1879,13 @@ export class Simulation {
     if (killed) {
       this.stats.kills++;
       this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
-      this.crime(cop ? 'policeKilled' : 'pedKilled', p.x, p.z);
+      if (!defending) this.crime(cop ? 'policeKilled' : 'pedKilled', p.x, p.z);
+      this.aggressors.delete(p.id);
     } else {
       if (!cop) {
         p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
         // One assault per victim per 6 s (a flurry of punches is one charge), as for officers.
-        if (this.freshHit(p.id)) this.crime('assault', p.x, p.z, { victims: [p.id] });
+        if (!defending && this.freshHit(p.id)) this.crime('assault', p.x, p.z, { victims: [p.id] });
         if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
         else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
         else this.underFire(p);
@@ -2378,6 +2385,12 @@ export class Simulation {
           integrate(p, (dx / d) * sp, (dz / d) * sp, dt, this.city);
           continue;
         }
+        const collared = this.wanted.stars === 0 ? this.collar.get(p.id) : undefined;
+        const ag = collared !== undefined ? this.peds.find((q) => q.id === collared && q.alive) : undefined;
+        if (ag && p.alive) {
+          this.stepCollar(p, ag, dt);
+          continue;
+        }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
         if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
         if ((act.arresting || this.riding) && this.cuffReach(p)) this.arrestTimer += dt;
@@ -2807,7 +2820,7 @@ export class Simulation {
   private stepRecall(u: PoliceUnit, v: VehicleState): void {
     const crew = this.peds.filter((p) => p.alive && this.copCar.get(p.id) === v.id);
     if (!u.recall) {
-      const fled = !this.playerOnFoot && this.playerSpeed() > 6 && dist(v.x, v.z, this.px, this.pz) > 15;
+      const fled = this.wanted.stars > 0 && !this.playerOnFoot && this.playerSpeed() > 6 && dist(v.x, v.z, this.px, this.pz) > 15;
       if (!fled && crew.length > 0) return;
       u.recall = true;
     }
@@ -3488,6 +3501,8 @@ export class Simulation {
         p.wallet += this.rng.int(40, 400);
         scare(p, v.x, v.z, 1, 12);
         this.breakIns.delete(pid);
+        // Somebody calls about the alarm now and then: a patrol swings by.
+        if (this.rng.chance(0.35)) this.requestResponse(v.x, v.z);
       }
     }
     this.ambientTimer -= dt;
@@ -3944,6 +3959,115 @@ export class Simulation {
     this.copHitAt.set(key, this.time);
     if (this.copHitAt.size > 200) for (const [k, t] of this.copHitAt) if (this.time - t > 6) this.copHitAt.delete(k);
     return true;
+  }
+
+  /** NPCs (ped id) who attacked anyone, and when: police who see them deal with them. */
+  private aggressors = new Map<number, number>();
+  /** NPCs who attacked you, and when (self-defence). */
+  private attackedYouAt = new Map<number, number>();
+
+  /**
+   * Are they attacking you right now (in a fight with you and hit or shot at you in the last
+   * SELF_DEFENCE_WINDOW s)? Then your force against them is self-defence: no assault, no murder
+   * charge. Someone running away is no longer attacking you.
+   */
+  selfDefence(p: PedState): boolean {
+    if (p.role === 'cop' || !p.alive || p.mode !== 'fight' || p.fightTarget !== -1) return false;
+    return this.time - (this.attackedYouAt.get(p.id) ?? -99) < SELF_DEFENCE_WINDOW;
+  }
+
+  /** Officer (ped id) -> the NPC aggressor they're dealing with (at 0 stars). */
+  private collar = new Map<number, number>();
+  private justiceT = 0;
+
+  /**
+   * Police deal with people they see attacking someone (street fights, shootouts, road rage,
+   * a crew coming for you): patrols that see it pull up, crews get out, and officers on foot go
+   * for the aggressor: cuff them, or shoot it out if they're shooting. Only while you're not
+   * wanted (then you're the job).
+   */
+  private stepNpcJustice(dt: number): void {
+    this.justiceT -= dt;
+    if (this.justiceT > 0) return;
+    this.justiceT = 0.25;
+    if (this.aggressors.size === 0 && this.collar.size === 0) return;
+    for (const [id, t] of this.aggressors) if (this.time - t > 20) this.aggressors.delete(id);
+    for (const [c, a] of this.collar) {
+      const cop = this.peds.find((p) => p.id === c);
+      const ag = this.peds.find((p) => p.id === a);
+      if (cop && cop.alive && ag && ag.alive && this.wanted.stars === 0) continue;
+      this.collar.delete(c);
+      // Job done: back to the car.
+      const car = this.copCar.get(c);
+      const u = car !== undefined ? this.police.get(car) : undefined;
+      if (u && ![...this.collar.keys()].some((k) => this.copCar.get(k) === car)) {
+        u.recall = true;
+        u.mode = 'leave';
+      }
+    }
+    if (this.wanted.stars > 0 || this.death) return;
+    for (const [aid] of this.aggressors) {
+      const ag = this.peds.find((p) => p.id === aid);
+      if (!ag || !ag.alive || ag.role !== 'civ') {
+        this.aggressors.delete(aid);
+        continue;
+      }
+      // Officers on foot who see it.
+      for (const p of this.peds) {
+        if (p.role !== 'cop' || !p.alive || this.collar.has(p.id)) continue;
+        if (dist(p.x, p.z, ag.x, ag.z) > 35 || !this.clearShot(p.x, p.y + 1.6, p.z, ag.x, ag.y + 1.2, ag.z)) continue;
+        this.collar.set(p.id, ag.id);
+        if (ag.armed && !ag.fists && ag.mode === 'fight') this.startFight(ag, p.id); // turns on the officer
+      }
+      // Patrol cars that see it pull up; a unit on the scene sends its crew out.
+      for (const [vid, u] of this.police) {
+        const v = this.vehicleById(vid);
+        if (!v || !v.alive || !this.crewAboard(v) || isBoat(v)) continue;
+        const d = dist(v.x, v.z, ag.x, ag.z);
+        if (u.mode === 'patrol' && d < 60 && this.clearShot(v.x, v.y + 1.4, v.z, ag.x, ag.y + 1.2, ag.z)) {
+          u.mode = 'respond';
+          u.searchX = ag.x;
+          u.searchZ = ag.z;
+          u.onScene = 0;
+          u.route = null;
+        } else if (u.mode === 'respond' && d < 70 && speed(v) < 2 && (u.onScene > 0.5 || d < 25)) {
+          this.dismountCrew(u, v);
+          for (const [pid, car] of this.copCar) if (car === vid) this.collar.set(pid, ag.id);
+        }
+      }
+    }
+  }
+
+  /** An officer on foot going after an NPC aggressor: close in and cuff them, or shoot if they're shooting. */
+  private stepCollar(p: PedState, ag: PedState, dt: number): void {
+    p.fireCooldown = Math.max(0, p.fireCooldown - dt);
+    p.muzzle = Math.max(0, p.muzzle - dt);
+    npcGunTick(p, p.gun ?? 'pistol', dt);
+    const d = dist(p.x, p.z, ag.x, ag.z);
+    const shooting = ag.armed && !ag.fists && ag.mode === 'fight';
+    const keep = shooting ? 10 : 0.9;
+    let tvx = 0;
+    let tvz = 0;
+    if (d > keep) {
+      const w = footWaypoint(this.city, p.x, p.z, ag.x, ag.z);
+      const wd = dist(p.x, p.z, w.x, w.z) || 1;
+      const sp = d > 12 ? 5.5 : 3.8;
+      tvx = ((w.x - p.x) / wd) * sp;
+      tvz = ((w.z - p.z) / wd) * sp;
+    }
+    integrate(p, tvx, tvz, dt, this.city);
+    p.heading = Math.atan2(ag.x - p.x, ag.z - p.z);
+    if (shooting && d < 35 && p.fireCooldown === 0 && npcGunReady(p) && this.clearShot(p.x, p.y + 1.4, p.z, ag.x, ag.y + 1.2, ag.z)) {
+      p.fireCooldown = this.rng.range(0.8, 1.4);
+      p.muzzle = 0.06;
+      npcGunFired(p, p.gun ?? 'pistol');
+      this.npcShot(p, ag, Math.max(0.15, 0.6 - d / 50));
+    } else if (!shooting && d < 1.6) {
+      // Cuffed and taken away.
+      this.peds = this.peds.filter((q) => q !== ag);
+      this.aggressors.delete(ag.id);
+      this.collar.delete(p.id);
+    }
   }
 
   /** You hurt one of a crew's members (any way: shot, punched, run down, blown up): they want you gone. */
@@ -5336,8 +5460,12 @@ export class Simulation {
           p.muzzle = 0.06;
           npcGunFired(p, p.gun ?? 'pistol');
           const chance = Math.max(0.08, 0.5 - d / 60);
+          this.aggressors.set(p.id, this.time);
           if (foe) this.npcShot(p, foe, chance);
-          else this.npcShotAtPlayer(p.x, p.z, chance);
+          else {
+            this.attackedYouAt.set(p.id, this.time);
+            this.npcShotAtPlayer(p.x, p.z, chance);
+          }
         }
         p.muzzle = Math.max(0, p.muzzle - dt);
         continue;
@@ -5345,8 +5473,10 @@ export class Simulation {
       if (d < 1.4 && p.attackCd === 0) {
         p.attackCd = 0.9;
         const f = forward(p.heading);
+        this.aggressors.set(p.id, this.time);
         if (foe) hurtPed(foe, 9, f.x * 2, f.z * 2);
         else if (!this.playerVehicle) {
+          this.attackedYouAt.set(p.id, this.time);
           this.hurtPlayer(6, { x: p.x, z: p.z, cause: 'melee' });
           this.player.vx += f.x * 2.5;
           this.player.vz += f.z * 2.5;
