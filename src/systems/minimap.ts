@@ -14,7 +14,13 @@ import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../
 import { MapPlace, nearbyPlaces } from './mapIcons';
 import { drawMapIcon } from './mapDraw';
 
-export const SCALE = 2; // offscreen pixels per metre
+import { detectTouch } from '../render/mobilePreset';
+/**
+ * Offscreen pixels per metre for the whole-city base image. Phones get 1 (the minimap shows ~0.9 px
+ * per metre anyway; the full map is a little softer zoomed right in): at 2 the image is ~4800x4000,
+ * 74 MB of canvas memory that iOS counts against the tab.
+ */
+export const SCALE = detectTouch() ? 1 : 2;
 
 /** Every place with a map symbol: shops, the bank, hospital, police, your homes and metro stations. */
 export function mapPlaces(sim: Simulation): MapPlace[] {
@@ -113,7 +119,7 @@ export class Minimap {
     }
     // Shore paths round the lakes.
     g.strokeStyle = 'rgba(214,200,160,0.7)';
-    g.lineWidth = 1.5;
+    g.lineWidth = 1.5 * (SCALE / 2);
     for (const p of c.lakePaths) {
       g.beginPath();
       ring(p);
@@ -131,9 +137,9 @@ export class Minimap {
     for (const bd of c.buildings) g.fillRect(X(bd.box.minX), Z(bd.box.maxZ), (bd.box.maxX - bd.box.minX) * SCALE, (bd.box.maxZ - bd.box.minZ) * SCALE);
     // Doors as bright notches.
     g.fillStyle = '#c9b8ff';
-    for (const bd of c.buildings) g.fillRect(X(bd.door.x) - 2, Z(bd.door.z) - 2, 4, 4);
+    for (const bd of c.buildings) g.fillRect(X(bd.door.x) - SCALE, Z(bd.door.z) - SCALE, 2 * SCALE, 2 * SCALE);
     g.strokeStyle = 'rgba(255,255,255,0.25)';
-    g.lineWidth = 1;
+    g.lineWidth = 1 * (SCALE / 2);
     // Centre lines of every stretch of road that's open to traffic.
     c.roadsX.forEach((r, i) => {
       for (let j = 0; j + 1 < c.roadsZ.length; j++) {
@@ -165,7 +171,7 @@ export class Minimap {
     }
     // Cable car line.
     g.strokeStyle = '#a4161a';
-    g.lineWidth = 2;
+    g.lineWidth = 2 * (SCALE / 2);
     const cr = c.roadsX[CABLE_CAR_ROAD];
     g.beginPath();
     g.moveTo(X(cr.c), Z(c.roadsZ[CORE_Z].c));
