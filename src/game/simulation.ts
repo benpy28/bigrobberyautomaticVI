@@ -58,6 +58,7 @@ import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
+import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
@@ -311,6 +312,13 @@ export class Simulation {
   private wreckedAt = new Map<number, number>();
   /** Body rock currently added to a burning car's pitch / roll (taken off before physics). */
   private rockOff = new Map<number, { p: number; r: number }>();
+  /** Burning vehicles this step (pooled; `fireCount` in use) and whose doing each fire is. */
+  readonly fires: FireSource[] = [];
+  fireCount = 0;
+  private fireBy = new Map<number, boolean>();
+  /** Lingering burn left on you / on people who stepped out of the flames (s). */
+  playerBurn = 0;
+  private pedBurn = new Map<number, number>();
   private copsSeeing = new Set<number>();
   private cameraHits = new Set<number>();
   private intimidated = new Set<number>();
@@ -881,6 +889,7 @@ export class Simulation {
     // Bodywork that came off in crashes lies in the road; cars knock it about (parts.ts).
     for (const v of this.vehicles) this.debris.collect(v);
     this.debris.step(dt, this.vehicles, this.city, this.px, this.pz);
+    this.stepFire(dt);
     this.lap('vehicles');
     this.stepPerception(dt);
     // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
@@ -1816,6 +1825,7 @@ export class Simulation {
     const byPlayer = this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 8 || v.driver === 'player';
     const wasPolice = this.police.has(v.id);
     this.wreckedAt.set(v.id, this.time);
+    this.fireBy.set(v.id, byPlayer || (this.fireBy.get(v.id) ?? false));
     this.chainBlasts.delete(v.id);
     // Blast damage.
     for (const p of this.peds) {
@@ -1891,6 +1901,125 @@ export class Simulation {
       if (v) this.onVehicleDestroyed(v);
     }
     for (const [id, t] of this.wreckedAt) if (this.time - t > 40) this.wreckedAt.delete(id);
+  }
+
+  /**
+   * Fire hurts (vehicle/fire.ts): anyone on foot in or touching a burning car's or a wreck's
+   * flames burns, with a short lingering burn after stepping out; sitting in a car that's on fire
+   * hurts too. People keep clear of the flames (civilians run from them, nobody walks into them).
+   * Someone burnt to death by a fire that was your doing counts as your killing.
+   */
+  private stepFire(dt: number): void {
+    let n = 0;
+    for (const v of this.vehicles) {
+      if (v.alive ? v.burning <= 0 : !this.wreckedAt.has(v.id)) continue;
+      if (v.alive && !this.fireBy.has(v.id)) {
+        // Set going: the player's car, or one they hit in the last few seconds.
+        this.fireBy.set(v.id, v.driver === 'player' || this.mode.vehicleId === v.id || this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 8);
+      }
+      if (n === this.fires.length) this.fires.push(newFireSource());
+      const since = this.wreckedAt.get(v.id);
+      if (vehicleFire(v, since === undefined ? undefined : this.time - since, this.fireBy.get(v.id) ?? false, this.fires[n])) n++;
+    }
+    this.fireCount = n;
+    if (this.fireBy.size > n) {
+      for (const id of this.fireBy.keys()) {
+        let live = false;
+        for (let i = 0; i < n; i++) if (this.fires[i].id === id) live = true;
+        if (!live) this.fireBy.delete(id);
+      }
+    }
+
+    // The player.
+    if (!this.death) {
+      const pv = this.playerVehicle;
+      let rate = 0;
+      let fx: number | undefined;
+      let fz: number | undefined;
+      if (pv) rate = cabinBurn(pv);
+      else if (this.playerOnFoot) {
+        const p = this.player;
+        for (let i = 0; i < n; i++) {
+          const f = this.fires[i];
+          const e = fireExposure(f, p.x, p.y, p.z);
+          if (e <= 0) continue;
+          const r = burnRate(f.heat, e);
+          if (r > rate) {
+            rate = r;
+            fx = f.x;
+            fz = f.z;
+          }
+        }
+        if (rate > 0) this.playerBurn = AFTERBURN;
+        else if (this.playerBurn > 0) {
+          rate = afterburnRate(this.playerBurn);
+          this.playerBurn = Math.max(0, this.playerBurn - dt);
+        }
+      } else this.playerBurn = 0;
+      if (rate > 0) this.hurtPlayer(rate * dt, { cause: 'fire', x: fx, z: fz });
+    }
+
+    if (n === 0 && this.pedBurn.size === 0) return;
+    for (const p of this.peds) {
+      if (!p.alive || p.swimming) continue;
+      let rate = 0;
+      let by = false;
+      let near = Infinity;
+      let nx = 0;
+      let nz = 0;
+      // A couple of steps ahead of where they're heading, so walkers turn away before they get there.
+      const ax = p.x + Math.sin(p.heading) * 2.5;
+      const az = p.z + Math.cos(p.heading) * 2.5;
+      for (let i = 0; i < n; i++) {
+        const f = this.fires[i];
+        const d = fireDistance(f, p.x, p.y, p.z);
+        if (d === Infinity) continue;
+        const e = fireExposure(f, p.x, p.y, p.z);
+        if (e > 0) {
+          const r = burnRate(f.heat, e);
+          if (r > rate) {
+            rate = r;
+            by = f.byPlayer;
+          }
+        }
+        const da = Math.min(d, fireDistance(f, ax, p.y, az));
+        if (da < near) {
+          near = da;
+          nx = f.x;
+          nz = f.z;
+        }
+      }
+      const left = this.pedBurn.get(p.id) ?? 0;
+      if (rate > 0) this.pedBurn.set(p.id, AFTERBURN);
+      else if (left > 0) {
+        rate = afterburnRate(left);
+        if (left - dt > 0) this.pedBurn.set(p.id, left - dt);
+        else this.pedBurn.delete(p.id);
+      }
+      if (rate > 0 && hurtPed(p, rate * dt)) {
+        this.pedBurn.delete(p.id);
+        this.bus.emit('pedHit', { pedId: p.id, amount: rate * dt, part: 'torso', health: 0, maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+        if (by) {
+          this.stats.kills++;
+          this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
+          this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
+        }
+        continue;
+      }
+      if (near >= FIRE_AVOID) continue;
+      // Keep off the flames: civilians run from them; anyone else (officers, fighters) is
+      // walked back out of them.
+      if (p.role === 'civ' && p.mode !== 'fight' && (p.mode !== 'flee' || near < 1.5)) {
+        p.threatX = nx;
+        p.threatZ = nz;
+        p.mode = 'flee';
+        p.timer = Math.max(p.timer, 4);
+      } else if (rate > 0 || near < 1) {
+        const d = Math.hypot(p.x - nx, p.z - nz) || 1;
+        p.x += ((p.x - nx) / d) * 2.5 * dt;
+        p.z += ((p.z - nz) / d) * 2.5 * dt;
+      }
+    }
   }
 
   /** Burning cars creak and shift as tyres pop and the fire takes hold: a small rock on the body. */
