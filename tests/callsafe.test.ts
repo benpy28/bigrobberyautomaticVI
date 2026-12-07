@@ -131,3 +131,81 @@ describe('in the city', () => {
     expect(sim.wanted.stars).toBeGreaterThan(0);
   });
 });
+
+describe('a punch in the street and a club two buildings away', () => {
+  /** A club with a pavement spot `along` m along its front, outside every building. */
+  function setup(along: number, seed = 1337) {
+    const sim = quiet(seed);
+    const S = sim as unknown as { stepCustomers(dt: number): void };
+    const clubs = sim.city.buildings.map((b, i) => ({ b, i })).filter((c) => c.b.interior === 'club');
+    for (const { b, i } of clubs) {
+      const fx = Math.sin(b.door.facing);
+      const fz = Math.cos(b.door.facing);
+      const px = b.door.x + fx * 4 + fz * along;
+      const pz = b.door.z + fz * 4 - fx * along;
+      if (sim.city.buildingAt(px, pz) >= 0 || sim.city.waterAt(px, pz)) continue;
+      sim.player.x = px;
+      sim.player.z = pz;
+      sim.player.y = sim.city.groundHeight(px, pz);
+      sim.peds = [];
+      for (let k = 0; k < 12; k++) S.stepCustomers(2);
+      const inside = sim.peds.filter((p) => p.post && sim.city.buildingAt(p.post.x, p.post.z) === i);
+      if (inside.length < 4) continue;
+      sim.peds = [...inside];
+      return { sim, club: i, inside, px, pz };
+    }
+    throw new Error('no club');
+  }
+
+  function punch(sim: Simulation, victim: PedState): void {
+    sim.player.weapon = weaponIndex('fists');
+    const yaw = Math.atan2(victim.x - sim.player.x, victim.z - sim.player.z);
+    sim.player.heading = yaw;
+    for (let k = 0; k < 4; k++) sim.step({ ...emptyInput(), cameraYaw: yaw, aimYaw: yaw, fire: k === 1, firePressed: k === 1 }, DT);
+  }
+
+  for (const along of [-30, 30]) {
+    it(`outside, ${along} m along from the door: nobody in the club reports it; the victim does once away`, () => {
+      const { sim, inside } = setup(along);
+      const victim = sim.spawnPed(sim.player.x + 0.9, sim.player.z);
+      victim.armed = false;
+      victim.brave = false;
+      victim.mode = 'idle';
+      victim.timer = 1e9;
+      punch(sim, victim);
+      expect(victim.health).toBeLessThan(victim.maxHealth ?? 100);
+      let reportAt = -1;
+      const t0 = sim.time;
+      let calledInSight = false;
+      for (let k = 0; k < 60 * 30 && reportAt < 0; k++) {
+        // (Someone who froze where they stood calls once you've gone.)
+        if (k === 60 * 12) sim.player.x += 250;
+        sim.step(emptyInput(), DT);
+        for (const p of inside) expect(sim.detection.witnesses.has(p.id), `customer ${p.id}`).toBe(false);
+        const w = sim.detection.witnesses.get(victim.id);
+        if (w?.state === 'calling') {
+          const d = sees(sim, victim);
+          if (d >= 0 && d < SAFE_RANGE && w.callTimer > w.callDuration - 0.05) calledInSight = true;
+        }
+        if (sim.wanted.stars > 0) reportAt = sim.time - t0;
+      }
+      expect(calledInSight).toBe(false);
+      // The victim got away and phoned: never within a couple of seconds.
+      expect(reportAt).toBeGreaterThan(SAFE_HOLD + CALL_DELAY_MIN);
+    });
+  }
+
+  it('inside the club, the people there see it and can report it', () => {
+    const { sim, inside } = setup(30);
+    // Walk in: stand next to a customer at their post.
+    const victim = inside[0];
+    victim.armed = false;
+    victim.brave = false;
+    sim.player.x = victim.x + 0.9;
+    sim.player.z = victim.z;
+    sim.player.y = victim.y;
+    punch(sim, victim);
+    const others = inside.filter((p) => p !== victim && sim.detection.witnesses.has(p.id));
+    expect(others.length).toBeGreaterThan(0);
+  });
+});
