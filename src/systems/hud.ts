@@ -362,7 +362,8 @@ export class Hud {
       n++;
       icon.style.display = 'flex';
       icon.style.transform = `translate(${s.x - 16}px, ${s.y - 16}px)`;
-      if (w.state === 'noticing') {
+      if (w.state !== 'calling') {
+        // Staring at you, or (fleeing) knows who you are and is getting away before calling.
         icon.className = 'wicon noticing';
         icon.style.setProperty('--fill', `${Math.round(w.awareness * 100)}%`);
         icon.textContent = '👁';

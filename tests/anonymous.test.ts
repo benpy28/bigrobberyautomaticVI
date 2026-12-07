@@ -26,7 +26,8 @@ describe('ear witnesses: heard it, never saw you', () => {
     const d = new DetectionSystem(() => 0.5);
     d.register('pedKilled', 0, 0, 0, { policeSaw: false, cameras: [], peds: [{ id: 1, dist: 8, instant: true }] });
     let reports: Report[] = [];
-    for (let i = 0; i < 60 * 10 && !reports.length; i++) reports = d.update(DT, q(8));
+    // (They saw it from 8 m, got away out of your sight, then phoned.)
+    for (let i = 0; i < 60 * 10 && !reports.length; i++) reports = d.update(DT, q(-1));
     expect(reports[0].described).toBe(true);
   });
 

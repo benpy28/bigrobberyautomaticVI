@@ -72,7 +72,8 @@ describe('Simulation', () => {
     sim.crime('carjack');
     expect(sim.detection.witnesses.size).toBe(1);
     expect(sim.wanted.stars).toBe(0);
-    for (let i = 0; i < 60 * 10 && sim.wanted.stars === 0; i++) {
+    // (They run first and phone it in once they've got away.)
+    for (let i = 0; i < 60 * 25 && sim.wanted.stars === 0; i++) {
       sim.step(emptyInput(), DT);
       // keep cops off the board so the report is the only source
       for (const id of [...sim.police.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
@@ -549,7 +550,7 @@ describe('Crash injuries', () => {
 });
 
 describe('NPC reactions', () => {
-  it('someone shot at runs for cover and calls 911 immediately (no staring)', () => {
+  it('someone shot at runs for cover (no staring) and calls once out of your sight', () => {
     const sim = new Simulation(12);
     isolate(sim);
     sim.player.weapon = weaponIndex('pistol');
@@ -559,9 +560,13 @@ describe('NPC reactions', () => {
     p.brave = false;
     p.health = 500;
     sim.step({ ...emptyInput(), cameraYaw: 0, aimYaw: 0, aimPitch: -0.02, fire: true, firePressed: true }, DT);
-    expect(p.mode).toBe('call');
+    expect(p.mode).toBe('flee');
     expect(p.coverX).toBeDefined();
     sim.step(emptyInput(), DT);
+    expect(sim.detection.witnesses.get(p.id)?.state).toBe('fleeing');
+    // Once they've got away they make the call.
+    sim.player.x += 200;
+    for (let i = 0; i < 90; i++) sim.step(emptyInput(), DT);
     expect(sim.detection.witnesses.get(p.id)?.state).toBe('calling');
   });
 

@@ -40,6 +40,13 @@ export const INTIMIDATE_RANGE = 12;
 export const EARSHOT = 55;
 /** An ear witness who then gets a look at you this close can describe you after all. */
 export const LOOK_RANGE = 22;
+/**
+ * Someone it happened to (or right in front of) gets away before dialling: they only start the
+ * call once you can't see them or they're this far off (m), and have been for SAFE_HOLD seconds.
+ * Hit again or shot at while on the phone, they drop the call and run (`interrupt`).
+ */
+export const SAFE_RANGE = 30;
+export const SAFE_HOLD = 1;
 
 export interface Incident {
   id: number;
@@ -50,7 +57,8 @@ export interface Incident {
   reported: boolean;
 }
 
-export type WitnessState = 'noticing' | 'calling';
+/** noticing: staring to identify you; fleeing: knows who you are, getting away first; calling: on the phone. */
+export type WitnessState = 'noticing' | 'fleeing' | 'calling';
 
 export interface WitnessRecord {
   pedId: number;
@@ -61,6 +69,8 @@ export interface WitnessRecord {
   callDuration: number;
   /** Only heard it: the call gives no description. */
   heardOnly: boolean;
+  /** Fleeing: seconds they've been out of your sight (or far enough off). */
+  safeFor?: number;
 }
 
 export interface CctvRecord {
@@ -143,11 +153,11 @@ export class DetectionSystem {
         w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
         w.callTimer = w.callDuration;
       } else if (w.state === 'noticing' && p.instant) {
-        // They saw it happen right in front of them: straight on the phone.
+        // It happened to them or right in front of them: no need to stare, but they get away
+        // from you before they dial (nobody stands on the phone next to someone hitting them).
         w.awareness = 1;
-        w.state = 'calling';
-        w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
-        w.callTimer = w.callDuration;
+        w.state = 'fleeing';
+        w.safeFor = 0;
       } else if (w.state === 'noticing') w.awareness = Math.min(1, Math.max(w.awareness, initialAwareness(p.dist)));
     }
     return null;
@@ -193,10 +203,16 @@ export class DetectionSystem {
         }
         if (w.awareness >= 1) {
           w.awareness = 1;
-          w.state = 'calling';
-          w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
-          w.callTimer = w.callDuration;
+          this.startCall(w);
         }
+      } else if (w.state === 'fleeing') {
+        if (q.pedIntimidated(id)) {
+          this.witnesses.delete(id); // too scared to call
+          continue;
+        }
+        const d = q.pedSeesPlayer(id);
+        w.safeFor = d < 0 || d >= SAFE_RANGE ? (w.safeFor ?? 0) + dt : 0;
+        if (w.safeFor >= SAFE_HOLD) this.startCall(w);
       } else {
         if (q.pedIntimidated(id)) {
           this.witnesses.delete(id); // dropped the phone
@@ -225,6 +241,23 @@ export class DetectionSystem {
     return reports;
   }
 
+  private startCall(w: WitnessRecord): void {
+    w.state = 'calling';
+    w.callDuration = CALL_DELAY_MIN + (CALL_DELAY_MAX - CALL_DELAY_MIN) * this.random();
+    w.callTimer = w.callDuration;
+  }
+
+  /**
+   * A witness was hit, or shot at from close by: whatever they were doing, they drop the phone and
+   * run. The call starts over once they're safe (they still know who you are: it isn't forgotten).
+   */
+  interrupt(pedId: number): void {
+    const w = this.witnesses.get(pedId);
+    if (!w || w.state === 'noticing') return;
+    w.state = 'fleeing';
+    w.safeFor = 0;
+  }
+
   /** Everything known to police is now moot (wanted cleared, player died, etc.). */
   clear(): void {
     this.incidents.clear();
@@ -238,9 +271,10 @@ export class DetectionSystem {
     return n;
   }
 
+  /** Witnesses not (yet) on the phone: staring at you, or getting away before they call. */
   get noticing(): number {
     let n = 0;
-    for (const w of this.witnesses.values()) if (w.state === 'noticing') n++;
+    for (const w of this.witnesses.values()) if (w.state !== 'calling') n++;
     return n;
   }
 

@@ -202,6 +202,9 @@ export function limbCanKill(health: number, maxHealth: number, wounds: number): 
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
+/** A round passing this close to someone (m) counts as being shot at. */
+export const NEAR_MISS = 2.5;
+
 /** Top of a motorbike rider's helmet above the bike's base (vehicleModel.ts: helmet centre 0.26 + 1.75, 0.32 tall). */
 export const RIDER_TOP = 2.15;
 
@@ -721,9 +724,12 @@ export class Simulation {
         p.threatZ = this.pz;
         if (p.mode === 'fight' || p.mode === 'cower') continue;
         if (instant) {
-          p.mode = 'call';
-          p.timer = 999;
-          this.sendToCover(p, this.px, this.pz);
+          // Get away first: they phone it in once you can't see them (detection.ts 'fleeing').
+          if (p.mode !== 'call') {
+            p.mode = 'flee';
+            p.timer = 999;
+            this.sendToCover(p, this.px, this.pz);
+          }
         } else if (p.mode !== 'call') p.mode = 'watch';
       }
     }
@@ -1577,6 +1583,13 @@ export class Simulation {
     });
     if (res) res.apply();
     else if (tMax < max) this.sparks.push({ x: ex2, y: ey2, z: ez2, t: 0.15, big: false });
+    // Rounds cracking past someone (within NEAR_MISS of their body) send them running.
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || p.mode === 'fight' || p.mode === 'flee' || p.mode === 'cower') continue;
+      const tc = Math.max(0, Math.min(tEnd, ((p.x - s.ox) * s.dx + (p.y + 1.2 - s.oy) * s.dy + (p.z - s.oz) * s.dz) / (s.dx * s.dx + s.dy * s.dy + s.dz * s.dz)));
+      const d = Math.hypot(s.ox + s.dx * tc - p.x, s.oy + s.dy * tc - (p.y + 1.2), s.oz + s.dz * tc - p.z);
+      if (d < NEAR_MISS) this.underFire(p);
+    }
     if (s.weapon.explosive && (res || tMax < max)) this.explode(ex2, Math.max(0.5, ey2), ez2, s.weapon.explosive, s.weapon.damage * this.damageMult(), true);
   }
 
@@ -1686,12 +1699,26 @@ export class Simulation {
         this.crime('assault', p.x, p.z, { victims: [p.id] });
         if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
         else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
-        else if (p.mode !== 'call') scare(p, this.px, this.pz, 1);
+        else this.underFire(p);
       } else if (this.time - (this.copHitAt.get(p.id) ?? -99) > 6) {
         this.copHitAt.set(p.id, this.time);
         this.crime('assaultPolice', p.x, p.z);
       }
     }
+  }
+
+  /**
+   * A civilian was hit or a round passed close by: anyone on the phone drops the call and runs
+   * (the call starts again once they've got away: detection.ts `interrupt`). Nobody stands there
+   * dialling while they're being shot at.
+   */
+  private underFire(p: PedState): void {
+    if (!p.alive || p.role !== 'civ' || p.mode === 'fight') return;
+    this.detection.interrupt(p.id);
+    if (p.mode === 'cower') return;
+    if (p.mode === 'call' || p.mode === 'watch') p.mode = 'idle';
+    scare(p, this.px, this.pz, this.rng.next(), 12);
+    if (p.mode === 'flee') this.sendToCover(p, this.px, this.pz);
   }
 
   /** Wounded drivers whose moment is up get out and run for cover (keys left in). */
@@ -2663,6 +2690,15 @@ export class Simulation {
           p.mode = 'watch';
           p.threatX = this.px;
           p.threatZ = this.pz;
+        } else if (w.state === 'fleeing') {
+          // Running (or cowering) until they're out of your sight; no phone yet.
+          if (p.mode !== 'flee' && p.mode !== 'cower') {
+            p.mode = 'flee';
+            p.threatX = this.px;
+            p.threatZ = this.pz;
+            this.sendToCover(p, this.px, this.pz);
+          }
+          p.timer = Math.max(p.timer, 2);
         } else if (p.mode !== 'call' && p.mode !== 'cower') {
           p.mode = 'call';
           p.timer = 999;
