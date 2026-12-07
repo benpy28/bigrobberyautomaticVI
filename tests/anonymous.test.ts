@@ -122,6 +122,27 @@ describe('an anonymous search', () => {
     run(sim, 1);
     expect(sim.liveFix).toBe(false);
   });
+
+  it('a call already in progress when you changed your look describes your old look: still a stranger', () => {
+    const sim = quiet();
+    sim.wanted.setMinimum(2);
+    sim.liveFix = false;
+    sim.time = 50;
+    (sim as unknown as { useItem(k: string): void }).useItem('disguise');
+    expect(sim.anonymous).toBe(true);
+    // The witness who saw you before the disguise finally gets through.
+    (sim as unknown as { applyReport(r: Report): void }).applyReport({
+      source: 'witness', described: true, x: sim.player.x, z: sim.player.z,
+      incidents: [{ id: 7, crime: 'assault', x: sim.player.x, z: sim.player.z, time: 45, reported: true }],
+    });
+    expect(sim.anonymous).toBe(true);
+    // Something you do after the disguise is described as you look now.
+    (sim as unknown as { applyReport(r: Report): void }).applyReport({
+      source: 'witness', described: true, x: sim.player.x, z: sim.player.z,
+      incidents: [{ id: 8, crime: 'assault', x: sim.player.x, z: sim.player.z, time: 51, reported: true }],
+    });
+    expect(sim.anonymous).toBe(false);
+  });
 });
 
 describe('five stars and up', () => {

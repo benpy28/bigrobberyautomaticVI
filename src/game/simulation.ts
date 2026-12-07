@@ -323,6 +323,8 @@ export class Simulation {
   private arrestTimer = 0;
   /** Hands up (H held on foot, no gun out): officers come and cuff you rather than shoot. */
   handsUp = false;
+  /** When you last put on a disguise (calls about anything earlier describe your old look). */
+  private disguisedAt = -Infinity;
   private lastPlayerHit = new Map<number, number>();
   /** Cars caught in a blast that go up a moment later (chain reactions): id -> time due. */
   private chainBlasts = new Map<number, number>();
@@ -873,7 +875,11 @@ export class Simulation {
 
   private applyReport(r: Report): void {
     const before = this.wanted.stars;
-    if (r.described) {
+    // A call (or footage) about something before you changed your look describes someone who no
+    // longer looks like you: it doesn't give you away (the plate of a car still does).
+    const stale = r.described && r.source !== 'police' && this.player.buffs.disguise > 0 && r.incidents.every((i) => i.time < this.disguisedAt);
+    const described = r.described && !stale;
+    if (described) {
       this.describedThisChase = true;
       if (this.anonymous && r.source !== 'police') this.notify('A witness gave the police your description');
       this.anonymous = false;
@@ -907,7 +913,7 @@ export class Simulation {
       // A caller who saw you says which way you went ("sped off north in a sedan").
       const vel = this.playerVelocity();
       const sp = Math.hypot(vel.vx, vel.vz);
-      const k = r.described && sp > 3 ? Math.min(1, 22 / sp) : 0;
+      const k = described && sp > 3 ? Math.min(1, 22 / sp) : 0;
       this.reportVel = { vx: vel.vx * k, vz: vel.vz * k };
       for (const u of this.police.values()) {
         if (u.mode === 'pursue' || u.mode === 'roadblock') continue;
@@ -919,7 +925,8 @@ export class Simulation {
     }
     const what = r.incidents.map((i) => CRIME_LABEL[i.crime]).filter((v, i, a) => a.indexOf(v) === i).join(', ');
     const who = r.source === 'police' ? 'Police saw' : r.source === 'cctv' ? 'CCTV caught' : r.described ? 'A witness reported' : 'Someone heard';
-    if (this.wanted.stars > before || r.source !== 'police') this.notify(r.described ? `${who}: ${what}` : `${who} ${what}. Nobody saw who.`);
+    if (stale) this.notify(`${who}: ${what}. The description doesn't match you any more.`);
+    else if (this.wanted.stars > before || r.source !== 'police') this.notify(described ? `${who}: ${what}` : `${who} ${what}. Nobody saw who.`);
   }
 
   // ----------------------------------------------------------------- step
@@ -5574,6 +5581,7 @@ export class Simulation {
       case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
       case 'disguise':
         p.buffs.disguise = 180;
+        this.disguisedAt = this.time;
         this.description = null;
         // A new look: unless they've got eyes on you (or it's gone city-wide), they're back to looking for a stranger.
         if (this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && !this.liveFix) this.anonymous = true;
