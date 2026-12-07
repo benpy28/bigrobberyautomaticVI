@@ -32,6 +32,8 @@ const CRIME_STORY: Partial<Record<Crime, string[]>> = {
   assault: ['Assault reported in {district}'],
   assaultPolice: ['Officer attacked during arrest in {district}'],
   safeCracking: ['Office safe cracked in {district} break-in'],
+  burglary: ['Home burgled in {district}: safe emptied', 'Residents on edge after {district} break-in'],
+  trespass: ['Intruder reported in {district} apartment'],
   theft: ['Register emptied in {district} store'],
   policeVehicleDestroyed: ['Police cruiser destroyed in {district}'],
   trafficking: ['Drug courier arrested in police stop'],

@@ -68,6 +68,8 @@ const HOT_PURSUIT = 6;
 export const OWNER_SEES = 30;
 /** Hands up at 1-2 stars: seconds of an officer beside you to be cuffed (1.6 otherwise). */
 export const SURRENDER_CUFF_TIME = 0.8;
+/** Seconds inside somewhere private before it counts as trespass. */
+export const TRESPASS_AFTER = 2;
 /** Seconds after someone last hit or shot at you that hitting back counts as self-defence. */
 export const SELF_DEFENCE_WINDOW = 5;
 /** Gunshots that aren't yours send people within this range (m) running or ducking. */
@@ -994,6 +996,7 @@ export class Simulation {
     this.stepPerception(dt);
     // Before the "person with a gun" check: near a murder scene a gun makes you the murder suspect.
     this.stepBodies(dt);
+    this.stepTrespass(dt);
     this.stepInvestigation(dt);
     this.stepBrandishing(input, dt);
     this.lap('detection');
@@ -1712,6 +1715,8 @@ export class Simulation {
         const hx = s.ox + s.dx * t;
         const hz = s.oz + s.dz * t;
         consider(t, () => {
+          // Smashing the windows of a parked car is vandalism (once per car per 6 s).
+          if (v.driver === 'none' && !v.deadDriver && this.freshHit(seatBodyKey(v.id))) this.crime('vandalism', v.x, v.z);
           this.shatter(v, s.ox, s.oz, hx, y, hz);
           if (!who) return;
           const dmg = s.weapon.damage * this.damageMult() * PART_DAMAGE[who.part];
@@ -1733,6 +1738,7 @@ export class Simulation {
         this.cameraHits.add(c.id);
         this.sparks.push({ x: c.x, y: c.y, z: c.z, t: 0.4, big: true });
         this.notify('CCTV camera destroyed');
+        this.crime('vandalism', c.x, c.z);
       });
     }
     const heli = this.heli;
@@ -3316,6 +3322,59 @@ export class Simulation {
     return true;
   }
 
+  /** Somebody at home in each apartment you've walked into (building -> ped id). */
+  private residents = new Map<number, number>();
+  /** The building you're trespassing in, and for how long. */
+  private privateIn = -1;
+  private privateT = 0;
+
+  private residentsIn(building: number): number[] {
+    const id = this.residents.get(building);
+    return id !== undefined && this.peds.some((p) => p.id === id && p.alive) ? [id] : [];
+  }
+
+  /**
+   * Somewhere you've no business being: someone else's home, or an office or warehouse with a gun
+   * out (or while wanted). Shops, diners, clubs and the like are public. A couple of seconds in and
+   * it's trespass, reported by whoever sees you (now and then someone is home).
+   */
+  private privateHere(b: number): boolean {
+    if (b < 0 || this.homes.has(b)) return false;
+    const kind = this.city.buildings[b].interior;
+    if (kind === 'apartment') return true;
+    return (kind === 'office' || kind === 'warehouse') && (this.gunDrawn() || this.wanted.stars > 0);
+  }
+
+  private stepTrespass(dt: number): void {
+    const b = this.playerOnFoot && !this.metro ? this.city.buildingAt(this.px, this.pz) : -1;
+    if (b !== this.privateIn) {
+      this.privateIn = b;
+      this.privateT = 0;
+      // (A resident who has since gone from the world, not just died, can be replaced.)
+      const rid = this.residents.get(b);
+      if (rid !== undefined && !this.peds.some((p) => p.id === rid)) this.residents.delete(b);
+      if (b >= 0 && this.city.buildings[b].interior === 'apartment' && !this.homes.has(b) && !this.residents.has(b)) {
+        // Someone home? The same answer for the same flat on the same day.
+        const day = Math.floor(this.time / DAY_LENGTH);
+        const h = (((b * 2654435761) ^ (day * 40503) ^ this.city.seed) >>> 0) % 100;
+        if (h < 40) {
+          const bd = this.city.buildings[b];
+          const f = bd.frame;
+          const d = Math.max(1.5, f.depth * 0.75);
+          const r = this.spawnPed(f.ox + f.ix * d, f.oz + f.iz * d, 'civ');
+          r.mode = 'idle';
+          r.timer = 1e9;
+          r.heading = Math.atan2(-f.ix, -f.iz);
+          this.residents.set(b, r.id);
+        }
+      }
+    }
+    if (b < 0 || !this.privateHere(b)) return;
+    this.privateT += dt;
+    if (this.privateT < TRESPASS_AFTER || this.privateT - dt >= TRESPASS_AFTER) return;
+    this.crime('trespass', this.px, this.pz, { victims: this.residentsIn(b) });
+  }
+
   private clerksIn(building: import('../world/city').Building): number[] {
     if (!building.clerk) return [];
     const c = building.clerk;
@@ -3335,11 +3394,17 @@ export class Simulation {
     if (t.progress >= 1) {
       t.progress = 0;
       t.cooldown = 240;
+      const b = this.city.buildings[t.building];
+      if (this.homes.has(t.building)) {
+        this.notify('Your own safe: nothing in it but your papers');
+        return true;
+      }
       const amount = Math.round(this.rng.range(t.min, t.max) / 5) * 5;
       this.addCash(amount, t.kind === 'safe' ? 'Safe cracked' : 'Emptied the register');
       if (t.kind === 'safe') this.stats.safes++;
-      const b = this.city.buildings[t.building];
-      this.crime(t.kind === 'safe' ? 'safeCracking' : 'theft', t.x, t.z, { victims: this.clerksIn(b) });
+      // Someone's home: that's a burglary.
+      const crime: Crime = t.kind !== 'safe' ? 'theft' : b.interior === 'apartment' ? 'burglary' : 'safeCracking';
+      this.crime(crime, t.x, t.z, { victims: [...this.clerksIn(b), ...this.residentsIn(t.building)] });
     }
     return true;
   }
@@ -6322,6 +6387,9 @@ export const CRIME_LABEL: Record<Crime, string> = {
   carTheft: 'car theft',
   disorderly: 'disorderly conduct',
   trafficking: 'drug trafficking',
+  trespass: 'trespassing',
+  burglary: 'burglary',
+  vandalism: 'vandalism',
 };
 
 
