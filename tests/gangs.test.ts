@@ -78,4 +78,39 @@ describe('crew behaviour', () => {
     run(sim, 10);
     expect(sim.wanted.stars).toBe(0);
   });
+
+  it('police shooting on their turf: armed members turn on the officers', () => {
+    const { sim, t } = onTheCorner();
+    const crew = sim.peds.filter((p) => p.gang === t.gang && p.alive);
+    for (const p of crew) p.armed = true;
+    const cop = sim.spawnPed(t.spot.x + 15, t.spot.z, 'cop');
+    sim.wanted.setMinimum(2);
+    (sim as unknown as { policeShot(x: number, y: number, z: number, c: number): void }).policeShot(cop.x, 1.4, cop.z, 0);
+    expect(crew.some((p) => p.mode === 'fight' && p.fightTarget === cop.id)).toBe(true);
+  });
+
+  it('a rival crew sometimes turns up on the corner: a clash between the two crews', () => {
+    const { sim, t } = onTheCorner();
+    sim.player.x = t.spot.x + 70;
+    const clash = (sim as unknown as { rivalClash(): boolean }).rivalClash();
+    expect(clash).toBe(true);
+    const rivals = sim.peds.filter((p) => p.alive && p.gang !== undefined && p.gang !== t.gang);
+    expect(rivals.length).toBeGreaterThanOrEqual(2);
+    expect(rivals.every((r) => r.mode === 'fight' && r.fightTarget >= 0)).toBe(true);
+    expect(sim.wanted.stars).toBe(0);
+  });
+
+  it('running one of them down makes the crew hostile', () => {
+    const { sim, t } = onTheCorner();
+    const m = sim.peds.find((p) => p.gang === t.gang && p.alive)!;
+    const car = sim.spawnVehicle('sedan', m.x - 6, m.z, Math.PI / 2);
+    car.driver = 'player';
+    sim.mode = { mode: 'driving', vehicleId: car.id, timer: 0, jacking: false };
+    car.vx = 12;
+    car.vz = 0;
+    m.mode = 'idle';
+    m.timer = 99;
+    run(sim, 0.8, { moveZ: 1 });
+    expect(sim.gangHeat[t.gang]).toBeGreaterThanOrEqual(GANG_HOSTILE);
+  });
 });

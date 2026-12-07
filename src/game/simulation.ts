@@ -2425,6 +2425,7 @@ export class Simulation {
     const oz = hit ? 0 : this.rng.range(-2.5, 2.5);
     this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
     this.alarm(x, z, GUNSHOT_SCARE);
+    this.crewDefends(x, z);
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
@@ -3543,6 +3544,8 @@ export class Simulation {
         return v && far(v.x, v.z);
       });
       if (b) b.panic = 30;
+    } else if (r >= 0.94 && this.rivalClash()) {
+      // (Two crews at it on a corner.)
     } else {
       // Two armed people settle a dispute.
       const ring = this.nodesNear('peds', this.px, this.pz, 40, 140);
@@ -4347,6 +4350,65 @@ export class Simulation {
   }
 
   // ------------------------------------------------------------ gangs
+
+  private crewDefendT = GANGS.map(() => -99);
+
+  /** Police shooting on a crew's turf: the crew's armed members turn on the nearest officers. */
+  private crewDefends(x: number, z: number): void {
+    const g = turfAt(this.turf, x, z);
+    if (g < 0 || this.time - this.crewDefendT[g] < 2) return;
+    this.crewDefendT[g] = this.time;
+    for (const p of this.peds) {
+      if (p.gang !== g || !p.alive || !p.armed || p.mode === 'fight') continue;
+      if (dist(p.x, p.z, x, z) > 45) continue;
+      let best: PedState | null = null;
+      let bd = 50;
+      for (const c of this.peds) {
+        if (c.role !== 'cop' || !c.alive) continue;
+        const d = dist(c.x, c.z, p.x, p.z);
+        if (d < bd) {
+          bd = d;
+          best = c;
+        }
+      }
+      if (best) {
+        this.startFight(p, best.id);
+        p.timer = 30;
+      }
+    }
+  }
+
+  /**
+   * Now and then the other crew turns up on a corner looking for trouble: a short, rare shootout
+   * at the turf (seeded, out of your sight). Returns false when no corner is manned nearby.
+   */
+  private rivalClash(): boolean {
+    for (const t of this.turf) {
+      const d = dist(t.spot.x, t.spot.z, this.px, this.pz);
+      if (d < 40 || d > 150) continue;
+      const home = this.peds.filter((p) => p.alive && p.gang === t.gang && p.post && dist(p.x, p.z, t.spot.x, t.spot.z) < 8);
+      if (!home.length) continue;
+      const rival = (t.gang + 1) % GANGS.length;
+      const a = this.rng.range(0, Math.PI * 2);
+      for (let k = 0; k < 2; k++) {
+        const r = this.spawnPed(t.spot.x + Math.cos(a) * (14 + k * 2), t.spot.z + Math.sin(a) * (14 + k * 2), 'civ');
+        r.gang = rival;
+        r.shirt = GANGS[rival].color;
+        r.pants = 0x111827;
+        r.armed = true;
+        r.brave = true;
+        const foe = home[k % home.length];
+        this.startFight(r, foe.id);
+        r.timer = 25;
+        if (foe.mode !== 'fight') {
+          foe.armed = foe.armed || this.rng.chance(0.5);
+          this.startFight(foe, r.id);
+        }
+      }
+      return true;
+    }
+    return false;
+  }
 
   readonly turf: Turf[];
   /** How much each crew wants you gone (>= GANG_HOSTILE: they come for you). */
