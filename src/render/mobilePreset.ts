@@ -158,6 +158,10 @@ export const ULTRA_PHONE_WARNING =
  * `ULTRA_BOOT_OK_AFTER` seconds unpaused (a normal page close clears it too). A mark still there at the
  * next start means the last one never got that far: start on Phone (touch) or High instead, and say so.
  */
+/** Shown on the start screen and in game after the crash guard switched a device off Ultra. */
+export const ULTRA_CRASH_NOTICE =
+  'Ultra crashed last time on this device, so the game switched back. You can pick Ultra again under Graphics.';
+
 export const ULTRA_BOOT_OK_AFTER = 15;
 
 export interface BootDecision {

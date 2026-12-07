@@ -12,7 +12,7 @@ import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
-import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_CRASH_NOTICE, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
@@ -117,7 +117,12 @@ if (gfxBtn) {
   const warn = document.createElement('p');
   warn.className = 'gfx-warn';
   warn.textContent = ULTRA_PHONE_WARNING;
-  warn.hidden = !(onTouch && preset === 'ultra');
+  if (ultraFellBack) {
+    // Said on the start screen too: the in-game notice can come and go behind the menu.
+    warn.textContent = ULTRA_CRASH_NOTICE;
+    warn.hidden = false;
+  }
+  warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra'));
   gfxBtn.parentElement?.after(warn);
   let confirmUltra = false;
   gfxBtn.addEventListener('click', () => {
@@ -221,7 +226,7 @@ sim.bus.on('slept', () => save());
 sim.bus.on('arcade', () => phone.openApp('rail'));
 
 // FPS counter: on by default on Ultra (?fps shows it on any setting). Small, top-centre, updated twice a second.
-const fpsEl = quality === 'ultra' || params.has('fps') ? document.createElement('div') : null;
+const fpsEl = (quality === 'ultra' && !touchDevice) || params.has('fps') ? document.createElement('div') : null;
 if (fpsEl) {
   fpsEl.id = 'fps';
   ui.appendChild(fpsEl);
@@ -235,20 +240,15 @@ let alpha = 1;
 // (an out-of-memory kill on a phone can come during loading or in the first seconds of play).
 let playedFor = 0;
 let bootCleared = false;
-// Closing or leaving the page normally isn't a crash (an out-of-memory kill never gets this far).
-window.addEventListener('pagehide', () => {
-  try {
-    localStorage.removeItem(BOOT_KEY);
-  } catch {
-    /* storage blocked */
-  }
-});
+// No pagehide clear: iOS can fire pagehide as it sends an out-of-memory web app to the background
+// just before killing it, which wiped the mark and the next start crashed again with no notice.
+// A page closed normally during loading falls back once too; that's the safe side.
 // Every shader is compiled first (behind the loading screen), so nothing freezes in play.
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
   if (!loaderHidden) {
     loaderHidden = true;
-    if (ultraFellBack) sim.notify('Ultra crashed last time on this device, so the game switched back. You can pick Ultra again under Graphics.');
+    if (ultraFellBack) sim.notify(ULTRA_CRASH_NOTICE);
     // The first frame has been drawn (shaders compiled): drop the loading screen.
     requestAnimationFrame(() => {
       const l = document.getElementById('loading');
