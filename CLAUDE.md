@@ -252,6 +252,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   (`sim.reportVel`), so the search area moves the way you went.
 - Crash damage never blows a car up on the spot (`crashDamage`): a wreck sits at 1 health, burns (HUD: "Your car is on
   fire") and goes up ~7 s later. Explosives still destroy at once.
+- Fire hurts (`src/vehicle/fire.ts`, `sim.stepFire`): on or within 1 m of a burning car (its fuse, or a wreck for 28 s
+  after it goes up) ~20 hp/s, 1.5 s lingering burn; sitting in a burning car ~30 hp over the fuse. Civilians flee
+  flames; a burn death is your killing only if the fire was your doing. Victims and close witnesses flee first and
+  only phone once out of your sight (`detection.ts` 'fleeing'); being hit or shot at near them drops a call.
 - Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:
   `lead` (closest unit with eyes on you: shadows / PITs), `cutoff` (junction ahead on your predicted route; it waits
   there, it never parks across: that's the roadblock rules), `flank` (parallel street, one each side), `trail` (back-up
