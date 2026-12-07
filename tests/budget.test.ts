@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget } from '../src/render/budget';
+import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget, uploadStages } from '../src/render/budget';
 import { ULTRA_BOOT_OK_AFTER, ULTRA_TOUCH_RATIO, ultraBootGuard } from '../src/render/mobilePreset';
 
 describe('Ultra memory budgets', () => {
@@ -8,6 +8,7 @@ describe('Ultra memory budgets', () => {
     expect(DESKTOP_ULTRA).toMatchObject({
       msaa: 4, shadowMap: 4096, groundMask: 4096, groundPaint: 3072, carDraw: 700,
       interiorBuildR: 170, interiorDropR: 240, interiorKeep: 24, streamVehicles: false, freeCanvases: false,
+      cityHD: true, peopleHD: true, carsHD: true, uploadStageMB: 0,
     });
   });
 
@@ -22,6 +23,20 @@ describe('Ultra memory budgets', () => {
     // TAA still has a multisampled scene to work from, and interiors still stream in ahead of you.
     expect(p.msaa).toBeGreaterThanOrEqual(2);
     expect(p.interiorDropR).toBeGreaterThan(p.interiorBuildR);
+    // High's city, cars and people under Ultra lighting, uploaded in stages before the warm-up frame.
+    expect(p.cityHD).toBe(false);
+    expect(p.carsHD).toBe(false);
+    expect(p.peopleHD).toBe(false);
+    expect(p.uploadStageMB).toBeGreaterThan(0);
+  });
+
+  it('splits uploads into stages in order, an oversized item on its own', () => {
+    expect(uploadStages([], 10)).toEqual([]);
+    expect(uploadStages([4, 4, 4, 30, 1, 9, 2], 10)).toEqual([[0, 1], [2], [3], [4, 5], [6]]);
+    const sizes = Array.from({ length: 200 }, (_, i) => ((i * 7919) % 13) + 1);
+    const st = uploadStages(sizes, 25);
+    expect(st.flat()).toEqual(sizes.map((_, i) => i));
+    for (const s of st) if (s.length > 1) expect(s.reduce((a, j) => a + sizes[j], 0)).toBeLessThanOrEqual(25);
   });
 
   it('the phone fixed allocations fit an iPhone at the top of the dynamic resolution range', () => {

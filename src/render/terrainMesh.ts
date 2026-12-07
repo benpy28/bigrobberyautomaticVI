@@ -92,7 +92,7 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
     geo.computeBoundingBox();
   }
 
-  const tex = paintGround(city, minX, maxX, minZ, maxZ, hd, hd ? budget.groundPaint : 3072, budget.freeCanvases);
+  const tex = paintGround(city, minX, maxX, minZ, maxZ, hd, hd ? budget.groundPaint : Math.min(3072, budget.groundPaint), budget.freeCanvases);
   if (hd) {
     const { material, uniforms, lamps, lampUniforms } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ, budget.groundMask, budget.freeCanvases), { minX, maxX, minZ, maxZ }, PAVING);
     const mesh = new THREE.Mesh(geo, material);

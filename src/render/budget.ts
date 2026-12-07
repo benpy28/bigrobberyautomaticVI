@@ -7,11 +7,13 @@
  * heap that peaks well past 1 GB while loading, which is fine on a desktop GPU and fatal on a phone:
  * iOS kills a tab (and WebKit counts GPU memory in the tab's process) somewhere far below that.
  *
- * "Ultra (phone)" keeps the look (the same shaders, GTAO, SSGI, TAA, bloom, grade, HD people and cars)
- * but only keeps what is in use: vehicle models are built per kind when a car of that kind appears and
- * released again when none is left, the shader precompile builds one kind at a time, the shadow map
- * and ground canvases are a size down, the scene target uses 2x MSAA (TAA does the rest), and fewer
- * interior chunks are kept. No Three.js here, so the table is tested in Node.
+ * "Ultra (phone)" is High's geometry with Ultra's lighting: the city, cars and people High builds, drawn
+ * through the full Ultra chain (physical sky, reflection map, two shadow cascades a size down, GTAO,
+ * SSGI, TAA, bloom, grade, film; 2x MSAA, TAA does the rest). Even trimmed (models streamed per kind,
+ * fewer interior chunks), the Ultra-only city, detailed cars and detailed people came to ~1.1-1.4 GB
+ * and iOS still killed the tab while warming up; this way it is ~0.5 GB at the load peak and in play.
+ * The scene goes to the GPU in stages before the warm-up frame (`uploadStageMB`). The streaming knobs
+ * stay for budgets that keep the detailed cars. No Three.js here, so the table is tested in Node.
  */
 export interface RenderBudget {
   readonly name: 'desktop' | 'phone';
@@ -37,6 +39,22 @@ export interface RenderBudget {
   readonly idleKinds: number;
   /** Free a canvas's pixels once its texture is on the GPU (nothing draws into them again). */
   readonly freeCanvases: boolean;
+  /**
+   * The Ultra-only city (facade relief and building detail, street dressing, modelled interiors, HD
+   * terrain paint, water and quay shaders). false = the city High builds, lit and post-processed by
+   * the Ultra chain ("High geometry, Ultra lighting").
+   */
+  readonly cityHD: boolean;
+  /** Detailed people (jointed rig) and detailed car models; false = High's. */
+  readonly peopleHD: boolean;
+  readonly carsHD: boolean;
+  /**
+   * Behind the loading screen, hand the scene's geometry to the GPU in stages of about this many MB
+   * (one off-screen draw each, a pause between for the garbage collector to take the JS copies the
+   * uploads free) before the warm-up frame, so the warm-up isn't one all-at-once spike. 0 = off (the
+   * warm-up frame and play upload as things come into view).
+   */
+  readonly uploadStageMB: number;
 }
 
 export const DESKTOP_ULTRA: RenderBudget = {
@@ -52,9 +70,13 @@ export const DESKTOP_ULTRA: RenderBudget = {
   streamVehicles: false,
   idleKinds: Infinity,
   freeCanvases: false,
+  cityHD: true,
+  peopleHD: true,
+  carsHD: true,
+  uploadStageMB: 0,
 };
 
-/** Ultra on a phone or tablet: a conservative iOS budget (~600 MB for JS heap + GPU, load included). */
+/** Ultra on a phone or tablet: a conservative iOS budget (under ~700 MB of JS heap + GPU + canvases, load included). */
 export const PHONE_ULTRA: RenderBudget = {
   name: 'phone',
   msaa: 2,
@@ -68,6 +90,10 @@ export const PHONE_ULTRA: RenderBudget = {
   streamVehicles: true,
   idleKinds: 3,
   freeCanvases: true,
+  cityHD: false,
+  peopleHD: false,
+  carsHD: false,
+  uploadStageMB: 24,
 };
 
 /** The Ultra budget for this device: touch devices get the phone budget. */
@@ -143,4 +169,25 @@ export function fixedGpuMB(b: RenderBudget, cssW: number, cssH: number, pixelRat
   const scene = px * b.msaa * (8 + 4) + px * 4;
   const chain = px * 8 * 7 + (px / 4) * 8 * 5;
   return (shadow + ground + scene + chain) / MB;
+}
+
+/**
+ * Split uploads into stages of at most `stageBytes` each (in the given order; one item bigger than a
+ * stage gets a stage of its own). Returns the item indices of each stage.
+ */
+export function uploadStages(sizes: readonly number[], stageBytes: number): number[][] {
+  const out: number[][] = [];
+  let cur: number[] = [];
+  let sum = 0;
+  sizes.forEach((b, i) => {
+    if (cur.length && sum + b > stageBytes) {
+      out.push(cur);
+      cur = [];
+      sum = 0;
+    }
+    cur.push(i);
+    sum += b;
+  });
+  if (cur.length) out.push(cur);
+  return out;
 }

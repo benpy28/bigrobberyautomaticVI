@@ -33,7 +33,7 @@ import { partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
-import { DESKTOP_ULTRA, KindRefs, type RenderBudget } from './budget';
+import { DESKTOP_ULTRA, KindRefs, uploadStages, type RenderBudget } from './budget';
 import { canvasFreeing, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
@@ -149,12 +149,16 @@ export class GameRenderer {
   readonly budget: RenderBudget;
   /** Phone budget: live car models per kind, so a kind's models are freed when its last car goes. */
   private kindRefs: KindRefs | null = null;
+  /** Detailed car models (vehicleHD.ts) with their merged far copies (vehicleLod.ts). */
+  private readonly carsHD: boolean;
 
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA) {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
     this.budget = budget;
-    if (this.ultra && budget.streamVehicles) this.kindRefs = new KindRefs(budget.idleKinds);
+    // Phone budget: High's car models (and no streaming of the detailed ones).
+    this.carsHD = this.ultra && budget.carsHD;
+    if (this.carsHD && budget.streamVehicles) this.kindRefs = new KindRefs(budget.idleKinds);
     this.effects.ultra = this.ultra;
     canvasFreeing.enabled = this.ultra && budget.freeCanvases;
     this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
@@ -218,7 +222,7 @@ export class GameRenderer {
       this.scene.environmentIntensity = 1;
       boostGlows(3);
     }
-    this.people = this.ultra ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
+    this.people = this.ultra && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
     if (this.people instanceof PeopleRendererHD) {
       // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
       const hd = this.people;
@@ -257,11 +261,13 @@ export class GameRenderer {
     });
     // the driver's door swings open while a driver is dragged out (and a moment after)
     sim.bus.on('driverEjected', (e) => this.doorOpenUntil.set(e.vehicleId, this.elapsed + 0.9));
-    if (this.ultra) {
+    // Phone budget: High's city (no facade relief, street dressing or modelled interiors), Ultra-lit.
+    const cityHD = this.ultra && budget.cityHD;
+    if (cityHD) {
       this.gunWall = Object.assign(gunWallDisplay(sim.city), { name: 'gunWall' });
       this.scene.add(this.gunWall);
     }
-    this.cityView = buildCity(sim.city, this.ultra, budget);
+    this.cityView = buildCity(sim.city, cityHD, budget);
     if (this.ultra) {
       this.setupLampLights();
     }
@@ -498,7 +504,8 @@ export class GameRenderer {
     // kind that brought no program of its own is freed at once, so the detailed models and far copies of
     // all ~50 kinds (~700 MB of geometry) are never in memory together. The rest stay as stand-ins for
     // the warm-up frame (shadow-depth variants) and are freed after it.
-    const stream = hd && this.budget.streamVehicles;
+    const carHD = hd && this.carsHD;
+    const stream = carHD && this.budget.streamVehicles;
     const lods = new THREE.Group();
     const cracked = new Set<THREE.Material>();
     let paint: THREE.MeshPhysicalMaterial | null = null;
@@ -506,11 +513,11 @@ export class GameRenderer {
     let kept = 0;
     for (const k of kinds) {
       const spec = SPECS[k];
-      const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, hd);
+      const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, carHD);
       // The far-detail merged copy of each kind is built now, not on the road.
-      if (hd) prepareTemplate(spec, m);
+      if (carHD) prepareTemplate(spec, m);
       if (m.cracked) cracked.add(m.cracked);
-      if (hd && !paint) {
+      if (carHD && !paint) {
         m.root.traverse((o) => {
           const mt = (o as THREE.Mesh).material as THREE.Material | undefined;
           if (!paint && mt && (mt as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial && mt.customProgramCacheKey() === 'carpaint') paint = mt as THREE.MeshPhysicalMaterial;
@@ -597,6 +604,16 @@ export class GameRenderer {
     const compiled = programs();
     const objects = list.length;
 
+    // Phone budget: the precompile's stand-in vehicles are done with (the warm-up only needs one object
+    // per program, in `list`); the scene's geometry goes up in stages first.
+    if (stream) {
+      extra.clear();
+      lods.clear();
+    }
+    if (this.budget.uploadStageMB > 0 && this.ultra) {
+      const up = await this.uploadInStages(this.budget.uploadStageMB, onProgress);
+      console.info(`[mem] staged upload: ${(up / 1048576).toFixed(0)} MB before the warm-up frame`);
+    }
     // Warm-up frame: shadow-depth and post programs, first texture uploads.
     onProgress?.('Warming up…');
     await yieldUi();
@@ -604,15 +621,13 @@ export class GameRenderer {
       // Drawn whole (not one per program): the stand-in models upload every vehicle kind's geometry
       // now rather than when the first one drives up, and the far-detail templates' upload frees
       // their JS arrays (hundreds of MB on Ultra).
-      this.warmFrame(list, [extra, lods]);
+      this.warmFrame(list, stream ? [] : [extra, lods]);
     } catch (err) {
       console.warn('precompile warm frame', err);
     }
     if (stream) {
       // The stand-in kinds go too: the cars in play build their own kinds as they appear.
       list.length = 0;
-      extra.clear();
-      lods.clear();
       for (const k of kinds) GameRenderer.freeKind(k);
     }
     const tWarm = performance.now();
@@ -663,31 +678,7 @@ export class GameRenderer {
       root.position.y = below;
       root.updateMatrixWorld(true);
     }
-    for (const o of list) {
-      // Own (writable) copies of everything three writes per draw; the rest is read from `o`.
-      // (Object3D defines id, position, modelViewMatrix... as read-only own properties: an inherited
-      // read-only property can't be assigned, so they are defined on the copy.)
-      const p = Object.create(o) as THREE.Object3D;
-      const own = (k: string, value: unknown) => Object.defineProperty(p, k, { value, writable: true, configurable: true, enumerable: true });
-      own('id', -o.id - 1);
-      own('parent', group);
-      own('children', []);
-      own('visible', true);
-      own('frustumCulled', false);
-      own('_listeners', undefined);
-      own('matrixAutoUpdate', false);
-      own('matrixWorldAutoUpdate', false);
-      own('matrix', new THREE.Matrix4());
-      const mw = o.matrixWorld.clone();
-      mw.elements[13] = below;
-      own('matrixWorld', mw);
-      own('modelViewMatrix', new THREE.Matrix4());
-      own('normalMatrix', new THREE.Matrix3());
-      own('onBeforeRender', THREE.Object3D.prototype.onBeforeRender);
-      own('onBeforeShadow', THREE.Object3D.prototype.onBeforeShadow);
-      own('onAfterRender', THREE.Object3D.prototype.onAfterRender);
-      group.children.push(p);
-    }
+    for (const o of list) group.children.push(standIn(o, group, below));
     group.matrixAutoUpdate = false;
     group.matrixWorldAutoUpdate = false;
     this.scene.add(group, ...whole);
@@ -706,6 +697,117 @@ export class GameRenderer {
       group.children.length = 0;
       this.cityShadow?.invalidate();
     }
+  }
+
+  /**
+   * Phone budget (`uploadStageMB`): hand the scene's geometry to the GPU a stage at a time before the
+   * warm-up frame. Each stage draws stand-ins of a few objects (never culled, out of sight, on a layer of
+   * their own so nothing else is drawn; the lights join that layer so every program stays the same),
+   * then waits a moment, so the JS copies the uploads free (city geometry drops its arrays once on the
+   * GPU) can be collected before the next stage, and the warm-up frame is left with little to upload.
+   */
+  private async uploadInStages(stageMB: number, onProgress?: (msg: string) => void): Promise<number> {
+    const objs: THREE.Object3D[] = [];
+    const sizes: number[] = [];
+    const seen = new Set<THREE.BufferGeometry>();
+    const bytesOf = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined) =>
+      a && !(a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (a as THREE.BufferAttribute).array.byteLength : 0;
+    this.scene.traverseVisible((o) => {
+      const m = o as THREE.Mesh;
+      if (!(m.isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine) || !m.material || !m.geometry) return;
+      let b = 0;
+      const g = m.geometry;
+      if (!seen.has(g)) {
+        seen.add(g);
+        for (const k in g.attributes) b += bytesOf(g.attributes[k]);
+        b += bytesOf(g.index);
+      }
+      const im = o as THREE.InstancedMesh;
+      if (im.isInstancedMesh) b += bytesOf(im.instanceMatrix) + bytesOf(im.instanceColor);
+      if (b < 4096) return;
+      objs.push(o);
+      sizes.push(b);
+    });
+    const stages = uploadStages(sizes, stageMB * 1048576);
+    const LAYER = 31;
+    const lights: [THREE.Object3D, number][] = [];
+    this.scene.traverse((o) => {
+      if ((o as THREE.Light).isLight) lights.push([o, o.layers.mask]);
+    });
+    const camMask = this.camera.layers.mask;
+    const shadowsDue = this.renderer.shadowMap.needsUpdate;
+    const target = this.cine?.sceneTarget ?? null;
+    const below = this.camera.position.y - 500;
+    const group = new THREE.Group();
+    group.name = 'upload';
+    group.matrixAutoUpdate = false;
+    group.matrixWorldAutoUpdate = false;
+    let total = 0;
+    for (let i = 0; i < stages.length; i++) {
+      onProgress?.(`Warming up… (uploading ${i + 1}/${stages.length})`);
+      group.children.length = 0;
+      for (const j of stages[i]) {
+        const p = standIn(objs[j], group, below);
+        Object.defineProperty(p, 'layers', { value: new THREE.Layers(), writable: true, configurable: true, enumerable: true });
+        p.layers.set(LAYER);
+        group.children.push(p);
+        total += sizes[j];
+      }
+      this.scene.add(group);
+      for (const [l] of lights) l.layers.enable(LAYER);
+      this.camera.layers.set(LAYER);
+      this.renderer.shadowMap.needsUpdate = false;
+      const prev = this.renderer.getRenderTarget();
+      try {
+        this.renderer.setRenderTarget(target);
+        this.renderer.render(this.scene, this.camera);
+      } catch (err) {
+        console.warn('staged upload', err);
+      } finally {
+        this.renderer.setRenderTarget(prev);
+        this.camera.layers.mask = camMask;
+        for (const [l, mask] of lights) l.layers.mask = mask;
+        this.scene.remove(group);
+      }
+      group.children.length = 0;
+      // A breather for the garbage collector (the uploaded arrays were dropped).
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    this.renderer.shadowMap.needsUpdate = shadowsDue;
+    // Then the textures, the same way (a canvas texture frees its canvas once up: canvasFree.ts).
+    const texs: THREE.Texture[] = [];
+    const tsizes: number[] = [];
+    const tseen = new Set<THREE.Texture>();
+    const visit = (v: unknown) => {
+      const t = v as THREE.Texture | null;
+      if (!t || !t.isTexture || tseen.has(t) || (t as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture) return;
+      tseen.add(t);
+      const img = t.image as { width?: number; height?: number; data?: ArrayBufferView } | null;
+      if (!img || !img.width || !img.height || (t as THREE.CubeTexture).isCubeTexture) return;
+      texs.push(t);
+      tsizes.push(img.data ? img.data.byteLength : img.width * img.height * 4);
+    };
+    this.scene.traverseVisible((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      for (const mt of Array.isArray(m) ? m : [m]) {
+        for (const v of Object.values(mt)) visit(v);
+        const u = (mt as THREE.ShaderMaterial).uniforms;
+        if (u) for (const k in u) visit(u[k]?.value);
+      }
+    });
+    for (const st of uploadStages(tsizes, stageMB * 1048576)) {
+      for (const j of st) {
+        try {
+          this.renderer.initTexture(texs[j]);
+        } catch (err) {
+          console.warn('staged texture upload', err);
+        }
+        total += tsizes[j];
+      }
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return total;
   }
 
   /** Dev: every program and the materials using it (console: `game.view.programReport()`). */
@@ -1423,13 +1525,13 @@ export class GameRenderer {
     let built = 0;
     for (const { v, d } of pend) {
       if (!admitBuild(performance.now() - t0, d, this.carDraw, v === this.sim.playerVehicle)) continue;
-      const m: VehicleModel & { burnt: boolean; color: number; kind: string; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color, kind: v.spec.kind };
+      const m: VehicleModel & { burnt: boolean; color: number; kind: string; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.carsHD), burnt: false, color: v.color, kind: v.spec.kind };
       m.root.name = 'car';
       m.geos = claimModel(m.root);
       this.kindRefs?.add(v.spec.kind);
       // Ultra: the full-detail model is only drawn within ~46 m (the merged copy takes over past
       // LOD_MID), all of it inside the near cascade (~60 m): it never needs to cast into the far one.
-      if (this.ultra) nearShadowOnly(m.root);
+      if (this.carsHD) nearShadowOnly(m.root);
       this.vehicles.set(v.id, m);
       this.scene.add(m.root);
       built++;
@@ -1464,7 +1566,7 @@ export class GameRenderer {
       if (!m.root.visible) continue;
       const parked = this.untouchedParked(v, m);
       // Ultra: past ~70 m a car is drawn from a merged copy of its model (vehicleLod.ts).
-      if (this.ultra) {
+      if (this.carsHD) {
         const st = (m.lod ??= newLodState());
         if (st.failed && !m.root.userData.farCast) {
           // No merged copy for this model: it stays in full detail at any distance, so it casts far too.
@@ -1570,7 +1672,7 @@ export class GameRenderer {
       }
       // Hanging doors, bonnets and bumpers (carDamage.ts); Ultra: dents pressed into the panels.
       updateDangling(m, v, this.frameDt, this.elapsed, this.effects.ground);
-      if (this.ultra && m.placeHole && v.alive) {
+      if (this.carsHD && m.placeHole && v.alive) {
         const dk = v.parts.reduce((s, d) => s + d, 0);
         if (dk > 0.15 && m.body.userData.dentSum !== dk) {
           m.body.userData.dentSum = dk;
@@ -1854,6 +1956,35 @@ function keepGeometries(root: THREE.Object3D): void {
     const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
     if (g) g.userData.noDispose = true;
   });
+}
+
+/**
+ * A stand-in for `o` drawn under `parent` at height `below`: shares its geometry and material (never
+ * culled, out of sight), with own (writable) copies of everything three writes per draw; the rest is
+ * read from `o`. (Object3D defines id, position, modelViewMatrix... as read-only own properties: an
+ * inherited read-only property can't be assigned, so they are defined on the copy.)
+ */
+function standIn(o: THREE.Object3D, parent: THREE.Object3D, below: number): THREE.Object3D {
+  const p = Object.create(o) as THREE.Object3D;
+  const own = (k: string, value: unknown) => Object.defineProperty(p, k, { value, writable: true, configurable: true, enumerable: true });
+  own('id', -o.id - 1);
+  own('parent', parent);
+  own('children', []);
+  own('visible', true);
+  own('frustumCulled', false);
+  own('_listeners', undefined);
+  own('matrixAutoUpdate', false);
+  own('matrixWorldAutoUpdate', false);
+  own('matrix', new THREE.Matrix4());
+  const mw = o.matrixWorld.clone();
+  mw.elements[13] = below;
+  own('matrixWorld', mw);
+  own('modelViewMatrix', new THREE.Matrix4());
+  own('normalMatrix', new THREE.Matrix3());
+  own('onBeforeRender', THREE.Object3D.prototype.onBeforeRender);
+  own('onBeforeShadow', THREE.Object3D.prototype.onBeforeShadow);
+  own('onAfterRender', THREE.Object3D.prototype.onAfterRender);
+  return p;
 }
 
 /** Upload callback that frees the JS copy. Module-level: a closure would keep its scope (and all it saw) alive. */
