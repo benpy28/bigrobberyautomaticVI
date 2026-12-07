@@ -88,6 +88,29 @@ export function stanceKnee(u: number, run: number, v: number): number {
   return lerp(walk, runK, run);
 }
 
+/**
+ * Running swing: how high the foot rises (share of leg length) at speed v. The heel recovery grows
+ * with speed: a jog folds the knee to ~90-100 degrees (ankle about a quarter of the leg up), only a
+ * sprint draws the heel up towards the seat. (A flat 0.2 + 0.075 v gave a jog at 3-4 m/s, the
+ * player's normal pace, a sprinter's heel kick: knee folded to ~130 degrees with the shin level
+ * behind while the thigh was still back, which read as a crouched lunge.)
+ */
+export function runSwingLift(v: number): number {
+  return Math.min(0.72, 0.1 + 0.012 * v * v);
+}
+/**
+ * Lift profile through a running swing (u 0..1 -> 0..1): the heel peaks as the foot comes under the
+ * hip, near mid-swing for a jog and a little earlier for a sprint (the heel snaps up sooner), never
+ * right after toe-off while the leg still trails behind; it eases back to the ground for the landing.
+ * Walking (run 0) peaks at mid-swing.
+ */
+export function swingHeight(u: number, run: number, v: number): number {
+  const peak = lerp(0.5, lerp(0.47, 0.38, clamp((v - 4) / 3.5, 0, 1)), run);
+  // u^a = 0.5 at u = peak
+  const a = Math.log(0.5) / Math.log(peak);
+  return Math.pow(Math.sin(Math.PI * Math.pow(clamp(u, 0, 1), a)), 0.8);
+}
+
 /** Foot pitch through stance (+ = heel up, rolling over the ball; - = toes up on the heel). */
 export function stancePitch(u: number, p0: number, p1: number): number {
   return u < 0.12 ? lerp(p0, 0, smooth01(u / 0.12)) : u > 0.55 ? p1 * smooth01((u - 0.55) / 0.45) : 0;
@@ -675,8 +698,8 @@ function land(ft: Foot, ground: Ground, y: number): void {
 
 /** Swing a foot from its lift-off to its target: eased along the ground, lifted, pitched. */
 function swingTo(ft: Foot, u: number, run: number, L: number, sp: number, pitch: number): void {
-  // running: the heel kicks up behind first (heel recovery: the knee folds hard), then the foot
-  // comes through low and reaches forward for the landing
+  // running: the heel comes up as the foot swings through under the hip (heel recovery, more the
+  // faster: runSwingLift / swingHeight), then it reaches forward for the landing
   // (in the world the foot leaves at rest and whips through fast, then slows to land: it must not
   // trail far behind the hip while the body flies on)
   const s = run > 0 ? lerp(smooth01(u), 1 - (1 - u) * (1 - u), run * 0.35) : smooth01(u);
@@ -684,8 +707,7 @@ function swingTo(ft: Foot, u: number, run: number, L: number, sp: number, pitch:
   ft.z = lerp(ft.sz, ft.tz, s);
   const dy = wrapAngle(ft.tyaw - ft.syaw);
   ft.yaw = ft.syaw + dy * s;
-  const uu = lerp(u, Math.pow(u, 0.6), run);
-  const lift = ft.step ? ft.lift : lerp(0.05 + 0.02 * Math.min(sp, 2), Math.min(0.72, 0.2 + 0.075 * sp), run) * L;
-  ft.y = lerp(ft.sy, ft.ty, s) + lift * Math.pow(Math.sin(Math.PI * uu), 0.8);
+  const lift = ft.step ? ft.lift : lerp(0.05 + 0.02 * Math.min(sp, 2), runSwingLift(sp), run) * L;
+  ft.y = lerp(ft.sy, ft.ty, s) + lift * swingHeight(u, run, sp);
   ft.pitch = pitch;
 }

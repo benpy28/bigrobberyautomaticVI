@@ -140,6 +140,57 @@ describe('planted feet', () => {
       } else expect(m).toBeLessThan(e - 0.015);
     }
   });
+
+  /**
+   * Swing knee flexion (from the hip-to-ankle distance) and where the heel peaks, at a speed. The
+   * player's normal pace is a 3.4-4.2 m/s jog: a sprinter's heel kick there (the knee folded to ~130
+   * degrees right after toe-off, the shin level behind the body) read as a crouched lunge.
+   */
+  const swing = (sp: number) => {
+    let maxKnee = 0, peakBehind = 0, peakY = -1;
+    const lifting = [false, false], y0 = [0, 0];
+    run(sp, 5, (o, t, z) => {
+      const hx = Math.cos(o.heading), hz = -Math.sin(o.heading);
+      for (let k = 0; k < 2; k++) {
+        if (o.stance[k] > 0) {
+          lifting[k] = false;
+          continue;
+        }
+        if (!lifting[k]) {
+          lifting[k] = true;
+          y0[k] = o.ankle[k * 3 + 1];
+        }
+        if (t < 2) continue;
+        const s = k === 0 ? 1 : -1;
+        const dx = o.ankle[k * 3] - hx * s * body.hipHalfW;
+        const dy = o.ankle[k * 3 + 1] - (o.pelvisY - body.hipDrop);
+        const dz = o.ankle[k * 3 + 2] - (z + hz * s * body.hipHalfW);
+        const r = Math.min(1, Math.sqrt(dx * dx + dy * dy + dz * dz) / L);
+        // two near-equal segments: hip-ankle = L cos(flex / 2)
+        maxKnee = Math.max(maxKnee, 2 * Math.acos(r) * (180 / Math.PI));
+        // the ankle's rise since toe-off
+        const lift = o.ankle[k * 3 + 1] - y0[k];
+        if (lift > peakY) {
+          peakY = lift;
+          peakBehind = z - o.ankle[k * 3 + 2];
+        }
+      }
+    });
+    return { maxKnee, peakBehind };
+  };
+  it('a jog folds the knee like a jog (~90-110 degrees), only a sprint draws the heel right up', () => {
+    for (const sp of [3.4, 4.2]) {
+      const o = swing(sp);
+      expect(o.maxKnee).toBeGreaterThan(80);
+      expect(o.maxKnee).toBeLessThan(110);
+      // the heel peaks with the foot coming under the body, not trailing far behind it
+      expect(o.peakBehind).toBeLessThan(0.3);
+    }
+    const sprint = swing(7.5);
+    expect(sprint.maxKnee).toBeGreaterThan(125);
+    // and the swing grows with speed
+    expect(swing(5.5).maxKnee).toBeGreaterThan(swing(4.2).maxKnee);
+  });
 });
 
 describe('starting, stopping and turning', () => {
