@@ -23,6 +23,7 @@ import type { GameRenderer } from './renderer';
 import { FRAME_SECTIONS, prof, type FrameSection } from './frameProfiler';
 import { shaderWatch } from './shaderWatch';
 import { categoryTotals, type CategoryRow } from './drawStats';
+import { boot, crumbText } from './bootTrail';
 
 const SIM_SECTIONS: SimSection[] = ['traffic', 'peds', 'police', 'vehicles', 'detection', 'player', 'spawning', 'other'];
 const STORE = 'debugScreen';
@@ -295,6 +296,7 @@ export class DebugScreen {
       `worst: ${this.worst.split}`,
       `compiles in play ${shaderWatch.counts.play}` + (this.compiles ? ` (last ${((performance.now() - this.lastCompile) / 1000).toFixed(0)} s ago)` : '') + ` (load ${shaderWatch.counts.load}, bg ${shaderWatch.counts.background})  shadow maps ${(shadows / secs).toFixed(0)}/s`,
       `draws ${(this.calls / n).toFixed(0)} tris ${(this.tris / n / 1e6).toFixed(2)}M prog ${info.programs?.length ?? 0} geo ${info.memory.geometries} tex ${info.memory.textures}` + (mem ? ` heap ${(mem.usedJSHeapSize / 1048576).toFixed(0)}M` : ''),
+      bootLine(),
       `peds ${peds} cars ${sim.vehicles.length} cops ${sim.police.size}+${cops}${sim.heli ? '+heli' : ''} fx ${sim.sparks.length + sim.tracers.length + sim.explosions.length}` +
         (this.view.cityShadow ? ` far ${(far / secs).toFixed(0)}/s` : '') + `  ${this.size.x}x${this.size.y}@${r.getPixelRatio().toFixed(2)}`,
     ];
@@ -421,4 +423,12 @@ export class DebugScreen {
       f.el.style.transform = `translate(${((this.v.x + 1) / 2) * W}px, ${((1 - this.v.y) / 2) * H}px) translate(-50%, -100%)`;
     }
   }
+}
+
+/** Boot breadcrumbs (bootTrail.ts): where this start got to, and where the last crash stopped. */
+function bootLine(): string {
+  if (!boot) return 'boot: -';
+  const last = boot.last;
+  const crash = boot.crash?.crumbs[boot.crash.crumbs.length - 1];
+  return `boot: ${last ? crumbText(last) : '-'}` + (crash ? ` | last crash: ${crumbText(crash)}` : '') + (boot.skips.length ? ` | off: ${boot.skips.join(',')}` : '');
 }

@@ -25,6 +25,7 @@ import { GIPass } from './ssgi';
 import { TAAPass } from './taa';
 import { prof } from './frameProfiler';
 import type { AtmosState } from './skyPhysical';
+import { POST_PASSES, type PassId } from './bootTrail';
 
 /** Mid-grey the exposure aims for at L_REF, a daylight scene luminance. */
 const KEY = 0.2;
@@ -106,7 +107,11 @@ const AdaptShader = {
 
 class MeterPass extends Pass {
   readonly meterRT = new THREE.WebGLRenderTarget(64, 36, { type: THREE.HalfFloatType, depthBuffer: false });
-  private adapt = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }));
+  // The exposure (log2, about -16..16) is kept in a 1x1 float target. Phones get a half-float one:
+  // rendering into RGBA32F needs EXT_color_buffer_float, the one 32-bit float colour attachment in the
+  // whole chain, and WebKit on Metal has had trouble with 32-bit float targets; half float keeps the
+  // exposure to ~0.01 stop, far below anything visible.
+  private adapt: THREE.WebGLRenderTarget[];
   private cur = 0;
   private meterQuad = new FullScreenQuad(new THREE.ShaderMaterial(MeterShader));
   private adaptMat = new THREE.ShaderMaterial(AdaptShader);
@@ -116,9 +121,11 @@ class MeterPass extends Pass {
   keyLum = 0.3;
   reset = true;
 
-  constructor() {
+  constructor(half = false) {
     super();
     this.needsSwap = false;
+    const type = half ? THREE.HalfFloatType : THREE.FloatType;
+    this.adapt = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type, depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }));
   }
   /** The current exposure, as log2 in the red channel of a 1x1 float target. */
   get exposure(): THREE.Texture {
@@ -671,6 +678,13 @@ export interface CineFrame {
   indoor?: number;
 }
 
+export interface UltraOptions {
+  /** Phones: formats that are safe on WebKit / Metal (no 32-bit float colour targets). */
+  safeFormats?: boolean;
+  /** Passes left out (the crash kill switch). */
+  skip?: readonly PassId[];
+}
+
 export class UltraPipeline {
   readonly composer: EffectComposer;
   private scenePass: ScenePass;
@@ -698,9 +712,10 @@ export class UltraPipeline {
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
-    /** Scene-target samples: 4 on desktop, 2 on phones (budget.ts; TAA smooths the rest). */
+    /** Scene-target samples: 4 on desktop, none on phones (budget.ts; TAA smooths the edges). */
     msaa = 4,
     _noAO?: () => THREE.Object3D[],
+    opts: UltraOptions = {},
   ) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     this.px.copy(size);
@@ -727,7 +742,7 @@ export class UltraPipeline {
     }
     this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
     this.composer.addPass(this.gtao);
-    this.meter = new MeterPass();
+    this.meter = new MeterPass(!!opts.safeFormats);
     this.composer.addPass(this.meter);
     this.gi = new GIPass();
     this.composer.addPass(this.gi);
@@ -741,6 +756,44 @@ export class UltraPipeline {
     this.composer.addPass(this.bloom);
     this.cam = new ShaderPass(CameraShader);
     this.composer.addPass(this.cam);
+    this.passes = { scene: this.scenePass, normals: this.normals, gtao: this.gtao, meter: this.meter, gi: this.gi, light: this.light, taa: this.taa, film: this.film, bloom: this.bloom, camera: this.cam };
+    // Kill switch (bootTrail.ts): a pass the last crash on this device stopped inside stays off.
+    // Without AO the light pass skips its AO term; without SSGI its bounce; without TAA there is no
+    // jitter (and no sharpening); film and bloom just drop out of the chain.
+    for (const id of opts.skip ?? []) {
+      const p = this.passes[id as keyof typeof this.passes];
+      if (!p) continue;
+      p.enabled = false;
+      this.skipped.add(id);
+      if (id === 'gtao') this.ao = false;
+    }
+  }
+
+  private readonly passes: Record<Exclude<PassId, 'pmrem'>, Pass>;
+  /** Passes switched off for good on this device (the crash kill switch). */
+  readonly skipped = new Set<PassId>();
+  private want: boolean[] | null = null;
+
+  /** The chain's passes in order, by id (breadcrumbs: bootTrail.ts). */
+  get passIds(): readonly PassId[] {
+    return POST_PASSES;
+  }
+
+  /**
+   * Progressive build (phones): only the passes up to and including `last` (an index into `passIds`)
+   * run; the rest are off until `limit(null)` puts the chain back as it was. Drawing the chain once per
+   * step creates each pass's targets and compiles its programs one at a time, with a breadcrumb before
+   * each, instead of all in the first frame.
+   */
+  limit(last: number | null): void {
+    const list = POST_PASSES.map((id) => this.passes[id as keyof typeof this.passes]);
+    if (!this.want) this.want = list.map((p) => p.enabled);
+    if (last === null) {
+      list.forEach((p, i) => (p.enabled = this.want![i]));
+      this.want = null;
+      return;
+    }
+    list.forEach((p, i) => (p.enabled = i <= last && this.want![i]));
   }
 
   /** The multisampled HDR target the scene is drawn into (programs are compiled for it: see precompile). */
@@ -748,16 +801,16 @@ export class UltraPipeline {
     return this.scenePass.target;
   }
 
-  /** Debug switches (browser console: `game.view.cine.set({ gi: false })`). */
+  /** Debug switches (browser console: `game.view.cine.set({ gi: false })`). Skipped passes stay off. */
   set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number }): void {
     if (o.debug !== undefined) this.light.uniforms.uDebug.value = o.debug;
-    if (o.gi !== undefined) this.gi.enabled = o.gi;
+    if (o.gi !== undefined) this.gi.enabled = o.gi && !this.skipped.has('gi');
     if (o.taa !== undefined) {
-      this.taa.enabled = o.taa;
+      this.taa.enabled = o.taa && !this.skipped.has('taa');
       this.taa.resetHistory();
     }
     if (o.ssr !== undefined) this.ssr = o.ssr;
-    if (o.ao !== undefined) this.ao = o.ao;
+    if (o.ao !== undefined) this.ao = o.ao && !this.skipped.has('gtao');
   }
   private ssr = true;
   private ao = true;

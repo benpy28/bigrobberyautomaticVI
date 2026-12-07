@@ -20,8 +20,8 @@ describe('Ultra memory budgets', () => {
     for (const k of ['msaa', 'shadowMap', 'groundMask', 'groundPaint', 'carDraw', 'interiorBuildR', 'interiorDropR', 'interiorKeep', 'idleKinds'] as const) {
       expect(p[k]).toBeLessThanOrEqual(DESKTOP_ULTRA[k]);
     }
-    // TAA still has a multisampled scene to work from, and interiors still stream in ahead of you.
-    expect(p.msaa).toBeGreaterThanOrEqual(2);
+    // No multisampled half-float target on WebKit / Metal: TAA antialiases. Interiors still stream in ahead of you.
+    expect(p.msaa).toBe(0);
     expect(p.interiorDropR).toBeGreaterThan(p.interiorBuildR);
     // High's city, cars and people under Ultra lighting, uploaded in stages before the warm-up frame.
     expect(p.cityHD).toBe(false);

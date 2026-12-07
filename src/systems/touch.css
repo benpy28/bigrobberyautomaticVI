@@ -137,6 +137,7 @@ body.touch .phone .ph-touch { display: inline-block !important; margin-top: 4px;
 
 /* Start screen notes: the Ultra-on-a-phone warning and the full-screen how-to. */
 .gfx-warn, .fs-hint { margin: 6px auto 0; max-width: 460px; font-size: 12px; line-height: 1.45; color: #ffcf6a; }
+.gfx-warn.boot-line { margin-top: 2px; font-size: 11px; color: #ffb38a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fs-hint { color: #cfe9ff; }
 .fs-hint b { color: #18f0ff; }
 .fs-hint button { margin-top: 6px; }

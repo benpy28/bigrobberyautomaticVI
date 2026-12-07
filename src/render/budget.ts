@@ -9,7 +9,7 @@
  *
  * "Ultra (phone)" is High's geometry with Ultra's lighting: the city, cars and people High builds, drawn
  * through the full Ultra chain (physical sky, reflection map, two shadow cascades a size down, GTAO,
- * SSGI, TAA, bloom, grade, film; 2x MSAA, TAA does the rest). Even trimmed (models streamed per kind,
+ * SSGI, TAA, bloom, grade, film; no MSAA, TAA antialiases). Even trimmed (models streamed per kind,
  * fewer interior chunks), the Ultra-only city, detailed cars and detailed people came to ~1.1-1.4 GB
  * and iOS still killed the tab while warming up; this way it is ~0.5 GB at the load peak and in play.
  * The scene goes to the GPU in stages before the warm-up frame (`uploadStageMB`). The streaming knobs
@@ -17,8 +17,15 @@
  */
 export interface RenderBudget {
   readonly name: 'desktop' | 'phone';
-  /** Samples of the multisampled HDR scene target. */
+  /** Samples of the multisampled HDR scene target (0: a plain target, TAA antialiases). */
   readonly msaa: number;
+  /**
+   * Phones: build the post chain one pass at a time behind the loading screen (each pass's targets
+   * created, its programs compiled and drawn once, a frame between, a breadcrumb before each) and use
+   * formats that are safe on WebKit / Metal (no 32-bit float colour target).
+   */
+  readonly progressivePost: boolean;
+  readonly safeFormats: boolean;
   /** Size of each sun shadow cascade (two side by side). */
   readonly shadowMap: number;
   /** The ground's surface mask and painted colour canvases (px square). */
@@ -60,6 +67,8 @@ export interface RenderBudget {
 export const DESKTOP_ULTRA: RenderBudget = {
   name: 'desktop',
   msaa: 4,
+  progressivePost: false,
+  safeFormats: false,
   shadowMap: 4096,
   groundMask: 4096,
   groundPaint: 3072,
@@ -79,7 +88,12 @@ export const DESKTOP_ULTRA: RenderBudget = {
 /** Ultra on a phone or tablet: a conservative iOS budget (under ~700 MB of JS heap + GPU + canvases, load included). */
 export const PHONE_ULTRA: RenderBudget = {
   name: 'phone',
-  msaa: 2,
+  // No MSAA on phones. A multisampled half-float colour renderbuffer plus a multisampled depth buffer
+  // resolved (blitFramebuffer) into a depth texture is the most unusual thing the chain asks of
+  // WebKit's Metal backend, costs ~25 MB at 1.75x, and TAA (always on) already smooths edges.
+  msaa: 0,
+  progressivePost: true,
+  safeFormats: true,
   shadowMap: 2048,
   groundMask: 2048,
   groundPaint: 2048,
@@ -166,7 +180,7 @@ export function fixedGpuMB(b: RenderBudget, cssW: number, cssH: number, pixelRat
   const shadow = 2 * b.shadowMap * b.shadowMap * (4 + 4);
   const ground = (b.groundMask ** 2 + b.groundPaint ** 2) * 4 * (4 / 3);
   const px = Math.floor(cssW * pixelRatio) * Math.floor(cssH * pixelRatio);
-  const scene = px * b.msaa * (8 + 4) + px * 4;
+  const scene = b.msaa > 0 ? px * b.msaa * (8 + 4) + px * 4 : px * (8 + 4);
   const chain = px * 8 * 7 + (px / 4) * 8 * 5;
   return (shadow + ground + scene + chain) / MB;
 }

@@ -89,7 +89,13 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   with the prompt's verb). Pause / map / phone beside the minimap. Shop and locker rows, phone apps (tap, tap again to
   confirm, swipe) and the full map (drag, pinch, ✕) are tappable.
 - Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
-  Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables. City build on Low/Phone: ~22 MB
+  Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables.
+- Boot breadcrumbs (`src/render/bootTrail.ts`, pure + tested; GPU tally `gpuTally.ts` while starting): every startup step
+  (context caps, city build, each shader batch, each post pass, reflection map, uploads, warm-up, first seconds) is
+  written to localStorage before it runs. When the Ultra crash guard fires, the start screen says where it stopped in
+  one line, the trail is in `game.bootTrail.text()` / F3, and a crash inside a pass that can go (GTAO, SSGI, TAA, film,
+  bloom, reflection map) switches it off for later Ultra starts on that device (`bra6-ultra-skip`). Ultra on touch: no
+  MSAA (TAA), half-float exposure target, the post chain built one pass a frame (`budget.progressivePost`). City build on Low/Phone: ~22 MB
   of geometry, ~130-140 MB JS heap (well under iOS Safari's tab limit).
 
 ## Source layout

@@ -18,6 +18,8 @@ import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
 import { shaderWatch } from './render/shaderWatch';
 import { ultraBudget } from './render/budget';
+import { crumb, PASS_LABEL, startBootTrail } from './render/bootTrail';
+import { gpuTally } from './render/gpuTally';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -56,6 +58,16 @@ try {
 } catch {
   /* storage blocked: no guard */
 }
+// Boot breadcrumbs (render/bootTrail.ts): every startup step is written to localStorage before it runs,
+// so after a kill the next start can say where it stopped. If the guard just fired, keep that trail,
+// switch off the post pass it died in (if it can go) and say so on the start screen.
+const trail = startBootTrail(preset);
+trail.gauge = () => {
+  const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+  return { heap: mem ? mem.usedJSHeapSize / 1048576 : undefined, gpu: gpuTally.active ? gpuTally.mb : undefined };
+};
+const crashLine = ultraFellBack ? trail.noteCrash().line : '';
+crumb('start', { detail: `${preset}${touchDevice ? ' touch' : ''} ${innerWidth}x${innerHeight}@${devicePixelRatio}` });
 const quality = presetQuality(preset);
 // Ultra on a phone / tablet gets the phone memory budget (render/budget.ts): same look, models streamed.
 const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice));
@@ -122,8 +134,19 @@ if (gfxBtn) {
     warn.textContent = ULTRA_CRASH_NOTICE;
     warn.hidden = false;
   }
-  warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra'));
+  // Ultra running without a pass the kill switch took out on this device: say which (one line).
+  if (!ultraFellBack && preset === 'ultra' && trail.skips.length) {
+    warn.textContent = `${onTouch ? ULTRA_PHONE_WARNING + ' ' : ''}Left out on this device after a crash: ${trail.skips.map((p) => PASS_LABEL[p]).join(', ')}.`;
+  }
+  warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra') || (preset === 'ultra' && trail.skips.length > 0));
   gfxBtn.parentElement?.after(warn);
+  if (crashLine) {
+    // Where the crashed start stopped (the full trail: game.bootTrail.text(), F3).
+    const line = document.createElement('p');
+    line.className = 'gfx-warn boot-line';
+    line.textContent = crashLine;
+    warn.after(line);
+  }
   let confirmUltra = false;
   gfxBtn.addEventListener('click', () => {
     const next = nextPreset(preset, onTouch);
@@ -244,10 +267,18 @@ let bootCleared = false;
 // just before killing it, which wiped the mark and the next start crashed again with no notice.
 // A page closed normally during loading falls back once too; that's the safe side.
 // Every shader is compiled first (behind the loading screen), so nothing freezes in play.
+// Breadcrumbs through the first seconds on screen (menu or play), then "running" once the guard clears.
+let shownFor = 0;
+let shownMark = 0;
+const SHOWN_MARKS = [1, 5, 15];
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
+  if (shownMark < SHOWN_MARKS.length && frameDt > 0 && frameDt < 1 && (shownFor += frameDt) >= SHOWN_MARKS[shownMark]) {
+    crumb('play', { detail: `${SHOWN_MARKS[shownMark++]} s on screen${paused ? ' (menu)' : ''}` });
+  }
   if (!loaderHidden) {
     loaderHidden = true;
+    crumb('play', { detail: 'first frame' });
     if (ultraFellBack) sim.notify(ULTRA_CRASH_NOTICE);
     // The first frame has been drawn (shaders compiled): drop the loading screen.
     requestAnimationFrame(() => {
@@ -258,6 +289,8 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= ULTRA_BOOT_OK_AFTER) {
     // Played for a while: this setting works here.
     bootCleared = true;
+    crumb('ok', { detail: `${ULTRA_BOOT_OK_AFTER} s played` });
+    gpuTally.stop();
     try {
       localStorage.removeItem(BOOT_KEY);
     } catch {
@@ -313,10 +346,11 @@ view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
+  crumb(trail.last?.stage ?? 'play', { detail: 'WebGL context lost' });
   // Ultra lost the GPU: next load starts on a lighter setting.
   if (preset === 'ultra') savePreset(touchDevice ? 'phone' : 'high');
   sim.notify('Graphics driver reset - reload the page if the city does not come back');
 });
 
 // Exposed for debugging in the browser console.
-(window as unknown as { game: unknown }).game = { sim, view, phone, input, shaderWatch };
+(window as unknown as { game: unknown }).game = { sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally };

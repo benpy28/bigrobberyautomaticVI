@@ -39,6 +39,8 @@ import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
 import { UltraPipeline } from './ultra';
+import { boot, crumb } from './bootTrail';
+import { gpuTally } from './gpuTally';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
@@ -168,6 +170,9 @@ export class GameRenderer {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
     // Names every shader compile (F3 hitch log): see shaderWatch.ts.
     shaderWatch.install(this.renderer);
+    // Boot breadcrumbs (bootTrail.ts): count what goes to the GPU while starting, and note the context's caps.
+    gpuTally.install(this.renderer.getContext());
+    crumb('gl', { detail: this.capsText() });
     this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 1.4 : 1.75));
     this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -180,6 +185,7 @@ export class GameRenderer {
     this.scene.matrixAutoUpdate = false;
     // Small casters live on their own layer (near shadow cascade only): the view still draws them.
     this.camera.layers.enable(NEAR_SHADOW_LAYER);
+    crumb('world', { detail: 'sky' });
     if (this.ultra) {
       // Physical sky and light; the post chain draws the haze (aerial perspective), so the plain
       // distance fog is pushed out of reach.
@@ -216,12 +222,14 @@ export class GameRenderer {
       this.renderer.shadowMap.needsUpdate = true;
       // Sky reflections and sky light: cars, glass, wet paint and every rough surface take the real
       // sky's colour and brightness from a reflection map baked from the dome (no sun disc in it).
-      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      // (Unless the last start on this device died baking it: the crash kill switch, bootTrail.ts.)
+      if (!boot?.skips.includes('pmrem')) this.pmrem = new THREE.PMREMGenerator(this.renderer);
       this.envScene = new THREE.Scene();
       this.envScene.add(new THREE.Mesh(this.sky.dome.geometry, this.sky.dome.material));
       this.scene.environmentIntensity = 1;
       boostGlows(3);
     }
+    crumb('world', { detail: 'people' });
     this.people = this.ultra && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
     if (this.people instanceof PeopleRendererHD) {
       // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
@@ -267,7 +275,9 @@ export class GameRenderer {
       this.gunWall = Object.assign(gunWallDisplay(sim.city), { name: 'gunWall' });
       this.scene.add(this.gunWall);
     }
+    crumb('world', { detail: 'city meshes' });
     this.cityView = buildCity(sim.city, cityHD, budget);
+    crumb('world', { detail: 'lights, effects' });
     if (this.ultra) {
       this.setupLampLights();
     }
@@ -374,9 +384,10 @@ export class GameRenderer {
 
     this.yaw = sim.player.heading;
     if (this.ultra) {
+      crumb('world', { detail: 'post chain objects' });
       this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, budget.msaa, () => [
         this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
-      ]);
+      ], { safeFormats: budget.safeFormats, skip: boot?.skips ?? [] });
     }
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -481,8 +492,17 @@ export class GameRenderer {
     const hd = this.ultra && !!this.cine;
     onProgress?.('Preparing shaders…');
     await yieldUi();
+    // Phones: the post chain first, one pass at a time (see warmPostChain).
+    if (hd && this.budget.progressivePost) {
+      onProgress?.('Preparing the lighting…');
+      await this.warmPostChain();
+    }
     // The reflection map first: materials compile with it in place (no recompile when it appears).
-    if (hd) this.updateEnvironment(0);
+    if (hd && this.pmrem) {
+      crumb('pmrem');
+      this.updateEnvironment(0);
+      this.gpuSync();
+    }
     const extra = new THREE.Group();
     extra.name = 'precompile';
     const kinds = Object.keys(SPECS) as VehicleKind[];
@@ -540,6 +560,7 @@ export class GameRenderer {
           });
         }
         const before = programs();
+        crumb('compile', { step: [i, kinds.length], detail: `vehicle ${k}` });
         onProgress?.(`Compiling shaders… (vehicles ${i}/${kinds.length})`);
         await compile(own);
         if (programs() > before) {
@@ -553,6 +574,7 @@ export class GameRenderer {
       extra.add(m.root);
       // Keep the page responsive while the models are built.
       if (i % 6 === 0) {
+        crumb('world', { step: [i, kinds.length], detail: 'vehicle models' });
         onProgress?.(`Preparing shaders… (vehicles ${i}/${kinds.length})`);
         await yieldUi();
       }
@@ -595,10 +617,13 @@ export class GameRenderer {
     if (stream) lods.traverse(take);
 
     const SLICE = 24;
+    const slices = Math.ceil(list.length / SLICE);
     for (let k = 0; k < list.length; k += SLICE) {
       onProgress?.(`Compiling shaders ${Math.round((k / list.length) * 100)}%`);
       await yieldUi();
-      await compile(list.slice(k, k + SLICE));
+      const batch = list.slice(k, k + SLICE);
+      crumb('compile', { step: [k / SLICE + 1, slices], detail: batchName(batch) });
+      await compile(batch);
     }
     const tCompiled = performance.now();
     const compiled = programs();
@@ -617,6 +642,7 @@ export class GameRenderer {
     // Warm-up frame: shadow-depth and post programs, first texture uploads.
     onProgress?.('Warming up…');
     await yieldUi();
+    crumb('warm', { detail: `${list.length} objects, shadows + post` });
     try {
       // Drawn whole (not one per program): the stand-in models upload every vehicle kind's geometry
       // now rather than when the first one drives up, and the far-detail templates' upload frees
@@ -634,6 +660,7 @@ export class GameRenderer {
     // Two real frames where play starts: camera placed, interiors around it streamed, its textures up.
     try {
       for (let f = 0; f < 2; f++) {
+        crumb('frames', { step: [f + 1, 2] });
         this.render(1 / 60, false, 1);
         await yieldUi();
       }
@@ -653,6 +680,69 @@ export class GameRenderer {
         ', ' +
         `+${programs() - compiled} in the warm-up frames: ${(tWarm - tCompiled).toFixed(0)} + ${(performance.now() - tWarm).toFixed(0)} ms)`,
     );
+  }
+
+  /**
+   * Phones (`budget.progressivePost`): build the post chain one pass at a time before anything else
+   * is drawn. Step i runs the chain up to pass i only, with the camera on an empty layer (the scene pass
+   * draws nothing, so this is the chain's own targets and programs, not the city), then waits for
+   * the GPU to finish and for the next frame. Each step leaves a breadcrumb first (bootTrail.ts), so a
+   * pass that kills WebKit's GPU process is named on the next start, and the kill switch can leave it
+   * out. Desktop builds the chain in its first frame as before.
+   */
+  private async warmPostChain(): Promise<void> {
+    const cine = this.cine;
+    if (!cine) return;
+    const ids = cine.passIds;
+    const mask = this.camera.layers.mask;
+    const shadowsDue = this.renderer.shadowMap.needsUpdate;
+    const nextFrame = () => new Promise<void>((r) => {
+      const t = setTimeout(r, 120);
+      requestAnimationFrame(() => {
+        clearTimeout(t);
+        r();
+      });
+    });
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        if (cine.skipped.has(ids[i])) continue;
+        crumb('post', { step: [i + 1, ids.length], pass: ids[i] });
+        cine.limit(i);
+        this.camera.layers.set(30);
+        this.renderer.shadowMap.needsUpdate = false;
+        try {
+          cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky!.atmos, indoor: 0 });
+        } finally {
+          this.camera.layers.mask = mask;
+        }
+        this.gpuSync();
+        await nextFrame();
+      }
+    } catch (err) {
+      console.warn('post chain warm-up', err);
+    } finally {
+      cine.limit(null);
+      this.camera.layers.mask = mask;
+      this.renderer.shadowMap.needsUpdate = shadowsDue;
+      cine.resetExposure();
+    }
+  }
+
+  /** Phones while starting: wait for the GPU, so a crash in the step just done is blamed on it, not the next. */
+  private gpuSync(): void {
+    if (this.budget.progressivePost) this.renderer.getContext().finish();
+  }
+
+  /** One line about the context for the breadcrumbs: GPU, max texture size, float target support. */
+  private capsText(): string {
+    try {
+      const gl = this.renderer.getContext();
+      const has = (e: string) => (gl.getExtension(e) ? 'y' : 'n');
+      const gpu = this.gpuName().replace(/ANGLE \(|\)$/g, '').slice(0, 28);
+      return `${gpu} tex${gl.getParameter(gl.MAX_TEXTURE_SIZE)} rb${gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)} cbf${has('EXT_color_buffer_float')} cbh${has('EXT_color_buffer_half_float')} fl${has('OES_texture_float_linear')} par${has('KHR_parallel_shader_compile')}`;
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -745,6 +835,7 @@ export class GameRenderer {
     let total = 0;
     for (let i = 0; i < stages.length; i++) {
       onProgress?.(`Warming up… (uploading ${i + 1}/${stages.length})`);
+      crumb('upload', { step: [i + 1, stages.length], detail: 'geometry' });
       group.children.length = 0;
       for (const j of stages[i]) {
         const p = standIn(objs[j], group, below);
@@ -796,7 +887,10 @@ export class GameRenderer {
         if (u) for (const k in u) visit(u[k]?.value);
       }
     });
-    for (const st of uploadStages(tsizes, stageMB * 1048576)) {
+    const tst = uploadStages(tsizes, stageMB * 1048576);
+    for (let si = 0; si < tst.length; si++) {
+      const st = tst[si];
+      crumb('upload', { step: [si + 1, tst.length], detail: 'textures' });
       for (const j of st) {
         try {
           this.renderer.initTexture(texs[j]);
@@ -2172,4 +2266,12 @@ function objectList(list: THREE.Object3D[]): THREE.Object3D {
     },
     traverseVisible: () => {},
   } as unknown as THREE.Object3D;
+}
+
+/** A short name for a compile batch's breadcrumb: its first material (name or type) and object. */
+function batchName(batch: THREE.Object3D[]): string {
+  const o = batch[0] as THREE.Mesh | undefined;
+  if (!o) return '';
+  const m = Array.isArray(o.material) ? o.material[0] : o.material;
+  return `${m?.name || m?.type || '?'} on ${o.name || o.type}`;
 }
