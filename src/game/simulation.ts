@@ -21,7 +21,7 @@ import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId 
 import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
-import { CIVILIAN_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
@@ -89,6 +89,16 @@ export const PARK_DESPAWN = 170;
 /** Hard cap on parked cars (keeps the vehicle count and draw calls in budget). */
 export const PARK_MAX = 64;
 const ALARM_CAMERA = -1;
+
+/** Key in `sim.bodies` for a body sitting in a vehicle (people's bodies use their ped id, never negative). */
+export function seatBodyKey(vehicleId: number): number {
+  return -1 - vehicleId;
+}
+
+/** A police car or the harbour patrol's boat. */
+export function isPoliceVehicle(v: { spec: { kind: VehicleKind } }): boolean {
+  return POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'policeboat';
+}
 
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
@@ -773,7 +783,7 @@ export class Simulation {
   // ---------------------------------------------------------------- crimes
 
   /** A crime happened. Works out who saw it; police only react to what they know. */
-  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean } = {}): void {
+  crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean; vehicleId?: number; seatVehicle?: number } = {}): void {
     if (this.death) return;
     const policeSaw = this.computePoliceSight();
     const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
@@ -831,8 +841,11 @@ export class Simulation {
       for (const p of this.peds) {
         if (!p.alive && p.deadTime < 0.5 && dist(p.x, p.z, x, z) < 5 && !this.bodies.has(p.id)) this.bodies.set(p.id, { crime: c, found: seen, callT: -1, finder: -1 });
       }
+      // Killed in their seat: the body is in the car, and someone will look in.
+      const sv = extra.seatVehicle;
+      if (sv !== undefined && !this.bodies.has(seatBodyKey(sv))) this.bodies.set(seatBodyKey(sv), { crime: c, found: seen, callT: -1, finder: -1, vehicleId: sv, at: this.time });
     }
-    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds });
+    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds }, extra.vehicleId);
     if (report) this.applyReport(report);
     // Scare everyone nearby (sound travels further than sight).
     const scareR = audible ? 55 : 18;
@@ -872,8 +885,9 @@ export class Simulation {
     for (const inc of r.incidents) {
       markKnown(this.record, inc.crime);
       this.wanted.commit(inc.crime);
-      // A reported carjacking puts that car's plate on every patrol's list.
-      if ((inc.crime === 'carjack' || inc.crime === 'carTheft') && this.lastCarjack.vehicleId >= 0) this.hotVehicles.add(this.lastCarjack.vehicleId);
+      // A report from someone who saw the car (a carjacking, a theft, a hit-and-run, a drive-by)
+      // puts its plate on every patrol's list.
+      if (inc.vehicleId !== undefined && r.described) this.hotVehicles.add(inc.vehicleId);
     }
     if (r.source === 'police') {
       this.liveFix = true;
@@ -1009,7 +1023,7 @@ export class Simulation {
         const d = dist2(v.x, v.z, p.x, p.z);
         if (d > 36) continue;
         if (this.cableCars.has(v.id)) continue;
-        candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: v.driver === 'npc' || v.driver === 'police', alive: v.alive });
+        candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: this.occupied(v), alive: v.alive });
         if (v.alive && d < best) {
           best = d;
           this.enterHint = v;
@@ -1053,8 +1067,15 @@ export class Simulation {
       } else if (e.type === 'entered') {
         const v = this.vehicleById(e.vehicleId)!;
         // The pull is done: the driver (and any passenger) is out on the road.
-        if (e.jacking && (v.driver === 'npc' || v.driver === 'police')) this.ejectDriver(v, this.jack?.vehicleId === v.id ? this.jack.reaction : 'comply');
+        if (e.jacking && this.occupied(v)) this.ejectDriver(v, this.jack?.vehicleId === v.id ? this.jack.reaction : 'comply');
         this.jack = null;
+        // A police car or boat its crew left standing: nobody in it, so it's taken like any empty car.
+        if (v.driver === 'police') this.abandonPoliceVehicle(v);
+        // Police know their own cars: a stolen one is on every patrol's list at once.
+        if (isPoliceVehicle(v) && v.driver !== 'player' && !this.hotVehicles.has(v.id)) {
+          this.hotVehicles.add(v.id);
+          if (!e.jacking) this.crime('carTheft', v.x, v.z, { vehicleId: v.id });
+        }
         if (v.spec.kind === 'tank' && v.driver !== 'player') {
           this.wanted.setMinimum(4);
           this.liveFix = true;
@@ -1222,6 +1243,12 @@ export class Simulation {
     body.deadTime = 1;
     v.deadDriver = undefined;
     this.keyed.add(v.id);
+    // The body on the road is the one that was in the seat: still on file until somebody finds it.
+    const rec = this.bodies.get(seatBodyKey(v.id));
+    if (rec) {
+      this.bodies.set(body.id, { crime: rec.crime, found: rec.found, callT: -1, finder: -1 });
+      if (!this.deadPassengers.has(v.id)) this.bodies.delete(seatBodyKey(v.id)); // nobody else in there
+    }
   }
 
   private ejectDriver(v: VehicleState, reaction: JackReaction = 'comply'): void {
@@ -1241,11 +1268,11 @@ export class Simulation {
     this.bus.emit('driverEjected', { vehicleId: v.id, x: ex, z: ez });
     if (wasPolice) {
       if (unit && !unit.crewOut) this.spawnPed(ex + l.x, ez + l.z, 'cop');
-      this.crime('assaultPolice', v.x, v.z);
+      this.hotVehicles.add(v.id);
+      this.crime('assaultPolice', v.x, v.z, { vehicleId: v.id });
     } else {
       ped.heading = Math.atan2(this.px - ex, this.pz - ez);
-      this.lastCarjack = { vehicleId: v.id, time: this.time };
-      this.crime('carjack', v.x, v.z, { victims: [ped.id] });
+      this.crime('carjack', v.x, v.z, { victims: [ped.id], vehicleId: v.id });
       // A driver who fought for the wheel comes straight back at you.
       if (reaction === 'resist') this.startFight(ped, -1);
       if (hadPassenger) {
@@ -1281,6 +1308,29 @@ export class Simulation {
     return v.driver === 'npc' && v.id % 3 === 0 && v.spec.body !== 'bike' && v.spec.body !== 'cablecar';
   }
 
+  /** Police crew sitting in this car (a unit whose crew is out on foot has nobody aboard). */
+  crewAboard(v: VehicleState): boolean {
+    return v.driver === 'police' && !(this.police.get(v.id)?.crewOut ?? false);
+  }
+
+  /** Somebody (an NPC driver or a police crew) is really sitting in it. */
+  occupied(v: VehicleState): boolean {
+    return v.driver === 'npc' || this.crewAboard(v);
+  }
+
+  /**
+   * The crew is gone from a police car (dead, strayed, or you're getting in): it's an empty car
+   * now, engine running, keys in it. Officers still out on foot carry on on foot.
+   */
+  private abandonPoliceVehicle(v: VehicleState): void {
+    this.police.delete(v.id);
+    for (const [pid, car] of [...this.copCar]) if (car === v.id) this.copCar.delete(pid);
+    if (v.id === this.patrolBoat) this.patrolBoat = -1;
+    if (v.driver === 'police') v.driver = 'none';
+    v.siren = false;
+    this.keyed.add(v.id);
+  }
+
   /** A driver's temper (0 calm .. 1 hothead). */
   temperOf(vehicleId: number): number {
     return driverTemper(vehicleId, this.city.seed);
@@ -1288,7 +1338,7 @@ export class Simulation {
 
   /** You yank the door open: the driver reacts in character. */
   private startJack(v: VehicleState): void {
-    if (v.driver === 'police') {
+    if (this.crewAboard(v)) {
       // Officers fight for the car: it's a struggle either way.
       this.jack = { vehicleId: v.id, reaction: 'resist', t: 0 };
       this.mode.timer += RESIST_EXTRA * 0.5;
@@ -1484,7 +1534,7 @@ export class Simulation {
     }
     this.deadPassengers.add(v.id);
     this.stats.kills++;
-    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z);
+    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z, { seatVehicle: v.id });
     const b = this.traffic.get(v.id);
     if (b) b.panic = 15;
   }
@@ -1599,7 +1649,7 @@ export class Simulation {
       }
       else if (window) {
         const dl = Math.hypot(s.dx, s.dy, s.dz) || 1;
-        const live = (v.driver === 'npc' || v.driver === 'police') && !v.deadDriver;
+        const live = this.occupied(v) && !v.deadDriver;
         const who = occupantHitPart(v, [live, this.hasPassenger(v)], s.ox, s.oy, s.oz, s.dx / dl, s.dy / dl, s.dz / dl);
         const hx = s.ox + s.dx * t;
         const hz = s.oz + s.dz * t;
@@ -1821,7 +1871,7 @@ export class Simulation {
 
   /** A bullet through the window. Killing the driver leaves the car coasting and the body to loot. */
   private hitOccupant(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso'): void {
-    if (v.driver === 'player' || v.driver === 'none') return;
+    if (!this.occupied(v)) return;
     this.lastPlayerHit.set(v.id, this.time);
     const cop = v.driver === 'police';
     v.occupantHealth -= amount;
@@ -1861,7 +1911,7 @@ export class Simulation {
     v.driver = 'none';
     v.siren = false;
     this.stats.kills++;
-    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z);
+    this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z, { seatVehicle: v.id });
   }
 
   private hitVehicle(v: VehicleState, amount: number): void {
@@ -2625,19 +2675,31 @@ export class Simulation {
       else if (d < 2.4) {
         this.copCar.delete(p.id);
         this.peds = this.peds.filter((q) => q !== p); // back in the car
+        this.boarded.set(v.id, (this.boarded.get(v.id) ?? 0) + 1);
       }
     }
     if (!this.peds.some((p) => p.alive && this.copCar.get(p.id) === v.id)) {
+      const back = this.boarded.get(v.id) ?? 0;
+      this.boarded.delete(v.id);
+      if (back === 0) {
+        // Nobody came back (dead, or carried on on foot): the car stands there empty.
+        this.abandonPoliceVehicle(v);
+        return;
+      }
       u.crewOut = false;
       u.recall = false;
       u.route = null;
     }
   }
 
+  /** Officers who got back into each police car since its crew got out. */
+  private boarded = new Map<number, number>();
+
   /** The crew gets out (two officers, dressed for the unit they came in). */
   private dismountCrew(u: PoliceUnit, v: VehicleState): void {
     if (u.crewOut) return;
     u.crewOut = true;
+    this.boarded.delete(v.id);
     u.recall = false;
     for (const id of [...this.copCar.keys()]) if (!this.peds.some((p) => p.id === id)) this.copCar.delete(id);
     const l = right(v.heading);
@@ -2703,14 +2765,14 @@ export class Simulation {
         if (v.jolt > 9) this.effectsShake = Math.max(this.effectsShake, Math.min(1, v.jolt / 25));
         const eject = bike ? riderThrown(v.jolt) : v.jolt > 24 && v.joltZone === 'front';
         if (eject) this.ejectPlayer(v);
-      } else if (bike && (v.driver === 'npc' || v.driver === 'police')) {
+      } else if (bike && this.occupied(v)) {
         if (riderThrown(v.jolt)) this.throwRider(v);
         else {
           v.occupantHealth -= riderCrashHurt(v.jolt);
           // Knocks too small to throw them off still add up: on no health they come off, dead.
           if (v.occupantHealth <= 0) this.throwRider(v, true);
         }
-      } else if (v.driver === 'npc' || v.driver === 'police') {
+      } else if (this.occupied(v)) {
         v.occupantHealth -= Math.max(0, v.jolt - 9) * 4;
         if (v.occupantHealth <= 0) this.killDriverInCrash(v);
       }
@@ -2761,7 +2823,7 @@ export class Simulation {
       if (v.overturnedFor === 0) this.notify(Math.abs(v.tip) > 2 ? 'On the roof. F to crawl out' : 'On its side. F to crawl out');
       return;
     }
-    if ((v.driver === 'npc' || v.driver === 'police') && v.overturnedFor > 1.5 && speed(v) < 1) this.bikeWentOver(v);
+    if (this.occupied(v) && v.overturnedFor > 1.5 && speed(v) < 1) this.bikeWentOver(v);
   }
 
   private bikeWentOver(v: VehicleState): void {
@@ -2776,7 +2838,7 @@ export class Simulation {
       knockDown(p, r.x * 1.5, r.z * 1.5, 1.5, 1.2);
       this.hurtPlayer(3);
       this.notify('The bike went over in the sand');
-    } else if (v.driver === 'npc' || v.driver === 'police') {
+    } else if (this.occupied(v)) {
       this.traffic.delete(v.id);
       this.police.delete(v.id);
       const cop = v.driver === 'police';
@@ -2816,10 +2878,10 @@ export class Simulation {
     this.police.delete(v.id);
     v.driver = 'none';
     v.siren = false;
-    // If you caused it, it's on you.
+    // If you caused it, it's on you (a killing with a car: not a gunman).
     if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
       this.stats.kills++;
-      this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', v.x, v.z);
+      this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', v.x, v.z, { byCar: true, seatVehicle: v.id, vehicleId: this.mode.vehicleId ?? undefined });
     }
   }
 
@@ -3751,6 +3813,11 @@ export class Simulation {
     const pv = this.playerVehicle;
     const onWater = !!pv && isBoat(pv);
     let boat = this.vehicleById(this.patrolBoat);
+    if (boat && boat.driver !== 'police') {
+      // Taken (by you): it's no longer the harbour patrol.
+      this.patrolBoat = -1;
+      boat = null;
+    }
     if (boat && !boat.alive) boat = null;
     if (!boat && onWater && this.wanted.stars >= 3) {
       // Launch from the marina for the bay, or from a dock on the canal / river / lake you're on.
@@ -4096,6 +4163,7 @@ export class Simulation {
   /** A service you can use right here (for the HUD prompt). */
   nearService: { kind: 'meal' | 'clinic' | 'respray'; label: string; price: number; progress: number } | null = null;
   private serviceT = 0;
+  private refusedRespray = -99;
   private dinerSpots: { x: number; z: number; y: number }[] | null = null;
 
   /** Order spots in every diner: the middle of the room, near the counter. */
@@ -4134,7 +4202,10 @@ export class Simulation {
       }
     } else if (v && this.mode.mode === 'driving' && speed(v) < 1) {
       const shop = this.isOpen('dealership') ? this.locations.find((l) => l.kind === 'dealership' && dist(l.building.door.x, l.building.door.z, v.x, v.z) < 14) : undefined;
-      if (shop) this.nearService = { kind: 'respray', label: 'Repair, respray and new plates', price: 400, progress: 0 };
+      if (shop && isPoliceVehicle(v)) {
+        if (this.time - this.refusedRespray > 20) this.notify("The body shop won't touch a police car");
+        this.refusedRespray = this.time;
+      } else if (shop) this.nearService = { kind: 'respray', label: 'Repair, respray and new plates', price: 400, progress: 0 };
     }
     const s = this.nearService;
     if (!s || s.kind !== prev || !input.rob) {
@@ -4299,7 +4370,7 @@ export class Simulation {
   // ------------------------------------------------------------ investigations
 
   /** Bodies you left behind, and whether anyone has found them yet. */
-  readonly bodies = new Map<number, { crime: Crime; found: boolean; callT: number; finder: number }>();
+  readonly bodies = new Map<number, { crime: Crime; found: boolean; callT: number; finder: number; vehicleId?: number; at?: number }>();
   /** Police canvassing an area around a body, with no suspect yet. */
   investigation: { x: number; z: number; t: number; crime: Crime } | null = null;
   /** The police know what you look like (from a recent chase), until `until`. */
@@ -4318,7 +4389,11 @@ export class Simulation {
     if (scan) this.bodyScan = 0.4;
     for (const [id, b] of this.bodies) {
       if (b.found) continue;
-      const body = this.peds.find((p) => p.id === id);
+      // A body in a car (killed in their seat) is where the car is.
+      const car = b.vehicleId !== undefined ? this.vehicleById(b.vehicleId) : null;
+      const body: { x: number; y: number; z: number; deadTime: number } | undefined = b.vehicleId !== undefined
+        ? car && (car.deadDriver || this.deadPassengers.has(car.id)) ? { x: car.x, y: car.y + 0.8, z: car.z, deadTime: this.time - (b.at ?? 0) } : undefined
+        : this.peds.find((p) => p.id === id);
       if (!body) {
         this.bodies.delete(id);
         continue;
@@ -4350,8 +4425,10 @@ export class Simulation {
         continue;
       }
       for (const p of this.peds) {
-        if (p.role !== 'civ' || !p.alive || p.fixed || (p.mode !== 'walk' && p.mode !== 'idle')) continue;
-        if (!sees(p.x, p.y + 1.6, p.z, 14)) continue;
+        // Crews don't phone the police, whatever they find.
+        if (p.role !== 'civ' || p.gang !== undefined || !p.alive || p.fixed || (p.mode !== 'walk' && p.mode !== 'idle')) continue;
+        // Someone slumped in a car is only noticed up close.
+        if (!sees(p.x, p.y + 1.6, p.z, car ? 9 : 14)) continue;
         b.callT = this.rng.range(4, 7.5);
         b.finder = p.id;
         scare(p, body.x, body.z, 1, 10);
@@ -4659,8 +4736,7 @@ export class Simulation {
   private breakIn(v: VehicleState): void {
     const loud = this.rng.chance(0.4);
     if (loud) v.alarm = 20;
-    this.lastCarjack = { vehicleId: v.id, time: this.time };
-    this.crime('carTheft', v.x, v.z, { loud });
+    this.crime('carTheft', v.x, v.z, { loud, vehicleId: v.id });
   }
 
   private stepFuel(input: InputFrame, dt: number): void {
@@ -4931,7 +5007,6 @@ export class Simulation {
   readonly hotVehicles = new Set<number>();
   /** Active traffic stop, if a patrol is pulling the player over. */
   trafficStop: { unitId: number; t: number; stillT: number; parkedT: number; phase: 'signal' | 'stopped'; reason: string } | null = null;
-  private lastCarjack = { vehicleId: -1, time: -99 };
   private wasInIntersection = false;
 
   /** A crime an officer knows about first-hand (fleeing a stop, plate check): straight on file. */
@@ -5494,6 +5569,9 @@ export class Simulation {
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
       if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat) continue;
+      // A body nobody has found yet stays where it is, car and all (up to ~6 min).
+      const sb = this.bodies.get(seatBodyKey(v.id));
+      if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
       const d = dist(v.x, v.z, this.px, this.pz);
       const u = this.police.get(v.id);
       if (u && u.home && u.mode === 'leave' && dist(v.x, v.z, u.home.x, u.home.z) < 12) {
@@ -5512,7 +5590,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.role === 'cop' && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
+      if (p.role === 'cop' && p.alive && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) {
         const body = this.bodies.get(p.id);
         if (body && !body.found) return p.deadTime < 400; // lies there until someone finds it

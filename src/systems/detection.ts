@@ -55,6 +55,8 @@ export interface Incident {
   z: number;
   time: number;
   reported: boolean;
+  /** The vehicle a witness saw involved (stolen, ran someone down, shot from): its plate goes out with the report. */
+  vehicleId?: number;
 }
 
 /** noticing: staring to identify you; fleeing: knows who you are, getting away first; calling: on the phone. */
@@ -131,8 +133,8 @@ export class DetectionSystem {
    * Record a crime. Returns a report immediately if police saw it, otherwise
    * null (witnesses / CCTV may report it later).
    */
-  register(crime: Crime, x: number, z: number, time: number, obs: Observers): Report | null {
-    const inc: Incident = { id: this.nextId++, crime, x, z, time, reported: false };
+  register(crime: Crime, x: number, z: number, time: number, obs: Observers, vehicleId?: number): Report | null {
+    const inc: Incident = { id: this.nextId++, crime, x, z, time, reported: false, vehicleId };
     this.incidents.set(inc.id, inc);
     if (obs.policeSaw) {
       inc.reported = true;
