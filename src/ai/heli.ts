@@ -60,6 +60,12 @@ export interface Helicopter {
   rotor: number;
   /** Crash animation (falls when shot down). */
   vy: number;
+  /** Shot down and hit the ground or a roof (the sim then blows it up once). */
+  crashed?: boolean;
+  /** Brought down by you (the crash and the crew's deaths are your crime). */
+  byPlayer?: boolean;
+  /** The sim has handled the crash (explosion, crew). */
+  wreckDone?: boolean;
   track: HeliTrack;
   /** Seconds of spotlight on you while acquiring. */
   dwell: number;
@@ -177,13 +183,35 @@ function fly(h: Helicopter, dvx: number, dvz: number, dt: number): void {
   h.vz = Math.cos(ang) * Math.max(0, sp);
 }
 
+/**
+ * Shot down: it drops (carrying some of its speed, spinning) until it hits whatever is under it,
+ * a roof or the street, and stops there (`crashed`). Never through a building.
+ */
+export function stepHeliFall(h: Helicopter, city: City, dt: number): void {
+  if (h.crashed) return;
+  const prevY = h.y;
+  h.vy -= 20 * dt;
+  const drag = Math.max(0, 1 - 0.4 * dt);
+  h.vx *= drag;
+  h.vz *= drag;
+  h.x += h.vx * dt;
+  h.z += h.vz * dt;
+  h.y += h.vy * dt;
+  h.heading += dt * 3;
+  const roof = city.roofAt(h.x, h.z);
+  const floor = roof > -Infinity && prevY >= roof - 0.6 ? roof : city.groundHeight(h.x, h.z);
+  if (h.y <= floor) {
+    h.y = floor;
+    h.vx = h.vz = h.vy = 0;
+    h.crashed = true;
+  }
+}
+
 /** Helicopter AI. Returns a hit chance when the crew fires at you this step (5+ stars), else 0. */
 export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel, dt: number): number {
   h.rotor += dt * 30;
   if (!h.alive) {
-    h.vy -= 20 * dt;
-    h.y = Math.max(0, h.y + h.vy * dt);
-    h.heading += dt * 3;
+    stepHeliFall(h, ctx.city, dt);
     return 0;
   }
   const { player, city } = ctx;

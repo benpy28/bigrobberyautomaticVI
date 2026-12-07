@@ -63,6 +63,10 @@ import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, 
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
 const HOT_PURSUIT = 6;
+/** Gunshots that aren't yours send people within this range (m) running or ducking. */
+export const GUNSHOT_SCARE = 45;
+/** Officers aboard the police helicopter. */
+export const HELI_CREW = 2;
 /** From this many stars a bus driver or the cable car gripman may refuse to let you on. */
 export const TRANSIT_REFUSE_STARS = 3;
 
@@ -845,7 +849,9 @@ export class Simulation {
       const sv = extra.seatVehicle;
       if (sv !== undefined && !this.bodies.has(seatBodyKey(sv))) this.bodies.set(seatBodyKey(sv), { crime: c, found: seen, callT: -1, finder: -1, vehicleId: sv, at: this.time });
     }
-    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds }, extra.vehicleId);
+    // Anything done from behind the wheel (a drive-by, running someone down) comes with the car's plate.
+    const plate = extra.vehicleId ?? (this.mode.mode === 'driving' ? this.mode.vehicleId ?? undefined : undefined);
+    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds }, plate);
     if (report) this.applyReport(report);
     // Scare everyone nearby (sound travels further than sight).
     const scareR = audible ? 55 : 18;
@@ -1525,7 +1531,7 @@ export class Simulation {
     this.lastPlayerHit.set(v.id, this.time);
     this.occupantHitEvent(v, 1, amount, part, hp);
     if (hp > 0) {
-      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
+      if (this.freshHit(seatBodyKey(v.id))) this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
       const u = this.police.get(v.id);
       if (u && !u.crewOut && speed(v) < 12) this.dismountCrew(u, v);
       const b = this.traffic.get(v.id);
@@ -1686,10 +1692,7 @@ export class Simulation {
         if (Math.abs(y - heli.y) < 3) consider(t, () => {
           heli.health -= s.weapon.damage * this.damageMult();
           this.sparks.push({ x: heli.x, y: heli.y, z: heli.z, t: 0.2, big: false });
-          if (heli.health <= 0) {
-            heli.alive = false;
-              this.crime('policeVehicleDestroyed', heli.x, heli.z);
-          }
+          if (heli.health <= 0) this.heliDown(true);
         });
       }
     }
@@ -1737,10 +1740,8 @@ export class Simulation {
       if (d > radius || !p.alive) continue;
       const k = 1 - d / radius;
       const killed = hurtPed(p, power * k, ((p.x - x) / (d || 1)) * 12 * k, ((p.z - z) / (d || 1)) * 12 * k);
-      if (killed && byPlayer) {
-        this.stats.kills++;
-        this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
-      }
+      this.bus.emit('pedHit', { pedId: p.id, amount: power * k, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      if (byPlayer) this.blastVictim(p, killed);
     }
     const reach = blastReach(radius);
     const strength = blastStrength(power);
@@ -1760,13 +1761,9 @@ export class Simulation {
     const h = this.heli;
     if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
       h.health -= power * 1.5;
-      if (h.health <= 0) {
-        h.alive = false;
-        if (byPlayer) {
-          this.crime('policeVehicleDestroyed', h.x, h.z);
-        }
-      }
+      if (h.health <= 0) this.heliDown(byPlayer);
     }
+    if (!byPlayer) this.alarm(x, z, EARSHOT);
     const pd = dist(this.px, this.pz, x, z);
     if (pd < radius && !this.death) {
       this.hurtPlayer(power * 0.6 * (1 - pd / radius), { x, z, cause: 'blast' });
@@ -1788,11 +1785,41 @@ export class Simulation {
       const b = this.traffic.get(v.id);
       if (b) b.panic = 8;
     }
+    this.shotAtPolice(v);
+  }
+
+  private alarmAt = { x: 0, z: 0, t: -99 };
+
+  /**
+   * Gunfire or a blast that wasn't yours (police, an armed civilian, a tank shell, a wreck going
+   * up): everyone within earshot takes cover or runs. No crime, nobody phones in a description.
+   */
+  alarm(x: number, z: number, r: number): void {
+    if (this.time - this.alarmAt.t < 0.5 && dist(x, z, this.alarmAt.x, this.alarmAt.z) < 10) return;
+    this.alarmAt.x = x;
+    this.alarmAt.z = z;
+    this.alarmAt.t = this.time;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || p.fixed || p.gang !== undefined) continue;
+      if (p.mode === 'flee' || p.mode === 'cower' || p.mode === 'fight' || p.mode === 'call' || p.mode === 'dead') continue;
+      if (dist(p.x, p.z, x, z) >= r) continue;
+      // Who freezes and who runs: a stable hash, not the shared random stream.
+      const h = (((p.id * 2654435761) ^ Math.floor(this.time * 7)) >>> 0) % 1000;
+      scare(p, x, z, h / 1000);
+    }
+  }
+
+  /** You put rounds into a police car (bodywork, tyres): that's attacking the officers, and they get out to fight. */
+  private shotAtPolice(v: VehicleState): void {
+    if (v.driver !== 'police') return;
+    const u = this.police.get(v.id);
+    if (this.freshHit(seatBodyKey(v.id))) this.crime('assaultPolice', v.x, v.z);
+    if (u && !u.crewOut && speed(v) < 12) this.dismountCrew(u, v);
   }
 
   private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
     const cop = p.role === 'cop';
-    if (p.gang !== undefined) this.gangHeat[p.gang] = Math.max(this.gangHeat[p.gang], GANG_HOSTILE + 60);
+    this.angerCrew(p);
     p.maxHealth ??= p.health;
     p.wounds = (p.wounds ?? 0) + 1;
     if (part === 'arm' || part === 'leg') {
@@ -1817,14 +1844,12 @@ export class Simulation {
     } else {
       if (!cop) {
         p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
-        this.crime('assault', p.x, p.z, { victims: [p.id] });
+        // One assault per victim per 6 s (a flurry of punches is one charge), as for officers.
+        if (this.freshHit(p.id)) this.crime('assault', p.x, p.z, { victims: [p.id] });
         if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
         else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
         else this.underFire(p);
-      } else if (this.time - (this.copHitAt.get(p.id) ?? -99) > 6) {
-        this.copHitAt.set(p.id, this.time);
-        this.crime('assaultPolice', p.x, p.z);
-      }
+      } else if (this.freshHit(p.id)) this.crime('assaultPolice', p.x, p.z);
     }
   }
 
@@ -1877,7 +1902,7 @@ export class Simulation {
     v.occupantHealth -= amount;
     this.occupantHitEvent(v, 0, amount, part, v.occupantHealth);
     if (v.occupantHealth > 0) {
-      this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
+      if (this.freshHit(seatBodyKey(v.id))) this.crime(cop ? 'assaultPolice' : 'assault', v.x, v.z);
       const u = this.police.get(v.id);
       if (u) {
         // Officers under fire get out and fight back.
@@ -1927,6 +1952,7 @@ export class Simulation {
       const b = this.traffic.get(v.id);
       if (b) b.panic = 10;
     }
+    this.shotAtPolice(v);
     if (was && !v.alive) this.onVehicleDestroyed(v);
   }
 
@@ -1937,13 +1963,21 @@ export class Simulation {
     const byPlayer = this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 8 || v.driver === 'player';
     const wasPolice = this.police.has(v.id);
     this.wreckedAt.set(v.id, this.time);
-    this.fireBy.set(v.id, byPlayer || (this.fireBy.get(v.id) ?? false));
+    // Your doing if you hit it lately, or the fire it went up from was yours (vehicle/fire.ts).
+    const blame = byPlayer || (this.fireBy.get(v.id) ?? false);
+    this.fireBy.set(v.id, blame);
     this.chainBlasts.delete(v.id);
-    // Blast damage.
+    // Whoever was inside dies with it; they lie by the wreck.
+    this.occupantsDie(v, blame);
+    // Blast damage: every death you caused counts.
     for (const p of this.peds) {
       const d = dist(p.x, p.z, v.x, v.z);
-      if (d < 8) hurtPed(p, (8 - d) * 20, (p.x - v.x) * 2, (p.z - v.z) * 2);
+      if (d >= 8 || !p.alive) continue;
+      const killed = hurtPed(p, (8 - d) * 20, (p.x - v.x) * 2, (p.z - v.z) * 2);
+      this.bus.emit('pedHit', { pedId: p.id, amount: (8 - d) * 20, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      if (blame) this.blastVictim(p, killed);
     }
+    if (!blame) this.alarm(v.x, v.z, EARSHOT);
     const reach = blastReach(CAR_BLAST_RADIUS);
     const strength = blastStrength(CAR_BLAST_POWER);
     for (const o of this.vehicles) {
@@ -1970,7 +2004,7 @@ export class Simulation {
         knockDown(this.player, ((this.px - v.x) / (pd || 1)) * 9 * k, ((this.pz - v.z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
       }
     }
-    if (byPlayer && v.driver !== 'player') {
+    if (blame && v.driver !== 'player') {
       this.crime(wasPolice ? 'policeVehicleDestroyed' : 'vehicleDestroyed', v.x, v.z);
     }
     // Armored cash vans burst open.
@@ -1979,11 +2013,81 @@ export class Simulation {
       for (let i = 0; i < 6; i++) this.dropCash(v.x + this.rng.range(-3, 3), v.z + this.rng.range(-3, 3), total / 6);
       this.notify('The armored van burst open - grab the cash!');
     }
-    // Occupants bail out burning... in this slice they simply die with the car.
     this.traffic.delete(v.id);
     const u = this.police.get(v.id);
     if (u) u.mode = 'leave';
     if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /** The helicopter is going down (shot or caught in a blast). */
+  private heliDown(byPlayer: boolean): void {
+    const h = this.heli;
+    if (!h || !h.alive) return;
+    h.alive = false;
+    h.seesPlayer = false;
+    h.byPlayer = byPlayer;
+    if (byPlayer) this.crime('policeVehicleDestroyed', h.x, h.z);
+  }
+
+  /** It hit the ground or a roof: it goes up, and the crew of two is dead (your killings if you brought it down). */
+  private heliCrash(h: Helicopter): void {
+    h.wreckDone = true;
+    this.explode(h.x, h.y + 1, h.z, 8, 140, !!h.byPlayer);
+    this.effectsShake = Math.max(this.effectsShake, dist(h.x, h.z, this.px, this.pz) < 80 ? 0.8 : 0.2);
+    if (!h.byPlayer) return;
+    for (let i = 0; i < HELI_CREW; i++) {
+      this.stats.kills++;
+      this.crime('policeKilled', h.x, h.z);
+    }
+  }
+
+  /** Someone caught in a blast that was your doing: a crew wants you gone, and a death is a killing. */
+  private blastVictim(p: PedState, killed: boolean): void {
+    this.angerCrew(p);
+    if (!killed) return;
+    this.stats.kills++;
+    this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
+    this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z, { victims: [p.id] });
+  }
+
+  /**
+   * A vehicle went up with people in it: the driver and any passenger (or the police crew) die,
+   * and their bodies lie beside the wreck. Each death is your killing if the blast was your doing;
+   * someone already dead in a seat is just moved out (their body stays on file).
+   */
+  private occupantsDie(v: VehicleState, blame: boolean): void {
+    if (v.driver === 'player') return;
+    const cop = v.driver === 'police';
+    const seats: { role: 'civ' | 'cop'; alive: boolean }[] = [];
+    if (this.occupied(v)) seats.push({ role: cop ? 'cop' : 'civ', alive: true });
+    else if (v.deadDriver) seats.push({ role: v.deadDriver === 'cop' ? 'cop' : 'civ', alive: false });
+    if (this.hasPassenger(v)) seats.push({ role: cop ? 'cop' : 'civ', alive: true });
+    else if (this.deadPassengers.has(v.id)) seats.push({ role: cop ? 'cop' : 'civ', alive: false });
+    if (!seats.length) return;
+    const rec = this.bodies.get(seatBodyKey(v.id));
+    this.bodies.delete(seatBodyKey(v.id));
+    const l = right(v.heading);
+    seats.forEach((st, i) => {
+      const side = i === 0 ? 1 : -1;
+      const b = this.spawnPed(v.x + l.x * side * (v.spec.width / 2 + 0.7), v.z + l.z * side * (v.spec.width / 2 + 0.7), st.role);
+      b.alive = false;
+      b.health = 0;
+      b.mode = 'dead';
+      b.deadTime = 0;
+      b.armed = false;
+      if (!st.alive) {
+        b.deadTime = 1;
+        if (rec) this.bodies.set(b.id, { crime: rec.crime, found: rec.found, callT: -1, finder: -1 });
+      } else if (blame) {
+        this.stats.kills++;
+        this.bus.emit('pedKilled', { pedId: b.id, x: b.x, z: b.z });
+        this.crime(st.role === 'cop' ? 'policeKilled' : 'pedKilled', b.x, b.z, { victims: [b.id] });
+      }
+    });
+    v.deadDriver = undefined;
+    this.deadPassengers.delete(v.id);
+    this.passengerHealth.delete(v.id);
+    if (this.police.get(v.id)) this.police.get(v.id)!.crewOut = true; // nobody left to drive it
   }
 
   /**
@@ -2112,6 +2216,7 @@ export class Simulation {
         this.pedBurn.delete(p.id);
         this.bus.emit('pedHit', { pedId: p.id, amount: rate * dt, part: 'torso', health: 0, maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
         if (by) {
+          this.angerCrew(p);
           this.stats.kills++;
           this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
           this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
@@ -2249,6 +2354,7 @@ export class Simulation {
     if (this.heli) {
       const shoot = stepHelicopter(this.heli, ctx, intel, dt);
       if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot);
+      if (this.heli.crashed && !this.heli.wreckDone) this.heliCrash(this.heli);
     }
     this.lap('police');
   }
@@ -2271,6 +2377,7 @@ export class Simulation {
     const ox = hit ? 0 : this.rng.range(-2.5, 2.5);
     const oz = hit ? 0 : this.rng.range(-2.5, 2.5);
     this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
+    this.alarm(x, z, GUNSHOT_SCARE);
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
@@ -2430,6 +2537,7 @@ export class Simulation {
           const killed = hurtPed(p, sp * 6, v.vx * 0.7, v.vz * 0.7);
           if (v === pv) {
             this.lastPlayerHit.set(v.id, this.time);
+            this.angerCrew(p);
             if (killed) {
               this.stats.kills++;
               this.lastVehicularKill = p.id;
@@ -2799,15 +2907,15 @@ export class Simulation {
     p.armed = false;
     const killed = hurtPed(p, fatal ? p.health + 1 : npcRiderHurt(v.jolt), d.x * v.jolt * 0.6, d.z * v.jolt * 0.6);
     if (!killed) scare(p, v.x, v.z, 1, 14);
-    // If you knocked them off, it's on you.
+    // If you knocked them off, it's on you (with a car: not a gunman).
     if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
       if (killed) {
         this.stats.kills++;
         this.lastVehicularKill = p.id;
-        this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z);
+        this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z, { byCar: true });
       } else {
         if (!cop) this.recentlyHit.set(p.id, this.time);
-        this.crime(cop ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
+        this.crime(cop ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id], byCar: true });
       }
     }
   }
@@ -3791,8 +3899,21 @@ export class Simulation {
   /** When the stars first reached 3 / 4 (-1 below): roadblocks and barricades take time to organise. */
   private threeStarSince = -1;
   private fourStarSince = -1;
-  /** Last time each officer was assaulted (so a burst of rounds is one charge). */
+  /** Last time you hurt each person (ped id) or the crew of each vehicle (seatBodyKey): one assault per 6 s. */
   private copHitAt = new Map<number, number>();
+
+  /** Is this a new assault on them (none in the last 6 s)? Records it. */
+  private freshHit(key: number): boolean {
+    if (this.time - (this.copHitAt.get(key) ?? -99) <= 6) return false;
+    this.copHitAt.set(key, this.time);
+    if (this.copHitAt.size > 200) for (const [k, t] of this.copHitAt) if (this.time - t > 6) this.copHitAt.delete(k);
+    return true;
+  }
+
+  /** You hurt one of a crew's members (any way: shot, punched, run down, blown up): they want you gone. */
+  private angerCrew(p: PedState): void {
+    if (p.gang !== undefined) this.gangHeat[p.gang] = Math.max(this.gangHeat[p.gang], GANG_HOSTILE + 60);
+  }
   /** When the current wanted level started (-1 when clean), to ramp up the response. */
   private wantedSince = -1;
 
@@ -5222,6 +5343,7 @@ export class Simulation {
     const hit = this.rng.next() < chance && !this.hedgeCover(x, this.city.groundHeight(x, z) + 1.4, z, this.player.y + 1.1);
     const o = hit ? 0 : this.rng.range(-2, 2);
     this.tracers.push({ ax: x, ay: this.city.groundHeight(x, z) + 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
+    this.alarm(x, z, GUNSHOT_SCARE);
     if (!hit) return;
     const v = this.playerVehicle;
     if (v) this.roundIntoYourCar(v, x, z);
@@ -5541,7 +5663,7 @@ export class Simulation {
     }
     // Helicopter.
     const roofCall = stars >= 2 && this.roofSeen !== null;
-    if ((stars >= HELI_FROM_STARS || roofCall) && (!this.heli || (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
+    if ((stars >= HELI_FROM_STARS || roofCall) && (!this.heli || (!this.heli.alive && !!this.heli.crashed && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
       const st = this.nearestStation(this.px, this.pz);
       if (st) {
         this.heli = createHelicopter(st.x, st.z, st.building.base + st.building.height + 2);
@@ -5563,7 +5685,7 @@ export class Simulation {
         const roof = st.building.base + st.building.height + 2;
         if (d < 30) this.heli.y += (roof - this.heli.y) * Math.min(1, dt);
         if (d < 3 && this.heli.y < roof + 1) this.heli = null;
-      } else if (!this.heli.alive && this.heli.y <= 0 && dist(this.heli.x, this.heli.z, this.px, this.pz) > 200) this.heli = null;
+      } else if (!this.heli.alive && this.heli.crashed && dist(this.heli.x, this.heli.z, this.px, this.pz) > 200) this.heli = null;
     }
     // Despawn.
     const pv = this.playerVehicle;
