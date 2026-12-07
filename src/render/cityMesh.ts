@@ -38,8 +38,11 @@ export interface CityView {
   facade: THREE.MeshStandardMaterial;
   /** The ground (Ultra: its shader takes wetness, time, night and knocked-down lamps each frame). */
   terrain: TerrainView;
-  /** Ultra: stream modelled interiors around and ahead of the camera (call once per frame). */
-  streamInteriors?: (camera: THREE.Camera, dt: number) => void;
+  /**
+   * Ultra: stream modelled interiors around and ahead of the camera (call once per frame). `budgetMs`
+   * overrides the frame budget (loading screen); returns the chunks in range still to build.
+   */
+  streamInteriors?: (camera: THREE.Camera, dt: number, budgetMs?: number) => number;
   /** Ultra: stand-ins of every interior material for the shader precompile (interiorsHD.ts). */
   interiorStandIns?: () => THREE.Object3D[];
   /** Small static detail hidden past a range from the camera (rangeCull.ts; the renderer culls it). */

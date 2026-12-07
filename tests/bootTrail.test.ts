@@ -26,7 +26,7 @@ describe('boot breadcrumbs', () => {
     for (const p of SKIPPABLE) expect(PASS_LABEL[p]).toBeTruthy();
     // The passes that carry the image itself can never be switched off.
     for (const p of ['scene', 'normals', 'meter', 'light', 'camera'] as const) expect(SKIPPABLE).not.toContain(p);
-    expect(Object.keys(BOOT_STAGES)).toEqual(['start', 'gl', 'world', 'pmrem', 'post', 'compile', 'upload', 'warm', 'frames', 'play', 'ok']);
+    expect(Object.keys(BOOT_STAGES)).toEqual(['start', 'gl', 'world', 'pmrem', 'post', 'compile', 'upload', 'warm', 'frames', 'settle', 'play', 'ok']);
   });
 
   it('formats one short line', () => {

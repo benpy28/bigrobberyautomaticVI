@@ -2439,8 +2439,9 @@ export interface InteriorsHDView {
   group: THREE.Group;
   /** One object per map chunk with a `boundingSphere` (the renderer hides far interiors with it). */
   chunks: THREE.Object3D[];
-  /** Once per frame (the renderer): stream chunks in and out around and ahead of the camera. */
-  stream(camera: THREE.Camera, dt: number): void;
+  /** Once per frame (the renderer): stream chunks in and out around and ahead of the camera. `budgetMs` overrides
+   * the frame budget (the loading screen). Returns how many chunks in range are still to build. */
+  stream(camera: THREE.Camera, dt: number, budgetMs?: number): number;
   /** Chunks built / being built / with kept parts (perf overlay). */
   stats(): { built: number; pending: number; baked: number };
   /**
@@ -2568,7 +2569,12 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
   let vx = 0;
   let vz = 0;
   let clock = 0;
-  const stream = (camera: THREE.Camera, dt: number): void => {
+  /**
+   * Once a frame. `budgetMs` overrides the frame budget (the loading screen builds the chunks around
+   * the spawn in one go, see GameRenderer.precompile). Returns how many chunks the plan wants built
+   * that still aren't.
+   */
+  const stream = (camera: THREE.Camera, dt: number, budgetMs?: number): number => {
     clock += dt;
     U.uITime.value = ((performance.now() - t0) / 1000) % 3600;
     const cx = camera.position.x;
@@ -2592,7 +2598,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       c.used = clock;
       if (!c.built && Math.hypot(c.cx - cx, c.cz - cz) < 70) urgent = true;
     }
-    budget.start(urgent ? BUDGET_URGENT : BUDGET);
+    budget.start(budgetMs ?? (urgent ? BUDGET_URGENT : BUDGET));
     for (const i of plan.build) {
       const c = chunks[i];
       if (c.built) continue;
@@ -2602,6 +2608,8 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       prof.note(`interior chunk ${doneNow ? 'done' : 'part'} ${(performance.now() - t).toFixed(0)} ms`);
       if (!doneNow) break;
     }
+    let missing = 0;
+    for (const i of plan.build) if (!chunks[i].built) missing++;
     let dropped = false;
     for (const i of plan.drop) {
       const c = chunks[i];
@@ -2619,6 +2627,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
         ch.visible = !bs || Math.hypot(bs.center.x - cx, bs.center.z - cz) - bs.radius < SMALL_R;
       }
     }
+    return missing;
   };
   const stats = () => ({
     built: chunks.filter((c) => c.built).length,

@@ -280,10 +280,16 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     loaderHidden = true;
     crumb('play', { detail: 'first frame' });
     if (ultraFellBack) sim.notify(ULTRA_CRASH_NOTICE);
-    // The first frame has been drawn (shaders compiled): drop the loading screen.
+    // The first frame has been drawn (shaders compiled, the scene settled behind the loading screen:
+    // GameRenderer.precompile): fade the loading screen out (~0.3 s) rather than cut.
     requestAnimationFrame(() => {
       const l = document.getElementById('loading');
-      if (l) l.hidden = true;
+      if (!l) return;
+      l.classList.add('fade');
+      setTimeout(() => {
+        l.hidden = true;
+        l.classList.remove('fade');
+      }, 320);
     });
   }
   if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= ULTRA_BOOT_OK_AFTER) {

@@ -60,6 +60,14 @@ const FOG_RAIN = new THREE.Color(0x7d838c);
 const FOG_GREY = new THREE.Color(0xc9ced6);
 /** Ultra: how many street lamps near the camera are real lights. */
 const LAMP_LIGHTS = 14;
+// Loading screen, after the shaders (GameRenderer.settle): interiors around the spawn are built with
+// SETTLE_STREAM_MS a frame (at most SETTLE_STREAM_MAX_MS in all), then SETTLE_FRAMES real frames are
+// drawn; at SETTLE_RESET the exposure and the TAA / GI histories restart from the finished scene.
+const SETTLE_STREAM_MS = 40;
+const SETTLE_STREAM_FRAMES = 300;
+const SETTLE_STREAM_MAX_MS = 8000;
+const SETTLE_FRAMES = 36;
+const SETTLE_RESET = 8;
 
 /** Length of a full in-game day in real seconds. */
 export { DAY_LENGTH } from '../game/simulation';
@@ -661,7 +669,11 @@ export class GameRenderer {
       for (const k of kinds) GameRenderer.freeKind(k);
     }
     const tWarm = performance.now();
-    // Two real frames where play starts: camera placed, interiors around it streamed, its textures up.
+    // The bake above ran before the sky had ever been set up (its sun, its light table): bake again in
+    // the first real frame, from the sky at the spawn. Left alone it waited for the clock to move (~5 s
+    // of play) and the whole city's ambient light and reflections then snapped to the right sky.
+    this.envClock = -1;
+    // Two real frames where play starts: camera placed, its textures up.
     try {
       for (let f = 0; f < 2; f++) {
         crumb('frames', { step: [f + 1, 2] });
@@ -671,7 +683,13 @@ export class GameRenderer {
     } catch (err) {
       console.warn('precompile first frames', err);
     }
-    this.cine?.resetExposure();
+    try {
+      await this.settle(onProgress);
+    } catch (err) {
+      console.warn('precompile settle', err);
+    }
+    // Notes from the loading work (template merges, bakes) aren't a hitch in play.
+    prof.takeNotes();
     // Phone budget: every canvas texture is on the GPU now; their canvases' pixels can go.
     if (canvasFreeing.enabled) {
       const freed = freeUploadedCanvases(this.renderer, this.scene);
@@ -684,6 +702,62 @@ export class GameRenderer {
         ', ' +
         `+${programs() - compiled} in the warm-up frames: ${(tWarm - tCompiled).toFixed(0)} + ${(performance.now() - tWarm).toFixed(0)} ms)`,
     );
+  }
+
+  /**
+   * Behind the loading screen, after the first frames: draw real frames at the spawn until what the
+   * player first sees is the finished look, not something that fills in over the first seconds.
+   * 1. Interiors: every chunk the stream wants around the spawn is built now (big budget per frame),
+   *    not 3-8 ms a frame in play (rooms appearing behind the windows for seconds).
+   * 2. Cars near the spawn get their models (the per-frame build budget), shadows both cascades.
+   * 3. Ultra: the exposure is snapped to a metered frame of the finished scene, then TAA and the
+   *    screen-space GI accumulate their histories over SETTLE_FRAMES frames (each blends ~8-12% of a
+   *    new frame: from a reset they visibly settle for ~15 frames).
+   * Each frame waits for the next animation frame, so the progress text moves.
+   */
+  private async settle(onProgress?: (text: string) => void): Promise<void> {
+    const nextFrame = () => new Promise<void>((r) => {
+      const t = setTimeout(r, 100);
+      requestAnimationFrame(() => {
+        clearTimeout(t);
+        r();
+      });
+    });
+    const stream = this.cityView.streamInteriors;
+    const t0 = performance.now();
+    let streamed = '';
+    if (stream) {
+      let most = 1;
+      for (let f = 0; f < SETTLE_STREAM_FRAMES; f++) {
+        // A large budget a frame: the build is the same work as in play, just not spread thin.
+        const left = stream(this.camera, 1 / 60, SETTLE_STREAM_MS);
+        most = Math.max(most, left);
+        crumb('settle', { step: [most - left, most], detail: 'interiors' });
+        onProgress?.(`Warming up… (interiors ${Math.round(((most - left) / most) * 100)}%)`);
+        if (left === 0 || performance.now() - t0 > SETTLE_STREAM_MAX_MS) {
+          streamed = `, interiors: ${left} chunks left after ${f + 1} frames, ${(performance.now() - t0).toFixed(0)} ms`;
+          break;
+        }
+        await nextFrame();
+      }
+    }
+    // Real frames: the interiors' and cars' first uploads, both shadow cascades, the far detail.
+    // (phones: fewer, each Ultra frame costs them far more)
+    const n = this.cine ? (this.budget.progressivePost ? SETTLE_FRAMES / 2 : SETTLE_FRAMES) : 3;
+    for (let f = 0; f < n; f++) {
+      if (f === SETTLE_RESET) {
+        // The scene is complete now: meter it from here and start the temporal histories afresh.
+        this.cine?.resetExposure();
+      }
+      crumb('settle', { step: [f + 1, n], detail: f < SETTLE_RESET ? 'frames' : 'lighting' });
+      if (f % 4 === 0) onProgress?.(`Warming up… (lighting ${Math.round((f / n) * 100)}%)`);
+      // The temporal histories have settled (and the GI with them): meter the exposure once more,
+      // straight to its target (only the meter: TAA and GI keep their histories).
+      if (f === n - 3) this.cine?.snapExposure();
+      this.render(1 / 60, false, 1);
+      await nextFrame();
+    }
+    console.info(`[load] settled in ${(performance.now() - t0).toFixed(0)} ms (${n} frames${streamed})`);
   }
 
   /**

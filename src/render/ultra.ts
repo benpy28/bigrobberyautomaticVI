@@ -823,6 +823,11 @@ export class UltraPipeline {
     (this.film.uniforms.uRes.value as THREE.Vector2).copy(this.px);
   }
 
+  /** Snap the exposure to the next frame's meter, keeping the temporal histories (end of loading). */
+  snapExposure(): void {
+    this.meter.reset = true;
+  }
+
   /** Snap the exposure and drop the temporal history (teleports, the first frame). */
   resetExposure(): void {
     this.meter.reset = true;

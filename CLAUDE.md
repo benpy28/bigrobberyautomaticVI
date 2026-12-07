@@ -27,7 +27,10 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - Shaders (`src/render/shaderWatch.ts`, `GameRenderer.precompile`): the loading screen compiles one object per program
   (every car kind, damage looks, interiors, effects) into the render target the scene really uses (Ultra: the linear
   half-float target, NOT the screen: that is a different, tone-mapped program), then draws a warm-up frame (shadow
-  depth, post passes, uploads) before play. Every compile in play is logged with its material and object
+  depth, post passes, uploads), then settles the scene at the spawn (`GameRenderer.settle`): the reflection map is
+  re-baked from the real sky (the first bake runs before the sky is set up; it used to wait ~5 s of play and the whole
+  city's ambient light snapped), the interiors around the spawn are built, 36 real frames are drawn with the exposure
+  and TAA/GI histories restarted on the finished scene, and the loader fades out (0.3 s). Every compile in play is logged with its material and object
   (`[perf] shader compiled in play`, F3 hitch causes, `game.shaderWatch.events`); `game.view.programReport()` lists
   programs with their users. Keep `customProgramCacheKey` to real code differences (colours/levels as uniforms), keep
   the light count constant (pooled lights at intensity 0), and never give `onUpload` a closure (it keeps its scope alive).

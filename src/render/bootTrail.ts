@@ -34,6 +34,7 @@ export const BOOT_STAGES = {
   upload: 'upload',
   warm: 'warm-up frame',
   frames: 'first frames',
+  settle: 'settling (interiors, lighting)',
   play: 'play',
   ok: 'running',
 } as const;
