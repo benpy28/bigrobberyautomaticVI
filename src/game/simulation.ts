@@ -63,6 +63,8 @@ import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, 
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
 const HOT_PURSUIT = 6;
+/** An owner who just got out sees you take their car from this far (m). */
+export const OWNER_SEES = 30;
 /** Gunshots that aren't yours send people within this range (m) running or ducking. */
 export const GUNSHOT_SCARE = 45;
 /** Officers aboard the police helicopter. */
@@ -589,6 +591,7 @@ export class Simulation {
     this.traffic.delete(id);
     this.police.delete(id);
     this.lastPlayerHit.delete(id);
+    this.owners.delete(id);
   }
 
   spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
@@ -1084,6 +1087,7 @@ export class Simulation {
         this.jack = null;
         // A police car or boat its crew left standing: nobody in it, so it's taken like any empty car.
         if (v.driver === 'police') this.abandonPoliceVehicle(v);
+        if (!e.jacking) this.ownerWatches(v);
         // Police know their own cars: a stolen one is on every patrol's list at once.
         if (isPoliceVehicle(v) && v.driver !== 'player' && !this.hotVehicles.has(v.id)) {
           this.hotVehicles.add(v.id);
@@ -1344,6 +1348,27 @@ export class Simulation {
     this.keyed.add(v.id);
   }
 
+  /** Vehicle id -> the person who just got out of it (crash, road rage, wounded, thrown off). */
+  private owners = new Map<number, number>();
+
+  /**
+   * You got into a car whose driver only just stepped out. If they're still about and see you
+   * take it, that's theft with the usual witness rules (they phone it in, and the car is hot).
+   */
+  private ownerWatches(v: VehicleState): void {
+    const id = this.owners.get(v.id);
+    if (id === undefined) return;
+    this.owners.delete(v.id);
+    const o = this.peds.find((p) => p.id === id);
+    if (!o || !o.alive || o.role !== 'civ' || o.gang !== undefined || dist(o.x, o.z, v.x, v.z) > OWNER_SEES) return;
+    if (!this.clearShot(o.x, o.y + 1.6, o.z, this.px, this.player.y + 1.2, this.pz)) return;
+    o.mode = 'watch';
+    o.threatX = this.px;
+    o.threatZ = this.pz;
+    this.speech = { name: this.speakerName(o), text: this.rng.pick(['Hey! That\'s my car!', 'Stop! Thief!', 'Get out of my car!']), t: 2.5 };
+    this.crime('carTheft', v.x, v.z, { victims: [o.id], vehicleId: v.id });
+  }
+
   /** A driver's temper (0 calm .. 1 hothead). */
   temperOf(vehicleId: number): number {
     return driverTemper(vehicleId, this.city.seed);
@@ -1476,6 +1501,7 @@ export class Simulation {
           this.keyed.add(v.id);
           const l = right(v.heading);
           const p = this.spawnPed(v.x + l.x * (v.spec.width / 2 + 0.9), v.z + l.z * (v.spec.width / 2 + 0.9), 'civ');
+          this.owners.set(v.id, p.id);
           p.armed = out.armed;
           this.startFight(p, -1);
           this.speech = { name: 'Angry driver', text: out.armed ? "You wanna play? Let's play!" : 'Get out of the car! GET OUT!', t: 3 };
@@ -1884,6 +1910,7 @@ export class Simulation {
       this.traffic.delete(v.id);
       const l = right(v.heading);
       const ped = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
+      this.owners.set(v.id, ped.id);
       ped.health = Math.max(5, Math.min(ped.health, v.occupantHealth * 0.6));
       scare(ped, this.px, this.pz, 1, 14);
       this.sendToCover(ped, this.px, this.pz);
@@ -2911,6 +2938,7 @@ export class Simulation {
     const sp = speed(v);
     const d = sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
     const p = this.spawnPed(v.x + d.x * 1.2, v.z + d.z * 1.2, cop ? 'cop' : 'civ');
+    if (!cop) this.owners.set(v.id, p.id);
     p.armed = false;
     const killed = hurtPed(p, fatal ? p.health + 1 : npcRiderHurt(v.jolt), d.x * v.jolt * 0.6, d.z * v.jolt * 0.6);
     if (!killed) scare(p, v.x, v.z, 1, 14);
@@ -2962,6 +2990,7 @@ export class Simulation {
       this.keyed.add(v.id);
       const off = v.spec.width / 2 + 0.5;
       const ped = this.spawnPed(v.x + r.x * off, v.z + r.z * off, cop ? 'cop' : 'civ');
+      if (!cop) this.owners.set(v.id, ped.id);
       ped.armed = false;
     }
   }
@@ -4267,6 +4296,7 @@ export class Simulation {
       this.keyed.add(v.id);
       const l = right(v.heading);
       const p = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
+      this.owners.set(v.id, p.id);
       p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
       const per = this.persona(p);
       if (this.mode.mode !== 'onFoot' && this.playerVehicle && dist(this.px, this.pz, p.x, p.z) < 25 && (p.brave || per.temper > 0.75)) {

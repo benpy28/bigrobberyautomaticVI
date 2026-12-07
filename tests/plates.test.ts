@@ -38,6 +38,24 @@ describe('witnesses report the plate', () => {
     expect(sim.hotVehicles.has(car.id)).toBe(true);
   });
 
+  it('a driver who just got out and sees you drive off in their car calls it in: theft, and the car is hot', () => {
+    const sim = quiet();
+    const car = sim.spawnVehicle('sedan', sim.player.x + 2.6, sim.player.z, sim.player.heading);
+    car.driver = 'npc';
+    // They step out after a bump (stepCrashedDrivers).
+    (sim as unknown as { crashedDrivers: Map<number, number> }).crashedDrivers.set(car.id, sim.time);
+    run(sim, 0.1);
+    expect(car.driver).toBe('none');
+    const owner = sim.peds.find((p) => p.alive && p.role === 'civ');
+    expect(owner).toBeDefined();
+    sim.step({ ...emptyInput(), interact: true }, DT);
+    run(sim, 2.5);
+    expect(sim.mode.mode).toBe('driving');
+    expect((sim.record.unsolved.carTheft ?? 0) + (sim.record.known.carTheft ?? 0)).toBeGreaterThan(0);
+    run(sim, 20);
+    expect(sim.hotVehicles.has(car.id)).toBe(true);
+  });
+
   it('someone who only heard it has no plate to give', () => {
     const sim = quiet();
     const car = driving(sim);
