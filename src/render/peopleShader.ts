@@ -910,9 +910,14 @@ function skinLighting(chunk: string): string {
 	}
 	${spec}
 	if ( pThin > 0.0 ) {
-		// thin tissue (ears, nostrils) lets red light through from behind
+		// thin tissue (ears, nostrils) lets red light through from behind: only light that really falls
+		// on the far side of the tissue (directLight.color already carries the shadow), as a Lambert
+		// term like any other diffuse light, and only part of it gets through, so a backlit ear is at
+		// most about half as bright as a sunlit one (no 1/pi and no N.L made it ~2.5x brighter than lit
+		// skin: a glowing ear in a dim room once the exposure came up)
 		float back = pow( saturate( dot( -geometryViewDir, directLight.direction ) ), 3.0 );
-		reflectedLight.directDiffuse += directLight.color * material.diffuseColor * vec3( 1.0, 0.32, 0.18 ) * pThin * back * 0.8;
+		float farSide = saturate( ( 0.25 - dot( geometryNormal, directLight.direction ) ) / 1.25 );
+		reflectedLight.directDiffuse += directLight.color * BRDF_Lambert( material.diffuseColor ) * vec3( 1.0, 0.32, 0.18 ) * pThin * farSide * mix( 0.15, 0.6, back );
 	}`,
   );
   return chunk.replace(
