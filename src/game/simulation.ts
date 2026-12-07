@@ -2374,9 +2374,9 @@ export class Simulation {
     for (const [id, u] of this.police) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'police') continue;
-      if (u.crewOut && u.mode !== 'patrol') {
-        // Done here: everyone back in the car before it drives off.
-        if (u.mode === 'leave') u.recall = true;
+      if (u.crewOut) {
+        // Done here: everyone back in the car before it drives off (a patrol never drives off without its crew).
+        if (u.mode === 'leave' || u.mode === 'patrol') u.recall = true;
         this.inputs.set(id, { throttle: 0, steer: 0, handbrake: true, boost: false });
         this.stepRecall(u, v);
         continue;
