@@ -146,6 +146,10 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   planters/benches, cars as body + cabin from `vehicle/bodyBox.ts`, whose drawn heights bullets and seated occupants use
   too), sub-stepped, 0.35 m step-ups, you stand on tops, sprinting/jumping into 0.5-1.3 m with room beyond vaults
   (`player.vault`) and a jump at a car roof climbs onto it.
+  Magazines (`src/player/magazine.ts`, `MAGAZINES`): reserve ammo is unlimited, each gun has a realistic mag and
+  reload time (pump shotgun loads shell by shell, fire interrupts); R reloads on foot (radio only in a vehicle), firing
+  empty auto-reloads; switching / vehicles / knockdown / swimming cancel. Officers and armed NPCs reload too (per-id,
+  no Rng draws). Events `reloadStart` / `reloadShell` / `reloadEnd` / `dryFire`; `player.reload` for a future pose.
 - `src/vehicle/` — `specs.ts` (20 vehicle kinds incl. bike, bus, armored van, 3 police kinds) and
   `vehicle.ts` arcade physics: bicycle-model yaw with a grip-limited yaw cap, velocity that lags the
   body (slip), handbrake drift, nitro, crest airtime, sub-stepped building collision with damage,
