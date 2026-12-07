@@ -120,7 +120,7 @@ function settle(v: VehicleState, tip: number): boolean {
  * axis, then shifts sideways (dx, + = the car's left) and up (dy) so the edge it's resting on stays
  * on the ground.
  */
-export function rollPose(spec: VehicleSpec, tip: number): { dx: number; dy: number } {
+export function rollPose(spec: Pick<VehicleSpec, 'width' | 'height'>, tip: number): { dx: number; dy: number } {
   if (tip === 0) return { dx: 0, dy: 0 };
   const s = Math.sign(tip);
   const a = Math.abs(tip);
@@ -139,4 +139,21 @@ export function rollPose(spec: VehicleSpec, tip: number): { dx: number; dy: numb
   const x = -W * c - H * sn;
   const y = -W * sn + H * c;
   return { dx: s * (-W - H - x), dy: -y };
+}
+
+/**
+ * Where a car that has rolled (rollover.ts) really is: it turns about the edge it rests on, so the
+ * body lies off to the side of v.x/v.z (rollPose: up to the width plus the height on its roof).
+ * The lateral shift of the body's centre (+ = the car's left), its half-width across the road
+ * and its height above the ground. On its wheels: (0, width / 2, height).
+ */
+export function rolledBody(v: { tip: number; spec: Pick<VehicleSpec, 'width' | 'height'> }): { off: number; hw: number; top: number } {
+  const W = v.spec.width / 2;
+  const H = v.spec.height;
+  if (v.tip === 0) return { off: 0, hw: W, top: H };
+  const p = rollPose(v.spec, v.tip);
+  const c = Math.cos(v.tip);
+  const sn = Math.sin(v.tip);
+  // The body's centre (0, H/2) turned by the tip about the root, then shifted (renderer.ts does the same).
+  return { off: p.dx - sn * (H / 2), hw: Math.abs(W * c) + Math.abs((H / 2) * sn), top: Math.abs(2 * W * sn) + Math.abs(H * c) };
 }

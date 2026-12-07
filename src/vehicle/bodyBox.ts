@@ -10,6 +10,7 @@
  */
 import type { VehicleSpec } from './specs';
 import type { FootBox } from '../core/footCollision';
+import { rolledBody } from './rollover';
 
 type BodySpec = Pick<VehicleSpec, 'body' | 'height'>;
 
@@ -83,12 +84,20 @@ export function cabinSpan(spec: Pick<VehicleSpec, 'body' | 'length'>): [number, 
  * Appends to `out`.
  */
 export function vehicleFootBoxes(
-  v: { id: number; x: number; y: number; z: number; heading: number; spec: Pick<VehicleSpec, 'body' | 'height' | 'width' | 'length'> },
+  v: { id: number; x: number; y: number; z: number; heading: number; tip?: number; spec: Pick<VehicleSpec, 'body' | 'height' | 'width' | 'length'> },
   out: FootBox[],
 ): void {
   const s = v.spec;
   const hw = s.width / 2;
   const hl = s.length / 2;
+  if (v.tip) {
+    // On its side or roof: one box where the body lies (rollover.ts rolledBody).
+    const rb = rolledBody({ tip: v.tip, spec: s });
+    const lx = Math.cos(v.heading);
+    const lz = -Math.sin(v.heading);
+    out.push({ x: v.x + lx * rb.off, z: v.z + lz * rb.off, heading: v.heading, hw: rb.hw, hl, y0: v.y, y1: v.y + rb.top, kind: 'vehicle', id: v.id });
+    return;
+  }
   const cab = cabinSpan(s);
   if (!cab) {
     out.push({ x: v.x, z: v.z, heading: v.heading, hw, hl, y0: v.y, y1: v.y + bodyTop(s), kind: 'vehicle', id: v.id });

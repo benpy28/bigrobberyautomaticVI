@@ -3,7 +3,7 @@ import { emptyInput } from '../src/core/input';
 import { Simulation } from '../src/game/simulation';
 import { collideVehicles, createVehicle, speed, stepVehicle, type VehicleState } from '../src/vehicle/vehicle';
 import { SPECS, type VehicleKind } from '../src/vehicle/specs';
-import { canRoll, rollPose, tipOverRate } from '../src/vehicle/rollover';
+import { canRoll, rolledBody, rollPose, tipOverRate } from '../src/vehicle/rollover';
 import type { City } from '../src/world/city';
 
 const DT = 1 / 60;
@@ -110,8 +110,8 @@ describe('rollovers', () => {
     const z0 = v.z;
     for (let i = 0; i < 3 * 60; i++) stepVehicle(v, { throttle: 1, steer: 0, handbrake: false, boost: false }, DT, city);
     expect(v.z).toBe(z0);
-    // Another car shoves it along.
-    const pusher = createVehicle(2, 'suv', 0, v.z - 5, 0);
+    // Another car shoves it along (lined up behind where the body lies: it rolled over to the side).
+    const pusher = createVehicle(2, 'suv', v.x + rolledBody(v).off, v.z - 5, 0);
     pusher.driver = 'npc';
     pusher.vz = 8;
     for (let i = 0; i < 60; i++) {

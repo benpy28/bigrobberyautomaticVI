@@ -29,7 +29,7 @@ import type { City } from '../world/city';
 import { SPECS, VehicleKind, VehicleSpec } from './specs';
 import { PARTS, partsImpact } from './parts';
 import { kerbStep, springKerb } from './kerbs';
-import { rollKick, rollStep } from './rollover';
+import { rolledBody, rollKick, rollStep } from './rollover';
 import { SURFACES, surfaceFor, surfaceNoise, type SurfaceGrip, type SurfaceKind } from '../world/surface';
 
 export const GRAVITY = 9.81;
@@ -278,30 +278,36 @@ export function speed(v: VehicleState): number {
 export function collisionCirclesInto(v: VehicleState, out: { x: number; z: number; r: number }[]): number {
   const fx = Math.sin(v.heading);
   const fz = Math.cos(v.heading);
-  const r = v.spec.width / 2 + 0.05;
+  // A car on its side or roof lies beside where it went over: the circles go where the body is
+  // (they stayed on the old spot, so a car that rolled towards a wall slid half into it).
+  let cx = v.x;
+  let cz = v.z;
+  let half = v.spec.width / 2;
+  if (v.tip !== 0) {
+    const rb = rolledBody(v);
+    // left(h) = (cos h, -sin h)
+    cx += fz * rb.off;
+    cz -= fx * rb.off;
+    half = rb.hw;
+  }
+  const r = half + 0.05;
   const off = Math.max(0, v.spec.length / 2 - r);
-  out[0].x = v.x + fx * off;
-  out[0].z = v.z + fz * off;
+  out[0].x = cx + fx * off;
+  out[0].z = cz + fz * off;
   out[0].r = r;
-  out[1].x = v.x - fx * off;
-  out[1].z = v.z - fz * off;
+  out[1].x = cx - fx * off;
+  out[1].z = cz - fz * off;
   out[1].r = r;
   if (off <= r * 0.8) return 2;
-  out[2].x = v.x;
-  out[2].z = v.z;
+  out[2].x = cx;
+  out[2].z = cz;
   out[2].r = r;
   return 3;
 }
 
 export function collisionCircles(v: VehicleState): { x: number; z: number; r: number }[] {
-  const f = forward(v.heading);
-  const r = v.spec.width / 2 + 0.05;
-  const off = Math.max(0, v.spec.length / 2 - r);
-  const out = [
-    { x: v.x + f.x * off, z: v.z + f.z * off, r },
-    { x: v.x - f.x * off, z: v.z - f.z * off, r },
-  ];
-  if (off > r * 0.8) out.push({ x: v.x, z: v.z, r });
+  const out = [{ x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }];
+  out.length = collisionCirclesInto(v, out);
   return out;
 }
 
@@ -341,12 +347,14 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
     v.vz *= k;
     v.yawRate *= k;
     v.heading = wrapAngle(v.heading + v.yawRate * dt);
-    v.x += v.vx * dt;
-    v.z += v.vz * dt;
-    if (city) {
-      vertical(v, dt, city);
-      resolveWorld(v, city);
+    // Sub-stepped like a running car, so a burning wreck rolling on can't pass through a wall.
+    const sub = city ? Math.max(1, Math.ceil((Math.hypot(v.vx, v.vz) * dt) / 0.35)) : 1;
+    for (let i = 0; i < sub; i++) {
+      v.x += (v.vx * dt) / sub;
+      v.z += (v.vz * dt) / sub;
+      if (city) resolveWorld(v, city);
     }
+    if (city) vertical(v, dt, city);
     return;
   }
   const s = v.spec;
@@ -755,13 +763,14 @@ function resolveWorld(v: VehicleState, city: City): void {
     impactAt(v, v.x, v.z - nz * r, 0, nz);
   }
   // (Runs for every car every sub-step: no closure or circle arrays allocated here.)
+  const top = v.tip !== 0 ? rolledBody(v).top : v.spec.height;
   for (let iter = 0; iter < 2; iter++) {
     const n = collisionCirclesInto(v, worldCircles);
     for (let k = 0; k < n; k++) {
       const circ = worldCircles[k];
       worldV = v;
       worldCirc = circ;
-      city.forEachSolidNear(circ.x, circ.z, circ.r + 1, v.y + 0.25, v.y + v.spec.height, worldHit, v.spec.width > 1);
+      city.forEachSolidNear(circ.x, circ.z, circ.r + 1, v.y + 0.25, v.y + top, worldHit, v.spec.width > 1);
     }
   }
   worldV = null;
@@ -878,6 +887,13 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
   let za: keyof DamageZones | null = null;
   let zb: keyof DamageZones | null = null;
   let bestJ = 0;
+  // Lever arms from each body's centre: a car that has rolled lies beside v.x / v.z (rollover.ts).
+  const oa = a.tip !== 0 ? rolledBody(a).off : 0;
+  const ob = b.tip !== 0 ? rolledBody(b).off : 0;
+  const acx = a.x + Math.cos(a.heading) * oa;
+  const acz = a.z - Math.sin(a.heading) * oa;
+  const bcx = b.x + Math.cos(b.heading) * ob;
+  const bcz = b.z - Math.sin(b.heading) * ob;
   for (const ca of collisionCircles(a)) {
     for (const cb of collisionCircles(b)) {
       const dx = cb.x - ca.x;
@@ -898,8 +914,8 @@ export function collideVehicles(a: VehicleState, b: VehicleState): number {
       // Contact point halfway between the surfaces.
       const px = ca.x + nx * (ca.r - pen / 2);
       const pz = ca.z + nz * (ca.r - pen / 2);
-      const ka = cross(px - a.x, pz - a.z, nx, nz);
-      const kb = cross(px - b.x, pz - b.z, nx, nz);
+      const ka = cross(px - acx, pz - acz, nx, nz);
+      const kb = cross(px - bcx, pz - bcz, nx, nz);
       const va = a.vx * nx + a.vz * nz + a.yawRate * ka;
       const vb = b.vx * nx + b.vz * nz + b.yawRate * kb;
       const rel = vb - va;

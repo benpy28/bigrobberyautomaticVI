@@ -2531,9 +2531,10 @@ export class Simulation {
    * is put down beside it, a little bruised. Nobody's fault, no crime.
    */
   /** A car on its side or roof (rollover.ts): the player crawls out with F, NPC drivers crawl out on their own. */
-  private overturned(v: VehicleState, dt: number): void {
+  private overturned(v: VehicleState, _dt: number): void {
     if (v === this.playerVehicle) {
-      if (v.overturnedFor <= dt) this.notify(Math.abs(v.tip) > 2 ? 'On the roof. F to crawl out' : 'On its side. F to crawl out');
+      // Once, on the step it comes to rest (overturnedFor is 0 then and dt the step after: both used to say it).
+      if (v.overturnedFor === 0) this.notify(Math.abs(v.tip) > 2 ? 'On the roof. F to crawl out' : 'On its side. F to crawl out');
       return;
     }
     if ((v.driver === 'npc' || v.driver === 'police') && v.overturnedFor > 1.5 && speed(v) < 1) this.bikeWentOver(v);
