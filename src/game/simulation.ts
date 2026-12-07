@@ -63,6 +63,8 @@ import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, 
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
 const HOT_PURSUIT = 6;
+/** From this many stars a bus driver or the cable car gripman may refuse to let you on. */
+export const TRANSIT_REFUSE_STARS = 3;
 
 /** A car going up: blast radius (m) and power, for the push it gives what is round it (blast.ts). */
 export const CAR_BLAST_RADIUS = 6;
@@ -2136,6 +2138,8 @@ export class Simulation {
       b.fuming = this.temperOf(id) > 0.62 || (this.rage.get(id)?.mode ?? 'calm') !== 'calm';
       let inp = stepTraffic(b, v, ctx, dt);
       if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
+      // Pulled over with you aboard: stop right here and open up.
+      if (this.pulledOver === id) inp = { throttle: forwardSpeed(v) > 0.3 ? -1 : 0, steer: 0, handbrake: speed(v) < 1.5, boost: false };
       // Someone's pulling at the door: the car's held (unless they floor it).
       if (this.jack?.vehicleId === id) inp = this.jack.reaction === 'floor' && this.jack.t > 0.15 ? { throttle: 1, steer: 0, handbrake: false, boost: false } : { throttle: 0, steer: 0, handbrake: true, boost: false };
       // Just been in a crash: pull up and stop.
@@ -2860,6 +2864,7 @@ export class Simulation {
       }
     }
     this.stepRoofWatch();
+    this.stepPulledOver();
     this.stepSearch(dt);
 
     // Witnesses and CCTV.
@@ -3343,7 +3348,8 @@ export class Simulation {
     v.heading = cc.dir > 0 ? 0 : Math.PI;
     v.yawRate = 0;
     let sp = v.spec.maxSpeed;
-    if (cc.stopT > 0) {
+    if (this.pulledOver === v.id) sp = 0;
+    else if (cc.stopT > 0) {
       cc.stopT -= dt;
       sp = 0;
     } else {
@@ -3950,8 +3956,30 @@ export class Simulation {
       this.notify(`The fare is $${fare}`);
       return;
     }
+    // A driver who knows half the city's police are after you keeps the doors shut (sometimes).
+    if (this.wanted.stars >= TRANSIT_REFUSE_STARS && this.rng.chance(0.6)) {
+      this.notify(t.kind === 'bus' ? "The driver won't open the doors for you" : 'The gripman waves you off');
+      return;
+    }
     this.addCash(-fare, t.kind === 'bus' ? 'Bus fare' : 'Cable car fare');
     this.riding = { vehicleId: t.vehicle.id, kind: t.kind };
+  }
+
+  /**
+   * Police who see you riding a bus or the cable car while you're wanted have it stopped where it
+   * is (the driver pulls up; officers come to the door). Held until you get off or the stars go.
+   */
+  pulledOver = -1;
+
+  private stepPulledOver(): void {
+    if (!this.riding || this.wanted.stars === 0) {
+      this.pulledOver = -1;
+      return;
+    }
+    if (this.pulledOver !== this.riding.vehicleId && this.liveFix) {
+      this.pulledOver = this.riding.vehicleId;
+      this.notify(this.riding.kind === 'bus' ? 'Police are pulling the bus over' : 'Police stopped the cable car');
+    }
   }
 
   private getOff(thrown: boolean): void {
