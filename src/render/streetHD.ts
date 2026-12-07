@@ -20,6 +20,7 @@ import type { PropInstance } from './cityMesh';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { dressingTreeSpots } from './streetDressing';
 import { buildStreetClutter } from './streetClutter';
+import { BARK_DATE, BARK_LINDEN, BARK_MAPLE, BARK_PLANE, BARK_QUEEN, barkMaterial } from './bark';
 
 type V3 = THREE.Vector3;
 export const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
@@ -73,6 +74,8 @@ interface AddOpts {
   normalFn?: (p: V3, n: V3) => V3;
   /** Reverse winding and normals (inside faces). */
   flip?: boolean;
+  /** Bark kind for the bark shader (BARK_*): a tube's metres along, angle and radius go with it. */
+  bark?: number;
 }
 
 /**
@@ -86,6 +89,9 @@ export class Geo {
   rm: number[] = [];
   tint: number[] = [];
   uv: number[] = [];
+  /** Bark (only built once a piece asked for it): metres along, angle 0..1, radius, kind (-1 = not bark). */
+  tube: number[] = [];
+  private barked = false;
   private nm = new THREE.Matrix3();
   add(g: THREE.BufferGeometry, m: THREE.Matrix4, color: number | THREE.Color, rough = 0.6, metal = 0, tint = 0, o: AddOpts = {}): this {
     const geo = g.index ? g.toNonIndexed() : g;
@@ -93,6 +99,12 @@ export class Geo {
     const P = geo.attributes.position;
     const N = geo.attributes.normal;
     const U = geo.attributes.uv;
+    const TB = o.bark !== undefined ? geo.attributes.aTube : undefined;
+    if (o.bark !== undefined && !this.barked) {
+      // Pieces added before the first bark get the "not bark" defaults.
+      this.barked = true;
+      for (let k = 0; k < this.pos.length; k += 3) this.tube.push(this.pos[k + 1], 0, 0, -1);
+    }
     const base = color instanceof THREE.Color ? color : new THREE.Color(color);
     this.nm.getNormalMatrix(m);
     const p = V();
@@ -113,6 +125,13 @@ export class Geo {
         this.tint.push(tint);
         if (U) this.uv.push(U.getX(i), U.getY(i));
         else this.uv.push(0, 0);
+        if (!this.barked) {
+          // No bark in this model: nothing to store.
+        } else if (TB) {
+          this.tube.push(TB.getX(i), TB.getY(i), TB.getZ(i), o.bark!);
+        } else {
+          this.tube.push(p.y, 0, 0, -1);
+        }
       }
     }
     return this;
@@ -131,19 +150,27 @@ export class Geo {
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('aRM', new THREE.Float32BufferAttribute(this.rm, 2));
     g.setAttribute('aTint', new THREE.Float32BufferAttribute(this.tint, 1));
+    if (this.barked) g.setAttribute('aTube', new THREE.Float32BufferAttribute(this.tube, 4));
     g.computeBoundingSphere();
     g.computeBoundingBox();
     return g;
   }
 }
 
-/** A tube along points with a radius per (t along, angle around): branches, poles, arms, palm trunks. */
-export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 6, capEnd = false): THREE.BufferGeometry {
+/**
+ * A tube along points with a radius per (t along, angle around): branches, poles, arms, palm trunks.
+ * Besides uv it carries `aTube` (metres along from `along0`, the angle round as 0..1, the radius
+ * there), which the bark shader turns into a straightened cylinder so its pattern is to scale
+ * and never stretches along tapering or bending branches.
+ */
+export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 6, capEnd = false, along0 = 0): THREE.BufferGeometry {
   const n = pts.length;
   const pos: number[] = [];
   const nor: number[] = [];
   const uv: number[] = [];
+  const tb: number[] = [];
   const idx: number[] = [];
+  let s = along0;
   const tans = pts.map((_, i) => pts[Math.min(n - 1, i + 1)].clone().sub(pts[Math.max(0, i - 1)]).normalize());
   const t0 = tans[0];
   const nrm = (Math.abs(t0.y) < 0.9 ? V(0, 1, 0) : V(1, 0, 0)).cross(t0).normalize();
@@ -152,6 +179,7 @@ export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 
     nrm.sub(t.clone().multiplyScalar(nrm.dot(t))).normalize();
     const bin = t.clone().cross(nrm);
     const tt = i / (n - 1);
+    if (i > 0) s += pts[i].distanceTo(pts[i - 1]);
     for (let j = 0; j <= radial; j++) {
       const a = (j / radial) * Math.PI * 2;
       const d = nrm.clone().multiplyScalar(Math.cos(a)).addScaledVector(bin, Math.sin(a));
@@ -159,6 +187,7 @@ export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 
       pos.push(pts[i].x + d.x * r, pts[i].y + d.y * r, pts[i].z + d.z * r);
       nor.push(d.x, d.y, d.z);
       uv.push(j / radial, tt);
+      tb.push(s, j / radial, r);
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -175,6 +204,7 @@ export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 
     pos.push(e.x, e.y, e.z);
     nor.push(t.x, t.y, t.z);
     uv.push(0.5, 1);
+    tb.push(s, 0.5, 0);
     for (let j = 0; j < radial; j++) {
       const a = (n - 1) * (radial + 1) + j;
       idx.push(a, a + 1, c);
@@ -184,6 +214,7 @@ export function tube(pts: V3[], rad: (t: number, a: number) => number, radial = 
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aTube', new THREE.Float32BufferAttribute(tb, 3));
   g.setIndex(idx);
   return g;
 }
@@ -862,35 +893,28 @@ interface Species {
   leafSize: number;
   cardsPerTip: number;
   clusterR: number;
-  bark: (p: V3) => THREE.Color;
+  /** Bark kind for the bark shader (bark.ts). */
+  bark: number;
   leaf: number[];
 }
 
 const SPECIES: Species[] = [
-  // London plane: tall clear trunk, mottled bark, broad dome.
+  // London plane: tall clear trunk, bark shedding in plates, broad dome.
   {
     trunkH: 3.6, trunkR: 0.2, limbs: [3, 4], spread: 0.62, limbLen: 3.3, decay: 0.68, rise: 0.07, depth: 3, leafSize: 1.3, cardsPerTip: 8, clusterR: 1.25,
-    bark: (p) => {
-      const n = noise3(p.x * 4, p.y * 2.2, p.z * 4);
-      const k = noise3(p.x * 9 + 7, p.y * 6, p.z * 9);
-      return new THREE.Color(0x6a6552).lerp(new THREE.Color(0xa9a084), THREE.MathUtils.smoothstep(n, 0.45, 0.62)).lerp(new THREE.Color(0x5a5a4a), THREE.MathUtils.smoothstep(k, 0.62, 0.7) * 0.7);
-    },
+    bark: BARK_PLANE,
     leaf: [0x6f9440, 0x628a38, 0x7d9e48],
   },
   // Linden / elm: upright oval crown, dark furrowed bark.
   {
     trunkH: 2.9, trunkR: 0.17, limbs: [4, 5], spread: 0.42, limbLen: 3.6, decay: 0.66, rise: 0.15, depth: 3, leafSize: 1.2, cardsPerTip: 8, clusterR: 1.15,
-    bark: (p) => {
-      const ridge = Math.abs(Math.sin(Math.atan2(p.z, p.x) * 9 + p.y * 0.8));
-      const n = noise3(p.x * 6, p.y * 3, p.z * 6);
-      return new THREE.Color(0x3f3730).lerp(new THREE.Color(0x6a5f53), ridge * 0.6 + n * 0.3);
-    },
+    bark: BARK_LINDEN,
     leaf: [0x5b8034, 0x6a8f3c, 0x557a32],
   },
   // Maple: low spreading crown, lighter leaves.
   {
     trunkH: 2.3, trunkR: 0.16, limbs: [3, 4], spread: 0.78, limbLen: 2.9, decay: 0.7, rise: 0.1, depth: 3, leafSize: 1.15, cardsPerTip: 7, clusterR: 1.1,
-    bark: (p) => new THREE.Color(0x5b5348).lerp(new THREE.Color(0x857a6a), noise3(p.x * 5, p.y * 7, p.z * 5)),
+    bark: BARK_MAPLE,
     leaf: [0x7fa242, 0x8cac48, 0x72983c],
   },
 ];
@@ -912,8 +936,7 @@ function makeTree(sp: Species, seed: number): TreeModel {
   const wood = new Geo();
   const woodLo = new Geo();
   const tips: { p: V3; d: V3; s: number }[] = [];
-  const barkFn = (p: V3) => sp.bark(p);
-  const grow = (p0: V3, dir: V3, len: number, r0: number, depth: number) => {
+  const grow = (p0: V3, dir: V3, len: number, r0: number, depth: number, s0 = 0) => {
     const segs = depth === 0 ? 6 : depth === 1 ? 5 : 3;
     const pts = [p0.clone()];
     const p = p0.clone();
@@ -934,8 +957,8 @@ function makeTree(sp: Species, seed: number): TreeModel {
       return base * (1 + flare * flare * (0.6 + 0.25 * Math.sin(a * 5)));
     };
     const radial = depth === 0 ? 10 : depth === 1 ? 7 : 5;
-    wood.add(tube(pts, rad, radial, depth >= 2), I, 0xffffff, 0.9, 0, 0, { colorFn: barkFn });
-    if (depth <= 1) woodLo.add(tube([pts[0], pts[Math.floor(pts.length / 2)], pts[pts.length - 1]], (t) => r0 + (r1 - r0) * t, 5), I, 0xffffff, 0.9, 0, 0, { colorFn: barkFn });
+    wood.add(tube(pts, rad, radial, depth >= 2, s0), I, 0xffffff, 0.9, 0, 0, { bark: sp.bark });
+    if (depth <= 1) woodLo.add(tube([pts[0], pts[Math.floor(pts.length / 2)], pts[pts.length - 1]], (t) => r0 + (r1 - r0) * t, 5, false, s0), I, 0xffffff, 0.9, 0, 0, { bark: sp.bark });
     const end = pts[pts.length - 1];
     if (depth < sp.depth) {
       const k = depth === 0 ? sp.limbs[0] + Math.floor(r() * (sp.limbs[1] - sp.limbs[0] + 1)) : 2 + (r() < 0.45 ? 1 : 0);
@@ -947,7 +970,7 @@ function makeTree(sp: Species, seed: number): TreeModel {
         const tilt = sp.spread * (0.75 + r() * 0.5) + (depth > 0 ? 0.15 : 0);
         const nd = d.clone().multiplyScalar(Math.cos(tilt)).addScaledVector(side, Math.sin(tilt)).normalize();
         const L = (depth === 0 ? sp.limbLen : len * sp.decay) * (0.8 + r() * 0.4);
-        grow(end, nd, L, r1 * (0.75 + r() * 0.15), depth + 1);
+        grow(end, nd, L, r1 * (0.75 + r() * 0.15), depth + 1, s0 + len);
       }
       // A side shoot half way along the limbs.
       if (depth >= 1) {
@@ -955,7 +978,7 @@ function makeTree(sp: Species, seed: number): TreeModel {
         const az = r() * Math.PI * 2;
         const side = a.clone().multiplyScalar(Math.cos(az)).addScaledVector(b, Math.sin(az));
         const nd = d.clone().multiplyScalar(0.5).addScaledVector(side, 0.85).normalize();
-        grow(mid, nd, len * sp.decay * 0.7, r1 * 0.6, depth + 1);
+        grow(mid, nd, len * sp.decay * 0.7, r1 * 0.6, depth + 1, s0 + len * 0.5);
       }
     } else {
       // Clumps of different sizes: some twigs carry a big spray, some a small one.
@@ -1077,20 +1100,11 @@ function makePalm(kind: 'queen' | 'date', seed: number): PalmModel {
     const ring = Math.pow(Math.abs(Math.sin((y / 0.32) * Math.PI)), 6) * 0.012;
     return 0.2 + 0.11 * Math.max(0, 1 - t * 5) ** 2 - t * 0.04 + ring;
   };
-  const trunkCol = (p: V3) => {
-    if (date) {
-      const a = Math.atan2(p.z, p.x - lean);
-      const k = Math.abs(Math.sin(a * 6 + p.y * 5.5) * Math.sin(a * 6 - p.y * 5.5));
-      return new THREE.Color(0x6e5a40).lerp(new THREE.Color(0xae9470), k);
-    }
-    const ring = Math.pow(Math.abs(Math.sin((p.y / 0.32) * Math.PI)), 6);
-    const n = noise3(p.x * 3, p.y * 1.5, p.z * 3);
-    return new THREE.Color(0xb0a690).lerp(new THREE.Color(0x7a7062), ring * 0.7 + n * 0.25).multiplyScalar(0.85 + Math.min(1, p.y / H) * 0.15);
-  };
   const trunk = new Geo();
-  trunk.add(tube(pts, trunkRad, date ? 14 : 11, true), I, 0xffffff, 0.92, 0, 0, { colorFn: trunkCol });
+  const bark = date ? BARK_DATE : BARK_QUEEN;
+  trunk.add(tube(pts, trunkRad, date ? 14 : 11, true), I, 0xffffff, 0.92, 0, 0, { bark });
   const trunkLo = new Geo();
-  trunkLo.add(tube(ptsLo, (t) => trunkRad(t, 0), 6, true), I, 0xffffff, 0.92, 0, 0, { colorFn: trunkCol });
+  trunkLo.add(tube(ptsLo, (t) => trunkRad(t, 0), 6, true), I, 0xffffff, 0.92, 0, 0, { bark });
   if (!date) {
     // Smooth green crownshaft.
     trunk.add(tube([top.clone().add(V(0, -1.1, 0)), top.clone().add(V(0, -0.4, 0)), top.clone().add(V(0, 0.25, 0))], (t) => 0.2 + Math.sin(t * Math.PI) * 0.04, 10, true), I, 0x6f7f4a, 0.55);
@@ -1628,6 +1642,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   const group = new THREE.Group();
   const uTime = { value: 0 };
   const hard = hardMaterial();
+  const barkMat = barkMaterial();
   const far = new FarPacker();
   const leafMat = foliageMaterial(leafTexture(), uTime, 'leaf');
   const frondMat = foliageMaterial(frondTexture(), uTime, 'frond');
@@ -1759,10 +1774,10 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
 
   // Two growth forms per species, so a row of street trees is never a row of clones.
   const trees = SPECIES.flatMap((sp, i) => [makeTree(sp, 101 + i * 37), makeTree(sp, 977 + i * 53)]);
-  const treeWood = trees.map((t) => new Batch([[t.wood, 0], [t.woodLo, 140], [null, 650]], hard, true));
+  const treeWood = trees.map((t) => new Batch([[t.wood, 0], [t.woodLo, 140], [null, 650]], barkMat, true));
   const treeLeaves = trees.map((t) => new Batch([[t.leaves, 0], [t.leavesLo, 140], [null, 650]], leafMat, true));
   const palms = [makePalm('queen', 9), makePalm('date', 21)];
-  const palmTrunk = palms.map((p) => new Batch([[p.trunk, 0], [p.trunkLo, 150]], hard, true));
+  const palmTrunk = palms.map((p) => new Batch([[p.trunk, 0], [p.trunkLo, 150]], barkMat, true));
   const palmFronds = palms.map((p) => new Batch([[p.fronds, 0], [p.frondsLo, 150]], frondMat, true));
   const grate = new Batch([[new THREE.PlaneGeometry(1.5, 1.5).rotateX(-Math.PI / 2).setAttribute('uv', new THREE.Float32BufferAttribute([0, 1, 0.5, 1, 0, 0, 0.5, 0], 2)), 0], [null, 140]], groundMat, false);
   const litter = new Batch([[new THREE.PlaneGeometry(3.6, 3.6).rotateX(-Math.PI / 2).setAttribute('uv', new THREE.Float32BufferAttribute([0.5, 1, 1, 1, 0.5, 0, 1, 0], 2)), 0], [null, 110]], groundMat, false);
