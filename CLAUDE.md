@@ -210,18 +210,35 @@ Police never react to a crime they could not know about:
    (no live fix) unless you give yourself away (`givingYourselfAway`: gun out, shot in the last 8 s, a
    reported stolen car) or a later report describes you (a witness who saw you, CCTV, police). An ear
    witness who gets a look at you within 22 m while on the phone can describe you. A disguise kit
-   bought mid-search (under 5 stars, not in sight) makes you anonymous again.
+   bought mid-search (under 5 stars, not in sight) makes you anonymous again. Calls (and footage) about
+   things before the disguise describe your old look: they don't make you un-anonymous (`disguisedAt`).
 4. A witness/CCTV report gives stars but only a **search area** at the crime location, not a live fix.
 Disguise kit makes the player look 1.7× further away to witnesses and to police without a live fix.
 6. **Bodies get found.** An unwitnessed killing gives no stars, but the body stays (up to ~6 min) until a
    passer-by phones it in (4–7.5 s later, unless something happens to them) or an officer sees it. Police
    then canvass the area for 3 min with no suspect: an officer who sees you with a gun out, or hanging
-   around the body, makes you the murder suspect (2+ stars, live fix).
+   around the body, makes you the murder suspect (2+ stars, live fix). A driver or passenger killed in their
+   seat is a body too (`seatBodyKey(vehicleId)`, seen through the glass within 9 m; dragged out it stays on file);
+   dead officers stay at 0 stars like anyone; gang members never phone a body in. People inside a vehicle that
+   goes up die with it and lie by the wreck; every death in a blast that was your doing (you hit it lately, or
+   its fire was yours) is your killing, one `pedKilled` / `policeKilled` per victim.
 7. **Descriptions.** If anyone reported you during a chase, the police keep your description for 4 min
    after you escape: an officer who gets a good look (cars 30 m, on foot 22 m) recognises you. A
    disguise kit clears it.
 5. **A drawn gun is itself noticed** (`brandishing`, one star if reported). The player starts holstered
    (`Unarmed`, key 1). People who see a gun stare, back off, cower or run.
+8. **Plates.** An incident carries the vehicle involved (`Incident.vehicleId`: any crime done at the wheel, a
+   carjacking, a theft); a report WITH a description puts that plate on `hotVehicles` (heard-only calls don't).
+   Police cars and the patrol boat are hot the moment you take one (and the body shop won't respray them). A driver
+   who just got out (crash, road rage, wounded, thrown off: `owners`) and sees you take their car reports theft.
+9. **Self-defence.** Hitting back at someone attacking you right now (in a fight with you, hit or shot at you in
+   the last `SELF_DEFENCE_WINDOW` s) is no assault or killing charge (the gunfire still is); once they run it is.
+   One assault per victim per 6 s (`freshHit`), civilians, officers and a police crew behind glass alike.
+10. Gunfire and blasts that aren't yours (police, armed civilians, tank shells, wrecks) scare people within
+   earshot (`sim.alarm`), with no crime and no call about you.
+11. Low-heat crimes: `trespass` (2 s in someone else's flat, where someone is sometimes home, or an office /
+   warehouse with a gun out or while wanted; shops, diners, clubs are public), `burglary` (a flat's safe; your
+   own safe gives nothing), `vandalism` (shooting out CCTV or a parked car's windows).
 
 ## Police response
 
@@ -250,6 +267,22 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   stopped 2 s (`intel.stoppedFor`), and if you drive off they run back (`sim.copCar`, `unit.recall`), get in and carry
   on; they also get back in before driving home. A caller who saw you leave gives your direction of travel
   (`sim.reportVel`), so the search area moves the way you went.
+- Arrest (`cuffReach`): an officer must be right beside you (`ARREST_REACH` 1.8 m and `ARREST_HEIGHT` 1.2 m: 3D,
+  so not from the street under your roof), seeing you, you above ground (never on the metro, a ladder, swimming).
+  Seen on a roof: officers on foot wait at the foot of that fire escape (`sim.roofSeen`, `intel.ladderX`), lost on
+  one: the search sends foot officers to its ladders first (`SearchState.roof`), and the helicopter comes from 2 stars.
+  On a bus / the cable car while wanted: police who see you have it stopped (`sim.pulledOver`) and cuff you at the
+  door; drivers may refuse you from `TRANSIT_REFUSE_STARS` (3).
+- Surrender: hold H on foot with no gun out (`sim.handsUp`, you stand still): nobody shoots (`intel.surrendered`),
+  officers walk up and cuff you; at 1-2 stars in `SURRENDER_CUFF_TIME` (0.8 s) and half the bail. Officers don't
+  chat with a wanted suspect (they order you down).
+- A police car's crew is real (`crewAboard`, `occupied`): with the crew out it's an empty car (taken without a
+  struggle, nobody behind its glass); if they all die or stray it's left empty (`abandonPoliceVehicle`). Shooting
+  a police car (bodywork, tyres) is assaulting police and the crew gets out.
+- At 0 stars police deal with NPC attackers they see (`stepNpcJustice`, `collar`): cuff them and take them away, or
+  shoot it out with a shooter; a unit sent to a fight sends its crew in. NPC break-in alarms sometimes bring a patrol.
+- A downed helicopter falls onto the roof or street under it (`stepHeliFall`), explodes, crew of two dead (yours if
+  you brought it down).
 - Crash damage never blows a car up on the spot (`crashDamage`): a wreck sits at 1 health, burns (HUD: "Your car is on
   fire") and goes up ~7 s later. Explosives still destroy at once.
 - Fire hurts (`src/vehicle/fire.ts`, `sim.stepFire`): on or within 1 m of a burning car (its fuse, or a wreck for 28 s
@@ -505,7 +538,10 @@ barricade junctions 110-230 m away that you can't see (they swing across the roa
 ## Gangs
 
 `src/world/gangs.ts`: Rust Crew (Dogpatch Yards) and Verde 24 (Mission Flats) hold a few blocks each
-(tinted on the minimap). Members hang out on a corner, many armed, never report crimes to the police.
+(tinted on the minimap). Members hang out on a corner, many armed, never report crimes (or bodies) to the police.
+Any harm you do them (shot, punched, run down, blown up, burnt) makes the crew hostile (`angerCrew`). Police
+shooting on their turf: armed members turn on the officers (`crewDefends`). Rarely the rival crew turns up at a
+manned corner out of your sight for a shootout (`rivalClash`).
 Heat builds if you're on their turf with a gun out, loiter on their corner or mouth off; hurting one makes
 them hostile at once. At `GANG_HOSTILE` anyone from the crew who can see you comes for you.
 
