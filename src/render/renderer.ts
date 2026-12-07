@@ -32,7 +32,9 @@ import { FoliageView } from './foliageView';
 import { partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
-import { dentPaint, updateDents } from './vehicleHD';
+import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
+import { DESKTOP_ULTRA, KindRefs, type RenderBudget } from './budget';
+import { canvasFreeing, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
@@ -44,7 +46,7 @@ import { prof } from './frameProfiler';
 import { programReport, shaderWatch } from './shaderWatch';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
-import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -70,7 +72,7 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; kind?: string; lod?: LodState; doorS?: DoorState; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
   /** Driver's doors held open until this time (a driver dragged out), by vehicle id. */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
@@ -143,11 +145,19 @@ export class GameRenderer {
   private carDraw: number;
   private interiorDraw: number;
 
-  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high') {
+  /** Ultra's memory budget (budget.ts): desktop keeps everything resident, phones stream car models. */
+  readonly budget: RenderBudget;
+  /** Phone budget: live car models per kind, so a kind's models are freed when its last car goes. */
+  private kindRefs: KindRefs | null = null;
+
+  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA) {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
+    this.budget = budget;
+    if (this.ultra && budget.streamVehicles) this.kindRefs = new KindRefs(budget.idleKinds);
     this.effects.ultra = this.ultra;
-    this.carDraw = this.low ? 180 : this.ultra ? 700 : 420;
+    canvasFreeing.enabled = this.ultra && budget.freeCanvases;
+    this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
     // (Ultra: past ~150 m a shop window is a few pixels tall; the rooms behind it are ~150 draw calls.)
     this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
@@ -189,7 +199,8 @@ export class GameRenderer {
       sun.shadow.dispose();
       sun.shadow = sh;
       const soft = /swiftshader|llvmpipe|software/i.test(this.gpuName());
-      sh.mapSize.set(soft ? 1536 : 4096, soft ? 1536 : 4096);
+      const size = soft ? Math.min(1536, budget.shadowMap) : budget.shadowMap;
+      sh.mapSize.set(size, size);
       sh.camera.near = 0.5;
       sh.camera.far = 650;
       sh.split = 58;
@@ -250,7 +261,7 @@ export class GameRenderer {
       this.gunWall = Object.assign(gunWallDisplay(sim.city), { name: 'gunWall' });
       this.scene.add(this.gunWall);
     }
-    this.cityView = buildCity(sim.city, this.ultra);
+    this.cityView = buildCity(sim.city, this.ultra, budget);
     if (this.ultra) {
       this.setupLampLights();
     }
@@ -357,7 +368,7 @@ export class GameRenderer {
 
     this.yaw = sim.player.heading;
     if (this.ultra) {
-      this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, () => [
+      this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, budget.msaa, () => [
         this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
       ]);
     }
@@ -469,36 +480,82 @@ export class GameRenderer {
     const extra = new THREE.Group();
     extra.name = 'precompile';
     const kinds = Object.keys(SPECS) as VehicleKind[];
-    const models: VehicleModel[] = [];
+    // Compile, in the render target the scene is really drawn into.
+    const target = this.cine?.sceneTarget ?? null;
+    const compile = async (objs: THREE.Object3D[]) => {
+      const prev = this.renderer.getRenderTarget();
+      this.renderer.setRenderTarget(target);
+      let done: Promise<unknown> = Promise.resolve();
+      try {
+        done = this.renderer.compileAsync(objectList(objs), this.camera, this.scene);
+      } catch (err) {
+        console.warn('precompile', err);
+      }
+      this.renderer.setRenderTarget(prev);
+      await done.catch((err) => console.warn('precompile', err));
+    };
+    // Phone budget (budget.ts): the models are built one kind at a time and compiled straight away; a
+    // kind that brought no program of its own is freed at once, so the detailed models and far copies of
+    // all ~50 kinds (~700 MB of geometry) are never in memory together. The rest stay as stand-ins for
+    // the warm-up frame (shadow-depth variants) and are freed after it.
+    const stream = hd && this.budget.streamVehicles;
+    const lods = new THREE.Group();
+    const cracked = new Set<THREE.Material>();
+    let paint: THREE.MeshPhysicalMaterial | null = null;
     let i = 0;
+    let kept = 0;
     for (const k of kinds) {
       const spec = SPECS[k];
       const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, hd);
       // The far-detail merged copy of each kind is built now, not on the road.
       if (hd) prepareTemplate(spec, m);
-      extra.add(m.root);
-      models.push(m);
+      if (m.cracked) cracked.add(m.cracked);
+      if (hd && !paint) {
+        m.root.traverse((o) => {
+          const mt = (o as THREE.Mesh).material as THREE.Material | undefined;
+          if (!paint && mt && (mt as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial && mt.customProgramCacheKey() === 'carpaint') paint = mt as THREE.MeshPhysicalMaterial;
+        });
+      }
       i++;
+      if (stream) {
+        const own: THREE.Object3D[] = [];
+        const keys = new Set<string>();
+        const lodMeshes = lodTemplateMeshes(k);
+        m.root.updateMatrixWorld(true);
+        for (const root of [m.root, ...lodMeshes]) {
+          root.traverse((o) => {
+            if (!(o as THREE.Mesh).isMesh || !(o as THREE.Mesh).material) return;
+            const key = programKey(o);
+            if (!keys.has(key)) {
+              keys.add(key);
+              own.push(o);
+            }
+          });
+        }
+        const before = programs();
+        onProgress?.(`Compiling shaders… (vehicles ${i}/${kinds.length})`);
+        await compile(own);
+        if (programs() > before) {
+          extra.add(m.root);
+          for (const lm of lodMeshes) lods.add(lm);
+          kept++;
+        } else GameRenderer.freeKind(k);
+        await yieldUi();
+        continue;
+      }
+      extra.add(m.root);
       // Keep the page responsive while the models are built.
       if (i % 6 === 0) {
         onProgress?.(`Preparing shaders… (vehicles ${i}/${kinds.length})`);
         await yieldUi();
       }
     }
+    if (!stream) for (const lm of lodTemplateMeshes()) lods.add(lm);
     // Looks a car can take on later (materials swapped in at runtime).
     const looks: THREE.Material[] = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
-    for (const m of models) if (m.cracked) looks.push(m.cracked);
+    for (const c of cracked) looks.push(c);
     // A dented car gets its own copy of the paint material with the dent field (same program for all).
-    if (hd) {
-      const paints: THREE.MeshPhysicalMaterial[] = [];
-      for (const m of models) {
-        m.root.traverse((o) => {
-          const mt = (o as THREE.Mesh).material as THREE.Material | undefined;
-          if (!paints.length && mt && (mt as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial && mt.customProgramCacheKey() === 'carpaint') paints.push(mt as THREE.MeshPhysicalMaterial);
-        });
-      }
-      if (paints.length) looks.push(dentPaint(paints[0]));
-    }
+    if (paint) looks.push(dentPaint(paint));
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
@@ -527,26 +584,18 @@ export class GameRenderer {
     };
     this.scene.traverse(take);
     extra.traverse(take);
+    // (streamed: the far copies kept as stand-ins compile with the rest, and draw in the warm-up frame)
+    if (stream) lods.traverse(take);
 
-    // Compile, in the render target the scene is really drawn into.
-    const target = this.cine?.sceneTarget ?? null;
     const SLICE = 24;
     for (let k = 0; k < list.length; k += SLICE) {
       onProgress?.(`Compiling shaders ${Math.round((k / list.length) * 100)}%`);
       await yieldUi();
-      const prev = this.renderer.getRenderTarget();
-      this.renderer.setRenderTarget(target);
-      let done: Promise<unknown> = Promise.resolve();
-      try {
-        done = this.renderer.compileAsync(objectList(list.slice(k, k + SLICE)), this.camera, this.scene);
-      } catch (err) {
-        console.warn('precompile', err);
-      }
-      this.renderer.setRenderTarget(prev);
-      await done.catch((err) => console.warn('precompile', err));
+      await compile(list.slice(k, k + SLICE));
     }
     const tCompiled = performance.now();
     const compiled = programs();
+    const objects = list.length;
 
     // Warm-up frame: shadow-depth and post programs, first texture uploads.
     onProgress?.('Warming up…');
@@ -555,11 +604,16 @@ export class GameRenderer {
       // Drawn whole (not one per program): the stand-in models upload every vehicle kind's geometry
       // now rather than when the first one drives up, and the far-detail templates' upload frees
       // their JS arrays (hundreds of MB on Ultra).
-      const lods = new THREE.Group();
-      for (const m of lodTemplateMeshes()) lods.add(m);
       this.warmFrame(list, [extra, lods]);
     } catch (err) {
       console.warn('precompile warm frame', err);
+    }
+    if (stream) {
+      // The stand-in kinds go too: the cars in play build their own kinds as they appear.
+      list.length = 0;
+      extra.clear();
+      lods.clear();
+      for (const k of kinds) GameRenderer.freeKind(k);
     }
     const tWarm = performance.now();
     // Two real frames where play starts: camera placed, interiors around it streamed, its textures up.
@@ -572,9 +626,16 @@ export class GameRenderer {
       console.warn('precompile first frames', err);
     }
     this.cine?.resetExposure();
+    // Phone budget: every canvas texture is on the GPU now; their canvases' pixels can go.
+    if (canvasFreeing.enabled) {
+      const freed = freeUploadedCanvases(this.renderer, this.scene);
+      console.info(`[mem] canvases freed after upload: ${(freed / 1048576).toFixed(0)} MB`);
+    }
     shaderWatch.phase = 'play';
     console.info(
-      `precompile: ${programs()} programs (${compiled} compiled from ${list.length} objects in ${(tCompiled - t0).toFixed(0)} ms, ` +
+      `precompile: ${programs()} programs (${compiled} compiled from ${objects} objects in ${(tCompiled - t0).toFixed(0)} ms` +
+        (stream ? `, vehicles streamed: ${kept}/${kinds.length} kinds kept as stand-ins` : '') +
+        ', ' +
         `+${programs() - compiled} in the warm-up frames: ${(tWarm - tCompiled).toFixed(0)} + ${(performance.now() - tWarm).toFixed(0)} ms)`,
     );
   }
@@ -1352,6 +1413,7 @@ export class GameRenderer {
         this.scene.remove(m.root);
         releaseModel(m);
         this.vehicles.delete(v.id);
+        this.releaseKind(v.spec.kind);
       }
       pend.push({ v, d: Math.hypot(v.x - cam.x, v.z - cam.z) });
     }
@@ -1361,9 +1423,10 @@ export class GameRenderer {
     let built = 0;
     for (const { v, d } of pend) {
       if (!admitBuild(performance.now() - t0, d, this.carDraw, v === this.sim.playerVehicle)) continue;
-      const m: VehicleModel & { burnt: boolean; color: number; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color };
+      const m: VehicleModel & { burnt: boolean; color: number; kind: string; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.ultra), burnt: false, color: v.color, kind: v.spec.kind };
       m.root.name = 'car';
       m.geos = claimModel(m.root);
+      this.kindRefs?.add(v.spec.kind);
       // Ultra: the full-detail model is only drawn within ~46 m (the merged copy takes over past
       // LOD_MID), all of it inside the near cascade (~60 m): it never needs to cast into the far one.
       if (this.ultra) nearShadowOnly(m.root);
@@ -1546,7 +1609,19 @@ export class GameRenderer {
       this.scene.remove(m.root);
       releaseModel(m);
       this.vehicles.delete(id);
+      if (m.kind) this.releaseKind(m.kind);
     }
+  }
+
+  /** Phone budget: a model of `kind` is gone; free the kinds no car uses (beyond a few recent ones). */
+  private releaseKind(kind: string): void {
+    if (!this.kindRefs) return;
+    for (const k of this.kindRefs.remove(kind)) GameRenderer.freeKind(k);
+  }
+
+  private static freeKind(kind: string): void {
+    releaseKindHD(kind);
+    releaseLodKind(kind);
   }
 
   /**

@@ -134,9 +134,10 @@ export function applyPhonePreset(view: ResolutionTarget): DynamicResolution {
 /**
  * Ultra on a phone (the player chose it, past a warning): the full Ultra pipeline, but a
  * 3x screen would push 9x the pixels through every post pass, so the resolution starts
- * at 1.5x and the same governor trades sharpness for frame rate (0.6x - 2x).
+ * at 1.5x and the same governor trades sharpness for frame rate (0.6x - 1.75x: every post target is
+ * full size, so the top of the range is capped for memory too: see budget.ts).
  */
-export const ULTRA_TOUCH_RATIO = { start: 1.5, min: 0.6, max: 2 };
+export const ULTRA_TOUCH_RATIO = { start: 1.5, min: 0.6, max: 1.75 };
 
 export function applyUltraTouch(view: ResolutionTarget): DynamicResolution {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
@@ -149,3 +150,27 @@ export function applyUltraTouch(view: ResolutionTarget): DynamicResolution {
 export const ULTRA_PHONE_WARNING =
   'Ultra is built for desktop graphics cards. On a phone expect a low frame rate, a hot phone and fast battery drain, ' +
   'and Safari may reload the page if it runs out of memory. The resolution drops automatically to keep it playable.';
+
+/**
+ * Crash guard for Ultra. A tab that iOS kills for memory (or a GPU that dies) while Ultra builds,
+ * compiles or starts playing would crash again on every reload with no way back to the menu. Each
+ * Ultra start leaves a mark before anything is built; play clears it once it has run
+ * `ULTRA_BOOT_OK_AFTER` seconds unpaused (a normal page close clears it too). A mark still there at the
+ * next start means the last one never got that far: start on Phone (touch) or High instead, and say so.
+ */
+export const ULTRA_BOOT_OK_AFTER = 15;
+
+export interface BootDecision {
+  preset: Preset;
+  /** Ultra was abandoned this start (show the notice and save the new preset). */
+  fellBack: boolean;
+  /** What to do with the stored mark. */
+  mark: 'set' | 'clear' | 'keep';
+}
+
+/** `pending`: the mark was found; `fromUrl`: ?ultra was asked for explicitly (dev / testing: no guard). */
+export function ultraBootGuard(preset: Preset, pending: boolean, fromUrl: boolean, touch: boolean): BootDecision {
+  if (preset !== 'ultra' || fromUrl) return { preset, fellBack: false, mark: 'keep' };
+  if (pending) return { preset: touch ? 'phone' : 'high', fellBack: true, mark: 'clear' };
+  return { preset, fellBack: false, mark: 'set' };
+}

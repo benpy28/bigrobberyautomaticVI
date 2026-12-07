@@ -1,0 +1,92 @@
+import { describe, expect, it } from 'vitest';
+import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget } from '../src/render/budget';
+import { ULTRA_BOOT_OK_AFTER, ULTRA_TOUCH_RATIO, ultraBootGuard } from '../src/render/mobilePreset';
+
+describe('Ultra memory budgets', () => {
+  it('desktop keeps the original Ultra settings', () => {
+    expect(ultraBudget(false)).toBe(DESKTOP_ULTRA);
+    expect(DESKTOP_ULTRA).toMatchObject({
+      msaa: 4, shadowMap: 4096, groundMask: 4096, groundPaint: 3072, carDraw: 700,
+      interiorBuildR: 170, interiorDropR: 240, interiorKeep: 24, streamVehicles: false, freeCanvases: false,
+    });
+  });
+
+  it('touch devices get the phone budget, never more than desktop on any knob', () => {
+    const p = ultraBudget(true);
+    expect(p).toBe(PHONE_ULTRA);
+    expect(p.streamVehicles).toBe(true);
+    expect(p.freeCanvases).toBe(true);
+    for (const k of ['msaa', 'shadowMap', 'groundMask', 'groundPaint', 'carDraw', 'interiorBuildR', 'interiorDropR', 'interiorKeep', 'idleKinds'] as const) {
+      expect(p[k]).toBeLessThanOrEqual(DESKTOP_ULTRA[k]);
+    }
+    // TAA still has a multisampled scene to work from, and interiors still stream in ahead of you.
+    expect(p.msaa).toBeGreaterThanOrEqual(2);
+    expect(p.interiorDropR).toBeGreaterThan(p.interiorBuildR);
+  });
+
+  it('the phone fixed allocations fit an iPhone at the top of the dynamic resolution range', () => {
+    // iPhone 15 Pro landscape: 852 x 393 CSS px at 3x; Ultra on touch is capped at 1.75x.
+    expect(ULTRA_TOUCH_RATIO.max).toBeLessThanOrEqual(1.75);
+    const phone = fixedGpuMB(PHONE_ULTRA, 852, 393, ULTRA_TOUCH_RATIO.max);
+    const desktop = fixedGpuMB(DESKTOP_ULTRA, 852, 393, ULTRA_TOUCH_RATIO.max);
+    expect(phone).toBeLessThan(210);
+    expect(desktop - phone).toBeGreaterThan(250);
+    // The full 3x screen would not be cheap even on the phone budget: the cap matters.
+    expect(fixedGpuMB(PHONE_ULTRA, 852, 393, 3)).toBeGreaterThan(phone + 60);
+  });
+});
+
+describe('vehicle kinds released when no car uses them', () => {
+  it('keeps the most recently used idle kinds', () => {
+    const idle = ['a', 'b', 'c', 'd'];
+    expect(kindsToRelease(idle, 2)).toEqual(['a', 'b']);
+    expect(idle).toEqual(['c', 'd']);
+    expect(kindsToRelease(idle, 5)).toEqual([]);
+  });
+
+  it('frees a kind only once its last model is gone, oldest idle first', () => {
+    const r = new KindRefs(1);
+    r.add('sedan');
+    r.add('sedan');
+    r.add('bus');
+    expect(r.remove('sedan')).toEqual([]);
+    expect(r.liveCount('sedan')).toBe(1);
+    expect(r.remove('sedan')).toEqual([]); // idle, kept as the one recent kind
+    expect(r.idleKinds).toEqual(['sedan']);
+    expect(r.remove('bus')).toEqual(['sedan']);
+    expect(r.idleKinds).toEqual(['bus']);
+  });
+
+  it('a kind that comes back is no longer idle', () => {
+    const r = new KindRefs(0);
+    r.add('van');
+    r.add('taxi');
+    expect(r.remove('van')).toEqual(['van']);
+    r.add('van');
+    expect(r.idleKinds).toEqual([]);
+    expect(r.remove('taxi')).toEqual(['taxi']);
+    expect(r.liveCount('van')).toBe(1);
+  });
+
+  it('after loading, every cached kind without a car can be freed', () => {
+    const r = new KindRefs(4);
+    r.add('sedan');
+    expect(r.noteIdle(['sedan', 'bus', 'tank'], 0)).toEqual(['bus', 'tank']);
+    expect(r.liveCount('sedan')).toBe(1);
+  });
+});
+
+describe('Ultra crash guard', () => {
+  it('marks an Ultra start, and falls back (phone on touch, high on desktop) if the mark survived', () => {
+    expect(ultraBootGuard('ultra', false, false, true)).toEqual({ preset: 'ultra', fellBack: false, mark: 'set' });
+    expect(ultraBootGuard('ultra', true, false, true)).toEqual({ preset: 'phone', fellBack: true, mark: 'clear' });
+    expect(ultraBootGuard('ultra', true, false, false)).toEqual({ preset: 'high', fellBack: true, mark: 'clear' });
+  });
+  it('leaves other presets and an explicit ?ultra alone', () => {
+    expect(ultraBootGuard('phone', true, false, true)).toEqual({ preset: 'phone', fellBack: false, mark: 'keep' });
+    expect(ultraBootGuard('ultra', true, true, true)).toEqual({ preset: 'ultra', fellBack: false, mark: 'keep' });
+  });
+  it('a kill after loading but early in play still counts as a crash', () => {
+    expect(ULTRA_BOOT_OK_AFTER).toBeGreaterThanOrEqual(10);
+  });
+});

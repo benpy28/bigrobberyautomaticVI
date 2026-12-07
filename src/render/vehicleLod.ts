@@ -462,6 +462,26 @@ export function admitBuild(spentMs: number, dist: number, drawDist: number, must
   return spentMs < BUILD_BUDGET_MS;
 }
 
+const kindOf = (key: string): string => key.slice(0, key.lastIndexOf(':'));
+
+/**
+ * Free the merged templates of a kind no car uses any more (phone budget, budget.ts: rebuilt if one
+ * comes back). Their arrays were dropped on upload, so the geometry can't be drawn again: the entries
+ * go, and the next car of the kind merges a new template.
+ */
+export function releaseLodKind(kind: string): void {
+  for (const [k, t] of templates) {
+    if (kindOf(k) !== kind) continue;
+    templates.delete(k);
+    if (!t) continue;
+    for (const s of t.slots) {
+      for (const g of s.variants?.values() ?? []) g.dispose();
+      s.geo.dispose();
+    }
+    for (const l of t.lamps) l.geo.dispose();
+  }
+}
+
 /** Number of kinds with a merged template (for the perf overlay). */
 export function lodTemplates(): number {
   return templates.size;
@@ -473,10 +493,10 @@ export function lodTemplates(): number {
  * of time for every kind would otherwise keep several hundred MB of arrays on the JS heap until a car
  * of that kind first drove past at a distance (and for most kinds, never).
  */
-export function lodTemplateMeshes(): THREE.Mesh[] {
+export function lodTemplateMeshes(kind?: string): THREE.Mesh[] {
   const out: THREE.Mesh[] = [];
-  for (const t of templates.values()) {
-    if (!t) continue;
+  for (const [k, t] of templates) {
+    if (!t || (kind !== undefined && kindOf(k) !== kind)) continue;
     for (const s of t.slots) {
       const mesh = new THREE.Mesh(s.geo, s.shared ?? REST_MATT[1]);
       mesh.castShadow = s.cast;

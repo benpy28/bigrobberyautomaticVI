@@ -1370,6 +1370,30 @@ function bake(kit: Kit, L: number): Part[] {
   return parts;
 }
 
+/**
+ * Free a kind's detailed body (geometry, livery, its pane copies) when no car of the kind is left
+ * (phone budget, budget.ts). The next car of the kind builds it again.
+ */
+export function releaseKindHD(kind: string): void {
+  const t = templates.get(kind);
+  if (!t) return;
+  templates.delete(kind);
+  for (const p of t.parts) {
+    const prefix = p.geo.uuid + '|';
+    for (const [k, g] of glassGeos) {
+      if (!k.startsWith(prefix)) continue;
+      glassGeos.delete(k);
+      g.dispose();
+    }
+    p.geo.dispose();
+  }
+  if (t.livery) {
+    // The kind's paints map this livery: they go with it (not disposed: their program stays shared).
+    for (const k of [...paintCache.keys()]) if (k.startsWith(kind + '|')) paintCache.delete(k);
+    t.livery.dispose();
+  }
+}
+
 function template(spec: VehicleSpec, color: number, wheelR: number): Template {
   const key = spec.kind;
   let t = templates.get(key);
@@ -1379,6 +1403,9 @@ function template(spec: VehicleSpec, color: number, wheelR: number): Template {
   const res = buildBody(kit, spec, st);
   const lv = liveryFor(spec, st);
   const parts = bake(kit, spec.length);
+  // The buckets (plain number arrays, several MB a kind) are copied into the parts: let them go even
+  // though closures made while building (the per-car extras) keep the builder's scope alive.
+  kit.buckets.clear();
   for (const p of parts) if (p.mat === 'glass') {
     const n = p.geo.attributes.position.count;
     const w = new Float32Array(n * 4);

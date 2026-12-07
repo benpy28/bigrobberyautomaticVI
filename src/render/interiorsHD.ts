@@ -24,6 +24,7 @@ import { buildVehicle } from './vehicleModel';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { prof } from './frameProfiler';
 import { FrameBudget, planStream, type StreamChunk } from './streamPlan';
+import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
@@ -2406,16 +2407,14 @@ function generic(o: Obj, c: number): void {
 // ---------------------------------------------------------------------------------------------
 
 const CELL = 96;
-const BUILD_R = 170;
-const DROP_R = 240;
+// Build radius, drop radius and how many dropped chunks keep their parts: the Ultra budget (budget.ts:
+// 170 / 240 m and 24 on desktop, less on phones).
 /** Seconds of camera travel to build ahead for (capped at LOOKAHEAD_MAX m). */
 const LOOKAHEAD = 3;
 const LOOKAHEAD_MAX = 150;
 /** Streaming time per frame (ms); a little more while a chunk close by is still missing. */
 const BUDGET = 3;
 const BUDGET_URGENT = 8;
-/** Dropped chunks whose parts are kept (typed arrays) so coming back only re-creates the meshes. */
-const KEEP_BAKED = 24;
 
 interface Chunk {
   group: THREE.Group;
@@ -2452,7 +2451,7 @@ export interface InteriorsHDView {
   standIns(): THREE.Object3D[];
 }
 
-export function buildInteriorsHD(city: City, uNight: { value: number }): InteriorsHDView {
+export function buildInteriorsHD(city: City, uNight: { value: number }, limits: RenderBudget = DESKTOP_ULTRA): InteriorsHDView {
   const root = new THREE.Group();
   root.name = 'interiorsHD';
   const U: Uniforms = { uINight: uNight, uITime: { value: 0 } };
@@ -2548,19 +2547,21 @@ export function buildInteriorsHD(city: City, uNight: { value: number }): Interio
     c.next = 0;
     c.mi = 0;
   };
-  /** Keep the parts of at most KEEP_BAKED chunks that aren't built (least recently wanted go first). */
+  /** Keep the parts of at most `keep` chunks that aren't built (least recently wanted go first). */
   const trimBaked = (): void => {
     const kept = chunks.filter((c) => c.baked && !c.built && c.mi === 0);
-    if (kept.length <= KEEP_BAKED) return;
+    if (kept.length <= keep) return;
     kept.sort((a, b) => a.used - b.used);
-    for (let i = 0; i < kept.length - KEEP_BAKED; i++) {
+    for (let i = 0; i < kept.length - keep; i++) {
       kept[i].baked = null;
       kept[i].extras = [];
     }
   };
 
   const budget = new FrameBudget(() => performance.now());
-  const opts = { buildR: BUILD_R, dropR: DROP_R, lookahead: LOOKAHEAD, maxAhead: LOOKAHEAD_MAX };
+  const opts = { buildR: limits.interiorBuildR, dropR: limits.interiorDropR, lookahead: LOOKAHEAD, maxAhead: LOOKAHEAD_MAX };
+  // Dropped chunks whose parts are kept (typed arrays) so coming back only re-creates the meshes.
+  const keep = limits.interiorKeep;
   const t0 = performance.now();
   let lastX = NaN;
   let lastZ = NaN;

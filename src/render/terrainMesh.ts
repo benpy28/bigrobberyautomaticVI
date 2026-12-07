@@ -12,6 +12,8 @@ import type { WaterLampUniforms } from './water';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { WALL } from '../world/interiors';
 import { cutRooms } from './terrainCut';
+import { DESKTOP_ULTRA, type RenderBudget } from './budget';
+import { shrinkCanvasOnUpload } from './canvasFree';
 import type { GroundGrid } from '../core/cameraGround';
 
 export interface TerrainView {
@@ -37,7 +39,7 @@ export interface TerrainView {
   update(wet: number, time: number, night?: number, fallen?: ReadonlyMap<number, unknown>): void;
 }
 
-export function buildTerrain(city: City, hd = false): TerrainView {
+export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA): TerrainView {
   const b = city.bounds;
   const margin = 170;
   const minX = b.minX - margin;
@@ -90,9 +92,9 @@ export function buildTerrain(city: City, hd = false): TerrainView {
     geo.computeBoundingBox();
   }
 
-  const tex = paintGround(city, minX, maxX, minZ, maxZ, hd);
+  const tex = paintGround(city, minX, maxX, minZ, maxZ, hd, hd ? budget.groundPaint : 3072, budget.freeCanvases);
   if (hd) {
-    const { material, uniforms, lamps, lampUniforms } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ), { minX, maxX, minZ, maxZ }, PAVING);
+    const { material, uniforms, lamps, lampUniforms } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ, budget.groundMask, budget.freeCanvases), { minX, maxX, minZ, maxZ }, PAVING);
     const mesh = new THREE.Mesh(geo, material);
     mesh.receiveShadow = true;
     return {
@@ -133,8 +135,7 @@ function lakeParkTest(city: City): (b: { minX: number; maxX: number; minZ: numbe
   return (b) => lakes.some((l) => b.maxX > l.minX - 6 && b.minX < l.maxX + 6 && b.maxZ > l.minZ - 6 && b.minZ < l.maxZ + 6);
 }
 
-function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: number): THREE.CanvasTexture {
-  const S = 4096;
+function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: number, S = 4096, free = false): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
@@ -216,11 +217,12 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.NoColorSpace;
   t.anisotropy = 8;
+  // Phone budget: the canvas's pixels go once it's on the GPU (canvasFree.ts).
+  if (free) t.onUpdate = shrinkCanvasOnUpload;
   return t;
 }
 
-function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number, hd = false): THREE.CanvasTexture {
-  const S = 3072;
+function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ: number, hd = false, S = 3072, free = false): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
@@ -339,7 +341,7 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   }
 
   // Ultra draws markings, kerbs and grime procedurally in the ground shader.
-  if (hd) return canvasTexture(c);
+  if (hd) return canvasTexture(c, free);
 
   // Lane markings.
   const line = (x0: number, z0: number, x1: number, z1: number, color: string, w: number, dash: number[] = []) => {
@@ -414,12 +416,13 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
     for (let j = 0; j < 6; j++) g.fillRect(X(x + Math.sin(i * 3 + j) * 0.6), Z(z + Math.cos(i * 5 + j) * 0.6), 1.2, 1.2);
   }
 
-  return canvasTexture(c);
+  return canvasTexture(c, free);
 }
 
-function canvasTexture(c: HTMLCanvasElement): THREE.CanvasTexture {
+function canvasTexture(c: HTMLCanvasElement, free: boolean): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
+  if (free) t.onUpdate = shrinkCanvasOnUpload;
   return t;
 }

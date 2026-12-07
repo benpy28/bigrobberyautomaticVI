@@ -698,6 +698,8 @@ export class UltraPipeline {
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
+    /** Scene-target samples: 4 on desktop, 2 on phones (budget.ts; TAA smooths the rest). */
+    msaa = 4,
     _noAO?: () => THREE.Object3D[],
   ) {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -705,7 +707,7 @@ export class UltraPipeline {
     // The chain itself is single-sampled: only the scene pass is multisampled.
     const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, depthBuffer: false });
     this.composer = new EffectComposer(renderer, target);
-    this.scenePass = new ScenePass(scene, camera, 4);
+    this.scenePass = new ScenePass(scene, camera, msaa);
     this.composer.addPass(this.scenePass);
     this.normals = new NormalPass(this.scenePass.depthTexture);
     this.composer.addPass(this.normals);

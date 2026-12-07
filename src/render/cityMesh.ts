@@ -23,6 +23,7 @@ import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightG
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 import { buildInteriorsHD } from './interiorsHD';
+import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 
 export interface CityView {
   group: THREE.Group;
@@ -165,7 +166,7 @@ class BoxBatch {
   }
 }
 
-export function buildCity(city: City, hd = false): CityView {
+export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA): CityView {
   const group = new THREE.Group();
   group.name = 'city';
   // Dev labels (drawStats.ts): everything added to the city is named after the section that made it.
@@ -183,7 +184,7 @@ export function buildCity(city: City, hd = false): CityView {
 
   section = 'terrain';
   // ---- Ground: sculpted hills with the street plan painted on.
-  const terrain = buildTerrain(city, hd);
+  const terrain = buildTerrain(city, hd, budget);
   group.add(terrain.mesh);
 
   section = 'facade';
@@ -384,7 +385,7 @@ export function buildCity(city: City, hd = false): CityView {
   group.add(floorGroup);
   section = 'interiorsHD';
   // Ultra: modelled interiors (interiorsHD.ts) instead of the furniture boxes and flat floors.
-  const interiorsHD = hd ? buildInteriorsHD(city, uNight) : null;
+  const interiorsHD = hd ? buildInteriorsHD(city, uNight, budget) : null;
   if (interiorsHD) group.add(interiorsHD.group);
   section = 'roofs';
   group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));

@@ -12,11 +12,12 @@ import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
-import { applyPhonePreset, applyUltraTouch, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
 import { shaderWatch } from './render/shaderWatch';
+import { ultraBudget } from './render/budget';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -35,28 +36,31 @@ const statsEl = document.getElementById('stats')!;
 
 const sim = new Simulation(seed);
 const touchDevice = detectTouch();
-// Crash guard: an Ultra start that never got going (the tab or the GPU died while building or
-// compiling) would otherwise crash again on every reload, with no way to reach the menu. Mark the
-// attempt; if the mark is still there next time, fall back to High and say why.
+// Crash guard (mobilePreset.ts `ultraBootGuard`): an Ultra start that never got going (iOS killed the
+// tab for memory, or the GPU died, while building, compiling or in the first seconds of play) would
+// otherwise crash again on every reload, with no way to reach the menu. The mark is set here, before
+// the renderer builds anything, and cleared only after ULTRA_BOOT_OK_AFTER s of play (or a normal page
+// close); if it is still there next time, start on Phone (touch) / High and say why.
 const BOOT_KEY = 'bra6-ultra-boot';
 let preset = loadPreset(touchDevice);
 let ultraFellBack = false;
 try {
-  if (preset === 'ultra' && !params.has('ultra')) {
-    if (localStorage.getItem(BOOT_KEY) === 'pending') {
-      localStorage.removeItem(BOOT_KEY);
-      preset = touchDevice ? 'phone' : 'high';
-      savePreset(preset);
-      ultraFellBack = true;
-    } else localStorage.setItem(BOOT_KEY, 'pending');
+  const boot = ultraBootGuard(preset, localStorage.getItem(BOOT_KEY) === 'pending', params.has('ultra'), touchDevice);
+  if (boot.mark === 'set') localStorage.setItem(BOOT_KEY, 'pending');
+  if (boot.mark === 'clear') localStorage.removeItem(BOOT_KEY);
+  if (boot.fellBack) {
+    preset = boot.preset;
+    savePreset(preset);
+    ultraFellBack = true;
   }
 } catch {
   /* storage blocked: no guard */
 }
 const quality = presetQuality(preset);
-const view = new GameRenderer(sim, canvas, quality);
+// Ultra on a phone / tablet gets the phone memory budget (render/budget.ts): same look, models streamed.
+const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice));
 // Matches the renderer's car draw distance: nothing ambient pops in or out in view closer than this.
-sim.drawDistance = quality === 'low' ? 180 : quality === 'ultra' ? 700 : 420;
+sim.drawDistance = quality === 'low' ? 180 : quality === 'ultra' ? view.budget.carDraw : 420;
 const dynRes = preset === 'phone' ? applyPhonePreset(view) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
@@ -227,25 +231,38 @@ let fpsFrames = 0;
 let fpsWorst = 0;
 let loaderHidden = false;
 let alpha = 1;
+// Crash guard: the Ultra boot mark is cleared only once the game has really been played for a while
+// (an out-of-memory kill on a phone can come during loading or in the first seconds of play).
+let playedFor = 0;
+let bootCleared = false;
+// Closing or leaving the page normally isn't a crash (an out-of-memory kill never gets this far).
+window.addEventListener('pagehide', () => {
+  try {
+    localStorage.removeItem(BOOT_KEY);
+  } catch {
+    /* storage blocked */
+  }
+});
 // Every shader is compiled first (behind the loading screen), so nothing freezes in play.
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
   if (!loaderHidden) {
     loaderHidden = true;
-    // Ran for a few seconds: this setting works here.
-    setTimeout(() => {
-      try {
-        localStorage.removeItem(BOOT_KEY);
-      } catch {
-        /* storage blocked */
-      }
-    }, 6000);
     if (ultraFellBack) sim.notify('Ultra crashed last time on this device, so the game switched back. You can pick Ultra again under Graphics.');
     // The first frame has been drawn (shaders compiled): drop the loading screen.
     requestAnimationFrame(() => {
       const l = document.getElementById('loading');
       if (l) l.hidden = true;
     });
+  }
+  if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= ULTRA_BOOT_OK_AFTER) {
+    // Played for a while: this setting works here.
+    bootCleared = true;
+    try {
+      localStorage.removeItem(BOOT_KEY);
+    } catch {
+      /* storage blocked */
+    }
   }
   if (fpsEl && frameDt > 0 && frameDt < 1) {
     fpsAcc += frameDt;

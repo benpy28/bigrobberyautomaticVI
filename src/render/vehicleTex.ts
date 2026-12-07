@@ -5,6 +5,7 @@
  * All designs and lettering are original. Renderer-only.
  */
 import * as THREE from 'three';
+import { freeAfterUpload } from './canvasFree';
 
 function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -223,7 +224,8 @@ export function liveryTexture(spec: LiverySpec): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
-  return t;
+  // Phone budget: drop the 3 MB canvas once it's uploaded (canvasFree.ts).
+  return freeAfterUpload(t);
 }
 
 /** Fit text into a box (car units -> canvas), drawn upright. */
