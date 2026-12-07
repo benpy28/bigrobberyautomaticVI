@@ -9,6 +9,7 @@ import type { City } from '../world/city';
 import { findVault, type FootWorld, moveFoot, stepVault, supportAt, type Vault } from '../core/footCollision';
 import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_DRAIN, SWIM_SPRINT_SPEED, swimSurfaceAt } from './swim';
 import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
+import { cancelReload, fullMags, type GunEventFn, magCapacity, refillUncarried, type ReloadState, startReload, tickReload } from './magazine';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
@@ -64,6 +65,8 @@ export const WEAPONS: WeaponSpec[] = [
   w('minigun', { label: 'Whirlwind Minigun', damage: 18, cooldown: 0.035, range: 90, spread: 0.06, automatic: true, melee: false, pellets: 1, price: 45000, explosive: 0, recoil: 0.008, zoom: 1.1, knockback: 2, mobility: 0.7, tracer: 0xffe08a, blurb: 'Six barrels of nonsense' }),
 ];
 
+const WEAPON_IDS: readonly WeaponId[] = WEAPONS.map((x) => x.id);
+
 export function weaponIndex(id: WeaponId): number {
   return WEAPONS.findIndex((x) => x.id === id);
 }
@@ -108,6 +111,10 @@ export interface PlayerState {
   swimming: boolean;
   /** Legs burning from sprinting on soft ground (sand, mud), 0..1: at 1 the sprint is down to a jog. */
   softTire?: number;
+  /** Rounds in each gun's magazine, per WEAPONS index (reserve ammo is unlimited: see magazine.ts). */
+  mags: number[];
+  /** A reload in progress (`reloadProgress` in magazine.ts gives 0..1 for a reload pose), or null. */
+  reload: ReloadState | null;
   /** Mid-vault (over a bonnet, a low wall, a bench) or climbing onto a car roof: a short timed move (footCollision.ts). */
   vault?: Vault;
 }
@@ -118,6 +125,7 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
+    mags: fullMags(WEAPON_IDS), reload: null,
   };
 }
 
@@ -466,7 +474,10 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
       if (p.carried[i]) {
         const changed = i !== p.weapon;
         p.weapon = i;
-        if (changed) p.fireQueued = 0; // a click queued for the old gun never fires the new one
+        if (changed) {
+          p.fireQueued = 0; // a click queued for the old gun never fires the new one
+          cancelReload(p); // a magazine keeps its old count, a tube the shells already in it
+        }
         return changed;
       }
     }
@@ -475,6 +486,7 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
   if (index >= 0 && index < WEAPONS.length && p.carried[index] && index !== p.weapon) {
     p.weapon = index;
     p.fireQueued = 0;
+    cancelReload(p);
     return true;
   }
   return false;
@@ -484,17 +496,43 @@ export function selectWeapon(p: PlayerState, index: number): boolean {
  * Trigger handling. Returns shot rays (one per pellet) when the weapon fires
  * this step. `rand` returns [0,1) (deterministic RNG).
  */
-export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number): ShotRequest[] {
-  // No shooting (or punching) while swimming.
-  if (p.swimming) return [];
+export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => number, dt = 1 / 60, onGun?: GunEventFn): ShotRequest[] {
+  // No shooting (or punching, or reloading) while swimming or knocked flat (hit by a car, a blast).
+  if (p.swimming || p.down > 0) {
+    cancelReload(p, onGun);
+    return [];
+  }
   const w = WEAPONS[p.weapon];
-  // Knocked flat (hit by a car, a blast): no shooting or punching from the ground.
-  if (p.down > 0) return [];
+  const cap = magCapacity(w.id);
+  // Guns in the locker are always full, so they come back full.
+  refillUncarried(p, p.carried, WEAPON_IDS);
+  if (p.reload) {
+    const r = p.reload;
+    // Pump gun: pulling the trigger stops the reload after the shell in hand, then it fires.
+    if (r.tube && (input.firePressed || input.fire)) r.stop = true;
+    const finished = tickReload(p, dt, onGun);
+    if (p.reload) return []; // no firing while reloading
+    if (finished && r.stop && p.weapon === r.weapon) p.fireQueued = 0.25;
+  }
+  // R: reload a magazine that isn't full.
+  if (input.reload && cap > 0 && p.mags[p.weapon] < cap) {
+    startReload(p, p.weapon, w.id, onGun);
+    return [];
+  }
   // A click a moment before the gun is ready is kept and fires as soon as it is (never swallowed).
   if (!w.automatic && input.firePressed && p.fireCooldown > 0) p.fireQueued = 0.25;
   const trigger = w.automatic ? input.fire : input.firePressed || (p.fireQueued ?? 0) > 0;
   if (!trigger || p.fireCooldown > 0) return [];
   p.fireQueued = 0;
+  if (cap > 0) {
+    // Empty: a dry click, and the gun is reloaded.
+    if (p.mags[p.weapon] <= 0) {
+      onGun?.('dryFire', w.id, 0);
+      startReload(p, p.weapon, w.id, onGun);
+      return [];
+    }
+    p.mags[p.weapon]--;
+  }
   // Aimed, unhurried single shots go where the crosshair is (spread is for hip fire and spraying).
   const steady = !w.automatic && w.pellets === 1 && input.aim && (p.sinceShot ?? 9) > w.cooldown + 0.25;
   const spread = steady ? w.spread * 0.15 : w.spread;

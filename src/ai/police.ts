@@ -27,6 +27,7 @@ import type { AiContext } from './context';
 import type { City } from '../world/city';
 import { integrate, PedState, stepCorpse, swimToBank } from './peds';
 import { landingNear, nearestBank } from '../player/swim';
+import { npcGunFired, npcGunReady, npcGunTick, type NpcGunHolder } from '../player/magazine';
 import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 
 export { createHelicopter, HELI_LIGHT_RADIUS, heliCanSee, stepHelicopter } from './heli';
@@ -78,6 +79,8 @@ export interface PoliceUnit {
   reverse: number;
   reverseSteer: number;
   shootCd: number;
+  /** The crew's sidearm magazine (drive-by fire pauses to reload: magazine.ts). */
+  gun: NpcGunHolder;
   crewOut: boolean;
   side: number;
   seesPlayer: boolean;
@@ -412,7 +415,7 @@ export function driveSafely(v: VehicleState, ctx: AiContext, input: VehicleInput
 export function createPoliceUnit(vehicleId: number, mode: PoliceMode, from: number, to: number, side: number): PoliceUnit {
   return {
     vehicleId, mode, brain: createTrafficBrain(vehicleId, from, to), route: null, routeX: 0, routeZ: 0, repath: 0,
-    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, crewOut: false, side, seesPlayer: false, lastSawAt: -999, onScene: 0,
+    searchX: 0, searchZ: 0, stuck: 0, reverse: 0, reverseSteer: 0, shootCd: 1, gun: { id: vehicleId, mag: undefined, reloadT: undefined }, crewOut: false, side, seesPlayer: false, lastSawAt: -999, onScene: 0,
     taskKey: null, taskKind: null, taskDone: false, holdT: 0,
   };
 }
@@ -503,6 +506,7 @@ function somethingBehind(v: VehicleState, ctx: AiContext): boolean {
 export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, intel: PoliceIntel, dt: number): PoliceAction {
   const { city, player } = ctx;
   u.shootCd = Math.max(0, u.shootCd - dt);
+  npcGunTick(u.gun, 'pistol', dt);
   const act: PoliceAction = { input: { throttle: 0, steer: 0, handbrake: false, boost: false }, shoot: 0, dismount: false };
   let aim: { x: number; z: number } | null = null;
   if (!v.alive) return act;
@@ -653,8 +657,9 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     // Drive-by fire from the passenger seat at 3+ stars.
     // Below 3 stars only at a dangerous suspect (armed, shooting, a killing), whatever their record.
     const armedThreat = intel.stars >= 3 || (intel.dangerous ?? true);
-    if (u.seesPlayer && armedThreat && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0) {
+    if (u.seesPlayer && armedThreat && intel.stars >= Math.max(1, (intel.lethalFrom ?? 2) + 1) && d < 38 && u.shootCd === 0 && npcGunReady(u.gun)) {
       u.shootCd = ctx.rng.range(0.8, 1.4);
+      npcGunFired(u.gun, 'pistol');
       act.shoot = clamp(0.5 - d / 90 - intel.playerSpeed / 120 + intel.stars * 0.04, 0.05, 0.55);
     }
   }
@@ -709,6 +714,7 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   }
   p.fireCooldown = Math.max(0, p.fireCooldown - dt);
   p.muzzle = Math.max(0, p.muzzle - dt);
+  npcGunTick(p, p.gun ?? 'pistol', dt);
   const { player, city } = ctx;
   if (intel.stars === 0) {
     integrate(p, 0, 0, dt, city);
@@ -769,9 +775,10 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   }
   integrate(p, tvx, tvz, dt, city);
   if (sees) p.heading = Math.atan2(player.x - p.x, player.z - p.z);
-  if (sees && lethal && p.fireCooldown === 0 && d < 45) {
+  if (sees && lethal && p.fireCooldown === 0 && d < 45 && npcGunReady(p)) {
     p.fireCooldown = ctx.rng.range(0.7, 1.3);
     p.muzzle = 0.06;
+    npcGunFired(p, p.gun ?? 'pistol');
     res.shoot = clamp(0.55 - d / 70 - intel.playerSpeed / 60, 0.05, 0.5);
   }
   res.arresting = d < 1.8 && intel.playerSpeed < 3 && !player.swimming;

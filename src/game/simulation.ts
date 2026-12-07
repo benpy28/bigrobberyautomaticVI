@@ -16,6 +16,7 @@ import type { LootSpot } from '../world/city';
 import {
   PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId,
 } from '../player/player';
+import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
   collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
@@ -570,7 +571,7 @@ export class Simulation {
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
       coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, gang: undefined, post: undefined,
-      gun: undefined, gunDropped: undefined, swimming: undefined,
+      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined,
     };
     this.peds.push(p);
     return p;
@@ -1043,6 +1044,8 @@ export class Simulation {
     }
 
     const v = this.vehicleById(this.mode.vehicleId);
+    // Getting in a car, onto the bus or the metro, or climbing: hands busy, the reload stops.
+    if (p.reload && (this.mode.mode !== 'onFoot' || this.metro || this.climbing || this.riding)) cancelReload(p, this.onGun);
     switch (this.mode.mode) {
       case 'onFoot': {
         if (this.metro) {
@@ -1080,7 +1083,7 @@ export class Simulation {
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
-        const shots = updateWeapon(p, input, () => this.rng.next());
+        const shots = updateWeapon(p, input, () => this.rng.next(), dt, this.onGun);
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
         break;
@@ -1113,6 +1116,14 @@ export class Simulation {
       }
     }
   }
+
+  /** Magazine / reload events from the player's gun (magazine.ts) onto the bus, for the HUD, audio and a reload pose. */
+  private readonly onGun = (e: GunEvent, weapon: WeaponId, time: number): void => {
+    if (e === 'reloadStart') this.bus.emit('reloadStart', { weapon, time });
+    else if (e === 'shellIn') this.bus.emit('reloadShell', { weapon });
+    else if (e === 'reloadEnd' || e === 'reloadCancel') this.bus.emit('reloadEnd', { weapon, complete: e === 'reloadEnd' });
+    else this.bus.emit('dryFire', { weapon });
+  };
 
   /** Driver input for the player's vehicle. */
   private playerDriveInput(input: InputFrame): VehicleInput {
@@ -4795,6 +4806,7 @@ export class Simulation {
     for (const p of this.peds) {
       if (!p.alive || p.mode !== 'fight') continue;
       p.attackCd = Math.max(0, p.attackCd - dt);
+      if (p.armed) npcGunTick(p, p.gun ?? 'pistol', dt);
       const foe = p.fightTarget >= 0 ? this.peds.find((q) => q.id === p.fightTarget) : null;
       if (p.fightTarget >= 0 && (!foe || !foe.alive)) {
         p.mode = 'flee';
@@ -4818,9 +4830,10 @@ export class Simulation {
       if (p.armed) {
         // Hold position at range and fire.
         p.heading = Math.atan2(tx - p.x, tz - p.z);
-        if (p.attackCd === 0 && d < 35 && this.clearShot(p.x, p.y + 1.4, p.z, tx, this.city.groundHeight(tx, tz) + 1.2, tz)) {
+        if (p.attackCd === 0 && d < 35 && npcGunReady(p) && this.clearShot(p.x, p.y + 1.4, p.z, tx, this.city.groundHeight(tx, tz) + 1.2, tz)) {
           p.attackCd = this.rng.range(0.7, 1.4);
           p.muzzle = 0.06;
+          npcGunFired(p, p.gun ?? 'pistol');
           const chance = Math.max(0.08, 0.5 - d / 60);
           if (foe) this.npcShot(p, foe, chance);
           else this.npcShotAtPlayer(p.x, p.z, chance);

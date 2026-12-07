@@ -20,6 +20,7 @@ import './touch.css';
 import type { Simulation } from '../game/simulation';
 import type { InputManager } from '../core/input';
 import { WEAPONS } from '../player/player';
+import { magCapacity } from '../player/magazine';
 import {
   applyTouchMove, clampKnob, emptyPad, isTap, menuDigit, pinchToWheel, promptActions, stickVector, STICK_RADIUS,
   touchButtons, touchLook, type TouchButton,
@@ -43,10 +44,10 @@ const SENS_STEPS = [0.6, 0.8, 1, 1.3, 1.7, 2.2];
 
 /** Held keys for hold-buttons; taps are sent on release (or press, for instant ones). */
 const HOLD: Partial<Record<TouchButton, string>> = { fire: 'KeyJ', jump: 'Space', handbrake: 'Space', horn: 'KeyH', E: 'KeyE' };
-const TAP: Partial<Record<TouchButton, string>> = { F: 'KeyF', T: 'KeyT', G: 'KeyG', radio: 'KeyR' };
+const TAP: Partial<Record<TouchButton, string>> = { F: 'KeyF', T: 'KeyT', G: 'KeyG', radio: 'KeyR', reload: 'KeyR' };
 
 const DEFAULT_LABEL: Record<TouchButton, string> = {
-  fire: 'FIRE', jump: 'JUMP', aim: 'AIM', weapon: '', gas: 'GAS', brake: 'BRAKE', handbrake: 'DRIFT', horn: 'HORN', radio: 'RADIO',
+  fire: 'FIRE', jump: 'JUMP', aim: 'AIM', weapon: '', reload: 'RELOAD', gas: 'GAS', brake: 'BRAKE', handbrake: 'DRIFT', horn: 'HORN', radio: 'RADIO',
   F: 'Enter', E: 'Use', T: 'Talk', G: 'Provoke',
 };
 
@@ -136,7 +137,7 @@ export class TouchControls {
     sysBtn('map', 'Map', '<i class="g-map"></i>', () => this.d.input.virtualTap('KeyM'));
     sysBtn('phone', 'Phone', '<i class="g-phone"></i>', () => this.d.input.virtualTap('KeyP'));
 
-    const all: TouchButton[] = ['fire', 'jump', 'aim', 'weapon', 'gas', 'brake', 'handbrake', 'horn', 'radio', 'F', 'E', 'T', 'G'];
+    const all: TouchButton[] = ['fire', 'jump', 'aim', 'weapon', 'reload', 'gas', 'brake', 'handbrake', 'horn', 'radio', 'F', 'E', 'T', 'G'];
     for (const id of all) {
       const b = document.createElement('div');
       b.className = `t-btn b-${id}`;
@@ -466,6 +467,7 @@ export class TouchControls {
       tank: v?.spec.kind === 'tank',
       armed: !wpn.melee,
       carried: p.carried.filter(Boolean).length,
+      reloadable: !p.reload && p.mags[p.weapon] < magCapacity(wpn.id),
       menu: sim.inShopMenu() || sim.lockerOpen,
       keys: actions.map((a) => a.key),
     });
@@ -473,7 +475,10 @@ export class TouchControls {
     const labels = new Map(actions.map((a) => [a.key, a.label]));
     if (mode === 'driving' && !labels.has('F')) labels.set('F', 'Exit');
     const fireLbl = mode === 'driving' ? 'FIRE' : wpn.melee ? (wpn.id === 'fists' ? 'PUNCH' : 'HIT') : 'FIRE';
-    const sig = `${mode}|${list.join(',')}|${[...labels].join(',')}|${fireLbl}|${wpn.label}`;
+    // The WEAPON button names the gun and the rounds in it (the HUD readout is hidden on touch).
+    const cap = magCapacity(wpn.id);
+    const wLbl = cap > 0 ? `${wpn.label} ${p.reload ? '…' : p.mags[p.weapon]}` : wpn.label;
+    const sig = `${mode}|${list.join(',')}|${[...labels].join(',')}|${fireLbl}|${wLbl}`;
     this.root.classList.toggle('driving', mode === 'driving');
     this.mapClose.style.display = this.d.mapOpen() ? 'flex' : 'none';
     if (sig === this.shownKey) return;
@@ -492,7 +497,7 @@ export class TouchControls {
     };
     for (const k of ['F', 'E', 'T', 'G'] as const) setLbl(k, labels.get(k) ?? DEFAULT_LABEL[k]);
     setLbl('fire', fireLbl);
-    setLbl('weapon', wpn.label);
+    setLbl('weapon', wLbl);
     // Context buttons stack in a column, in the order they appear.
     let slot = 0;
     for (const k of ['F', 'E', 'T', 'G'] as const) {

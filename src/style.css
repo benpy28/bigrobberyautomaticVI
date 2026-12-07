@@ -64,6 +64,9 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .weapon .wslots span { display: inline-block; width: 20px; margin-left: 3px; text-align: center; font: 700 12px var(--font); border-radius: 4px; background: rgba(10, 6, 24, 0.7); color: #aaa; }
 .weapon .wslots span.sel { background: var(--pink); color: #fff; }
 .weapon .wslots span:empty { display: none; }
+.weapon .wammo { font: 700 14px var(--font); color: #ddd; text-shadow: 0 1px 2px #000; margin-left: 6px; }
+.weapon .wreload { width: 120px; height: 2px; margin: 3px 0 2px auto; background: rgba(10, 6, 24, 0.6); }
+.weapon .wreload div { height: 100%; background: var(--cyan); }
 .speedo .kmh { font: italic 900 54px/1 var(--font); color: #fff; text-shadow: 0 0 14px var(--cyan); }
 .speedo .kmh small { font-size: 16px; margin-left: 4px; }
 .speedo .vname { font: 700 14px var(--font); color: var(--cyan); margin-bottom: 4px; }

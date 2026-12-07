@@ -22,6 +22,8 @@ export interface InputFrame {
   provoke?: boolean;
   digit: number; // number key pressed this step: 0 for '1' .. 8 for '9', 9 for '0', -1 none (weapon select / shop menu)
   cycleWeapon: boolean; // Q pressed this step
+  /** R pressed this step on foot: reload (R is the car radio while driving; main.ts takes it there). */
+  reload?: boolean;
   cameraYaw: number; // radians, from the camera rig
   cameraPitch: number; // radians, used for aiming elevation when aimPitch is absent
   /** Phone is out (distracted driving / walking). */
@@ -162,6 +164,7 @@ export class InputManager {
       provoke: this.pressed.has('KeyG'),
       digit: DIGITS.findIndex((d) => this.pressed.has(d)),
       cycleWeapon: this.pressed.has('KeyQ'),
+      reload: this.pressed.has('KeyR'),
       cameraYaw,
       cameraPitch,
       aimYaw,
@@ -175,6 +178,7 @@ export class InputManager {
     this.pressed.delete('KeyG');
     this.pressed.delete('Enter');
     this.pressed.delete('KeyJ');
+    this.pressed.delete('KeyR');
     this.mousePressed = false;
     return f;
   }

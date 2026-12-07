@@ -54,6 +54,9 @@ export interface PedState {
   dodgeZ?: number;
   fireCooldown: number;
   muzzle: number;
+  /** Rounds left in their gun (-1 / undefined = not loaded yet) and seconds left reloading (magazine.ts). */
+  mag?: number;
+  reloadT?: number;
   /** Cash carried; dropped as loot when killed. */
   wallet: number;
   /** Stationary clerk: stays at a counter and never despawns. */

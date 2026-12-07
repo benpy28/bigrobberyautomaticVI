@@ -8,6 +8,7 @@ import { MACHINE_LABEL } from '../game/simulation';
 import type { Simulation } from '../game/simulation';
 import { MAX_STARS } from './wanted';
 import { WEAPONS } from '../player/player';
+import { magCapacity, reloadProgress } from '../player/magazine';
 import { forwardSpeed, speed } from '../vehicle/vehicle';
 import { Minimap } from './minimap';
 import { FullMap } from './fullmap';
@@ -217,7 +218,12 @@ export class Hud {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
       const owned = WEAPONS.map((_x, i) => (p.carried[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
-      setHtml(this.weapon, `<div class="wname">${wpn.label}</div><div class="wslots">${owned}</div>`);
+      // Rounds in the magazine / unlimited reserve, and a thin line while reloading.
+      const cap = magCapacity(wpn.id);
+      const prog = reloadProgress(p);
+      const ammo = cap > 0 ? ` <span class="wammo">${p.mags[p.weapon]} / ∞</span>` : '';
+      const reload = prog >= 0 ? `<div class="wreload"><div style="width:${Math.round(prog * 50) * 2}%"></div></div>` : '';
+      setHtml(this.weapon, `<div class="wname">${wpn.label}${ammo}</div>${reload}<div class="wslots">${owned}</div>`);
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);

@@ -12,7 +12,7 @@
 import type { Simulation } from '../game/simulation';
 import type { Explosion, Tracer } from '../game/simulation';
 import { speed, type VehicleState } from '../vehicle/vehicle';
-import { PLAYER_MAX_HEALTH, WEAPONS } from '../player/player';
+import { PLAYER_MAX_HEALTH, WEAPONS, type WeaponId } from '../player/player';
 import { doppler, engineVoice, firingHz, footfall, hornVoice, type EngineVoice, type HornVoice, type Listener, place } from './audioMix';
 
 /** A stereo panner, or a plain pass-through where the browser has none. */
@@ -119,6 +119,58 @@ export class AudioFx {
     // Doors: the latch, then the door shutting.
     sim.bus.on('vehicleEntered', ({ vehicleId }) => this.door(vehicleId, 0.55));
     sim.bus.on('vehicleExited', ({ vehicleId }) => this.door(vehicleId, 0.45));
+    // Your gun: a dry click on empty, the magazine coming out, shells going in, the new one seated.
+    sim.bus.on('dryFire', () => this.dryClick());
+    sim.bus.on('reloadStart', ({ weapon }) => this.reloadOut(weapon));
+    sim.bus.on('reloadShell', () => this.shellIn());
+    sim.bus.on('reloadEnd', ({ weapon, complete }) => {
+      if (complete) this.reloadIn(weapon);
+    });
+  }
+
+  // ------------------------------------------------------------------ reloading (the player's own gun, no position)
+
+  /** The trigger on an empty chamber: a small dry metal click. */
+  private dryClick(): void {
+    this.blip(2600, 0.018, 'square', 0.05);
+    this.burst(4200, 3, 0.03, 0.12, 'bandpass');
+  }
+
+  /** Start of a reload: the magazine released and pulled (revolver: the cylinder swung out; tube: nothing yet). */
+  private reloadOut(w: WeaponId): void {
+    if (w === 'shotgun') return;
+    if (w === 'revolver') {
+      this.blip(1800, 0.02, 'square', 0.04);
+      this.burst(3000, 2, 0.05, 0.12, 'bandpass', 0.05);
+      for (let i = 0; i < 6; i++) this.blip(3200 + Math.random() * 900, 0.03, 'sine', 0.025, 0.25 + i * 0.025); // brass falling
+      return;
+    }
+    const heavy = w === 'lmg' || w === 'minigun' || w === 'launcher' || w === 'autoshotgun';
+    this.blip(heavy ? 1100 : 1600, 0.02, 'square', 0.05); // release
+    this.burst(heavy ? 900 : 1500, 1.4, 0.08, 0.18, 'bandpass', 0.04); // the mag sliding out
+  }
+
+  /** One shell thumbed into a tube. */
+  private shellIn(): void {
+    this.burst(1900, 1.8, 0.05, 0.16, 'bandpass');
+    this.blip(900, 0.03, 'triangle', 0.05, 0.03);
+  }
+
+  /** End of a reload: the new magazine seated and the action worked (tube: the pump racked). */
+  private reloadIn(w: WeaponId): void {
+    if (w === 'shotgun') {
+      this.burst(700, 1.2, 0.09, 0.3, 'bandpass', 0.05);
+      this.burst(1100, 1.2, 0.08, 0.3, 'bandpass', 0.18);
+      return;
+    }
+    const heavy = w === 'lmg' || w === 'minigun' || w === 'launcher' || w === 'autoshotgun';
+    this.burst(heavy ? 500 : 800, 1, 0.06, 0.32, 'bandpass'); // seated
+    this.blip(heavy ? 900 : 1400, 0.025, 'square', 0.05, 0.01);
+    if (w !== 'revolver' && w !== 'launcher') {
+      // The slide / charging handle.
+      this.burst(1300, 1.4, 0.06, 0.25, 'bandpass', 0.14);
+      this.blip(1900, 0.02, 'square', 0.05, 0.2);
+    }
   }
 
   /** Must be called from a user gesture. */

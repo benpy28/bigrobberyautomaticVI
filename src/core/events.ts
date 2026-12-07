@@ -1,5 +1,6 @@
 /** Typed synchronous event bus. Simulation systems publish facts; HUD/audio/render subscribe. */
 import type { Crime } from '../systems/wanted';
+import type { WeaponId } from '../player/player';
 
 export interface GameEvents {
   crime: { crime: Crime; x: number; z: number };
@@ -30,6 +31,14 @@ export interface GameEvents {
   propHit: { kind: string; x: number; z: number };
   carHit: { part: string; x: number; z: number };
   arcade: Record<string, never>;
+  /** The player started reloading (`time`: expected seconds to fill it; a tube counts the shells to go). */
+  reloadStart: { weapon: WeaponId; time: number };
+  /** A shell pushed into a tube (pump shotgun), one per shell. */
+  reloadShell: { weapon: WeaponId };
+  /** The reload finished (`complete`) or was cut short (gun switched, got in a car, knocked down, swimming). */
+  reloadEnd: { weapon: WeaponId; complete: boolean };
+  /** The trigger pulled on an empty gun (it starts reloading). */
+  dryFire: { weapon: WeaponId };
 }
 
 type Handler<T> = (payload: T) => void;
