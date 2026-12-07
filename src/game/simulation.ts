@@ -66,6 +66,8 @@ import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, 
 const HOT_PURSUIT = 6;
 /** An owner who just got out sees you take their car from this far (m). */
 export const OWNER_SEES = 30;
+/** Hands up at 1-2 stars: seconds of an officer beside you to be cuffed (1.6 otherwise). */
+export const SURRENDER_CUFF_TIME = 0.8;
 /** Seconds after someone last hit or shot at you that hitting back counts as self-defence. */
 export const SELF_DEFENCE_WINDOW = 5;
 /** Gunshots that aren't yours send people within this range (m) running or ducking. */
@@ -328,6 +330,9 @@ export class Simulation {
   private arrestTimer = 0;
   /** Hands up (H held on foot, no gun out): officers come and cuff you rather than shoot. */
   handsUp = false;
+  private surrenderNoted = false;
+  /** Gave yourself up at 1-2 stars: a quick arrest and half the bail. */
+  private surrendered = false;
   /** When you last put on a disguise (calls about anything earlier describe your old look). */
   private disguisedAt = -Infinity;
   private lastPlayerHit = new Map<number, number>();
@@ -1037,6 +1042,7 @@ export class Simulation {
     const cur = this.vehicleById(this.mode.vehicleId);
     const candidates: EnterCandidate[] = [];
     this.enterHint = null;
+    this.handsUp = false;
     if (this.mode.mode === 'onFoot') {
       let best = ENTER_RADIUS * ENTER_RADIUS;
       for (const v of this.vehicles) {
@@ -1202,6 +1208,15 @@ export class Simulation {
         // Vehicles where they are now (spawned / moved since the last contacts pass included).
         const pv = this.playerVehicle;
         this.vehicleGrid.build(this.vehicles, (q) => q === pv);
+        // Hands up (hold H on foot, no gun out): you stand still and do nothing else.
+        this.handsUp = input.horn && !p.swimming && !this.gunDrawn() && !this.death && !this.inShopMenu();
+        const footInput = this.handsUp ? { ...input, moveX: 0, moveZ: 0, jump: false, sprint: false, fire: false, firePressed: false, aim: false } : input;
+        if (this.handsUp && this.wanted.stars > 0 && !this.surrenderNoted) {
+          this.surrenderNoted = true;
+          this.notify('Hands up: the police will come and cuff you');
+        }
+        if (!this.handsUp) this.surrenderNoted = false;
+        input = footInput;
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
@@ -6193,7 +6208,10 @@ export class Simulation {
     }
     if (this.arrestTimer > 0 && this.arrestTimer === this.lastArrest) this.arrestTimer = Math.max(0, this.arrestTimer - dt * 2);
     this.lastArrest = this.arrestTimer;
-    if (this.arrestTimer > 1.6) {
+    // Giving yourself up at 1-2 stars: they cuff you quickly, and it goes easier on you.
+    const giveUp = this.handsUp && this.wanted.stars <= 2;
+    if (this.arrestTimer > (giveUp ? SURRENDER_CUFF_TIME : 1.6)) {
+      this.surrendered = giveUp;
       this.death = { kind: 'cuffed', timer: 4 };
       this.pushNews(arrestHeadline(this.wanted.stars), true);
       this.bus.emit('playerBusted', {});
@@ -6225,7 +6243,9 @@ export class Simulation {
     this.description = null;
     this.investigation = null;
     this.riding = null;
-    const fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
+    let fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
+    if (kind === 'cuffed' && this.surrendered) fee = Math.round(fee / 2);
+    this.surrendered = false;
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
       // Arrested: the guns you had on you are confiscated; your locker is untouched.

@@ -405,6 +405,12 @@ const COP_WARN = [
   "Step back. Now.",
   "That's your one warning.",
 ];
+/** An officer face to face with someone they're looking for. */
+const COP_WANTED = [
+  "Don't move! Get down on the ground!", "You're under arrest. Hands behind your head!", 'On your knees! Now!',
+  "Turn around. Slowly. You're coming with me.", 'Hands where I can see them! Down on the ground!',
+];
+const COP_WANTED_ARMED = ['Drop the weapon! Drop it now!', 'Gun on the ground! Do it!', "Put it down or I'll put you down!"];
 const COP_ARREST = ["That's it. Turn around, hands behind your back.", "Okay, you're coming with me.", 'Disorderly conduct. Hands where I can see them.'];
 
 /** Context-flavoured openers. */
@@ -542,6 +548,8 @@ function timeOfDay(hour: number): 'morning' | 'day' | 'evening' | 'night' {
 /** Have a chat. */
 export function talkTo(p: Persona, c: TalkContext, rng: Rng): Exchange {
   if (c.role === 'cop') {
+    // No small talk with a wanted suspect.
+    if (c.wanted > 0) return { them: rng.pick(c.gunOut ? COP_WANTED_ARMED : COP_WANTED), reaction: 'warn' };
     if (c.gunOut) return { them: 'Drop it! Hands where I can see them!', reaction: 'warn' };
     return { them: rng.pick(COP_TALK), reaction: c.talks >= 3 ? 'leave' : 'chat' };
   }
@@ -576,6 +584,7 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng): Exchange {
   const tier = Math.min(2, c.provokes);
   const you = rng.pick(YOU_PROVOKE[tier]);
   if (c.role === 'cop') {
+    if (c.wanted > 0) return { you, them: rng.pick(c.gunOut ? COP_WANTED_ARMED : COP_WANTED), reaction: 'warn' };
     if (c.provokes >= 2) return { you, them: rng.pick(COP_ARREST), reaction: 'arrest' };
     return { you, them: rng.pick(COP_WARN), reaction: 'warn' };
   }
@@ -597,7 +606,7 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng): Exchange {
 
 /** Rough count of distinct lines available (for the curious). */
 export function lineCount(): number {
-  let n = GANG_TALK.length + GANG_WARN.length + GANG_ATTACK.length + CLERK_TALK.length + COP_TALK.length + COP_WARN.length + COP_ARREST.length + TIPS.length + BACK_OFF.length + SQUARE_UP.length + PULL_GUN.length + PATIENCE_OUT.length;
+  let n = GANG_TALK.length + GANG_WARN.length + GANG_ATTACK.length + CLERK_TALK.length + COP_TALK.length + COP_WARN.length + COP_ARREST.length + COP_WANTED.length + COP_WANTED_ARMED.length + TIPS.length + BACK_OFF.length + SQUARE_UP.length + PULL_GUN.length + PATIENCE_OUT.length;
   for (const a of ARCHETYPES) n += a.talk.length + a.retort.length;
   for (const g of Object.values(GREET)) n += g.length;
   for (const d of Object.values(DISTRICT_TALK)) n += d.length;

@@ -349,7 +349,7 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
   h.heading = Math.atan2(h.lightX - h.x, h.lightZ - h.z);
 
   h.shootCd = Math.max(0, h.shootCd - dt);
-  if (h.seesPlayer && intel.stars >= 5 && h.shootCd === 0) {
+  if (h.seesPlayer && intel.stars >= 5 && !intel.surrendered && h.shootCd === 0) {
     h.shootCd = ctx.rng.range(0.25, 0.5);
     return clamp(0.35 - intel.playerSpeed / 100, 0.08, 0.35);
   }
