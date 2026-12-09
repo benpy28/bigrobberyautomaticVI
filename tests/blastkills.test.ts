@@ -4,6 +4,7 @@ import { emptyInput, InputFrame } from '../src/core/input';
 import { GANG_HOSTILE } from '../src/world/gangs';
 import { createHelicopter, type Helicopter } from '../src/ai/heli';
 import { damage } from '../src/vehicle/vehicle';
+import { ROOF_DECK } from '../src/world/roofs';
 
 const DT = 1 / 60;
 const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
@@ -105,7 +106,8 @@ describe('the helicopter coming down', () => {
     const b = sim.city.buildings.filter((q) => q.height > 15).sort((p, q) => q.height - p.height)[0];
     const cx = (b.box.minX + b.box.maxX) / 2;
     const cz = (b.box.minZ + b.box.maxZ) / 2;
-    const roof = b.base + b.height;
+    // It comes to rest on the roof deck people stand on (the drawn roof surface).
+    const roof = b.base + b.height + ROOF_DECK;
     sim.heli = createHelicopter(cx, cz, roof + 40);
     sim.wanted.setMinimum(3);
     const before = sim.stats.kills;
