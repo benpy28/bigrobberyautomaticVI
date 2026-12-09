@@ -1847,7 +1847,8 @@ export class GameRenderer {
       }
       applyDamage(m, v);
       // Lamps follow use (carLamps.ts); the nearest lit cars get a real beam.
-      const lit = updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0);
+      // (a bus pulled over by the police with you on board sits there with its hazards on)
+      const lit = updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0, sim.pulledOver === v.id);
       if (lit && this.headPool && camD < 90) {
         const o = beamOrigin(m);
         const fz = o ? o.z : v.spec.length / 2;

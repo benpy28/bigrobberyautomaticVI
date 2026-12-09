@@ -5,7 +5,7 @@
  *   only on vehicles someone is in: parked empty cars are dark.
  * - Brake lights when slowing (either way), reversing lamps when backing up.
  * - Indicators blink before a traffic car's turn (TrafficBrain.turnSignal); hazards
- *   on wrecks and while a car alarm is going.
+ *   on wrecks, while a car alarm is going and on a bus the police have pulled over.
  * - A small fixed pool of spotlights puts real headlight beams on the road for the
  *   cars nearest the camera. The number of lights never changes (unused ones sit at
  *   intensity 0), so no shader recompiles.
@@ -154,7 +154,7 @@ export interface LampEnv {
  * Set a car's lamps for this frame (call after damage is applied). Returns whether its
  * headlights are on (the beam pool picks from those).
  */
-export function updateLamps(m: VehicleModel, v: VehicleState, env: LampEnv, signal: number): boolean {
+export function updateLamps(m: VehicleModel, v: VehicleState, env: LampEnv, signal: number, hazards = false): boolean {
   const rig = rigFor(m, v);
   const occupied = v.alive && v.driver !== 'none';
   const on = occupied && env.dark;
@@ -162,7 +162,7 @@ export function updateLamps(m: VehicleModel, v: VehicleState, env: LampEnv, sign
   const braking = occupied && ((v.throttle < -0.1 && fs > 0.5) || (v.throttle > 0.1 && fs < -0.5) || v.handbrake);
   const reversing = occupied && (v.gear === -1 || (fs < -0.5 && v.throttle < 0));
   const alarm = v.alarm > 0;
-  const hazard = v.alive && (alarm || !!v.deadDriver || v.health <= v.spec.maxHealth * 0.15);
+  const hazard = v.alive && (hazards || alarm || !!v.deadDriver || v.health <= v.spec.maxHealth * 0.15);
   const blink = Math.floor((env.elapsed + (v.id % 7) * 0.13) * 3) % 2 === 0;
   const bl = blink && (hazard || signal < 0);
   const br = blink && (hazard || signal > 0);
