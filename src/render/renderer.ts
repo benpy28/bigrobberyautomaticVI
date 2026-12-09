@@ -106,7 +106,8 @@ export class GameRenderer {
   private spot: THREE.SpotLight;
   private spotCone: THREE.Mesh;
   private pickups = new Map<number, THREE.Object3D>();
-  private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh }[] = [];
+  /** CCTV: `broke` is when it was broken (renderer time; -1 working, -100 broken before we saw it). */
+  private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh; cable: THREE.Mesh; y: number; broke: number }[] = [];
   private searchRing: THREE.Mesh;
   private jobBeam: THREE.Mesh;
   private elapsed = 0;
@@ -388,6 +389,12 @@ export class GameRenderer {
       led.scale.setScalar(0.05);
       led.position.set(0.08, 0.1, 0.18);
       g.add(led);
+      // Broken (shot, a bat, a blast): it hangs off its bracket by the cable (lens material: no new program).
+      const cable = new THREE.Mesh(BOX, lens.material);
+      cable.scale.set(0.02, 0.3, 0.02);
+      cable.position.set(0, 0.06, -0.3);
+      cable.visible = false;
+      g.add(cable);
       const cone = new THREE.Mesh(
         new THREE.ConeGeometry(Math.tan(c.fov / 2) * c.range, c.range, 24, 1, true).translate(0, -c.range / 2, 0).rotateX(-Math.PI / 2 + 0.0),
         new THREE.MeshBasicMaterial({ color: 0xff3050, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
@@ -401,7 +408,7 @@ export class GameRenderer {
       g.rotation.x = 0.35;
       g.name = 'cctv';
       this.scene.add(g);
-      this.cams.push({ group: g, led, cone });
+      this.cams.push({ group: g, led, cone, cable, y: c.y, broke: c.alive ? -1 : -100 });
     }
 
     // Police search-area ring (visible in-world when searching).
@@ -2244,9 +2251,32 @@ export class GameRenderer {
       const dz = c.z - cp.z;
       v.group.visible = (scanner && c.alive) || dx * dx + dz * dz < 80 * 80;
       v.led.visible = c.alive && Math.floor(this.elapsed * 2) % 2 === 0;
-      v.group.rotation.x = c.alive ? 0.35 : 1.2;
-      v.group.rotation.z = c.alive ? 0 : 0.6;
       v.cone.visible = scanner && c.alive;
+      if (c.alive) {
+        if (v.broke !== -1) {
+          // (repaired: a new day, a reset)
+          v.broke = -1;
+          v.cable.visible = false;
+          v.group.position.y = v.y;
+          v.group.rotation.set(0.35, c.heading, 0, 'YXZ');
+        }
+        continue;
+      }
+      if (v.broke === -1) {
+        // Just broken: a shower of sparks from the housing, then it drops and swings on its cable.
+        v.broke = this.elapsed;
+        if (dx * dx + dz * dz < 120 * 120) {
+          const gfx = this.effects.ground;
+          gfx.sparks(c.x, c.y, c.z, 0, 0, 22);
+          gfx.spawn({ x: c.x, y: c.y, z: c.z, vy: 0.3, color: 0x77726c, life: 1.2, size: 0.25, grow: 1.5, a: 0.5, drag: 2 });
+        }
+      }
+      const t = v.broke < 0 ? 30 : this.elapsed - v.broke;
+      const swing = Math.exp(-t / 1.4) * Math.cos(t * 6.5);
+      v.cable.visible = true;
+      v.group.position.y = v.y - 0.16 * Math.min(1, t * 8);
+      v.group.rotation.x = 1.25 + swing * 0.35;
+      v.group.rotation.z = 0.55 + swing * 0.2;
     }
   }
 
