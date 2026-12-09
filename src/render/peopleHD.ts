@@ -1061,7 +1061,7 @@ export class PeopleRendererHD {
     stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5));
     const fk = st0.fidget.kind;
     const talking = this.anim.time - st0.speechT < 3.6;
-    const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '');
+    const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '') + ((p.reload ?? -1) >= 0 ? 'R' : '');
     const st = this.anim.begin(face, tr.seed, key, dt, player);
     const dead = pose === 'dead';
     if (dead) {
@@ -1195,12 +1195,52 @@ export class PeopleRendererHD {
       this.setR(B.knL + o, 0, 0, -s * 1.45 * k);
       this.setR(B.fiL + o, 0, 0, -s * 1.6 * k);
     };
+    // reload (sim player.reload / NPC reloadT): progress 0..1 (a shotgun: the shell in hand), kind
+    const rl = p.reload ?? -1;
+    const rlKind = p.reloadKind ?? 'mag';
+    /**
+     * The off hand through a reload: off the gun to the old magazine, down to the pouch on the belt,
+     * back up to seat a new one, then to the slide / charging handle to rack it. A pump gun: shell
+     * by shell from the belt into the loading port; a revolver: thumb the cylinder out, to the
+     * pouch for a speed loader and back. Writes the hand's target (chest frame) into c / fl / tl.
+     */
+    const reloadHand = (m: WeaponModel, Gc: THREE.Matrix4, c: THREE.Vector3, fl: THREE.Vector3, tl: THREE.Vector3) => {
+      const well = RELOAD_WELL[m.id] ?? RELOAD_WELL.pistol!;
+      const W = chestLocal(well[0], well[1], well[2]).applyMatrix4(Gc);
+      const Wb = chestLocal(well[0], well[1] - 0.09, well[2] - 0.02).applyMatrix4(Gc);
+      const rack = RELOAD_RACK[m.id];
+      const K = rack ? chestLocal(rack[0], rack[1], rack[2]).applyMatrix4(Gc) : W;
+      const Kb = rack ? chestLocal(rack[0], rack[1], rack[2] - 0.07).applyMatrix4(Gc) : W;
+      // the pouch: left front of the belt (person frame), into the chest frame
+      const Ci = this.chestInverse(pelX);
+      const pouch = chestLocal(0.13, J[B.pelvis * 3 + 1] + 0.04, 0.1).applyMatrix4(Ci);
+      const fPouch = chestLocal(0, -1, 0.25).transformDirection(Ci);
+      const tPouch = chestLocal(-0.3, 0, 1).transformDirection(Ci);
+      const fGun = chestLocal(0, 0.2, 1).transformDirection(Gc);
+      const tGun = chestLocal(0, 1, 0).transformDirection(Gc);
+      // keyframes: [u, point, at the gun (1) or the pouch (0)]
+      const keys: [number, THREE.Vector3, number][] =
+        rlKind === 'shell'
+          ? [[0, pouch, 0], [0.42, Wb, 1], [0.6, W, 1], [0.72, W, 1], [1, pouch, 0]]
+          : rlKind === 'cyl'
+            ? [[0, c, 1], [0.1, W, 1], [0.3, W, 1], [0.45, pouch, 0], [0.52, pouch, 0], [0.68, Wb, 1], [0.8, W, 1], [0.9, W, 1], [1, c, 1]]
+            : [[0, c, 1], [0.08, W, 1], [0.13, Wb, 1], [0.3, pouch, 0], [0.37, pouch, 0], [0.56, Wb, 1], [0.66, W, 1], [0.72, W, 1], [0.82, K, 1], [0.88, Kb, 1], [0.94, K, 1], [1, c, 1]];
+      let i = 0;
+      while (i < keys.length - 2 && rl > keys[i + 1][0]) i++;
+      const [u0, a, ga] = keys[i];
+      const [u1, b, gb] = keys[i + 1];
+      const k = smooth(u0, u1, clamp(rl, 0, 1));
+      const g = lerp(ga, gb, k);
+      c.copy(a).lerp(b, k);
+      fl.copy(fPouch).lerp(fGun, g).normalize();
+      tl.copy(tPouch).lerp(tGun, g).normalize();
+    };
     /**
      * Hold a weapon: place the gun in the person's frame (aimed, shouldered, at the low ready, on
      * the hip or over the shoulder), then solve both arms so the shooting hand wraps the grip and
      * the support hand sits on the handguard / pump / foregrip / the other hand.
      */
-    const holdGun = (hm: HeldMesh, mode: 'aim' | 'carry') => {
+    const holdGun = (hm: HeldMesh, mode: 'aim' | 'carry' | 'reload') => {
       const m = hm.model;
       const cls = m.cls;
       const eyeY = J[B.head * 3 + 1] + 0.07;
@@ -1277,6 +1317,28 @@ export class PeopleRendererHD {
         Fw.applyAxisAngle(_x, a);
         U.applyAxisAngle(_x, a);
       }
+      // reloading: the gun comes up in front of the chest, mag well / loading port turned to the
+      // off hand (a revolver points up to dump the empties, then down to load)
+      const ru = rl;
+      if (mode === 'reload' && (cls === 'pistol' || cls === 'long')) {
+        const inK = smooth(0, 0.1, ru) * (1 - smooth(0.92, 1, ru));
+        if (cls === 'pistol') {
+          P.lerp(this.v.set(-0.02, shY - 0.2, 0.3), inK);
+          let f = this.s.set(0.18, 0.42, 0.89);
+          if (rlKind === 'cyl') {
+            const up = smooth(0.05, 0.15, ru) * (1 - smooth(0.28, 0.38, ru));
+            const down = smooth(0.32, 0.42, ru) * (1 - smooth(0.84, 0.94, ru));
+            f = f.lerp(this.v.set(0.12, 0.95, 0.28), up).lerp(this.v.set(0.12, -0.7, 0.7), down);
+          }
+          Fw.lerp(f.normalize(), inK).normalize();
+        } else {
+          P.lerp(this.v.copy(P).add(this.s.set(0.02, 0.13, 0.08)), inK);
+          Fw.lerp(this.s.set(0.18, 0.12, 1).normalize(), inK).normalize();
+          // a pump gun rolls over to show its loading port
+          if (rlKind === 'shell') U.applyAxisAngle(Fw, -0.75 * inK);
+        }
+        U.addScaledVector(Fw, -U.dot(Fw)).normalize();
+      }
       // recoil: back and muzzle up, settling within a few frames
       const st = this.time - this.lv.shotT;
       if (st >= 0 && st < 0.5 && cls !== 'bat') {
@@ -1302,6 +1364,7 @@ export class PeopleRendererHD {
         const c = chestLocal(sp.c[0], sp.c[1], sp.c[2] + (m.moving?.kind === 'pump' ? this.travel(m) : 0)).applyMatrix4(Gc);
         const fl = chestLocal(sp.f[0], sp.f[1], sp.f[2]).transformDirection(Gc);
         const tl = chestLocal(sp.t[0], sp.t[1], sp.t[2]).transformDirection(Gc);
+        if (mode === 'reload') reloadHand(m, Gc, c, fl, tl);
         const qL = basis(fl, tl, new THREE.Quaternion());
         c.sub(FIST_L.clone().applyQuaternion(qL));
         armIK(1, c, poleL, fl, tl);
@@ -1322,6 +1385,8 @@ export class PeopleRendererHD {
       fist(-1, 0.1);
       this.addR(B.spine, 0.3 * plant, 0, 0);
       this.addR(B.chest, 0.12 * plant, 0, 0);
+    } else if (rl >= 0 && hm && hm.model.support && hm.model.cls !== 'bat' && hm.model.cls !== 'knife') {
+      holdGun(hm, 'reload');
     } else if (hands && pose !== 'aim') {
       // held up at gunpoint: hands up by the head, open, palms to the gunman, elbows only half bent;
       // shoulders hunched, chin down, the face turned a little away; fast shallow breathing, a tremble
@@ -1877,6 +1942,18 @@ function frame2(y: number[], x: number[], o: Float64Array): void {
 }
 
 const SIDES = [1, -1] as const;
+
+/** Reloads (gun frame: the grip at the origin, y up, z along the bore): the mag well / loading port / cylinder. */
+const RELOAD_WELL: Partial<Record<HeldId, readonly [number, number, number]>> = {
+  pistol: [0, -0.075, -0.01], revolver: [0.012, 0.045, 0.035], smg: [0, -0.05, 0.1], shotgun: [0, -0.02, 0.13],
+  autoshotgun: [0, -0.07, 0.12], rifle: [0, -0.06, 0.12], lmg: [0, 0.11, 0.1], sniper: [0, -0.04, 0.1],
+  launcher: [0, 0.06, -0.5], minigun: [0.12, 0.02, 0.05],
+};
+/** The slide / charging handle / bolt the off hand racks at the end (none: no rack). */
+const RELOAD_RACK: Partial<Record<HeldId, readonly [number, number, number]>> = {
+  pistol: [0, 0.06, -0.02], smg: [0.02, 0.06, 0.16], autoshotgun: [0.02, 0.07, 0.05], rifle: [0, 0.075, -0.06],
+  lmg: [0.03, 0.08, 0.05], sniper: [-0.03, 0.07, -0.02],
+};
 
 /** Glasses: two rims, a bridge and the arms (head bind space). */
 function glassesGeo(bt: BodyType): THREE.BufferGeometry {

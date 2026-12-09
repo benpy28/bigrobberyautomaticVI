@@ -44,6 +44,14 @@ export interface PersonDraw {
   health?: number;
   limp?: number;
   mugged?: number;
+  /** High / Low: hands raised (the player surrendering), 0..1 eased. */
+  handsUp?: number;
+  /**
+   * Reloading (sim player.reload / NPC reloadT): progress 0..1 (a pump gun: through the shell in
+   * hand), undefined / negative when not; and what's being loaded.
+   */
+  reload?: number;
+  reloadKind?: 'mag' | 'shell' | 'cyl';
   act?: 'enter' | 'jack' | 'vault';
   actT?: number;
   /** Gunshot wounds (every quality): where they are, and the latest hit (seconds ago in hitAge). */
@@ -164,6 +172,33 @@ export class PeopleRenderer {
       aL = -0.55 * vault;
       aR = -0.55 * vault;
     }
+    // Reloading: the gun held in front, angled down; the off hand down to the belt for a fresh
+    // magazine (drawn in it on the way), up to the gun to seat it, and a rack; a pump gun shell by
+    // shell, a revolver muzzle up to dump the empties first.
+    const rl = p.gun && p.pose !== 'dead' ? (p.reload ?? -1) : -1;
+    let magIn = false;
+    if (rl >= 0) {
+      const cyl = p.reloadKind === 'cyl';
+      const shell = p.reloadKind === 'shell';
+      const inK = Math.min(1, rl / 0.08, (1 - rl) / 0.08);
+      aR += (-1.15 - aR) * inK;
+      if (cyl) aR += (-2.3 + 1.15) * Math.max(0, Math.min(1, (rl - 0.05) / 0.08, (0.35 - rl) / 0.08));
+      zR += (-0.25 - zR) * inK;
+      // off hand: 0 = at the gun, 1 = down at the belt
+      const belt = shell ? 1 - Math.max(0, Math.min(1, (rl - 0.3) / 0.25, (0.95 - rl) / 0.25)) : cyl ? Math.max(0, Math.min(1, (rl - 0.3) / 0.15, (0.75 - rl) / 0.15)) : Math.max(0, Math.min(1, (rl - 0.1) / 0.15, (0.6 - rl) / 0.15));
+      const rack = shell || cyl ? 0 : Math.max(0, Math.min(1, (rl - 0.8) / 0.06, (1 - rl) / 0.06));
+      aL = -1.2 * (1 - belt) + 0.1 * belt - rack * 0.25;
+      zL = 0.42 * (1 - belt) - 0.05 * belt;
+      magIn = shell ? rl < 0.65 : cyl ? rl > 0.4 && rl < 0.8 : rl > 0.22 && rl < 0.66;
+    }
+    const hu = p.handsUp ?? 0;
+    if (hu > 0.001) {
+      // Hands up by the head, a little forward, elbows out (surrendering).
+      aL += (-Math.PI + 0.32 - aL) * hu;
+      aR += (-Math.PI + 0.32 - aR) * hu;
+      zL += (-0.42 - zL) * hu;
+      zR += (0.42 - zR) * hu;
+    }
     this.put('armL', i, -0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
     this.put('armR', i, 0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);
     // Hands (skin) are approximated by the head colour on the arm tips: keep it simple.
@@ -177,6 +212,8 @@ export class PeopleRenderer {
       this.put('gun', i, 0.33, sh - 0.62 - len / 2 + 0.1, 0.0, 0.08, len, 0.14, aR, 0, zR, sh, 0x1b1b1f);
     } else this.meshes.gun.setMatrixAt(i, this.hidden);
     if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, 0, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
+    // (the phone's box doubles as the fresh magazine / shell / speed loader in the off hand)
+    else if (magIn) this.put('phone', i, -0.33, sh - 0.68, 0.02, 0.06, p.reloadKind === 'mag' ? 0.16 : 0.06, 0.05, aL, 0, zL, sh, 0x15151a);
     else this.meshes.phone.setMatrixAt(i, this.hidden);
     // wounds: a dark stain on the trunk or head, a dark band round an arm or leg
     for (let j = 0; j < LOW_WOUNDS; j++) {

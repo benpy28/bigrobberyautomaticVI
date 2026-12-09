@@ -15,7 +15,8 @@ import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { doorShown, newDoor, stepDoor } from './carDoor';
 import type { DoorState } from './carDoor';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
-import { WEAPONS } from '../player/player';
+import { WEAPONS, type WeaponId } from '../player/player';
+import { magCapacity, npcReloadTime } from '../player/magazine';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
@@ -1927,6 +1928,25 @@ export class GameRenderer {
     return !this.doorOpenUntil.has(v.id * 2) && !this.doorOpenUntil.has(v.id * 2 + 1);
   }
 
+  private npcRl: { reload?: number; reloadKind?: 'mag' | 'shell' | 'cyl' } = {};
+  /** An armed NPC's reload (magazine.ts npcGunTick: reloadT counts down), as a pose (one shared object). */
+  private npcReload(q: { id: number; alive: boolean; reloadT?: number; gun?: WeaponId }, shown: string): { reload?: number; reloadKind?: 'mag' | 'shell' | 'cyl' } {
+    const o = this.npcRl;
+    o.reload = o.reloadKind = undefined;
+    if (!q.alive || !(q.reloadT && q.reloadT > 0)) return o;
+    const gun = q.gun ?? 'pistol';
+    const u = 1 - q.reloadT / npcReloadTime(q.id, gun);
+    const cap = magCapacity(gun);
+    const tube = gun === 'shotgun';
+    o.reload = Math.max(0, Math.min(1, tube ? (u * cap) % 1 : u));
+    // (the pose follows the gun drawn in their hand: weaponsHD.ts npcWeapon)
+    o.reloadKind = tube ? 'shell' : shown === 'revolver' ? 'cyl' : 'mag';
+    return o;
+  }
+
+  /** The player's hands-up pose, 0..1 (eased). */
+  private handsUpT = 0;
+
   private drawPeople(): void {
     const sim = this.sim;
     const pr = this.people;
@@ -1941,12 +1961,17 @@ export class GameRenderer {
       else if (p.punchAnim > 0) pose = 'punch';
       else if (p.aimTimer > 0 && !w.melee) pose = 'aim';
       const pp = this.playerPose();
+      // Hands up (sim.handsUp: surrendering, H on foot with no gun): eased in and out.
+      const up = sim.handsUp && pose === 'walk' ? 1 : 0;
+      this.handsUpT += (up - this.handsUpT) * (1 - Math.exp(-this.frameDt / 0.1));
       pr.add({
         x: pp[0], y: pp[1], z: pp[2], heading: pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
-        health: p.health,
+        health: p.health, mugged: up, handsUp: this.handsUpT,
+        reload: p.reload && p.down <= 0 ? Math.min(1, p.reload.t / p.reload.time) : undefined,
+        reloadKind: p.reload ? (p.reload.tube ? 'shell' : p.reload.id === 'revolver' ? 'cyl' : 'mag') : undefined,
         act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : p.vault ? 'vault' : undefined,
         actT: sim.mode.mode === 'entering' ? 1 - sim.mode.timer / (sim.mode.jacking ? JACK_DURATION : ENTER_DURATION) : p.vault ? p.vault.t / p.vault.dur : undefined,
       });
@@ -1968,6 +1993,7 @@ export class GameRenderer {
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
+        ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
         wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
       });
       // a pool spreads slowly under a body that was shot
