@@ -73,6 +73,7 @@ import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
+import { StreetEventRun } from './streetEventRun';
 import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
@@ -594,7 +595,25 @@ export class Simulation {
     this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
     this.pickpocket = new PickpocketRun(this);
     this.fence = new FenceRun(this);
+    this.streetEvents = new StreetEventRun(this);
   }
+
+  /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
+  readonly streetEvents: StreetEventRun;
+
+  /** The drunk driver has stopped: out he gets, swaying, and somebody calls the police. */
+  stopDrunk(v: VehicleState): void {
+    this.traffic.delete(v.id);
+    v.driver = 'none';
+    this.keyed.add(v.id);
+    const l = right(v.heading);
+    const p = this.spawnPedFrom(this.drunkRng, v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8));
+    p.armed = false;
+    p.walkSpeed = 0.8;
+    this.owners.set(v.id, p.id);
+    this.requestResponse(v.x, v.z);
+  }
+  private readonly drunkRng = new Rng(0xd2c4);
 
   /** The fence you call from the phone (fenceRun.ts). */
   readonly fence: FenceRun;
@@ -1351,6 +1370,7 @@ export class Simulation {
     this.contracts.step(dt);
     this.chop.step(input, dt);
     this.fence.step();
+    this.streetEvents.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
@@ -2540,7 +2560,7 @@ export class Simulation {
       if (!cop) {
         p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
         // One assault per victim per 6 s (a flurry of punches is one charge), as for officers.
-        if (!defending && this.freshHit(p.id)) this.crime('assault', p.x, p.z, { victims: [p.id] });
+        if (!defending && !this.streetEvents.isCulprit(p.id) && this.freshHit(p.id)) this.crime('assault', p.x, p.z, { victims: [p.id] });
         if (p.armed && !p.fixed && this.rng.chance(0.75)) this.startFight(p, -1);
         else if (p.brave && !p.fixed && WEAPONS[this.player.weapon].melee) this.startFight(p, -1);
         else this.underFire(p);
@@ -3280,6 +3300,7 @@ export class Simulation {
       // Hotheads (and anyone already wound up) don't go round you: they stay and fume.
       b.fuming = this.temperOf(id) > 0.62 || (this.rage.get(id)?.mode ?? 'calm') !== 'calm';
       let inp = stepTraffic(b, v, ctx, dt);
+      if (id === this.streetEvents.drunkCar) this.streetEvents.weave(v, inp);
       if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
       // Pulled over with you aboard: stop right here and open up.
       if (this.pulledOver === id) inp = { throttle: forwardSpeed(v) > 0.3 ? -1 : 0, steer: 0, handbrake: speed(v) < 1.5, boost: false };
@@ -5186,6 +5207,7 @@ export class Simulation {
         p.timer = 99;
         p.shirt = 0x222222;
         this.breakIns.set(p.id, { vehicleId: v.id, t: 3 });
+        this.streetEvents.mark(p.id);
       }
     } else if (r < 0.85) {
       // Somebody driving like a maniac.
@@ -6525,7 +6547,8 @@ export class Simulation {
     const f = forward(this.player.heading);
     let best = 3.4;
     for (const p of this.peds) {
-      if (!p.alive || p.mode === 'fight' || p.mode === 'cower') continue;
+      // Not someone fighting you (or cowering); two brawlers going at each other can be talked down.
+      if (!p.alive || p.mode === 'cower' || (p.mode === 'fight' && !(p.fightTarget >= 0 && this.streetEvents.isCulprit(p.id)))) continue;
       const dx = p.x - this.px;
       const dz = p.z - this.pz;
       const d = Math.hypot(dx, dz);
@@ -7216,7 +7239,7 @@ export class Simulation {
 
   /** The active activity's objective (contracts first), else a place you marked in the phone. */
   activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective() ?? this.fence.objective() ?? this.chop.objective();
+    const c = this.contracts.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
     if (c) return c;
     const w = this.waypoint;
     if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
@@ -7294,12 +7317,12 @@ export class Simulation {
     if (this.death) return null;
     if (this.mode.mode === 'driving') return this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.contracts.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
   private activityTalk(p: PedState): boolean {
-    return this.contracts.talk(p) || this.fence.talk(p);
+    return this.contracts.talk(p) || this.streetEvents.talk(p) || this.fence.talk(p);
   }
 
   private failJob(why: string): void {
@@ -8028,6 +8051,10 @@ export class Simulation {
       this.notify(`Put on the ${itemSpec(id)!.label}`);
       return true;
     }
+    if (id === 'handbag') {
+      this.addCash(this.streetEvents.openBag(), 'Went through the handbag');
+      return true;
+    }
     switch (id as StoreItemId) {
       case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); p.hunger = Math.min(100, p.hunger + 20); break;
       case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); p.energy = Math.min(100, p.energy + 35); break;
@@ -8076,6 +8103,7 @@ export class Simulation {
         last.nitro = 1;
         break;
       case 'cigars': this.notify('You look incredible'); break;
+
       default: return false;
     }
     return true;
@@ -8199,7 +8227,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.

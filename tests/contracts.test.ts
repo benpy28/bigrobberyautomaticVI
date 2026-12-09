@@ -220,7 +220,8 @@ describe('contracts in the game', () => {
     const sim = freshSim();
     const rows = sim.contactRows();
     expect(rows.filter((r) => r.tag.startsWith('CONTRACTS')).length).toBe(3);
-    step(sim, { action: { type: 'service', id: `act:${rows[0].action}` } });
+    const den0 = rows.find((r) => r.action === 'mark:den:0')!;
+    step(sim, { action: { type: 'service', id: `act:${den0.action}` } });
     expect(sim.waypoint).not.toBeNull();
     expect(sim.objectiveLine()).toMatch(sim.contracts.dens[0].name);
     expect(sim.jobMarker()).not.toBeNull();

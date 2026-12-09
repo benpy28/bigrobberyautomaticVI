@@ -74,6 +74,7 @@ const SHOP_ITEMS: ItemSpec[] = [
   // Stolen goods (a fence buys them; a pawn shop only once they've cooled off) and heist gear.
   it('stolen_phone', 'Smartphone (not yours)', 'valuable', 0.2, 10, 'none', 'Lifted. A fence pays best for it'),
   it('stolen_watch', 'Wristwatch (not yours)', 'valuable', 0.1, 10, 'none', 'Lifted. A fence pays best for it'),
+  it('handbag', 'Someone\'s Handbag', 'valuable', 0.6, 5, 'apply', 'Give it back to its owner (T), or go through it'),
   it('jewellery', 'Jewellery', 'valuable', 0.05, 100, 'none', 'Rings, chains, stones. Only a fence will touch it'),
   it('drill', 'Safe Drill', 'tool', 3, 1, 'none', 'Works from your backpack: opens a safe quietly'),
   it('thermal', 'Thermal Charge', 'consumable', 1, 5, 'none', 'Burns through a vault door. Used up on the job'),
