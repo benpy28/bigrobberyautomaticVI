@@ -129,13 +129,16 @@ describe('search clock', () => {
 });
 
 describe('proportionate response', () => {
-  it('a hit-and-run is 1-2 stars, and being watched adds at most one star', () => {
+  it('a hit-and-run is 1 star; a short look adds nothing, only a long pursuit escalates it', () => {
     const w = new WantedSystem();
     w.commit('vehicularManslaughter');
     expect(w.stars).toBe(1);
-    for (let i = 0; i < 60 * 120; i++) w.update(1 / 60, true, true); // two minutes in plain sight
-    expect(w.stars).toBe(2);
+    for (let i = 0; i < 60 * 15; i++) w.update(1 / 60, true, true); // seen for 15 s
+    expect(w.stars).toBe(1);
     w.commit('pedHit');
     expect(w.stars).toBeLessThanOrEqual(2);
+    // Keep fleeing in plain sight and it builds (measured: 3 stars at ~71 s), but a chase alone stops at 4.
+    for (let i = 0; i < 60 * 600; i++) w.update(1 / 60, true, true);
+    expect(w.stars).toBe(4);
   });
 });

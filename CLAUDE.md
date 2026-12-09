@@ -347,8 +347,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   tests/chase.measure.test.ts` is the big batch (`CIV=1` keeps pedestrians).
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`). You can't escape a search that hasn't started.
-- Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A chase climbs
-  on its own (~3 stars after 2-3 minutes in a pursuit, 4 after ~4-5) but never past 4. 5-6 only for
+- Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A live pursuit
+  builds heat on its own, faster the longer it runs (`pursuitHeatRate`, `pursuitTime` winds down at half speed
+  while unseen): from 1 star, 2 after ~30 s, 3 after ~75 s, 4 after ~2.3 min; never past 4. 5-6 only for
   tearing up the city (killing officers, wrecking police cars, a long spree). After the first jump, stars
   rise at most one level every 12 s (30 s to reach 5 or 6). Chase crimes (`CHASE_CRIMES`: ramming police,
   clipping traffic, a stolen car, gunfire...) can't push past 4 on their own; ramming one police car is one

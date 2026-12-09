@@ -90,8 +90,9 @@ export const MAX_STARS = 6;
 /**
  * How it escalates (the design):
  *  - one or two killings: 1-2 stars; robbing a store: 2; the bank: 3
- *  - keep a chase going and it climbs: about 3 stars after ~2 minutes in a pursuit,
- *    4 after ~4 minutes. A chase on its own never goes past 4.
+ *  - keep a chase going and it climbs, faster the longer it runs (`pursuitHeatRate`):
+ *    from 1 star, 2 after ~35 s of live pursuit, 3 after ~80 s, 4 after ~2.5 minutes.
+ *    A chase on its own never goes past 4.
  *  - 5 and 6 stars only come from tearing up the city: killing officers, wrecking
  *    police cars, a long run of killings.
  *  - stars rise at most one level every STAR_RAISE_GAP seconds once you're at 2+,
@@ -113,8 +114,19 @@ export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
   'brandishing', 'gunfire', 'trafficViolation', 'theft', 'mugging', 'assault', 'disorderly', 'trespass', 'vandalism',
 ]);
 
-/** Heat gained per second while police can see you. */
-export const SEEN_HEAT_RATE = 1.2;
+/** Heat gained per second while police can see you, at the start of a pursuit. */
+export const SEEN_HEAT_RATE = 0.7;
+/** The rate grows by this much per second of live pursuit... */
+export const PURSUIT_HEAT_RAMP = 0.012;
+/** ...up to this (reached after ~75 s of pursuit). */
+export const PURSUIT_HEAT_MAX = 1.6;
+/** Pursuit time winds down at this rate while police have lost you (a brief break doesn't reset it). */
+export const PURSUIT_COOL_RATE = 0.5;
+
+/** Heat per second while police have a live fix, `pursuit` seconds into the chase. */
+export function pursuitHeatRate(pursuit: number): number {
+  return Math.min(PURSUIT_HEAT_MAX, SEEN_HEAT_RATE + PURSUIT_HEAT_RAMP * pursuit);
+}
 export const HEAT_CAP = 1500;
 /** From this many stars the whole city is looking: no search area to slip out of. */
 export const CITYWIDE_STARS = 5;
@@ -157,6 +169,8 @@ export class WantedSystem {
   /** From the criminal record: known offenders draw more heat and take longer to lose. */
   heatMult = 1;
   extraCooldown = 0;
+  /** Seconds of live pursuit (winds down while unseen): long chases heat up faster. */
+  pursuitTime = 0;
 
   constructor(private readonly listener: WantedListener = {}) {}
 
@@ -224,6 +238,7 @@ export class WantedSystem {
     if (this.stars === 0) {
       this.seen = false;
       this.unseenTime = 0;
+      this.pursuitTime = 0;
       // Minor heat (below one star) fades away.
       this.heat = Math.max(0, this.heat - dt * 2);
       return;
@@ -235,12 +250,14 @@ export class WantedSystem {
     if (this.raiseCd === 0 && starsForHeat(this.heat) > this.stars) this.raise();
     if (policeHasLineOfSight) {
       this.unseenTime = 0;
-      // A chase escalates slowly: ~2 minutes in a pursuit for 3 stars, ~4 for 4; never past 4 on its own.
-      const rate = this.stars <= 2 ? SEEN_HEAT_RATE * 0.38 : SEEN_HEAT_RATE * 0.7;
+      // A chase escalates on its own, faster the longer it runs; never past 4 on its own.
+      const rate = pursuitHeatRate(this.pursuitTime);
+      this.pursuitTime += dt;
       const cap = STAR_THRESHOLDS[CHASE_STAR_CAP + 1] - 1;
       if (this.heat < cap) this.addHeat(Math.min(rate * dt, cap - this.heat));
       return;
     }
+    this.pursuitTime = Math.max(0, this.pursuitTime - dt * PURSUIT_COOL_RATE);
     this.unseenTime += dt * (outsideArea ? OUTSIDE_AREA_RATE : searching ? 0.6 : 0.35);
     if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
@@ -258,5 +275,6 @@ export class WantedSystem {
     this.unseenTime = 0;
     this.seen = false;
     this.chaseTime = 0;
+    this.pursuitTime = 0;
   }
 }
