@@ -244,7 +244,12 @@ describe('no gridlock in a running city', () => {
     // Watched city-wide. (A bus that couldn't make a right turn into a side street once wedged
     // itself against the parked cars there 85 m away for 48 s.)
     const worst = watchJunction(sim, x, z, 0, 3, 16.65 / 24);
-    expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(GRIDLOCK_LIMIT);
+    // A car that reaches you with under PASS_GREEN_LEFT of green left waits behind you on purpose for the
+    // next green (going round you then knotted up the junction), and the watch can't count that as a red
+    // light because you, not the car, are at the line: up to ~4 s green + amber + a full red + people
+    // still crossing. Measured 33.4 s (seed 1337) once crawling cars stopped killing pedestrians in the road.
+    const limit = side < 0 ? GRIDLOCK_LIMIT + 10 : GRIDLOCK_LIMIT;
+    expect(worst?.t ?? 0, JSON.stringify(worst)).toBeLessThan(limit);
     // Nobody drove into you.
     expect(sim.player.health).toBe(health);
   }, 600_000);
