@@ -8,6 +8,14 @@ import { ARMOR_AMOUNT, ARMOR_PRICE, LocationKind } from '../world/locations';
 
 export const PAGE_SIZE = 9;
 
+/** Street-ish prices: no gun costs more than this... */
+export const GUN_PRICE_CAP = 6000;
+/**
+ * ...except the ones that really are that dear: a belt-fed machine gun (~$9-10k), a .50 calibre rifle
+ * (~$10-12k), a rocket launcher and a rotary minigun (both rare, black-market only).
+ */
+export const PRICEY_GUNS: ReadonlySet<string> = new Set(['lmg', 'sniper', 'launcher', 'minigun']);
+
 export type StoreItemId =
   | 'protein' | 'energy' | 'hotdog' | 'medkit' | 'disguise' | 'scratcher' | 'scanner' | 'repair' | 'nitro' | 'adrenaline' | 'donut' | 'cigars'
   | 'coffee' | 'sandwich';

@@ -138,5 +138,5 @@ function footprint(b: Building): number {
   return (b.box.maxX - b.box.minX) * (b.box.maxZ - b.box.minZ);
 }
 
-export const ARMOR_PRICE = 900;
+export const ARMOR_PRICE = 650;
 export const ARMOR_AMOUNT = 100;
