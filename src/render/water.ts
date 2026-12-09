@@ -122,11 +122,29 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
           // Depth over the beach slope; the swell runs up it and leaves a band of foam.
           float bed = -(vWPos.x - (coastX(vWPos.z) - 6.0)) * 0.4;
           float depth = vWPos.y - bed;
-          wShallow = 1.0 - smoothstep(0.0, 1.6, depth);
           vec3 fn = wNoise(vWPos.xz * vec2(0.6, 0.25) + vec2(uWTime * 0.3, 0.0));
-          float band = 1.0 - smoothstep(0.0, 0.05 + 0.12 * fn.x, depth);
-          float lace = smoothstep(0.45, 0.75, wNoise(vWPos.xz * 1.7 - uWTime * 0.4).x);
-          wFoam = band * (0.55 + 0.45 * lace);
+          float fpF = max(length(fwidth(vWPos.xz)), 1e-3);
+          // Foam is lace, not paint: two drifting noise octaves, cut into strands and holes (the fine
+          // octave fades out with distance so far foam doesn't shimmer).
+          float l1 = wNoise(vWPos.xz * vec2(1.1, 0.7) + vec2(uWTime * 0.21, -uWTime * 0.05)).x;
+          float l2 = mix(0.5, wNoise(vWPos.xz * 3.9 - vec2(uWTime * 0.33, uWTime * 0.12)).x, 1.0 - smoothstep(0.15, 0.6, fpF));
+          float laceN = l1 * 0.62 + l2 * 0.38;
+          float dOff = max(depth, 0.0) / 0.4; // metres out from the waterline
+          // The edge: a thin wandering line where the wash stops.
+          float edge = 1.0 - smoothstep(0.0, 0.03 + 0.09 * fn.x, depth);
+          edge *= 0.65 + 0.35 * smoothstep(0.3, 0.6, l2);
+          // The wash: a sheet of broken foam over the first metre or so, thinning as it drains back.
+          float wash = (1.0 - smoothstep(0.0, 0.25 + 0.3 * fn.x, depth)) * smoothstep(0.42, 0.68, laceN);
+          // Small breakers: a white line forms a few metres out and rolls in, every ~7 s, out of step along the shore.
+          float ph = fract(uWTime * 0.14 + vWPos.z * 0.0045 + (fn.x - 0.5) * 0.25);
+          float lineD = mix(4.2, 0.4, ph);
+          float br = exp(-pow((dOff - lineD) / (0.25 + 0.5 * ph), 2.0)) * smoothstep(0.05, 0.3, ph) * (1.0 - smoothstep(0.8, 1.0, ph));
+          br *= smoothstep(0.3, 0.62, laceN + 0.12 * fn.x);
+          // (no foam where the bed is above the water: that is sand, and the sand is drawn there)
+          wFoam = clamp(max(edge, max(wash * 0.75, br * 0.85)), 0.0, 1.0) * smoothstep(-0.12, -0.02, depth);
+          wShallow = 1.0 - smoothstep(0.0, 1.6, depth);
+          // Clear shallows over sand: the bed shows through the first few tens of centimetres.
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.18, 0.12), (1.0 - smoothstep(0.0, 0.5, depth)) * 0.6);
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.24, 0.26, 0.2), wShallow * 0.35);
         }` : ''}
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.82, 0.8), wFoam);`,

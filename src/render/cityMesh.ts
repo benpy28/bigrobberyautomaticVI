@@ -910,11 +910,15 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 180).rotateX(-Math.PI / 2);
   {
     const op = oceanGeo.attributes.position as THREE.BufferAttribute;
+    // Metres out from the sheet's inland edge (10 m inland of the coast): the swell dies away in the shallows.
+    const shore = new Float32Array(op.count);
     for (let i = 0; i < op.count; i++) {
       const wz = op.getZ(i) + cz;
       const u = op.getX(i) + 450; // 0..900 from the shore out
       op.setX(i, city.coastX(wz) - 10 + u - (beach.maxX + 450 - 10));
+      shore[i] = u;
     }
+    oceanGeo.setAttribute('aShore', new THREE.BufferAttribute(shore, 1));
   }
   const oceanMat = hd
     ? waterMaterial({ color: 0x0b2630, bank: 1, chop: 1.3, coast: beach.maxX }, uTime, uNight, lampU)
@@ -924,11 +928,14 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     if (hd) oceanBase.call(oceanMat, shader, r);
     shader.uniforms.uTime = uTime;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vWave;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nattribute float aShore;\nvarying float vWave;')
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         float wv = sin(position.x * 0.08 + uTime * 1.3) * 0.35 + sin(position.z * 0.11 + uTime * 0.9) * 0.25 + sin((position.x + position.z) * 0.21 + uTime * 2.1) * 0.08;
+        // The swell shoals out over the beach slope: none at the waterline (a crest stood up to 0.4 m over the
+        // flat sand and flooded it), only a slow surge running up and back down the slope (crest still under the sand).
+        wv = wv * smoothstep(9.0, 45.0, aShore) + (sin(uTime * 0.7 + position.z * 0.013) * 0.6 + sin(uTime * 1.13 + position.z * 0.031) * 0.4) * 0.1 * (1.0 - smoothstep(9.0, 30.0, aShore));
         transformed.y += wv;
         vWave = wv;`,
       );
