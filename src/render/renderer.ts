@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { KnockTracker } from './knockPose';
+import { HOLE_BODY, HOLE_GLASS, holeTargets, placeHoleOnSurface } from './carHoles';
 import { kickHurt, newHurtKick, stepHurtKick } from './hurtKick';
 import { sinkPose } from './boatSink';
 import type { SinkPose } from './boatSink';
@@ -2604,48 +2605,50 @@ function glassSide(p: THREE.Vector3, _halfL: number, halfW: number): number {
   return p.z >= 0 ? 1 : 2;
 }
 
-const HOLE_BODY = new THREE.MeshBasicMaterial({ color: 0x0d0d0d });
-const HOLE_GLASS = new THREE.MeshBasicMaterial({ color: 0xe8eef2, transparent: true, opacity: 0.85 });
-
-/** Bullet holes: small dark dents in the panels, white starbursts in the glass. */
+/**
+ * Bullet holes on the drawn body (carHoles.ts): each sim hole is cast onto the model's own surface (a
+ * dark puncture in a chipped-paint ring, or in a frosted star in glass); with no surface there it
+ * isn't drawn. Ultra's lofted bodies map the sim's height bands onto their own belt and roof first.
+ */
 function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
   const shown: THREE.Mesh[] = (m.body.userData.holes ??= []);
   if (shown.length === v.holes.length && (shown.length === 0 || m.body.userData.holeHead === v.holes[0])) return;
-  for (const h of shown) m.body.remove(h);
+  for (const h of shown) h.parent?.remove(h);
   shown.length = 0;
   m.body.userData.holeHead = v.holes[0];
+  const sp = v.spec;
+  const targets: THREE.Mesh[] = (m.body.userData.holeTargets ??= holeTargets(m.body));
   for (const h of v.holes) {
-    const s = h.glass ? 0.14 : 0.07;
-    const hole = new THREE.Mesh(BOX, h.glass ? HOLE_GLASS : HOLE_BODY);
-    const out = 0.02;
-    if (h.side === 'front' || h.side === 'rear') {
-      hole.scale.set(s, s, 0.01);
-      hole.position.set(h.x, h.y, h.z + (h.side === 'front' ? out : -out));
-    } else {
-      hole.scale.set(0.01, s, s);
-      hole.position.set(h.x + (h.side === 'left' ? out : -out), h.y, h.z);
-    }
-    hole.rotation.set(0, 0, Math.random() * Math.PI);
-    m.placeHole?.(hole, h);
-    hole.userData.base = { p: hole.position.clone(), s: hole.scale.clone(), m: hole.material, hole: true };
+    const hole = new THREE.Mesh(BOX, HOLE_BODY);
+    hole.userData.hole = true;
     m.body.add(hole);
+    const ok = m.placeHole ? m.placeHole(hole, h, targets) : placeHoleOnSurface(m.body, targets, hole, h.side, h.x, h.y, h.z, sp.width, sp.length, sp.height);
+    if (!ok) {
+      m.body.remove(hole);
+      continue;
+    }
+    hole.userData.base = { p: hole.position.clone(), s: hole.scale.clone(), m: hole.material, hole: true };
     shown.push(hole);
   }
 }
 
 function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
   const d = v.damage;
-  addBulletHoles(m, v);
   let lamps = 0;
   for (let i = 14; i < 18; i++) if (v.parts[i] >= 0.4) lamps |= 1 << i;
   const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}|${v.glass}|${lamps}`;
-  if (m.body.userData.dmgKey === key) return;
+  if (m.body.userData.dmgKey === key) {
+    addBulletHoles(m, v);
+    return;
+  }
   m.body.userData.dmgKey = key;
+  // the panels move: the holes are cast onto them again afterwards
+  m.body.userData.holeHead = undefined;
   const halfL = v.spec.length / 2;
   const halfW = v.spec.width / 2;
   for (const child of m.body.children) {
     const mesh = child as THREE.Mesh;
-    if (!mesh.isMesh) continue;
+    if (!mesh.isMesh || mesh.userData.hole) continue;
     const base = (mesh.userData.base ??= { p: mesh.position.clone(), s: mesh.scale.clone(), m: mesh.material });
     const zf = base.p.z / halfL; // -1 rear .. +1 front
     const xf = base.p.x / halfW;
@@ -2674,6 +2677,7 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = m.cracked ?? CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }
+  addBulletHoles(m, v);
 }
 
 /** A stand-in root for renderer.compile(): exactly these objects (compile walks its root with traverse). */

@@ -33,8 +33,8 @@ export interface VehicleModel {
   /** Seated driver and front passenger (hidden when the seat is empty). */
   occupants: { group: THREE.Group; shirt: THREE.MeshStandardMaterial }[];
   underglow: THREE.Mesh | null;
-  /** Ultra: snaps a bullet-hole decal onto the curved shell. */
-  placeHole?: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: string; glass: boolean }) => void;
+  /** Ultra lofted bodies: put a bullet hole on the drawn surface (false: nothing there, don't draw it). */
+  placeHole?: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: 'front' | 'rear' | 'left' | 'right'; glass: boolean }, targets: THREE.Mesh[]) => boolean;
   /** Shattered-glass material for this model's panes (HD bodies; the renderer falls back to its own). */
   cracked?: THREE.Material;
   /** The front doors on their hinges, left (the driver's) and right: drawn only while open (doorRig.ts). */

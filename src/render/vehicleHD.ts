@@ -17,6 +17,7 @@
 import { PART_INDEX, partAnchor, type PartId } from '../vehicle/parts';
 import type { VehicleState } from '../vehicle/vehicle';
 import * as THREE from 'three';
+import { placeHoleOnSurface } from './carHoles';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { VehicleSpec } from '../vehicle/specs';
 import { CHROME, CYL, GLASS, glow, mat, RIM } from './materials';
@@ -2338,7 +2339,7 @@ let shadowMat: THREE.MeshBasicMaterial | null = null;
 
 export interface BodyHD {
   /** Moves a bullet-hole decal onto the real shell (the sim places holes on its box). */
-  placeHole: (hole: THREE.Mesh, h: { x: number; y: number; z: number; side: string; glass: boolean }) => void;
+  placeHole: NonNullable<import('./vehicleModel').VehicleModel['placeHole']>;
   paint: THREE.Mesh[];
   brake: THREE.Mesh[];
   sirenRed: THREE.Mesh[];
@@ -2840,37 +2841,14 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
       }
     };
   }
-  const targets = body.children.filter((c): c is THREE.Mesh => (c as THREE.Mesh).isMesh && ((c as THREE.Mesh).material === pm || (c as THREE.Mesh).material === GLASS));
-  const placeHole: BodyHD['placeHole'] = (hole, h) => {
+  const placeHole: BodyHD['placeHole'] = (hole, h, targets) => {
     const d = st.d;
-    // Map the sim's box height bands onto this shell: glass between belt and roof, body below.
+    // Map the sim's box height bands onto this shell: glass between belt and roof, body below; then
+    // onto the drawn surface (carHoles.ts: nothing there, no hole).
     const H = spec.height;
     const f = h.glass ? Math.min(1, Math.max(0, (h.y / H - 0.62) / 0.25)) : Math.min(1, Math.max(0, (h.y / H - 0.25) / 0.3));
     const y = h.glass ? d.belt + 0.06 + f * (d.roof - d.belt - 0.14) : d.sill + 0.12 + f * (d.belt - d.sill - 0.2);
-    const dir = h.side === 'front' ? _hd.set(0, 0, -1) : h.side === 'rear' ? _hd.set(0, 0, 1) : h.side === 'left' ? _hd.set(-1, 0, 0) : _hd.set(1, 0, 0);
-    const from = _ho.set(h.side === 'left' ? spec.width : h.side === 'right' ? -spec.width : h.x, y, h.side === 'front' ? spec.length : h.side === 'rear' ? -spec.length : h.z);
-    body.updateMatrixWorld(true);
-    _ray.ray.origin.copy(from).applyMatrix4(body.matrixWorld);
-    _ray.ray.direction.copy(dir).transformDirection(body.matrixWorld);
-    const hits = _ray.intersectObjects(targets, false).filter((i) => !(h.glass && (i.object as THREE.Mesh).material !== GLASS));
-    const hit = hits[0];
-    if (!hit || !hit.face) return;
-    const inv = _hm.copy(body.matrixWorld).invert();
-    const p = hit.point.clone().applyMatrix4(inv);
-    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(inv);
-    hole.position.copy(p).addScaledVector(n, 0.004);
-    const thin = h.side === 'front' || h.side === 'rear' ? _ht.set(0, 0, 1) : _ht.set(1, 0, 0);
-    hole.quaternion.setFromUnitVectors(thin, n).multiply(_hq.setFromAxisAngle(thin, Math.random() * Math.PI));
-    // Round holes: a dark puncture in a ring of bare metal (body), a bigger frosted star (glass).
-    const zAxis = thin.z > 0.5;
-    hole.geometry = zAxis ? holeDiscZ() : holeDiscX();
-    if (!h.glass) {
-      hole.scale.multiplyScalar(0.6).setComponent(zAxis ? 2 : 0, 0.01);
-      const ring = new THREE.Mesh(hole.geometry, material('steel'));
-      ring.scale.setScalar(1.9).setComponent(zAxis ? 2 : 0, 0.5);
-      ring.position.setComponent(zAxis ? 2 : 0, -0.3);
-      hole.add(ring);
-    }
+    return placeHoleOnSurface(body, targets, hole, h.side, h.x, y, h.z, spec.width, spec.length, Math.max(spec.height, d.roof + 0.1));
   };
   // The front doors: cut from this body (the shared geometry is already split, carveDoors), built
   // the first time one opens. Shut, the body draws exactly as before.
@@ -2932,22 +2910,6 @@ function freshenerGeo(): THREE.BufferGeometry {
   freshGeo = new THREE.ShapeGeometry(s);
   return freshGeo;
 }
-let discZ: THREE.BufferGeometry | null = null;
-let discX: THREE.BufferGeometry | null = null;
-function holeDiscZ(): THREE.BufferGeometry {
-  return (discZ ??= new THREE.CylinderGeometry(0.5, 0.5, 1, 14).rotateX(Math.PI / 2));
-}
-function holeDiscX(): THREE.BufferGeometry {
-  return (discX ??= new THREE.CylinderGeometry(0.5, 0.5, 1, 14).rotateZ(Math.PI / 2));
-}
-const _ray = new THREE.Raycaster();
-// Car meshes may be on the near-shadow layer (renderer.ts): hit every layer.
-_ray.layers.enableAll();
-const _hd = new THREE.Vector3();
-const _ho = new THREE.Vector3();
-const _ht = new THREE.Vector3();
-const _hm = new THREE.Matrix4();
-const _hq = new THREE.Quaternion();
 
 // ---------------------------------------------------------------- wheels
 
