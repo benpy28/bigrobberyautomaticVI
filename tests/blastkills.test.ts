@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { GANG_HOSTILE } from '../src/world/gangs';
-import { createHelicopter } from '../src/ai/heli';
+import { createHelicopter, type Helicopter } from '../src/ai/heli';
 import { damage } from '../src/vehicle/vehicle';
 
 const DT = 1 / 60;
@@ -110,7 +110,7 @@ describe('the helicopter coming down', () => {
     sim.wanted.setMinimum(3);
     const before = sim.stats.kills;
     const booms = sim.explosions.length;
-    (sim as unknown as { heliDown(by: boolean): void }).heliDown(true);
+    (sim as unknown as { heliDown(h: Helicopter, by: boolean): void }).heliDown(sim.heli, true);
     const h = sim.heli;
     h.vx = h.vz = 0;
     run(sim, 4);

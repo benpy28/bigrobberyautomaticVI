@@ -18,6 +18,9 @@ export interface MilitaryBase {
   tankSpots: { x: number; z: number; heading: number }[];
   /** Soldiers' posts. */
   posts: { x: number; z: number }[];
+  /** The helipad at the back of the yard, and where the army helicopters sit on it. */
+  helipad: { x: number; z: number; r: number };
+  heliSpots: { x: number; z: number; heading: number }[];
 }
 
 export const FENCE_HEIGHT = 3;
@@ -53,6 +56,12 @@ export function planBase(blocks: Block[]): MilitaryBase | null {
       { x: cx - GATE_W / 2 - 1.5, z: yard.minZ + 1.5 },
       { x: cx + GATE_W / 2 + 1.5, z: yard.minZ + 1.5 },
       { x: cx, z: cz - 4 },
+    ],
+    // Back of the yard, behind the tanks: two helicopters side by side, rotors clear of each other and the fence.
+    helipad: { x: cx, z: yard.maxZ - 12, r: 15 },
+    heliSpots: [
+      { x: cx - 7.5, z: yard.maxZ - 12, heading: Math.PI },
+      { x: cx + 7.5, z: yard.maxZ - 12, heading: Math.PI },
     ],
   };
 }

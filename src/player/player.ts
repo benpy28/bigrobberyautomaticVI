@@ -61,7 +61,7 @@ export const WEAPONS: WeaponSpec[] = [
   w('autoshotgun', { label: 'Street Sweeper', damage: 11, cooldown: 0.24, range: 22, spread: 0.13, automatic: true, melee: false, pellets: 7, price: 2600, explosive: 0, recoil: 0.06, zoom: 1.1, knockback: 3, mobility: 0.95, tracer: 0xffd08a, blurb: 'Fully automatic shotgun. Clears rooms' }),
   w('rifle', { label: 'Assault Rifle', damage: 27, cooldown: 0.1, range: 120, spread: 0.018, automatic: true, melee: false, pellets: 1, price: 2400, explosive: 0, recoil: 0.018, zoom: 1.6, knockback: 2, mobility: 0.95, tracer: 0xfff1a8, blurb: 'Accurate, punchy, the all-rounder' }),
   w('lmg', { label: 'Thunder LMG', damage: 24, cooldown: 0.075, range: 110, spread: 0.04, automatic: true, melee: false, pellets: 1, price: 9500, explosive: 0, recoil: 0.02, zoom: 1.4, knockback: 2.5, mobility: 0.85, tracer: 0xff9a5a, blurb: 'Endless belt. Chews through cop cars' }),
-  w('sniper', { label: 'Longshot .50', damage: 260, cooldown: 1.4, range: 400, spread: 0, automatic: false, melee: false, pellets: 1, price: 11000, explosive: 0, recoil: 0.16, zoom: 4, knockback: 8, mobility: 0.9, tracer: 0xbfe8ff, blurb: 'Hold right mouse to scope. Takes down choppers' }),
+  w('sniper', { label: 'Longshot .50', damage: 260, cooldown: 1.4, range: 400, spread: 0, automatic: false, melee: false, pellets: 1, price: 11000, explosive: 0, recoil: 0.16, zoom: 4, knockback: 8, mobility: 0.9, tracer: 0xbfe8ff, blurb: 'Hold right mouse to scope. The one rifle a chopper crew fears' }),
   w('launcher', { label: 'Boom Tube', damage: 120, cooldown: 1.6, range: 160, spread: 0.01, automatic: false, melee: false, pellets: 1, price: 15000, explosive: 7, recoil: 0.2, zoom: 1.5, knockback: 10, mobility: 0.85, tracer: 0xff6b35, blurb: 'Rocket launcher. Explosions on impact' }),
   w('minigun', { label: 'Whirlwind Minigun', damage: 18, cooldown: 0.035, range: 90, spread: 0.06, automatic: true, melee: false, pellets: 1, price: 25000, explosive: 0, recoil: 0.008, zoom: 1.1, knockback: 2, mobility: 0.7, tracer: 0xffe08a, blurb: 'Six barrels of nonsense' }),
 ];
@@ -485,6 +485,8 @@ export interface ShotRequest {
 }
 
 /** Most guns you can carry at once (fists don't count). The rest stay in your locker. */
+/** Aim elevation limit (rad): near straight up or down (a helicopter overhead, the street below a roof). */
+export const AIM_PITCH_LIMIT = 1.45;
 export const CARRY_LIMIT = 4;
 
 export function carriedCount(p: PlayerState): number {
@@ -571,7 +573,7 @@ export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => numb
   const shots: ShotRequest[] = [];
   for (let i = 0; i < w.pellets; i++) {
     const yaw = (input.aimYaw ?? input.cameraYaw) + (rand() * 2 - 1) * spread;
-    const pitch = clamp((input.aimPitch ?? input.cameraPitch) + (rand() * 2 - 1) * spread * 0.5, -0.9, 0.9);
+    const pitch = clamp((input.aimPitch ?? input.cameraPitch) + (rand() * 2 - 1) * spread * 0.5, -AIM_PITCH_LIMIT, AIM_PITCH_LIMIT);
     const cp = Math.cos(pitch);
     shots.push({
       weapon: w,

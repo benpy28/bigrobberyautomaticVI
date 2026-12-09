@@ -585,6 +585,13 @@ on posts, two parked tanks. Trespassing 5 s = 3 stars; getting into a tank = 4 s
 heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
 hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to
 barricade junctions 110-230 m away that you can't see (they swing across the road out of sight).
+Two army helicopters sit on the helipad at the back of the yard (`base.heliSpots`, `sim.milHelis`): at 5 stars one
+scrambles, at 6 both; they hunt with the police helicopter's AI (must see you) and the door gunner fires through
+`policeShot` (line of sight, cover works); stood down they fly home and land.
+Aiming covers near straight up / down (`AIM_PITCH_LIMIT` 1.45 rad; the camera boom stays low when you look up).
+Your rounds hit helicopters against the real airframe (`heliRayHit`: body + tail boom turned to its heading), but
+small arms barely scratch one (`HELI_ROUNDS_TO_DOWN`: ~3,000 pistol rounds, ~300 rifle rounds, 60 from the .50);
+explosives as before. Shooting a crewed one is assaulting police; brought down it falls (`stepHeliFall`), crew dead.
 
 ## Gangs
 

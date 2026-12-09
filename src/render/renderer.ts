@@ -20,7 +20,7 @@ import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { doorShown, newDoor, stepDoor } from './carDoor';
 import type { DoorState } from './carDoor';
 import { speed, forwardSpeed } from '../vehicle/vehicle';
-import { WEAPONS, type WeaponId } from '../player/player';
+import { AIM_PITCH_LIMIT, WEAPONS, type WeaponId } from '../player/player';
 import { magCapacity, npcReloadTime } from '../player/magazine';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
@@ -105,6 +105,8 @@ export class GameRenderer {
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
   private heliTail: THREE.Mesh;
+  /** Army helicopters (simple olive airframes, one per sim.milHelis entry). */
+  private milHeliViews: { root: THREE.Group; rotor: THREE.Mesh }[] = [];
   private spot: THREE.SpotLight;
   private spotCone: THREE.Mesh;
   private pickups = new Map<number, THREE.Object3D>();
@@ -1109,7 +1111,7 @@ export class GameRenderer {
     const pf = this.prefs;
     const k = this.sim.playerVehicle ? pf.sensDrive : aimed ? pf.sensAim : pf.sensFoot;
     this.yaw = wrapAngle(this.yaw - dx * sens * k);
-    this.pitch = clamp(this.pitch + dy * sens * k * (pf.invertY ? -1 : 1), -0.5, 1.25);
+    this.pitch = clamp(this.pitch + dy * sens * k * (pf.invertY ? -1 : 1), -AIM_PITCH_LIMIT, AIM_PITCH_LIMIT);
     if (dx !== 0 || dy !== 0) this.lastMouse = this.elapsed;
   }
 
@@ -1212,8 +1214,10 @@ export class GameRenderer {
       dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
       fov = fov0 / (1 + this.aimBlend * (this.zoom() - 1));
     }
-    const cp = Math.cos(this.pitch);
-    const dir = this.dirV.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    // Looking up past ~30 degrees the boom stays low behind you and only the view tilts (aiming at a helicopter).
+    const boomPitch = Math.max(this.pitch, -0.55);
+    const cp = Math.cos(boomPitch);
+    const dir = this.dirV.set(-Math.sin(this.yaw) * cp, Math.sin(boomPitch), -Math.cos(this.yaw) * cp);
     if (this.cinematic) {
       // A longer lens from further back: flatter perspective, like a camera car.
       dist *= 1.35;
@@ -1394,6 +1398,7 @@ export class GameRenderer {
     this.drawVehicles(frameDt);
     this.drawPeople();
     this.drawHeli();
+    this.drawMilHelis();
     this.drawPickups();
     this.drawCameras();
     this.effects.update(sim, frameDt, this.camera.position, this.sky.night);
@@ -2395,6 +2400,49 @@ export class GameRenderer {
       this.spotCone.lookAt(to);
       this.spotCone.rotateX(-Math.PI / 2);
       (this.spotCone.material as THREE.MeshBasicMaterial).color.setHex(h.seesPlayer ? 0xff8090 : 0xcfe8ff);
+    }
+  }
+
+  /** Army helicopters: on the pad (rotor still) or flying; a wreck lies dark where it fell. */
+  private drawMilHelis(): void {
+    const list = this.sim.milHelis;
+    while (this.milHeliViews.length < list.length) {
+      const root = new THREE.Group();
+      const olive = mat(0x4b5320, { metal: 0.3, rough: 0.6 });
+      const body = new THREE.Mesh(SPHERE, olive);
+      body.scale.set(1.6, 1.4, 2.6);
+      root.add(body);
+      const glass = new THREE.Mesh(SPHERE, mat(0x1c2620, { metal: 0.6, rough: 0.15 }));
+      glass.scale.set(1.3, 1.0, 1.4);
+      glass.position.set(0, 0.2, 1.4);
+      root.add(glass);
+      const tail = new THREE.Mesh(BOX, olive);
+      tail.scale.set(0.35, 0.35, 5);
+      tail.position.set(0, 0.3, -4);
+      root.add(tail);
+      const rotor = new THREE.Mesh(BOX, mat(0x111111));
+      rotor.scale.set(11, 0.06, 0.4);
+      rotor.position.y = 1.6;
+      root.add(rotor);
+      for (const s of [-1, 1]) {
+        const skid = new THREE.Mesh(BOX, mat(0x111111));
+        skid.scale.set(0.12, 0.12, 3.4);
+        skid.position.set(s * 1.1, -1.5, 0);
+        root.add(skid);
+      }
+      this.scene.add(root);
+      this.milHeliViews.push({ root, rotor });
+    }
+    for (let i = 0; i < this.milHeliViews.length; i++) {
+      const view = this.milHeliViews[i];
+      const h = list[i];
+      view.root.visible = !!h;
+      if (!h) continue;
+      const wreck = !h.alive && !!h.crashed;
+      view.root.position.set(h.x, h.y - (wreck ? 0.9 : 0), h.z);
+      view.root.rotation.set(h.alive && !h.parked ? 0.1 : wreck ? 0.12 : h.alive ? 0 : 0.45, h.heading, wreck ? 0.32 : 0);
+      view.rotor.visible = !wreck;
+      if (!h.parked) view.rotor.rotation.y = h.rotor;
     }
   }
 

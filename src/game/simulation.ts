@@ -14,7 +14,7 @@ import type { FootBox, FootWorld } from '../core/footCollision';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId, WeaponSpec, AIM_PITCH_LIMIT,
 } from '../player/player';
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
@@ -54,7 +54,7 @@ import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
   PoliceUnit, ARREST_HEIGHT, ARREST_REACH, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
 } from '../ai/police';
-import { HELI_CRUISE_Y } from '../ai/heli';
+import { HELI_CRUISE_Y, heliRayHit, heliRoundDamage, stepHeliFall } from '../ai/heli';
 import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
@@ -78,6 +78,8 @@ export const SELF_DEFENCE_WINDOW = 5;
 export const GUNSHOT_SCARE = 45;
 /** Officers aboard the police helicopter. */
 export const HELI_CREW = 2;
+/** A parked helicopter's body centre above the pad (it stands on its skids). */
+export const MIL_HELI_REST = 1.5;
 /** From this many stars a bus driver or the cable car gripman may refuse to let you on. */
 export const TRANSIT_REFUSE_STARS = 3;
 
@@ -285,6 +287,8 @@ export class Simulation {
   readonly police = new Map<number, PoliceUnit>();
   peds: PedState[] = [];
   heli: Helicopter | null = null;
+  /** Army helicopters on Fort Bayview's pad (they scramble at 5-6 stars). */
+  readonly milHelis: Helicopter[] = [];
 
   player: PlayerState;
   mode: ModeState = initialModeState();
@@ -468,6 +472,7 @@ export class Simulation {
         this.keyed.add(tk.id);
         this.moored.add(tk.id); // never despawns
       }
+      for (const s of this.city.base.heliSpots) this.milHelis.push(this.parkedMilHeli(s.x, s.z, s.heading));
     }
     // Clerks behind every shop counter.
     for (const l of this.locations) this.spawnClerk(l.building);
@@ -797,6 +802,7 @@ export class Simulation {
     if (this.metro) {
       for (const u of this.police.values()) u.seesPlayer = false;
       if (this.heli) this.heli.seesPlayer = false;
+      for (const h of this.milHelis) h.seesPlayer = false;
       return false;
     }
     for (const [id, u] of this.police) {
@@ -814,6 +820,7 @@ export class Simulation {
       }
     }
     if (this.heli?.alive && this.heli.seesPlayer) any = true;
+    for (const h of this.milHelis) if (h.alive && !h.parked && h.seesPlayer) any = true;
     const pb = this.vehicleById(this.patrolBoat);
     if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
     return any;
@@ -1875,18 +1882,17 @@ export class Simulation {
         this.crime('vandalism', c.x, c.z);
       });
     }
-    const heli = this.heli;
-    if (heli?.alive) {
-      const t2 = rayCircle(s.ox, s.oz, hx, hz, heli.x, heli.z, 4);
-      if (t2 >= 0) {
-        const t = t2 / h;
-        const y = s.oy + s.dy * t;
-        if (Math.abs(y - heli.y) < 3) consider(t, () => {
-          heli.health -= s.weapon.damage * this.damageMult();
-          this.sparks.push({ x: heli.x, y: heli.y, z: heli.z, t: 0.2, big: false });
-          if (heli.health <= 0) this.heliDown(true);
-        });
-      }
+    // Helicopters (the police one, the army's, flying or on the pad): the airframe, in 3D. Small arms
+    // barely scratch one (heliRoundDamage); explosives as ever.
+    for (let k = -1; k < this.milHelis.length; k++) {
+      const heli = k < 0 ? this.heli : this.milHelis[k];
+      if (!heli?.alive) continue;
+      const t = heliRayHit(heli, s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax);
+      if (t < 0) continue;
+      const hx2 = s.ox + s.dx * t;
+      const hy2 = s.oy + s.dy * t;
+      const hz2 = s.oz + s.dz * t;
+      consider(t, () => this.roundIntoHeli(heli, k, hx2, hy2, hz2, s.weapon));
     }
     const res = hit as Hit | null;
     const tEnd = res ? res.t : tMax;
@@ -1994,10 +2000,12 @@ export class Simulation {
       if (was && !v.alive) this.onVehicleDestroyed(v);
     }
     this.blastSurroundings(x, y, z, radius, reach, byPlayer);
-    const h = this.heli;
-    if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
-      h.health -= power * 1.5;
-      if (h.health <= 0) this.heliDown(byPlayer);
+    for (let k = -1; k < this.milHelis.length; k++) {
+      const h = k < 0 ? this.heli : this.milHelis[k];
+      if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
+        h.health -= power * 1.5;
+        if (h.health <= 0) this.heliDown(h, byPlayer);
+      }
     }
     if (!byPlayer) this.alarm(x, z, EARSHOT);
     this.blastPlayer(x, y, z, radius, power * 0.6);
@@ -2400,13 +2408,97 @@ export class Simulation {
   }
 
   /** The helicopter is going down (shot or caught in a blast). */
-  private heliDown(byPlayer: boolean): void {
-    const h = this.heli;
-    if (!h || !h.alive) return;
+  private heliDown(h: Helicopter, byPlayer: boolean): void {
+    if (!h.alive) return;
     h.alive = false;
     h.seesPlayer = false;
     h.byPlayer = byPlayer;
     if (byPlayer) this.crime('policeVehicleDestroyed', h.x, h.z);
+  }
+
+  /**
+   * One of your rounds hits a helicopter (`k`: -1 the police one, else the army's): a spark, a sliver of
+   * damage (heliRoundDamage: it takes hundreds of rifle rounds), and shooting at a crewed one is
+   * assaulting police (once per 6 s). Enough of it and it goes down (stepHeliFall).
+   */
+  private roundIntoHeli(h: Helicopter, k: number, x: number, y: number, z: number, w: WeaponSpec): void {
+    h.health -= heliRoundDamage(w.id, w.explosive > 0, w.damage) * this.damageMult();
+    this.sparks.push({ x, y, z, t: 0.2, big: false });
+    if (this.freshHit(-1_000_000 - (k + 1))) this.crime(h.parked ? 'vandalism' : 'assaultPolice', h.x, h.z);
+    if (h.health <= 0) this.heliDown(h, true);
+  }
+
+  /** An army helicopter sitting on its pad at Fort Bayview. */
+  private parkedMilHeli(x: number, z: number, heading: number): Helicopter {
+    const h = createHelicopter(x, z, this.city.groundHeight(x, z) + MIL_HELI_REST);
+    h.military = true;
+    h.parked = true;
+    h.heading = heading;
+    h.homeX = x;
+    h.homeZ = z;
+    h.homeHeading = heading;
+    h.lightX = x;
+    h.lightZ = z;
+    return h;
+  }
+
+  /**
+   * The army's helicopters: at 5 stars one scrambles (6: both), hunts like the police one (it has to see
+   * you: heli.ts) and its door gunner fires traced rounds at you (policeShot: real line of sight, cover
+   * works). Once it's over they fly home and land; a wreck is replaced once you're well away.
+   */
+  private stepMilHelis(ctx: AiContext, intel: PoliceIntel, dt: number): void {
+    const stars = this.wanted.stars;
+    const want = stars >= 6 ? 2 : stars >= 5 ? 1 : 0;
+    let up = 0;
+    for (const h of this.milHelis) if (h.alive && !h.parked) up++;
+    for (let i = 0; i < this.milHelis.length; i++) {
+      let h = this.milHelis[i];
+      if (h.parked && h.alive) {
+        if (up < want) {
+          h.parked = false;
+          h.track = 'search';
+          up++;
+          this.notify('Army helicopter scrambled from Fort Bayview');
+        }
+        continue;
+      }
+      if (!h.alive) {
+        if (h.parked) h.crashed = true; // blown up on the pad
+        else stepHeliFall(h, this.city, dt);
+        if (h.crashed && !h.wreckDone) this.heliCrash(h);
+        // The wreck is cleared away (and a fresh one parked) once you're far off and it's over.
+        if (h.crashed && stars === 0 && dist(h.homeX ?? h.x, h.homeZ ?? h.z, this.px, this.pz) > 260 && dist(h.x, h.z, this.px, this.pz) > 200) {
+          h = this.milHelis[i] = this.parkedMilHeli(h.homeX ?? h.x, h.homeZ ?? h.z, h.homeHeading ?? 0);
+        }
+        continue;
+      }
+      if (stars > 0) {
+        h.y += Math.max(0, HELI_CRUISE_Y - h.y) * Math.min(1, dt * 0.6); // climb out
+        const shoot = stepHelicopter(h, ctx, intel, dt);
+        if (shoot > 0) this.policeShot(h.x, h.y - 2, h.z, Math.min(0.45, shoot * 1.3), 'heli');
+        continue;
+      }
+      // Stood down: fly home and land on the pad.
+      h.rotor += dt * 30;
+      h.seesPlayer = false;
+      const hx = h.homeX ?? h.x;
+      const hz = h.homeZ ?? h.z;
+      const dx = hx - h.x;
+      const dz = hz - h.z;
+      const d = Math.hypot(dx, dz);
+      const sp = Math.min(30, d);
+      h.x += (dx / (d || 1)) * sp * dt;
+      h.z += (dz / (d || 1)) * sp * dt;
+      if (d > 1) h.heading = Math.atan2(dx, dz);
+      const pad = this.city.groundHeight(hx, hz) + MIL_HELI_REST;
+      if (d < 30) h.y += (pad - h.y) * Math.min(1, dt);
+      if (d < 1 && h.y < pad + 0.5) {
+        const hp = h.health;
+        h = this.milHelis[i] = this.parkedMilHeli(hx, hz, h.homeHeading ?? 0);
+        h.health = hp;
+      }
+    }
   }
 
   /** It hit the ground or a roof: it goes up, and the crew of two is dead (your killings if you brought it down). */
@@ -2414,7 +2506,7 @@ export class Simulation {
     h.wreckDone = true;
     this.explode(h.x, h.y + 1, h.z, 8, 140, !!h.byPlayer);
     this.effectsShake = Math.max(this.effectsShake, dist(h.x, h.z, this.px, this.pz) < 80 ? 0.8 : 0.2);
-    if (!h.byPlayer) return;
+    if (!h.byPlayer || h.parked) return; // nobody aboard one on the pad
     for (let i = 0; i < HELI_CREW; i++) {
       this.stats.kills++;
       this.crime('policeKilled', h.x, h.z);
@@ -2866,6 +2958,7 @@ export class Simulation {
       if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot, 'heli');
       if (this.heli.crashed && !this.heli.wreckDone) this.heliCrash(this.heli);
     }
+    this.stepMilHelis(ctx, intel, dt);
     this.lap('police');
   }
 
@@ -4711,7 +4804,7 @@ export class Simulation {
   private fireTankGun(v: VehicleState, input: InputFrame): void {
     this.tankGunCd = 2.5;
     const yaw = input.aimYaw ?? input.cameraYaw;
-    const pitch = Math.max(-0.2, Math.min(0.5, input.aimPitch ?? input.cameraPitch));
+    const pitch = Math.max(-AIM_PITCH_LIMIT, Math.min(AIM_PITCH_LIMIT, input.aimPitch ?? input.cameraPitch));
     const launcher = WEAPONS.find((w) => w.id === 'launcher')!;
     const shell = { ...launcher, damage: 220, explosive: 7, range: 180, tracer: 0xffd166 };
     const f = forward(yaw);
@@ -7135,6 +7228,7 @@ export class Simulation {
   policeSearchingArea(): boolean {
     if (this.wanted.stars === 0) return false;
     if (this.heli?.alive) return true;
+    for (const h of this.milHelis) if (h.alive && !h.parked) return true;
     if (this.wanted.stars >= CITYWIDE_STARS) return [...this.police.values()].some((u) => u.mode !== 'leave');
     const c = this.searchCentre();
     const r = this.searchRadius() + 40;

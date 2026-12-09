@@ -90,11 +90,75 @@ export interface Helicopter {
   sweepAng: number;
   /** Clear 3D line of sight to you this step (debug / tests). */
   los: boolean;
+  /** An army helicopter from Fort Bayview (a door gunner; it hunts at 5-6 stars). */
+  military?: boolean;
+  /** Sitting on its pad (no crew aboard, rotor still). */
+  parked?: boolean;
+  /** Where it parks (army helicopters). */
+  homeX?: number;
+  homeZ?: number;
+  homeHeading?: number;
+}
+
+export const HELI_HEALTH = 450;
+
+/**
+ * Small arms barely scratch a helicopter (armoured floor, self-sealing tanks; most rounds go
+ * through skin and out): roughly how many hits each gun needs to bring one down. Explosives (the
+ * launcher, a blast) do their full damage as before.
+ */
+export const HELI_ROUNDS_TO_DOWN: Record<string, number> = {
+  pistol: 3000,
+  revolver: 1500,
+  smg: 4000,
+  /** Per pellet: nine to a shell, ~2,000 shells. */
+  shotgun: 18000,
+  autoshotgun: 16000,
+  rifle: 300,
+  lmg: 280,
+  minigun: 450,
+  /** A .50 calibre rifle really can bring one down. */
+  sniper: 60,
+};
+
+/** Damage one of your rounds does to a helicopter (before your damage buff). */
+export function heliRoundDamage(weaponId: string, explosive: boolean, damage: number): number {
+  if (explosive) return damage;
+  const n = HELI_ROUNDS_TO_DOWN[weaponId] ?? 3000;
+  return HELI_HEALTH / n;
+}
+
+/** The airframe for hit tests (heli-local metres: x right, y up, z forward; matches the drawn model). */
+const HELI_BODY = { hw: 1.5, y0: -1.4, y1: 1.3, z0: -2.6, z1: 2.6 };
+const HELI_TAIL = { hw: 0.3, y0: 0, y1: 0.7, z0: -6.6, z1: -2.4 };
+const HELI_PARTS = [HELI_BODY, HELI_TAIL];
+
+/**
+ * Where a ray (origin o, direction d, up to tMax in units of d) first meets the helicopter's body
+ * or tail boom, or -1. A real 3D test against the airframe turned to its heading (not a cylinder).
+ */
+export function heliRayHit(h: Helicopter, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tMax: number): number {
+  const s = Math.sin(h.heading);
+  const c = Math.cos(h.heading);
+  // Into the helicopter's frame: forward (sin h, cos h), right (-cos h, sin h).
+  const rx = ox - h.x;
+  const rz = oz - h.z;
+  const lox = rx * -c + rz * s;
+  const loz = rx * s + rz * c;
+  const ldx = dx * -c + dz * s;
+  const ldz = dx * s + dz * c;
+  const ly = oy - h.y;
+  let best = -1;
+  for (const b of HELI_PARTS) {
+    const t = rayVsBox3(lox, ly, loz, ldx, dy, ldz, -b.hw, b.y0, b.z0, b.hw, b.y1, b.z1, tMax);
+    if (t >= 0 && (best < 0 || t < best)) best = t;
+  }
+  return best;
 }
 
 export function createHelicopter(x: number, z: number, y = 55): Helicopter {
   return {
-    x, z, y, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: 450, alive: true, seesPlayer: false, shootCd: 2, sweep: 0, rotor: 0, vy: 0,
+    x, z, y, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: HELI_HEALTH, alive: true, seesPlayer: false, shootCd: 2, sweep: 0, rotor: 0, vy: 0,
     track: 'search', dwell: 0, lostFor: 0, lastX: x, lastZ: z, lastVx: 0, lastVz: 0, lastSeenAt: -999,
     estX: x, estZ: z, estVx: 0, estVz: 0, lvx: 0, lvz: 0, orbit: 0, sweepAng: 0, los: false,
   };
