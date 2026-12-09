@@ -3,6 +3,8 @@
  * tests can drive the game without a browser. `InputManager` is the browser
  * implementation (keyboard + mouse + pointer lock).
  */
+import { acceptMouse, mouseResync, newMouseFilter } from './mouseFilter';
+
 export interface InputFrame {
   moveX: number; // -1 left .. +1 right (A/D)
   moveZ: number; // -1 back .. +1 forward (W/S)
@@ -78,6 +80,8 @@ export class InputManager {
   mouseDY = 0;
   wheel = 0;
   locked = false;
+  /** Mouse-look outlier filter state (`mouseFilter.dropped` counts rejected events). */
+  readonly mouseFilter = newMouseFilter();
 
   constructor(readonly target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
@@ -108,9 +112,14 @@ export class InputManager {
     target.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === target;
+      mouseResync(this.mouseFilter, performance.now());
     });
+    window.addEventListener('focus', () => mouseResync(this.mouseFilter, performance.now()));
+    document.addEventListener('visibilitychange', () => mouseResync(this.mouseFilter, performance.now()));
     window.addEventListener('mousemove', (e) => {
       if (!this.locked) return;
+      // Chromium's pointer lock now and then reports one huge bogus jump: dropped (mouseFilter.ts).
+      if (!acceptMouse(this.mouseFilter, e.movementX, e.movementY, e.timeStamp || performance.now())) return;
       this.mouseDX += e.movementX;
       this.mouseDY += e.movementY;
     });
