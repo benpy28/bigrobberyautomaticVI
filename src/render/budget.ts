@@ -169,6 +169,18 @@ export class KindRefs {
 }
 
 /**
+ * Ultra's sun shadow map size for the Shadows setting. Low halves it (at most 2048); High is the full
+ * 4096 on desktop but never more than the budget on a phone: two 4096 cascades are 256 MB, a quarter
+ * of what iOS gives a tab, and the High setting used to force them there. A software GPU gets 1536.
+ */
+export function ultraShadowSize(b: RenderBudget, setting: 'auto' | 'off' | 'low' | 'high', soft: boolean): number {
+  const size = soft ? Math.min(1536, b.shadowMap) : b.shadowMap;
+  if (setting === 'low') return Math.min(2048, size);
+  if (setting === 'high' && !soft) return b.name === 'phone' ? b.shadowMap : 4096;
+  return size;
+}
+
+/**
  * The fixed GPU allocations a budget implies at a canvas size (MB): the sun's two shadow cascades
  * (depth + the colour attachment three gives the shadow target), the two ground canvases (mipmapped
  * RGBA8) and the post chain's full-size half-float targets (the multisampled scene target and its

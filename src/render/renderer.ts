@@ -42,7 +42,7 @@ import { partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
-import { DESKTOP_ULTRA, KindRefs, uploadStages, type RenderBudget } from './budget';
+import { DESKTOP_ULTRA, KindRefs, ultraShadowSize, uploadStages, type RenderBudget } from './budget';
 import { canvasFreeing, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
@@ -266,7 +266,8 @@ export class GameRenderer {
       sun.shadow.dispose();
       sun.shadow = sh;
       const soft = /swiftshader|llvmpipe|software/i.test(this.gpuName());
-      const size = soft ? Math.min(1536, budget.shadowMap) : budget.shadowMap;
+      // Settings: Low halves the map, High is the full 4096 on desktop (a phone stays on its budget).
+      const size = ultraShadowSize(budget, opts.shadows ?? 'auto', soft);
       sh.mapSize.set(size, size);
       sh.camera.near = 0.5;
       sh.camera.far = 650;
@@ -274,9 +275,6 @@ export class GameRenderer {
       sh.radius = 2.2;
       sh.bias = -0.00004;
       sh.normalBias = 0.05;
-      // Settings: Low halves the map, High is the full 4096 even on a smaller budget.
-      if (opts.shadows === 'low') sh.mapSize.set(Math.min(2048, size), Math.min(2048, size));
-      if (opts.shadows === 'high' && !soft) sh.mapSize.set(4096, 4096);
       // Shadows are drawn once per frame (not again for the AO pass's own render).
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;

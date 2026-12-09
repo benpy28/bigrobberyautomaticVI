@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget, uploadStages } from '../src/render/budget';
+import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget, ultraShadowSize, uploadStages } from '../src/render/budget';
 import { ULTRA_BOOT_OK_AFTER, ULTRA_TOUCH_RATIO, ultraBootGuard } from '../src/render/mobilePreset';
 
 describe('Ultra memory budgets', () => {
@@ -48,6 +48,18 @@ describe('Ultra memory budgets', () => {
     expect(desktop - phone).toBeGreaterThan(250);
     // The full 3x screen would not be cheap even on the phone budget: the cap matters.
     expect(fixedGpuMB(PHONE_ULTRA, 852, 393, 3)).toBeGreaterThan(phone + 60);
+  });
+
+  it('the Shadows setting never takes a phone past its shadow budget', () => {
+    // Desktop: High is the full 4096, Low at most 2048, Preset the budget; a software GPU 1536.
+    expect(ultraShadowSize(DESKTOP_ULTRA, 'high', false)).toBe(4096);
+    expect(ultraShadowSize(DESKTOP_ULTRA, 'auto', false)).toBe(4096);
+    expect(ultraShadowSize(DESKTOP_ULTRA, 'low', false)).toBe(2048);
+    expect(ultraShadowSize(DESKTOP_ULTRA, 'high', true)).toBe(1536);
+    // Phone: High used to force two 4096 cascades (256 MB); it stays at the budget's 2048 (64 MB).
+    for (const s of ['auto', 'high', 'low'] as const) expect(ultraShadowSize(PHONE_ULTRA, s, false)).toBe(PHONE_ULTRA.shadowMap);
+    const at = (size: number) => fixedGpuMB({ ...PHONE_ULTRA, shadowMap: size }, 852, 393, ULTRA_TOUCH_RATIO.max);
+    expect(at(4096) - at(ultraShadowSize(PHONE_ULTRA, 'high', false))).toBeGreaterThan(180);
   });
 });
 
