@@ -355,6 +355,12 @@ let bootCleared = false;
 let shownFor = 0;
 let shownMark = 0;
 const SHOWN_MARKS = [1, 5, 15];
+// Over the canvas, under the HUD (the death screen's big text stays on top of the black).
+const coverEl = document.createElement('div');
+coverEl.style.cssText = 'position:fixed;inset:0;background:#000;pointer-events:none;opacity:0';
+coverEl.hidden = true;
+canvas.after(coverEl);
+let coverShown = 0;
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
   if (shownMark < SHOWN_MARKS.length && frameDt > 0 && frameDt < 1 && (shownFor += frameDt) >= SHOWN_MARKS[shownMark]) {
@@ -426,6 +432,13 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   prof.mark('view');
   const frozen = paused || hud.fullMap.open || inventory.open;
   view.render(frozen ? 0 : frameDt, aiming, frozen ? 1 : alpha);
+  // Respawn cut: black over the jump while the new surroundings are built (renderer's respawnCover.ts).
+  const cov = view.cover;
+  if (cov !== coverShown) {
+    coverShown = cov;
+    coverEl.style.opacity = cov.toFixed(3);
+    coverEl.hidden = cov <= 0;
+  }
   prof.mark('hud');
   hud.update(view.yaw, frameDt);
   touch.update();
@@ -455,7 +468,7 @@ canvas.addEventListener('webglcontextlost', (e) => {
 
 // Exposed for debugging in the browser console.
 (window as unknown as { game: unknown }).game = {
-  sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally,
+  sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally, prof,
   // settings: `game.settings()` reads them, `game.setSettings({ blood: 'off' })` changes (and saves) some
   settings: () => settings,
   setSettings: (patch: Partial<Settings>) => settingsMenuSet({ ...settings, ...patch }),

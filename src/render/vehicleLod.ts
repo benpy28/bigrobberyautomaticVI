@@ -454,12 +454,14 @@ export const BUILD_BUDGET_MS = 3;
 export const BUILD_NOW_DIST = 45;
 
 /**
- * Build a new car's model this frame? Candidates come nearest first. The player's car and near
- * ones always; ones beyond the draw distance wait until they come into range; the rest while the
- * frame's budget lasts (they appear a frame or two later, far away).
+ * Build a new car's model this frame? Candidates come nearest first. The player's car and near ones
+ * in view always; ones beyond the draw distance wait until they come into range; the rest while the
+ * frame's budget lasts (they appear a frame or two later, far away or out of view). A near car out
+ * of view (`seen` false: parked cars filling the kerbs behind and beside a fast car) waits for the
+ * budget too: forcing every one of them into one frame was a driving hitch.
  */
-export function admitBuild(spentMs: number, dist: number, drawDist: number, must: boolean): boolean {
-  if (must || dist < BUILD_NOW_DIST) return true;
+export function admitBuild(spentMs: number, dist: number, drawDist: number, must: boolean, seen = true): boolean {
+  if (must || (dist < BUILD_NOW_DIST && seen)) return true;
   if (dist > drawDist) return false;
   return spentMs < BUILD_BUDGET_MS;
 }

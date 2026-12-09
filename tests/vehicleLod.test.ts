@@ -78,6 +78,10 @@ describe('new car models per frame', () => {
     expect(admitBuild(0, 300, 700, false)).toBe(true);
     expect(admitBuild(BUILD_BUDGET_MS + 0.1, 300, 700, false)).toBe(false);
     expect(admitBuild(0, 701, 700, false)).toBe(false);
+    // near but out of view: only within the budget
+    expect(admitBuild(0, 10, 700, false, false)).toBe(true);
+    expect(admitBuild(BUILD_BUDGET_MS + 0.1, 10, 700, false, false)).toBe(false);
+    expect(admitBuild(BUILD_BUDGET_MS + 0.1, 10, 700, false, true)).toBe(true);
   });
 });
 

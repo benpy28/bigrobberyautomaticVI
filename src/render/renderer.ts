@@ -59,7 +59,8 @@ import { programReport, shaderWatch } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
-import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
+import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
+import { admitBuild, applyLod, BUILD_NOW_DIST, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -155,6 +156,17 @@ export class GameRenderer {
   private lamps: { x: number; y: number; z: number; prop: number; warm: boolean }[] = [];
   private lampPick = 0;
   private lastCamPos = new THREE.Vector3();
+  /** Respawn cut (respawnCover.ts): the black over the jump and the catch-up builds behind it. */
+  private coverState = newCover();
+  /** 0 clear .. 1 black: main.ts lays it over the canvas. */
+  get cover(): number {
+    return this.coverState.cover;
+  }
+  private prevCam = new THREE.Vector3(NaN, 0, 0);
+  /** Nothing near the camera was left to build last frame (interior chunks, car models). */
+  private nearReady = true;
+  /** New cars within BUILD_NOW_DIST still without a model (catch-up after a cut). */
+  private nearCarsPending = 0;
   private roll = 0;
   /** Ultra "cinematic mode" (C): letterbox, no HUD, longer lens, shallower focus. */
   cinematic = false;
@@ -1353,6 +1365,16 @@ export class GameRenderer {
 
     this.effects.shake = Math.max(this.effects.shake, sim.effectsShake);
     this.updateCamera(frameDt, aiming);
+    {
+      // A cut (respawn, teleport, metro): build the new surroundings over a few frames, behind black
+      // if the death screen faded out to it (respawnCover.ts).
+      const cp = this.camera.position;
+      const cut = Number.isFinite(this.prevCam.x) && cp.distanceToSquared(this.prevCam) > CUT_DIST * CUT_DIST;
+      this.prevCam.copy(cp);
+      stepCover(this.coverState, frameDt, !!sim.death && sim.death.timer < COVER_LEAD, cut, this.nearReady);
+      if (this.coverState.readyNow) this.cine?.resetExposure();
+    }
+    const catching = catchingUp(this.coverState);
     const focus = this.focusV.set(p.x, p.y, p.z);
     const wx = sim.weather;
     const overcast = wx.kind === 'clear' ? 0 : wx.intensity * (wx.kind === 'rain' ? 1 : 0.6);
@@ -1404,12 +1426,13 @@ export class GameRenderer {
 
     this.cullInteriors();
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
-    this.cityView.streamInteriors?.(this.camera, frameDt);
+    this.cityView.streamInteriors?.(this.camera, frameDt, catching ? CATCH_UP_STREAM_MS : undefined);
     this.cityView.updateFar?.(this.camera);
     this.drawFallenProps();
     this.foliageView.update(sim.time);
     this.debrisView.update(sim);
     this.drawVehicles(frameDt);
+    this.nearReady = (this.cityView.interiorsNearMissing?.() ?? 0) === 0 && this.nearCarsPending === 0;
     this.drawPeople();
     this.drawHeli();
     this.drawMilHelis();
@@ -1813,6 +1836,11 @@ export class GameRenderer {
   }
 
   private pendingV: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
+  private pendPool: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
+  private buildFrustum = new THREE.Frustum();
+  private buildPS = new THREE.Matrix4();
+  private buildSphere = new THREE.Sphere();
+  private buildC = new THREE.Vector3();
   /**
    * Models for cars that just appeared (or were resprayed): nearest first, the near ones and the
    * player's at once, the rest within a small time budget per frame (vehicleLod.ts `admitBuild`).
@@ -1822,6 +1850,7 @@ export class GameRenderer {
     const cam = this.camera.position;
     const pend = this.pendingV;
     pend.length = 0;
+    let np = 0;
     for (const v of this.sim.vehicles) {
       const m = this.vehicles.get(v.id);
       if (m && m.color === v.color) continue;
@@ -1832,14 +1861,37 @@ export class GameRenderer {
         this.vehicles.delete(v.id);
         this.releaseKind(v.spec.kind);
       }
-      pend.push({ v, d: Math.hypot(v.x - cam.x, v.z - cam.z) });
+      // (pooled entries: cars past the draw distance are listed every frame)
+      const e = (this.pendPool[np++] ??= { v, d: 0 });
+      e.v = v;
+      e.d = Math.hypot(v.x - cam.x, v.z - cam.z);
+      pend.push(e);
     }
+    this.nearCarsPending = 0;
     if (!pend.length) return;
     pend.sort((a, b) => a.d - b.d);
     const t0 = performance.now();
     let built = 0;
+    // After a cut nothing is forced into one frame: nearest first within a bigger budget (behind the cover).
+    const catching = catchingUp(this.coverState);
+    // In view (with a margin, so a car just off the edge is there when the camera swings round).
+    const fr = this.buildFrustum;
+    if (!catching) {
+      this.camera.updateMatrixWorld();
+      fr.setFromProjectionMatrix(this.buildPS.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    }
     for (const { v, d } of pend) {
-      if (!admitBuild(performance.now() - t0, d, this.carDraw, v === this.sim.playerVehicle)) continue;
+      const must = v === this.sim.playerVehicle;
+      let ok: boolean;
+      if (catching) ok = must || (d <= this.carDraw && performance.now() - t0 < CATCH_UP_CARS_MS);
+      else {
+        const seen = d < BUILD_NOW_DIST && fr.intersectsSphere(this.buildSphere.set(this.buildC.set(v.x, v.y + 1, v.z), 9));
+        ok = admitBuild(performance.now() - t0, d, this.carDraw, must, seen);
+      }
+      if (!ok) {
+        if (d < BUILD_NOW_DIST) this.nearCarsPending++;
+        continue;
+      }
       const m: VehicleModel & { burnt: boolean; color: number; kind: string; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.carsHD), burnt: false, color: v.color, kind: v.spec.kind };
       m.root.name = 'car';
       m.geos = claimModel(m.root);

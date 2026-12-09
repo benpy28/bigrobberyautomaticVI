@@ -13,6 +13,7 @@
  * (the renderer rotates the instance matrices about the prop's base).
  */
 import * as THREE from 'three';
+import { prof } from './frameProfiler';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { City, TravelAxis } from '../world/city';
 import type { PropInstance } from './cityMesh';
@@ -790,9 +791,9 @@ interface FarMember {
 export class FarPacker {
   readonly group = new THREE.Group();
   private batches = 0;
-  private lods: { lod: THREE.LOD; x: number; y: number; z: number }[] = [];
+  private lods: { lod: THREE.LOD; x: number; y: number; z: number; cur: number }[] = [];
   private pending = new Map<string, FarMember[]>();
-  private chunks: { mesh: THREE.InstancedMesh; members: FarMember[]; fresh: boolean }[] = [];
+  private chunks: { mesh: THREE.InstancedMesh; members: FarMember[]; fresh: boolean; bound: THREE.Sphere }[] = [];
   nextBatch(): number {
     return this.batches++;
   }
@@ -806,7 +807,7 @@ export class FarPacker {
   /** The packer switches this cell's levels (not the renderer's LOD pass). */
   own(lod: THREE.LOD, c: THREE.Vector3): void {
     lod.autoUpdate = false;
-    this.lods.push({ lod, x: c.x, y: c.y, z: c.z });
+    this.lods.push({ lod, x: c.x, y: c.y, z: c.z, cur: -1 });
   }
   /** Make the chunk meshes (after every batch is built). */
   finish(): void {
@@ -823,35 +824,62 @@ export class FarPacker {
       mesh.onBeforeRender = src.onBeforeRender;
       mesh.matrixAutoUpdate = false;
       this.group.add(mesh);
+      // One bounding sphere for whatever the chunk holds (every member's own, joined; fallen props reach
+      // further than they stand): a refill no longer walks every instance to recompute it (a driving hitch).
+      const bound = new THREE.Sphere();
+      for (const m of members) {
+        if (!m.src.boundingSphere) m.src.computeBoundingSphere();
+        if (m.src.boundingSphere && m.src.count > 0) bound.isEmpty() ? bound.copy(m.src.boundingSphere) : bound.union(m.src.boundingSphere);
+      }
+      bound.radius += 20;
       // Left visible (and empty) until the first update, so the shader precompile meets it.
-      this.chunks.push({ mesh, members, fresh: true });
+      this.chunks.push({ mesh, members, fresh: true, bound });
     }
     this.pending.clear();
   }
-  /** Once per frame, before rendering: pick every cell's level and refill the chunks that changed. */
+  /**
+   * Once per frame, before rendering: pick every cell's level and refill the chunks that changed.
+   * Squared distances, and a cell's levels are only touched when its level changes (this ran over
+   * every cell of the map each frame).
+   */
   update(camera: THREE.Camera): void {
     const p = camera.position;
     const zoom = (camera as THREE.PerspectiveCamera).zoom ?? 1;
-    for (const { lod, x, y, z } of this.lods) {
-      const d = Math.hypot(x - p.x, y - p.y, z - p.z) / zoom;
-      const lv = lod.levels;
+    const z2 = zoom * zoom;
+    let changed = false;
+    for (const e of this.lods) {
+      const dx = e.x - p.x;
+      const dy = e.y - p.y;
+      const dz = e.z - p.z;
+      const d2 = (dx * dx + dy * dy + dz * dz) / z2;
+      const lv = e.lod.levels;
       let i = 1;
-      while (i < lv.length && d >= lv[i].distance) i++;
+      while (i < lv.length && d2 >= lv[i].distance * lv[i].distance) i++;
+      if (i - 1 === e.cur) continue;
+      e.cur = i - 1;
+      changed = true;
       for (let k = 0; k < lv.length; k++) lv[k].object.visible = k === i - 1;
-      (lod as unknown as { _currentLevel: number })._currentLevel = i - 1;
+      (e.lod as unknown as { _currentLevel: number })._currentLevel = i - 1;
     }
+    const t0 = performance.now();
+    let n = 0;
     for (const ch of this.chunks) {
       let dirty = ch.fresh;
       ch.fresh = false;
       for (const m of ch.members) {
-        const on = m.lod.getCurrentLevel() === m.level;
+        const on = changed ? m.lod.getCurrentLevel() === m.level : m.on;
         if (on !== m.on || (on && m.src.instanceMatrix.version !== m.ver)) dirty = true;
         m.on = on;
       }
-      if (dirty) FarPacker.fill(ch.mesh, ch.members);
+      if (dirty) {
+        FarPacker.fill(ch.mesh, ch.members, ch.bound);
+        n++;
+      }
     }
+    const ms = performance.now() - t0;
+    if (n && ms > 2) prof.note(`far refill ${n} ${ms.toFixed(0)} ms`);
   }
-  private static fill(mesh: THREE.InstancedMesh, members: FarMember[]): void {
+  private static fill(mesh: THREE.InstancedMesh, members: FarMember[], bound: THREE.Sphere): void {
     const mat = mesh.instanceMatrix.array as Float32Array;
     const col = mesh.instanceColor?.array as Float32Array | undefined;
     let n = 0;
@@ -867,11 +895,7 @@ export class FarPacker {
     mesh.visible = n > 0;
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    if (n > 0) {
-      mesh.computeBoundingSphere();
-      // Fallen props reach further than they stand.
-      if (mesh.boundingSphere) mesh.boundingSphere.radius += 20;
-    }
+    if (n > 0) (mesh.boundingSphere ??= new THREE.Sphere()).copy(bound);
   }
 }
 

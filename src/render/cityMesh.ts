@@ -47,6 +47,8 @@ export interface CityView {
    * overrides the frame budget (loading screen); returns the chunks in range still to build.
    */
   streamInteriors?: (camera: THREE.Camera, dt: number, budgetMs?: number) => number;
+  /** Ultra: interior chunks close to the camera still to build (the respawn cover waits for them). */
+  interiorsNearMissing?: () => number;
   /** Ultra: stand-ins of every interior material for the shader precompile (interiorsHD.ts). */
   interiorStandIns?: () => THREE.Object3D[];
   /** Small static detail hidden past a range from the camera (rangeCull.ts; the renderer culls it). */
@@ -999,5 +1001,5 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
 }

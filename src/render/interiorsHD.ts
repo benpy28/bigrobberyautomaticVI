@@ -2425,6 +2425,10 @@ const LOOKAHEAD_MAX = 150;
 /** Streaming time per frame (ms); a little more while a chunk close by is still missing. */
 const BUDGET = 3;
 const BUDGET_URGENT = 8;
+/** A chunk this close to the camera that isn't built is urgent (and the respawn cover waits for it). */
+const NEAR_R = 70;
+/** Time per frame for freeing the GPU buffers of dropped chunks (ms). */
+const FREE_MS = 1.5;
 
 interface Chunk {
   group: THREE.Group;
@@ -2452,6 +2456,8 @@ export interface InteriorsHDView {
   /** Once per frame (the renderer): stream chunks in and out around and ahead of the camera. `budgetMs` overrides
    * the frame budget (the loading screen). Returns how many chunks in range are still to build. */
   stream(camera: THREE.Camera, dt: number, budgetMs?: number): number;
+  /** Chunks within NEAR_R of the camera (at the last `stream`) that still aren't built. */
+  nearMissing(): number;
   /** Chunks built / being built / with kept parts (perf overlay). */
   stats(): { built: number; pending: number; baked: number };
   /**
@@ -2526,12 +2532,15 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
         const bi = c.buildings[c.next++];
         const b = city.buildings[bi];
         if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
+        const tb = performance.now();
         const r = makeRoom(b, bi);
         P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
         P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
         shell(r, P);
         furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
         for (const m of mach.get(bi) ?? []) machine(r, P, m);
+        const tr = performance.now() - tb;
+        if (tr > 4) prof.note(`room ${r.kind} ${tr.toFixed(0)} ms`);
       }
       c.baked = P.bake();
       c.extras = [...c.group.children];
@@ -2543,15 +2552,22 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
     }
     while (c.mi < c.baked.length) {
       if (budget.spent()) return false;
+      const tm = performance.now();
       c.group.add(bakedMesh(c.baked[c.mi++], geos, mats));
+      const tmm = performance.now() - tm;
+      if (tmm > 4) prof.note(`interior mesh ${tmm.toFixed(0)} ms`);
     }
     c.built = true;
     return true;
   };
+  // Meshes of dropped chunks wait here for their GPU buffers to be freed, a little each frame: freeing a
+  // whole chunk's at once (a respawn or a teleport drops several) took ~100 ms in one frame.
+  const toFree: THREE.InstancedMesh[] = [];
   const dropChunk = (c: Chunk): void => {
-    for (const ch of [...c.group.children]) {
+    for (let i = c.group.children.length - 1; i >= 0; i--) {
+      const ch = c.group.children[i];
       c.group.remove(ch);
-      if ((ch as THREE.InstancedMesh).isInstancedMesh) freeBakedMesh(ch as THREE.InstancedMesh);
+      if ((ch as THREE.InstancedMesh).isInstancedMesh) toFree.push(ch as THREE.InstancedMesh);
     }
     c.built = false;
     c.parts = null;
@@ -2579,6 +2595,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
   let vx = 0;
   let vz = 0;
   let clock = 0;
+  let near = 0;
   /**
    * Once a frame. `budgetMs` overrides the frame budget (the loading screen builds the chunks around
    * the spawn in one go, see GameRenderer.precompile). Returns how many chunks the plan wants built
@@ -2606,7 +2623,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
     for (const i of plan.build) {
       const c = chunks[i];
       c.used = clock;
-      if (!c.built && Math.hypot(c.cx - cx, c.cz - cz) < 70) urgent = true;
+      if (!c.built && Math.hypot(c.cx - cx, c.cz - cz) < NEAR_R) urgent = true;
     }
     budget.start(budgetMs ?? (urgent ? BUDGET_URGENT : BUDGET));
     for (const i of plan.build) {
@@ -2619,8 +2636,15 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       if (!doneNow) break;
     }
     let missing = 0;
-    for (const i of plan.build) if (!chunks[i].built) missing++;
+    near = 0;
+    for (const i of plan.build) {
+      const c = chunks[i];
+      if (c.built) continue;
+      missing++;
+      if (Math.hypot(c.cx - cx, c.cz - cz) < NEAR_R) near++;
+    }
     let dropped = false;
+    const tPlan = performance.now();
     for (const i of plan.drop) {
       const c = chunks[i];
       if (c.built || c.parts || c.mi > 0) {
@@ -2629,6 +2653,10 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       }
     }
     if (dropped) trimBaked();
+    // Free dropped meshes' buffers within FREE_MS (at least one a frame).
+    for (let k = 0; toFree.length && (k === 0 || performance.now() - tPlan < FREE_MS); k++) freeBakedMesh(toFree.pop()!);
+    const tDrop = performance.now() - tPlan;
+    if (tDrop > 4) prof.note(`interior drop ${tDrop.toFixed(0)} ms`);
     for (const c of chunks) {
       if (!c.built) continue;
       for (const ch of c.group.children) {
@@ -2646,5 +2674,5 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
   });
   const standIns = (): THREE.Object3D[] =>
     (Object.keys(mats) as MK[]).map((mk) => bakedMesh({ mk, gk: 'box', m: new Float32Array(16), c: new Float32Array(3), a: new Float32Array(4), b: new Float32Array(4) }, geos, mats));
-  return { group: root, chunks: chunks.map((c) => c.group), stream, stats, standIns };
+  return { group: root, chunks: chunks.map((c) => c.group), stream, nearMissing: () => near, stats, standIns };
 }
