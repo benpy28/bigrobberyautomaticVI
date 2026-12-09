@@ -22,7 +22,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { SKY_AIR_GLSL, setSkyAir, skyAirUniforms } from './atmosphere_glsl';
 import { GIPass } from './ssgi';
-import { TAAPass } from './taa';
+import { newOwnCar, OWN_CAR_GLSL, ownCarUniforms, setOwnCar, TAAPass, type OwnCar } from './taa';
 import { prof } from './frameProfiler';
 import type { AtmosState } from './skyPhysical';
 import { POST_PASSES, type PassId } from './bootTrail';
@@ -567,6 +567,7 @@ const FilmShader = {
     uProjInv: { value: new THREE.Matrix4() },
     uCamWorld: { value: new THREE.Matrix4() },
     uPrevViewProj: { value: new THREE.Matrix4() },
+    ...ownCarUniforms(),
     uMotion: { value: 0 },
     uFocus: { value: 6 },
     uAperture: { value: 0 },
@@ -584,6 +585,7 @@ const FilmShader = {
     uniform float uNear, uFar, uMotion, uFocus, uAperture, uMaxCoc, uTime, uNearBlur;
     uniform mat4 uProjInv, uCamWorld, uPrevViewProj;
     varying vec2 vUv;
+    ${OWN_CAR_GLSL}
 
     float rawDepth(vec2 uv) { return texture2D(tDepth, uv).x; }
     float linDepth(vec2 uv) {
@@ -637,7 +639,7 @@ const FilmShader = {
 
       // Camera motion blur (180-degree shutter).
       if (uMotion > 0.0) {
-        vec4 prev = uPrevViewProj * vec4(world, 1.0);
+        vec4 prev = uPrevViewProj * vec4(ownCarPrev(world), 1.0);
         vec2 puv = prev.xy / prev.w * 0.5 + 0.5;
         vec2 vel = (uv - puv) * uMotion;
         float len = length(vel * uRes);
@@ -781,6 +783,8 @@ export interface CineFrame {
   atmos: AtmosState;
   /** 0..1 the camera is inside a building (no aerial haze, tighter bloom). */
   indoor?: number;
+  /** The player's car: re-projected with its own motion by TAA and the motion blur (taa.ts `OwnCar`). */
+  car?: OwnCar | null;
 }
 
 export interface UltraOptions {
@@ -789,6 +793,8 @@ export interface UltraOptions {
   /** Passes left out (the crash kill switch). */
   skip?: readonly PassId[];
 }
+
+const NO_CAR = newOwnCar();
 
 export class UltraPipeline {
   readonly composer: EffectComposer;
@@ -1066,6 +1072,11 @@ export class UltraPipeline {
     (fu.uProjInv.value as THREE.Matrix4).copy(this.projJInv);
     (fu.uCamWorld.value as THREE.Matrix4).copy(cam.matrixWorld);
     (fu.uPrevViewProj.value as THREE.Matrix4).copy(this.prevVP);
+    const car = f.car && this.hasPrev ? f.car : NO_CAR;
+    setOwnCar(fu, car);
+    t.car.inv.copy(car.inv);
+    t.car.prev.copy(car.prev);
+    t.car.box.copy(car.box);
     fu.uMotion.value = this.hasPrev ? f.motion * Math.min(2, 1 / 60 / Math.max(dt, 1e-3)) * 0.5 : 0;
     fu.uFocus.value = f.focus;
     // Normal play: a faint softening of the far background only. Cinematic mode: a real shallow focus.

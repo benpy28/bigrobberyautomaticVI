@@ -12,6 +12,45 @@
 import * as THREE from 'three';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 
+/**
+ * The player's car moves with the camera, so re-projecting it as if it stood still (camera motion
+ * only) put its history ~a metre away at 50 m/s: TAA clipped it hard every frame (its edges crawled
+ * with the sub-pixel jitter) and the motion blur smeared it like the street rushing past. A pixel
+ * inside the car's box is re-projected with the car's own motion instead: world -> the car's frame
+ * now -> world where the car was last frame. One box test, no motion-vector buffer.
+ */
+export const OWN_CAR_GLSL = /* glsl */ `
+  uniform mat4 uCarInv, uCarPrev;
+  uniform vec4 uCarBox;
+  vec3 ownCarPrev(vec3 W) {
+    if (uCarBox.w < 0.5) return W;
+    vec3 l = (uCarInv * vec4(W, 1.0)).xyz;
+    if (any(greaterThan(abs(l), uCarBox.xyz))) return W;
+    return (uCarPrev * vec4(l, 1.0)).xyz;
+  }
+`;
+
+/** The player's car for the re-projection: its box (centred) now (inverse) and last frame, half sizes. */
+export interface OwnCar {
+  /** World -> the box's frame, this frame. */
+  inv: THREE.Matrix4;
+  /** The box's frame -> world, last frame. */
+  prev: THREE.Matrix4;
+  /** Half sizes (m); w: 1 on, 0 no car. */
+  box: THREE.Vector4;
+}
+export function newOwnCar(): OwnCar {
+  return { inv: new THREE.Matrix4(), prev: new THREE.Matrix4(), box: new THREE.Vector4() };
+}
+export function ownCarUniforms(): Record<string, THREE.IUniform> {
+  return { uCarInv: { value: new THREE.Matrix4() }, uCarPrev: { value: new THREE.Matrix4() }, uCarBox: { value: new THREE.Vector4() } };
+}
+export function setOwnCar(u: Record<string, THREE.IUniform>, c: OwnCar): void {
+  (u.uCarInv.value as THREE.Matrix4).copy(c.inv);
+  (u.uCarPrev.value as THREE.Matrix4).copy(c.prev);
+  (u.uCarBox.value as THREE.Vector4).copy(c.box);
+}
+
 const VERT = /* glsl */ `
   varying vec2 vUv;
   void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
@@ -25,6 +64,7 @@ const TAA_FRAG = /* glsl */ `
   uniform vec2 uTexel;
   uniform float uReset;
   varying vec2 vUv;
+  ${OWN_CAR_GLSL}
 
   vec3 toYCoCg(vec3 c) { return vec3(dot(c, vec3(0.25, 0.5, 0.25)), dot(c, vec3(0.5, 0.0, -0.5)), dot(c, vec3(-0.25, 0.5, -0.25))); }
   vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
@@ -75,7 +115,7 @@ const TAA_FRAG = /* glsl */ `
     float d = texture2D(tDepth, vUv).x;
     vec4 v = uProjInv * vec4(vUv * 2.0 - 1.0, min(d, 0.999999) * 2.0 - 1.0, 1.0);
     vec3 W = (uCamWorld * vec4(v.xyz / v.w, 1.0)).xyz;
-    vec4 pc = uPrevViewProj * vec4(W, 1.0);
+    vec4 pc = uPrevViewProj * vec4(ownCarPrev(W), 1.0);
     vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
     bool inside = pc.w > 0.0 && all(greaterThan(puv, vec2(0.0))) && all(lessThan(puv, vec2(1.0)));
 
@@ -146,6 +186,7 @@ export class TAAPass extends Pass {
       uPrevViewProj: { value: new THREE.Matrix4() },
       uTexel: { value: new THREE.Vector2(1, 1) },
       uReset: { value: 1 },
+      ...ownCarUniforms(),
     },
     vertexShader: VERT,
     fragmentShader: TAA_FRAG,
@@ -162,6 +203,8 @@ export class TAAPass extends Pass {
   readonly projInv = new THREE.Matrix4();
   readonly camWorld = new THREE.Matrix4();
   readonly prevViewProj = new THREE.Matrix4();
+  /** The player's car (re-projected with its own motion: see `OWN_CAR_GLSL`). */
+  readonly car = newOwnCar();
 
   /** The jitter for this frame in pixels (-0.5..0.5). */
   readonly jitter = new THREE.Vector2();
@@ -197,6 +240,7 @@ export class TAAPass extends Pass {
     (u.uProjInv.value as THREE.Matrix4).copy(this.projInv);
     (u.uCamWorld.value as THREE.Matrix4).copy(this.camWorld);
     (u.uPrevViewProj.value as THREE.Matrix4).copy(this.prevViewProj);
+    setOwnCar(u, this.car);
     u.uReset.value = this.reset ? 1 : 0;
     this.reset = false;
     renderer.setRenderTarget(this.hist[this.cur]);

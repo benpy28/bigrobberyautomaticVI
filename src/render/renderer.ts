@@ -60,7 +60,9 @@ import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './fo
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
+import { followStep } from './chaseFollow';
 import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
+import { newOwnCar, type OwnCar } from './taa';
 import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
@@ -1202,6 +1204,37 @@ export class GameRenderer {
     }
   }
 
+  private ownCarState = newOwnCar();
+  private ownCarId = -1;
+  private ownCarM = new THREE.Matrix4();
+  private ownCarT = new THREE.Matrix4();
+  /**
+   * Ultra: the player's car box for TAA and the motion blur (taa.ts `OWN_CAR_GLSL`): it moves with
+   * the camera, so it is re-projected with its own motion, not as part of the street rushing past.
+   */
+  private ownCar(jump: boolean): OwnCar | null {
+    const v = this.sim.playerVehicle;
+    const m = v ? this.vehicles.get(v.id) : undefined;
+    const c = this.ownCarState;
+    if (!v || !m || !m.root.visible) {
+      this.ownCarId = -1;
+      return null;
+    }
+    const h = v.spec.height;
+    const M = this.ownCarM.compose(m.root.position, m.root.quaternion, m.root.scale).multiply(this.ownCarT.makeTranslation(0, h * 0.5, 0));
+    if (this.ownCarId !== v.id || jump) c.prev.copy(M);
+    this.ownCarId = v.id;
+    c.inv.copy(M).invert();
+    c.box.set(v.spec.width * 0.5 + 0.2, h * 0.5 + 0.3, v.spec.length * 0.5 + 0.25, 1);
+    this.ownCarFrame.copy(M);
+    return c;
+  }
+  /** After the frame: this frame's box becomes 'last frame' for the next. */
+  private ownCarFrame = new THREE.Matrix4();
+
+  /** The chase cam's target last frame (chaseFollow.ts), and whether it was following one. */
+  private followPrev = new THREE.Vector3();
+  private followOn = false;
   private updateCamera(dt: number, aiming: boolean): void {
     const sim = this.sim;
     const v = sim.playerVehicle;
@@ -1257,7 +1290,19 @@ export class GameRenderer {
     const desired = this.desiredV.copy(pivot).addScaledVector(dir, len);
     desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
     if (v) {
-      this.camPos.lerp(desired, 1 - Math.exp(-dt * (this.cinematic ? 6 : 14)));
+      // The lag behind the car is the same at any frame rate (chaseFollow.ts): a plain exponential
+      // ease settled at a lag that changed with the frame time, so the car rocked back and forth on
+      // screen at speed whenever the frame rate wobbled.
+      const k = this.cinematic ? 6 : 14;
+      const pd = this.followPrev;
+      if (!this.followOn) pd.copy(desired);
+      this.camPos.set(
+        followStep(this.camPos.x, desired.x, pd.x, dt, k),
+        followStep(this.camPos.y, desired.y, pd.y, dt, k),
+        followStep(this.camPos.z, desired.z, pd.z, dt, k),
+      );
+      if (dt > 0) pd.copy(desired);
+      this.followOn = true;
       // The chase cam trails its target: never let the lag drag it through a wall.
       const off = this.camPos.clone().sub(pivot);
       const d = off.length();
@@ -1265,7 +1310,10 @@ export class GameRenderer {
         const ok = this.boom(pivot.x, pivot.y, pivot.z, off.x / d, off.y / d, off.z / d, d);
         if (ok < d - 1e-3) this.camPos.copy(pivot).addScaledVector(off, ok / d);
       }
-    } else this.camPos.copy(desired);
+    } else {
+      this.camPos.copy(desired);
+      this.followOn = false;
+    }
     // Recoil & shake.
     const shake = this.effects.shake * this.prefs.shake;
     const sx = (Math.random() - 0.5) * shake * 0.5;
@@ -1514,7 +1562,9 @@ export class GameRenderer {
         bars: this.bars,
         atmos: this.psky!.atmos,
         indoor: this.indoor,
+        car: this.ownCar(jump),
       });
+      if (this.ownCarId >= 0) this.ownCarState.prev.copy(this.ownCarFrame);
       if (this.cityShadow) this.cityShadow.inShadowRender = false;
     } else {
       prof.mark('scene');
