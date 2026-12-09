@@ -14,8 +14,7 @@
  */
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { City } from '../world/city';
-import { right } from '../core/math';
+import type { City, TravelAxis } from '../world/city';
 import type { PropInstance } from './cityMesh';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { dressingTreeSpots } from './streetDressing';
@@ -1629,7 +1628,7 @@ export interface StreetHD {
   group: THREE.Group;
   /** Traffic-light lenses, one instance per slot (same order as `slots`). */
   trafficLens: THREE.InstancedMesh;
-  slots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[];
+  slots: { node: number; axis: TravelAxis; color: 'red' | 'amber' | 'green' }[];
   /** Light pools under the lamps (the city view drives the opacity). */
   poolMat: THREE.MeshBasicMaterial;
   /** Once per frame before rendering: street cell levels and the shared far chunks (FarPacker). */
@@ -1680,25 +1679,18 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
   // Signal poles are tagged after the props (knockdown.ts), so a tank can lay them flat.
   let signalTag = city.props.length;
   const lensTags: number[] = [];
-  for (const n of city.traffic.nodes) {
-    for (const nb of city.traffic.neighbours(n.id)) {
+  // (City.signals: every approach to every junction with lights, in the order knockdown.ts tags them.)
+  for (const s of city.signals()) {
+    {
       const tag = signalTag++;
-      const m = city.traffic.nodes[nb];
-      const dx = n.x - m.x;
-      const dz = n.z - m.z;
-      const len = Math.hypot(dx, dz);
-      const ux = dx / len;
-      const uz = dz / len;
-      const axis: 'x' | 'z' = Math.abs(ux) > Math.abs(uz) ? 'x' : 'z';
-      const travelRoad = axis === 'z' ? city.roadsX[n.gx] : city.roadsZ[n.gz];
-      const crossRoad = axis === 'z' ? city.roadsZ[n.gz] : city.roadsX[n.gx];
+      const n = city.traffic.nodes[s.node];
+      const { ux, uz, axis } = s;
       const h = Math.atan2(ux, uz);
-      const rr = right(h);
-      const px = n.x + rr.x * (travelRoad.width / 2 + 1) - ux * (crossRoad.width / 2 + 1);
-      const pz = n.z + rr.z * (travelRoad.width / 2 + 1) - uz * (crossRoad.width / 2 + 1);
+      const px = s.x;
+      const pz = s.z;
       const gy = city.terrain(px, pz);
-      const armLen = Math.round((travelRoad.width / 2) * 2) / 2;
-      const near = !!travelRoad.avenue;
+      const armLen = Math.round(s.half * 2) / 2;
+      const near = s.avenue;
       const key = `${armLen}|${near}`;
       let sm = signalModels.get(key);
       if (!sm) {
@@ -1719,7 +1711,7 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
         hues.push(...LENS_HUE[color]);
       });
       // Name of the cross street on a blade on top of the arm, readable from both sides.
-      const crossIdx = axis === 'z' ? nameIdx.z[n.gz] : nameIdx.x[n.gx];
+      const crossIdx = axis === 'x' ? nameIdx.x[n.gx] : nameIdx.z[n.gz];
       blades.add(world.clone().multiply(M(1.35, 6.25, 0)), 0xffffff, tag, cellOf(crossIdx));
     }
   }

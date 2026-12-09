@@ -136,7 +136,7 @@ export function curbSpots(city: City, avoid: { x: number; z: number; r?: number 
           const across = alongX ? Math.abs(d.z - z) : Math.abs(d.x - x);
           if (across < 16 && along < (d.wide ? 5 : 2.6)) return false;
         }
-    if (!city.isOnRoad(x, z)) return false;
+    if (!city.isOnRoad(x, z) || city.noParking(x, z)) return false;
     // Not on a bridge, and the whole car (and a bit) on land.
     for (const t of [-4, 0, 4]) if (city.waterAt(alongX ? x + t : x, alongX ? z : z + t)) return false;
     return x > city.bounds.minX + 5 && x < city.bounds.maxX - 5 && z > city.bounds.minZ + 5 && z < city.bounds.maxZ - 5;

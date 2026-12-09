@@ -316,7 +316,9 @@ export function mayCross(city: City, p: PedState, time: number, cars: readonly {
   const b = city.peds.nodes[p.to];
   const crossX = Math.floor(a.gx / 2) !== Math.floor(b.gx / 2);
   const crossZ = Math.floor(a.gz / 2) !== Math.floor(b.gz / 2);
-  if (!crossX && !crossZ) return true;
+  // (Over the boulevard's mouth both ends are on one block's corner.)
+  const crossD = !crossX && !crossZ && a.gx >= 0 && b.gx >= 0 && city.crossesBoulevard(a.x, a.z, b.x, b.z);
+  if (!crossX && !crossZ && !crossD) return true;
   if (Math.hypot(a.x - p.x, a.z - p.z) > 1.0) return true; // already on the crossing
   // A closed street (park path, pedestrian street): no traffic to wait for.
   if (!city.isOnRoad((a.x + b.x) / 2, (a.z + b.z) / 2)) return true;
@@ -328,9 +330,19 @@ export function mayCross(city: City, p: PedState, time: number, cars: readonly {
     const d = Math.hypot(cx - c.x, cz - c.z);
     if (d < 12 || (d < 90 && ((cx - c.x) * c.vx + (cz - c.z) * c.vz) / d > 3)) return false;
   }
+  // Round a roundabout there are no lights: wait for a gap in the traffic.
+  if (city.roundaboutAt(cx, cz, 8)) {
+    for (const c of cars) {
+      const dx = cx - c.x;
+      const dz = cz - c.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 9 || (d < 40 && (dx * c.vx + dz * c.vz) / d > 2)) return false;
+    }
+    return true;
+  }
   const mid = city.traffic.nearest(cx, cz);
   // Walking along X crosses a north-south road, whose cars travel along Z.
-  return city.lightState(mid, crossX ? 'z' : 'x', time) === 'red';
+  return city.lightState(mid, crossD ? 'd' : crossX ? 'z' : 'x', time) === 'red';
 }
 
 /** Human acceleration (m/s^2): a few strides to get up to a run, quicker to stop. */

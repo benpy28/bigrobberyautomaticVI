@@ -59,7 +59,8 @@ export function nearestEdge(city: City, x: number, z: number, heading?: number):
   let best: EdgeHit = { a: 0, b: 0, t: 0, dist: Infinity, x, z };
   for (const n of g.nodes) {
     for (const mId of g.neighbours(n.id)) {
-      if (mId < n.id) continue;
+      // (Each two-way stretch once; a one-way one from the end it can be driven from.)
+      if (mId < n.id && g.hasEdge(mId, n.id)) continue;
       const m = g.nodes[mId];
       const dx = m.x - n.x;
       const dz = m.z - n.z;
@@ -112,7 +113,8 @@ export function roadPath(city: City, start: number, prev: number, goal: number):
       if (cur.p >= 0) {
         const pp = g.nodes[cur.p];
         const turn = Math.abs(wrapAngle(Math.atan2(b.x - a.x, b.z - a.z) - Math.atan2(a.x - pp.x, a.z - pp.z)));
-        if (turn > 0.3) c += TURN_PENALTY;
+        // (Round a roundabout every node is a bend: that's the road, not a turn.)
+        if (turn > 0.3 && city.ringOf[cur.n] < 0 && city.ringOf[cur.p] < 0 && city.ringOf[m] < 0) c += TURN_PENALTY;
       }
       const nk = key(m, cur.n);
       if (c < (best.get(nk) ?? Infinity)) {
@@ -188,6 +190,9 @@ export function planRoute(city: City, v: VehicleState, tx: number, tz: number, l
 
 /** Right-hand lane offset for the road running between two points (avenues have wider lanes). */
 export function laneFor(city: City, ax: number, az: number, bx: number, bz: number, fallback: number): number {
+  // Round a roundabout (the ring's middle) and down the boulevard the city knows better.
+  const hint = city.laneHint(ax, az, bx, bz);
+  if (hint >= 0) return hint;
   const alongZ = Math.abs(bz - az) > Math.abs(bx - ax);
   const roads = alongZ ? city.roadsX : city.roadsZ;
   const c = alongZ ? (ax + bx) / 2 : (az + bz) / 2;

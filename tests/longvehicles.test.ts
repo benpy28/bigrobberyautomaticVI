@@ -17,7 +17,7 @@ const city = new City(1337);
 const DT = 1 / 60;
 
 /** A long green for travel along `axis` into junction b. */
-function green(b: number, axis: 'x' | 'z'): number {
+function green(b: number, axis: 'x' | 'z' | 'd'): number {
   let t = 0;
   while (!(city.lightState(b, axis, t) === 'green' && city.lightState(b, axis, t + 30) === 'green')) t += 0.25;
   return t;

@@ -6,7 +6,7 @@
 import { clamp, dist2, forward, right, wrapAngle } from '../core/math';
 import { cornerSpeed } from './navigation';
 import { chooseNextNode } from '../world/graph';
-import type { City } from '../world/city';
+import type { City, RingArc, Roundabout, TravelAxis } from '../world/city';
 import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit, speed } from '../vehicle/vehicle';
 import type { AiContext } from './context';
 
@@ -19,7 +19,7 @@ export interface TrafficBrain {
   reverse: number;
   honk: number;
   /** Debug/test: the reason the car is currently braking. */
-  brakingFor: 'none' | 'light' | 'obstacle' | 'box';
+  brakingFor: 'none' | 'light' | 'obstacle' | 'box' | 'yield';
   /** Pulled over for an emergency vehicle. */
   yielding: boolean;
   /** The turn already chosen for the next intersection (-1 = not yet). */
@@ -201,7 +201,7 @@ export interface LaneGeometry {
   dx: number;
   dz: number;
   len: number;
-  axis: 'x' | 'z';
+  axis: TravelAxis;
   lane: number;
   /** Half-width of the road being crossed at the destination intersection. */
   crossHalf: number;
@@ -210,10 +210,29 @@ export interface LaneGeometry {
   /** Half-width of the road this edge runs along. */
   roadHalf: number;
   cruise: number;
+  /** Round a roundabout's ring (along and toEnd are by angle: see edgeProgress). */
+  ring: RingArc | null;
+  /** Approach to a roundabout (index): give way to the ring at the line. -1 otherwise. */
+  rb: number;
+  /** Approach: ring angle where it joins. */
+  mergeA: number;
+  /** Way off a roundabout: ring angle where it leaves the ring (NaN otherwise). */
+  exitA: number;
 }
 
 /** Geometry of the right-hand lane for travelling from node a to node b. */
 export function laneGeometry(city: City, a: number, b: number): LaneGeometry {
+  // Off the grid (a roundabout, the boulevard, a junction it crosses): the city has it worked out.
+  const s = city.laneSpec(a, b);
+  if (s) {
+    const len = Math.hypot(s.x1 - s.x0, s.z1 - s.z0) || 1;
+    return {
+      x0: s.x0, z0: s.z0, x1: s.x1, z1: s.z1, dx: (s.x1 - s.x0) / len, dz: (s.z1 - s.z0) / len,
+      len: s.ring ? s.ring.r * (s.ring.a1 - s.ring.a0) : len,
+      axis: s.axis, lane: s.lane, crossHalf: s.crossHalf, startHalf: s.startHalf, roadHalf: s.roadHalf, cruise: s.cruise,
+      ring: s.ring, rb: s.rb, mergeA: s.mergeA, exitA: s.exitA,
+    };
+  }
   const na = city.traffic.nodes[a];
   const nb = city.traffic.nodes[b];
   const len = Math.hypot(nb.x - na.x, nb.z - na.z) || 1;
@@ -239,7 +258,64 @@ export function laneGeometry(city: City, a: number, b: number): LaneGeometry {
     startHalf: start.width / 2,
     roadHalf: road.width / 2,
     cruise: road.avenue ? 16 : 12,
+    ring: null,
+    rb: -1,
+    mergeA: 0,
+    exitA: NaN,
   };
+}
+
+/** Where a car is along an edge (m from its start) and how far it has to go (set by edgeProgress). */
+const prog = { along: 0, toEnd: 0 };
+
+/**
+ * Progress along edge g. Straight edges: projected onto the lane line. Round a ring: by angle, and
+ * when the car leaves the ring at the next node (`exit`, the edge after) the edge ends at the exit.
+ */
+function edgeProgress(g: LaneGeometry, x: number, z: number, exit: LaneGeometry | null): void {
+  const ring = g.ring;
+  if (!ring) {
+    prog.along = (x - g.x0) * g.dx + (z - g.z0) * g.dz;
+    prog.toEnd = g.len - prog.along;
+    return;
+  }
+  prog.along = ring.r * wrapAngle(Math.atan2(x - ring.cx, z - ring.cz) - ring.a0);
+  prog.toEnd = ringEnd(g, exit) - prog.along;
+}
+
+/** Length of a ring edge, up to the exit if the car leaves the ring at its end. */
+function ringEnd(g: LaneGeometry, exit: LaneGeometry | null): number {
+  const ring = g.ring!;
+  if (exit && !Number.isNaN(exit.exitA)) {
+    const e = wrapAngle(exit.exitA - ring.a0);
+    if (e > 0 && e <= ring.a1 - ring.a0 + 1e-6) return ring.r * e;
+  }
+  return g.len;
+}
+
+/**
+ * Something on the ring that an approaching car has to give way to: circulating towards where it
+ * joins (from up to ~90 degrees round), or sat right where it would join.
+ */
+export function ringTrafficFor(v: VehicleState, rb: Roundabout, mergeA: number, ctx: AiContext): VehicleState | null {
+  const vs = ctx.vehicles;
+  const r0 = rb.island - 0.5;
+  for (let i = 0; i < vs.length; i++) {
+    const o = vs[i];
+    if (o === v || !o.alive) continue;
+    const dx = o.x - rb.x;
+    const dz = o.z - rb.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < r0 * r0 || d2 > rb.outer * rb.outer) continue;
+    const phi = Math.atan2(dx, dz);
+    const rel = wrapAngle(mergeA - phi);
+    if (rel < -0.35 || rel > 1.7) continue;
+    // Moving round the ring (its direction of travel at phi is (cos phi, -sin phi)).
+    const tang = o.vx * Math.cos(phi) - o.vz * Math.sin(phi);
+    if (tang > 1) return o;
+    if (rel < 0.6 && speed(o) < 1) return o;
+  }
+  return null;
 }
 
 /** Spawn pose for a car at fraction t along edge a->b. */
@@ -308,20 +384,28 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const { city } = ctx;
 
   let g = laneGeometry(city, brain.from, brain.to);
-  let along = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
-  let toEnd = g.len - along;
   // Arrived at the intersection: pick the next edge.
   if (brain.next < 0) brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
+  // (Round a ring the edge after matters: leaving the ring there ends this one early.)
+  let exitG = g.ring && city.ringOf[brain.next] < 0 ? laneGeometry(city, brain.to, brain.next) : null;
+  edgeProgress(g, v.x, v.z, exitG);
+  let along = prog.along;
+  let toEnd = prog.toEnd;
   if (toEnd < g.crossHalf + 1) {
     const next = brain.next;
     brain.prev = brain.from;
     brain.from = brain.to;
     brain.to = next;
     brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
-    g = laneGeometry(city, brain.from, brain.to);
-    along = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
-    toEnd = g.len - along;
+    g = exitG ?? laneGeometry(city, brain.from, brain.to);
+    exitG = g.ring && city.ringOf[brain.next] < 0 ? laneGeometry(city, brain.to, brain.next) : null;
+    edgeProgress(g, v.x, v.z, exitG);
+    along = prog.along;
+    toEnd = prog.toEnd;
   }
+  // On or onto a roundabout: no grid turn arcs, overtaking or going round people on the ring.
+  const ring = g.ring;
+  const roundabout = ring !== null || g.rb >= 0 || city.ringOf[brain.to] >= 0;
 
   const vf = forwardSpeed(v);
   // (A long wheelbase needs a point further ahead: aiming just past a bus's bumper makes it
@@ -330,12 +414,27 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const t = clamp(along + look, 0, g.len);
   let tx = g.x0 + g.dx * t;
   let tz = g.z0 + g.dz * t;
+  if (ring) {
+    // Round the ring: a point `look` on round the circle; past the exit, on down the exit lane.
+    const ahead = along + Math.min(look, 9);
+    const end = toEnd + along;
+    if (exitG && ahead > end) {
+      tx = exitG.x0 + exitG.dx * (ahead - end);
+      tz = exitG.z0 + exitG.dz * (ahead - end);
+    } else {
+      const a = ring.a0 + ahead / ring.r;
+      tx = ring.cx + Math.sin(a) * ring.r;
+      tz = ring.cz + Math.cos(a) * ring.r;
+    }
+  }
   // Through a turn: follow an arc from lane to lane, not the corner of the two lane lines (a long
   // car can't make that: it swung right across the street it turned into, and the rest cut the
   // corner into the lane of cars waiting at the line there).
   const rMin = (v.spec.wheelBase / Math.tan(Math.max(0.2, v.spec.steerMax))) * 1.05;
   turnAim.before = -1;
-  if (toEnd < 40 && brain.next >= 0 && brain.next !== brain.from && aimThroughTurn(g, laneGeometry(city, brain.to, brain.next), v.x, v.z, look, rMin)) {
+  if (roundabout || city.ringOf[brain.from] >= 0) {
+    // (Lane lines are laid to meet the ring: no arcs.)
+  } else if (toEnd < 40 && brain.next >= 0 && brain.next !== brain.from && aimThroughTurn(g, laneGeometry(city, brain.to, brain.next), v.x, v.z, look, rMin)) {
     tx = turnAim.x;
     tz = turnAim.z;
   } else if (along < g.roadHalf + 25 && (brain.prev ?? -1) >= 0 && brain.prev !== brain.to && aimThroughTurn(laneGeometry(city, brain.prev!, brain.from), g, v.x, v.z, look, rMin)) {
@@ -346,7 +445,12 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const panicking = brain.panic > 0;
   let target = g.cruise * (panicking ? 1.7 : 1);
   // Slow for the upcoming turn so the tyres can hold it.
-  {
+  if (roundabout) {
+    // Down to ring speed by the give-way line; indicate right (out) on the stretch before the exit.
+    const rs = city.laneSpec(brain.to, brain.next)?.cruise ?? g.cruise;
+    if (g.rb >= 0) target = Math.min(target, Math.sqrt(rs * rs + 2 * 3 * Math.max(0, toEnd - g.crossHalf - 2)));
+    brain.turnSignal = ring && exitG ? 1 : 0;
+  } else {
     const nb = city.traffic.nodes[brain.next];
     const nt = city.traffic.nodes[brain.to];
     const turn = Math.abs(wrapAngle(Math.atan2(nb.x - nt.x, nb.z - nt.z) - Math.atan2(g.dx, g.dz)));
@@ -382,8 +486,16 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
         }
       }
     }
+    // A roundabout: give way to traffic already on the ring.
+    if (g.rb >= 0 && stopDist > -0.5 && stopDist < 25 && ringTrafficFor(v, city.roundabouts[g.rb], g.mergeA, ctx)) {
+      const lim = Math.sqrt(2 * 5 * Math.max(0, stopDist - 0.5));
+      if (lim < target) {
+        target = lim;
+        brain.brakingFor = 'yield';
+      }
+    }
     // Don't block the box: wait at the line until there's room on the far side to get clear of it.
-    const full = stopDist > -0.5 && stopDist < 25 ? exitBlocked(v, brain, g, ctx) : null;
+    const full = !roundabout && stopDist > -0.5 && stopDist < 25 ? exitBlocked(v, brain, g, ctx) : null;
     if (full) {
       const lim = Math.sqrt(2 * 5 * Math.max(0, stopDist - 0.5));
       if (lim < target) {
@@ -439,6 +551,29 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
     // Keeping right of a car met head-on: judge it from the line we're edging out along.
     if (dodging && o.id === brain.dodgeId) consider(sc, o.x - r.x * DODGE_SHIFT, o.z - r.z * DODGE_SHIFT, 2.3, false, o.spec.length / 2, o);
     else consider(sc, o.x, o.z, 2.3, o.driver === 'player', o.spec.length / 2, o);
+  }
+  if (ring) {
+    // Round the ring a car ahead is off to the side of a straight look: follow it by angle.
+    const myA = Math.atan2(v.x - ring.cx, v.z - ring.cz);
+    for (let i = 0; i < vs.length; i++) {
+      const o = vs[i];
+      if (o === v) continue;
+      const ox = o.x - ring.cx;
+      const oz = o.z - ring.cz;
+      const d = Math.sqrt(ox * ox + oz * oz);
+      if (Math.abs(d - ring.r) > 3.2) continue;
+      const da = wrapAngle(Math.atan2(ox, oz) - myA);
+      if (da <= 0 || da * ring.r > scan) continue;
+      const gap = da * ring.r - sc.halfLen - o.spec.length / 2 - 2.2;
+      const lim = Math.sqrt(2 * sc.decel * Math.max(0, gap));
+      if (lim < sc.target) {
+        sc.target = lim;
+        sc.brakingFor = 'obstacle';
+        sc.blocker = o;
+        sc.blockGap = gap;
+        sc.person = -2;
+      }
+    }
   }
   // (People: only in front of the bonnet. Someone pressed against the doors at a crossing isn't
   // in the way, and stopping for them pinned them there for good.)
@@ -500,7 +635,7 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // (Only the player's car can be waiting at the lights: empty cars and wrecks are never "at the lights".)
   // A standoff neither side can back out of (cars right behind both) is a stationary obstacle too: go round.
   const stuckFast = (brain.standoff ?? 0) > STANDOFF_AFTER * 6;
-  if (!ot && !panicking && block && (stationaryObstacle(block) || stuckFast) && !(block.driver === 'player' && atLights(block)) && !(brain.fuming && block.driver === 'player') && Math.abs(vf) < 1 && blockGap < 6) {
+  if (!ot && !panicking && !ring && block && (stationaryObstacle(block) || stuckFast) && !(block.driver === 'player' && atLights(block)) && !(brain.fuming && block.driver === 'player') && Math.abs(vf) < 1 && blockGap < 6) {
     brain.blockedT = (brain.blockedT ?? 0) + dt;
     if (brain.blockedT > OVERTAKE_AFTER) {
       if (brain.blockedT - dt <= OVERTAKE_AFTER && brain.honk === 0) brain.honk = 0.6;
@@ -523,7 +658,7 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // Someone standing still in the lane (not crossing): a honk, then round them at walking pace.
   const person = sc.person;
   sc.person = -2;
-  if (!edging && !ot && !panicking && sc.npc && person > -2 && !block && brain.reverse <= 0 && (brain.giveWay ?? 0) <= 0 && Math.abs(vf) < 1 && blockGap < 6) {
+  if (!edging && !ot && !panicking && !ring && sc.npc && person > -2 && !block && brain.reverse <= 0 && (brain.giveWay ?? 0) <= 0 && Math.abs(vf) < 1 && blockGap < 6) {
     const who = person === -1 ? -1 : ctx.peds[person].id;
     const px = person === -1 ? ctx.player.x : ctx.peds[person].x;
     const pz = person === -1 ? ctx.player.z : ctx.peds[person].z;
@@ -770,8 +905,9 @@ export function exitBlocked(v: VehicleState, brain: TrafficBrain, g: LaneGeometr
   const len = Math.hypot(nb.x - na.x, nb.z - na.z) || 1;
   const dx = (nb.x - na.x) / len;
   const dz = (nb.z - na.z) / len;
-  const exitAxis = Math.abs(dx) > Math.abs(dz) ? 'x' : 'z';
-  const lane = (exitAxis === 'z' ? ctx.city.roadsX[na.gx] : ctx.city.roadsZ[na.gz]).lane;
+  const spec = ctx.city.laneSpec(brain.to, brain.next);
+  const exitAxis = spec ? spec.axis : Math.abs(dx) > Math.abs(dz) ? 'x' : 'z';
+  const lane = spec ? spec.lane : (exitAxis === 'z' ? ctx.city.roadsX[na.gx] : ctx.city.roadsZ[na.gz]).lane;
   // right() of the exit heading atan2(dx, dz) is (-dz, dx).
   const x0 = na.x - dz * lane;
   const z0 = na.z + dx * lane;

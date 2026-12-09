@@ -16,8 +16,8 @@ import { FENCE_HEIGHT, MilitaryBase, planBase } from './military';
 import { Rng } from '../core/rng';
 import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
-import { WaypointGraph } from './graph';
-import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
+import { GraphNode, WaypointGraph } from './graph';
+import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
@@ -25,11 +25,18 @@ import { wetSurface, type SurfaceKind } from './surface';
 import { blob, distToPoly, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
 import { coastMax, coastX } from './coast';
 import { ROOF_DECK } from './roofs';
+import {
+  BOULEVARD_WALK, BOULEVARDS, CULDESAC_BULB, CULDESAC_REACH, CULDESACS, LandmarkKind, LANDMARKS, LIGHT_CYCLE_3, lineCircle, ONE_WAY,
+  RB_CROSSING, RB_ISLAND, RB_NODES, RB_OUTER, RB_RING, RB_SPEED, ringAngle, RoundaboutPlan, ROUNDABOUTS, segDist, STAGGERS,
+  landmarkKey, LANDMARK_COLOR, LANDMARK_INTERIOR, landmarkLayout,
+} from './roadPlan';
 
 export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
 /** Building silhouettes the renderer knows how to dress. */
-export type BuildingStyle = 'tower' | 'victorian' | 'pagoda' | 'warehouse' | 'mural' | 'waterfront' | 'pyramid' | 'canalhouse' | 'terrace' | 'mansion' | 'clocktower';
+export type BuildingStyle = 'tower' | 'victorian' | 'pagoda' | 'warehouse' | 'mural' | 'waterfront' | 'pyramid' | 'canalhouse' | 'terrace' | 'mansion' | 'clocktower'
+  // Civic landmarks (roadPlan.ts LANDMARKS).
+  | 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital';
 
 export interface District {
   id: DistrictId;
@@ -175,6 +182,8 @@ export interface Building {
   /** Lowest natural ground under the footprint (walls reach down to it). */
   groundMin: number;
   style: BuildingStyle;
+  /** A civic landmark's main building: index into City.landmarks. */
+  landmark?: number;
 }
 
 export interface Prop {
@@ -210,6 +219,10 @@ export interface Block {
   band?: { minZ: number; maxZ: number };
   /** Part of a superblock (a big park or lake where the streets between blocks are closed): index into City.superblocks. */
   sb?: number;
+  /** Half of a civic landmark's site: index into City.landmarks. */
+  landmark?: number;
+  /** Cut in two by a diagonal boulevard: index into City.boulevards. */
+  cut?: number;
 }
 
 /**
@@ -229,8 +242,116 @@ export interface Superblock {
   pond?: boolean;
 }
 
-/** What a closed stretch of road became: lawn (parks and lake shores) or paving (pedestrian streets). */
-export type ClosedKind = 'park' | 'plaza';
+/**
+ * What a closed stretch of road became: lawn (parks, lake shores, pocket parks where a street is
+ * staggered), paving (pedestrian streets), a civic landmark's site (`civic`, built over), or a
+ * cul-de-sac (`culdesac`: road part way, a turning circle, then a footpath).
+ */
+export type ClosedKind = 'park' | 'plaza' | 'civic' | 'culdesac';
+
+/** Travel direction for the lights: along Z, along X, or a diagonal boulevard. */
+export type TravelAxis = 'x' | 'z' | 'd';
+
+/** A roundabout: island, ring and the traffic nodes round it. */
+export interface Roundabout extends RoundaboutPlan {
+  x: number;
+  z: number;
+  island: number;
+  ring: number;
+  outer: number;
+  /** Traffic nodes round the ring: k at ring angle k * 2pi / RB_NODES (even k: the arms N, E, S, W). */
+  nodes: number[];
+  /** The junction each arm (N, E, S, W) leads to, or -1 (no road that way). */
+  arms: number[];
+  /** Lane offset of each arm. */
+  armLane: number[];
+}
+
+/** A diagonal boulevard through the grid. */
+export interface Boulevard {
+  name: string;
+  width: number;
+  lane: number;
+  /** Traffic nodes (grid junctions) along it. */
+  nodes: number[];
+  pts: Pt[];
+}
+
+/** A civic landmark: its whole site (both blocks and the street between), the main building and what's in front. */
+export interface Landmark {
+  kind: LandmarkKind;
+  name: string;
+  site: AABB;
+  building: number;
+  /** A paved square or forecourt in front (walkable, no traffic). */
+  plaza: AABB | null;
+  /** A car park (the mall). */
+  lot: AABB | null;
+  blocks: [number, number][];
+  closedKey: string;
+}
+
+/** A cul-de-sac: the stub that's still road and the turning circle at its end. */
+export interface CulDeSac {
+  key: string;
+  axis: 'x' | 'z';
+  road: number;
+  seg: number;
+  stub: AABB;
+  bulb: { x: number; z: number; r: number };
+  /** The footpath on to the far junction. */
+  path: AABB;
+}
+
+/** Part of a ring: centre, radius and the ring angles where the edge starts and ends (a1 > a0). */
+export interface RingArc {
+  cx: number;
+  cz: number;
+  r: number;
+  a0: number;
+  a1: number;
+}
+
+/**
+ * Lane geometry for a traffic edge that isn't a plain grid street: round a roundabout, onto and off
+ * it, along a diagonal boulevard, or into a junction a diagonal crosses (where the box is bigger).
+ */
+export interface LaneSpec {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  lane: number;
+  crossHalf: number;
+  startHalf: number;
+  roadHalf: number;
+  cruise: number;
+  axis: TravelAxis;
+  /** Round the ring of a roundabout (null: a straight lane). */
+  ring: RingArc | null;
+  /** Approach to a roundabout: its index (give way to the ring), else -1. */
+  rb: number;
+  /** Approach: ring angle where it joins the ring. */
+  mergeA: number;
+  /** Exit from a roundabout: ring angle where it leaves the ring (NaN otherwise). */
+  exitA: number;
+}
+
+/** A traffic signal head: on the near-right corner of one approach to a junction. */
+export interface SignalHead {
+  node: number;
+  from: number;
+  /** Pole position. */
+  x: number;
+  z: number;
+  /** Unit direction of travel into the junction. */
+  ux: number;
+  uz: number;
+  axis: TravelAxis;
+  /** Half-width of the road being travelled (the arm reaches over it). */
+  half: number;
+  avenue: boolean;
+}
 
 /**
  * Inland water: canals and the river (one stretch per block, running on under the
@@ -345,6 +466,26 @@ export class City {
   readonly closed = new Map<string, ClosedKind>();
   /** Intersections with every approach closed (inside a superblock): `${i},${j}`. */
   private readonly deadJunctions = new Set<string>();
+  /** Roundabouts (roadPlan.ts ROUNDABOUTS). */
+  readonly roundabouts: Roundabout[] = [];
+  /** Diagonal boulevards. */
+  readonly boulevards: Boulevard[] = [];
+  /** Civic landmarks (each with its main building). */
+  readonly landmarks: Landmark[] = [];
+  /** Cul-de-sacs. */
+  readonly culdesacs: CulDeSac[] = [];
+  /** One-way stretches: closed-style key -> +1 (traffic towards the higher road index) or -1. */
+  readonly oneWay = new Map<string, 1 | -1>();
+  /** Boulevard stretches as segments (road half-width), for the road queries. */
+  private readonly blvdSegs: { ax: number; az: number; bx: number; bz: number; half: number; box: AABB }[] = [];
+  /** Lane geometry of the traffic edges that aren't plain grid streets, keyed a * 65536 + b. */
+  private readonly laneSpecs = new Map<number, LaneSpec>();
+  /** Per traffic node: 0 no lights (roundabouts), 2 the usual two phases, 3 three (a diagonal crosses). */
+  lightPhases: Uint8Array = new Uint8Array(0);
+  /** Per traffic node: the roundabout whose ring it is on, or -1. */
+  ringOf: Int8Array = new Int8Array(0);
+  /** Ped graph: block corner `${bx},${bz},${k}` -> node. */
+  private readonly pedCorner = new Map<string, number>();
 
   constructor(readonly seed = 1337) {
     const rng = new Rng(seed);
@@ -364,6 +505,7 @@ export class City {
     };
     this.shoreX = this.beach.maxX - SHORE_TO_COAST; // = beach.minX + 6
     this.planSuperblocks();
+    this.planStreets();
     this.generateBlocks(rng);
     // Fort Bayview takes the north-west corner block: clear what was built there
     // (the block is still generated, so the rest of the city doesn't change).
@@ -375,11 +517,20 @@ export class City {
         if (b.maxX > y.minX && b.minX < y.maxX && b.maxZ > y.minZ && b.minZ < y.maxZ) this.buildings.splice(i, 1);
       }
     }
+    // Landmarks, the boulevard's cut and its new frontages (their own Rng: the rest of the city is unchanged).
+    this.applyPlan(new Rng((seed ^ 0x6c1d) >>> 0));
     this.buildings.forEach((b, i) => {
-      const k = this.blockKeyAt((b.box.minX + b.box.maxX) / 2, (b.box.minZ + b.box.maxZ) / 2);
-      let list = this.blockBuildings.get(k);
-      if (!list) this.blockBuildings.set(k, (list = []));
-      list.push(i);
+      // (A landmark spans two blocks and the street between: listed in every block it covers.)
+      const keys = new Set<number>([this.blockKeyAt((b.box.minX + b.box.maxX) / 2, (b.box.minZ + b.box.maxZ) / 2)]);
+      if (b.landmark !== undefined) {
+        for (const x of [b.box.minX + 1, (b.box.minX + b.box.maxX) / 2, b.box.maxX - 1])
+          for (const z of [b.box.minZ + 1, (b.box.minZ + b.box.maxZ) / 2, b.box.maxZ - 1]) keys.add(this.blockKeyAt(x, z));
+      }
+      for (const k of keys) {
+        let list = this.blockBuildings.get(k);
+        if (!list) this.blockBuildings.set(k, (list = []));
+        list.push(i);
+      }
     });
     this.planPlazas(new Rng(seed ^ 0x9a2b));
     this.generateProps(rng);
@@ -392,13 +543,16 @@ export class City {
         if (p.x > y.minX - 1 && p.x < y.maxX + 1 && p.z > y.minZ - 1 && p.z < y.maxZ + 1) this.props.splice(i, 1);
       }
     }
+    this.dressPlan(new Rng((seed ^ 0x2c51) >>> 0));
     this.buildTrafficGraph(rng);
+    this.planTraffic();
     this.buildPedGraph();
+    this.planPedGraph();
     const placed = placeLocations(this, seed);
     this.locations = placed.locations;
     this.cameras = placed.cameras;
     // Westgate's clock tower stands by the river.
-    const wg = this.buildings.filter((b) => b.district === 'westgate').sort((a, b) => Math.abs((a.box.minZ + a.box.maxZ) / 2 - this.riverZ()) - Math.abs((b.box.minZ + b.box.maxZ) / 2 - this.riverZ()));
+    const wg = this.buildings.filter((b) => b.district === 'westgate' && b.landmark === undefined).sort((a, b) => Math.abs((a.box.minZ + a.box.maxZ) / 2 - this.riverZ()) - Math.abs((b.box.minZ + b.box.maxZ) / 2 - this.riverZ()));
     if (wg[0]) {
       wg[0].style = 'clocktower';
       wg[0].height = Math.max(wg[0].height, 24);
@@ -424,6 +578,7 @@ export class City {
       b.clerk = res.clerk;
       b.marker = res.marker;
       b.cameraMounts = res.cameraMounts;
+      if (b.landmark !== undefined) this.solids.push(...landmarkInterior(this.landmarks[b.landmark].kind, b.frame, b.base, i));
     });
     // Locations need the furnished marker / camera positions.
     for (const l of this.locations) {
@@ -448,6 +603,7 @@ export class City {
       const p = this.props[i];
       if ((this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) || p.x > this.coastX(p.z) - 3) this.props.splice(i, 1);
     }
+    this.planSolids();
     if (this.base) {
       for (const f of this.base.fences) {
         const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
@@ -628,7 +784,9 @@ export class City {
    */
   private planPlazas(rng: Rng): void {
     const blockAt = (bx: number, bz: number) => (bx >= 0 && bz >= 0 && bx < BLOCKS && bz < BLOCKS ? this.blocks[bx * BLOCKS + bz] : undefined);
-    const built = (b: Block | undefined) => !!b && !b.park && !b.lake && !b.band && b.sb === undefined && b !== this.base?.block;
+    const built = (b: Block | undefined) => !!b && !b.park && !b.lake && !b.band && b.sb === undefined && b !== this.base?.block && b.landmark === undefined && b.cut === undefined;
+    // (Stretches already planned as something else stay as they are: cul-de-sacs, one-way lanes, landmark sites.)
+    const free = (key: string) => !this.closed.has(key) && !this.oneWay.has(key);
     const near = (b: Block) => this.base && Math.abs(b.bx - this.base.block.bx) <= 1 && Math.abs(b.bz - this.base.block.bz) <= 1;
     const cands: { key: string; a: Block; b: Block }[] = [];
     for (let i = 1; i < BLOCKS; i++) {
@@ -639,7 +797,7 @@ export class City {
         if (!a || !b || !built(a) || !built(b) || near(a) || near(b)) continue;
         // The original core keeps every street.
         if (i >= CORE_X && j >= CORE_Z && j < CORE_Z + CORE) continue;
-        if (!['canals', 'westgate', 'heights'].includes(a.district)) continue;
+        if (!['canals', 'westgate', 'heights'].includes(a.district) || !free(`x${i},${j}`)) continue;
         cands.push({ key: `x${i},${j}`, a, b });
       }
     }
@@ -650,7 +808,7 @@ export class City {
         const b = blockAt(i, j);
         if (!a || !b || !built(a) || !built(b) || near(a) || near(b)) continue;
         if (i >= CORE_X && j >= CORE_Z && j <= CORE_Z + CORE) continue;
-        if (!['canals', 'westgate', 'heights'].includes(a.district)) continue;
+        if (!['canals', 'westgate', 'heights'].includes(a.district) || !free(`z${j},${i}`)) continue;
         cands.push({ key: `z${j},${i}`, a, b });
       }
     }
@@ -1152,6 +1310,8 @@ export class City {
     }
     // Closed streets: a double row of trees and benches down pedestrian streets, trees on the park lawns.
     for (const a of this.closedAreas()) {
+      // (Landmark sites are built over; cul-de-sac footpaths get their trees in dressPlan.)
+      if (a.kind === 'civic' || a.kind === 'culdesac') continue;
       const b = a.box;
       const alongZ = b.maxZ - b.minZ > b.maxX - b.minX;
       const len = alongZ ? b.maxZ - b.minZ : b.maxX - b.minX;
@@ -1277,8 +1437,8 @@ export class City {
     // Inside a superblock lake only the shore path is walkable.
     const lakes = this.superblocks.filter((q) => q.kind === 'lake').map((q) => this.superblockInner(q));
     const wet = (x: number, z: number) => lakes.some((l) => x > l.minX - 0.5 && x < l.maxX + 0.5 && z > l.minZ - 0.5 && z < l.maxZ + 0.5);
-    const idx = new Map<string, number>();
-    const inset = 2.5;
+    const idx = this.pedCorner;
+    const inset = PED_INSET;
     const link = (a: number | undefined, b: number | undefined): void => {
       if (a === undefined || b === undefined || a < 0 || b < 0) return;
       this.peds.addEdge(a, b);
@@ -1346,6 +1506,720 @@ export class City {
     }
   }
 
+  // ---- The road plan: roundabouts, the boulevard, landmarks, cul-de-sacs, one-way lanes ----
+
+  /** Close the streets the road plan closes, note the one-way lanes, lay out roundabouts, boulevards and cul-de-sacs. */
+  private planStreets(): void {
+    for (const lp of LANDMARKS) this.closed.set(landmarkKey(lp.blocks), 'civic');
+    for (const k of STAGGERS) this.closed.set(k, 'park');
+    for (const c of CULDESACS) this.closed.set(c.key, 'culdesac');
+    for (const [k, d] of ONE_WAY) if (!this.closed.has(k)) this.oneWay.set(k, d);
+    for (const p of ROUNDABOUTS) {
+      this.roundabouts.push({ ...p, x: this.roadsX[p.i].c, z: this.roadsZ[p.j].c, island: RB_ISLAND, ring: RB_RING, outer: RB_OUTER, nodes: [], arms: [-1, -1, -1, -1], armLane: [0, 0, 0, 0] });
+    }
+    for (const bp of BOULEVARDS) {
+      const pts = bp.junctions.map(([i, j]) => ({ x: this.roadsX[i].c, z: this.roadsZ[j].c }));
+      this.boulevards.push({ name: bp.name, width: bp.width, lane: bp.lane, nodes: [], pts });
+      const half = bp.width / 2;
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        this.blvdSegs.push({
+          ax: a.x, az: a.z, bx: b.x, bz: b.z, half,
+          box: { minX: Math.min(a.x, b.x) - half, maxX: Math.max(a.x, b.x) + half, minZ: Math.min(a.z, b.z) - half, maxZ: Math.max(a.z, b.z) + half },
+        });
+      }
+    }
+    for (const c of CULDESACS) {
+      const axis = c.key[0] as 'x' | 'z';
+      const [road, seg] = c.key.slice(1).split(',').map(Number);
+      const R = axis === 'x' ? this.roadsX[road] : this.roadsZ[road];
+      const cross = axis === 'x' ? this.roadsZ : this.roadsX;
+      const a = cross[seg].c + cross[seg].width / 2;
+      const b = cross[seg + 1].c - cross[seg + 1].width / 2;
+      const reach = (b - a) * CULDESAC_REACH;
+      const end = c.open === 'start' ? a + reach : b - reach;
+      const box = (lo: number, hi: number): AABB =>
+        axis === 'x' ? { minX: R.c - R.width / 2, maxX: R.c + R.width / 2, minZ: lo, maxZ: hi } : { minX: lo, maxX: hi, minZ: R.c - R.width / 2, maxZ: R.c + R.width / 2 };
+      this.culdesacs.push({
+        key: c.key, axis, road, seg,
+        stub: c.open === 'start' ? box(a - 0.5, end) : box(end, b + 0.5),
+        bulb: axis === 'x' ? { x: R.c, z: end, r: CULDESAC_BULB } : { x: end, z: R.c, r: CULDESAC_BULB },
+        path: c.open === 'start' ? box(end, b) : box(a, end),
+      });
+    }
+  }
+
+  /** Distance from a box to the nearest boulevard centre line. */
+  private boulevardDistToBox(b: AABB): number {
+    let best = Infinity;
+    for (const s of this.blvdSegs) {
+      const n = 60;
+      for (let k = 0; k <= n; k++) {
+        const x = s.ax + ((s.bx - s.ax) * k) / n;
+        const z = s.az + ((s.bz - s.az) * k) / n;
+        const dx = Math.max(b.minX - x, 0, x - b.maxX);
+        const dz = Math.max(b.minZ - z, 0, z - b.maxZ);
+        best = Math.min(best, Math.hypot(dx, dz));
+      }
+    }
+    return best;
+  }
+
+  /** Distance from a point to the nearest boulevard centre line (Infinity if none near). */
+  boulevardDist(x: number, z: number): number {
+    let best = Infinity;
+    for (const s of this.blvdSegs) {
+      if (x < s.box.minX - 30 || x > s.box.maxX + 30 || z < s.box.minZ - 30 || z > s.box.maxZ + 30) continue;
+      best = Math.min(best, segDist(x, z, s.ax, s.az, s.bx, s.bz));
+    }
+    return best;
+  }
+
+  /**
+   * Build the plan into the blocks: clear the boulevard's corridor and give it new frontages, then
+   * put up the landmarks (each one building over both its blocks and the street between).
+   */
+  private applyPlan(rng: Rng): void {
+    const blockAt = (bx: number, bz: number) => this.blocks[bx * BLOCKS + bz];
+    const removeIn = (test: (b: AABB) => boolean) => {
+      for (let i = this.buildings.length - 1; i >= 0; i--) if (test(this.buildings[i].box)) this.buildings.splice(i, 1);
+    };
+    const make = (box: AABB, side: Side, height: number, color: number, district: DistrictId, style: BuildingStyle, interior: InteriorKind, neon: number | null): Building => {
+      const door = doorFor(box, side);
+      return {
+        box, height, color, neon, district, roof: 0, door, frame: frameFor(box, side), interior, clerk: null,
+        marker: { x: door.x, z: door.z }, cameraMounts: [], pick: rng.next(), base: 0, groundMin: 0, style,
+      };
+    };
+    // Boulevards: clear the road and its pavements, then line it with new buildings facing it.
+    BOULEVARDS.forEach((bp, bi) => {
+      const bv = this.boulevards[bi];
+      const half = bv.width / 2 + BOULEVARD_WALK;
+      removeIn((b) => this.boulevardDistToBox(b) < half + 0.3);
+      for (let k = 0; k + 1 < bv.pts.length; k++) {
+        const [i, j] = bp.junctions[k];
+        const blk = blockAt(i, j);
+        blk.cut = bi;
+        if (blk.park || blk.lake) continue;
+        const d = DISTRICTS[blk.district];
+        const a = bv.pts[k];
+        const b = bv.pts[k + 1];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const dx = (b.x - a.x) / len;
+        const dz = (b.z - a.z) / len;
+        const inner = { minX: blk.box.minX + SIDEWALK, maxX: blk.box.maxX - SIDEWALK, minZ: blk.box.minZ + SIDEWALK, maxZ: blk.box.maxZ - SIDEWALK };
+        const mine = () => this.buildings.filter((q) => q.box.maxX > blk.box.minX && q.box.minX < blk.box.maxX && q.box.maxZ > blk.box.minZ && q.box.minZ < blk.box.maxZ);
+        for (const side of [1, -1]) {
+          const nx = dz * side;
+          const nz = -dx * side;
+          for (let s = 0; s < len; ) {
+            const ex = a.x + dx * s + nx * (half + 0.4);
+            const ez = a.z + dz * s + nz * (half + 0.4);
+            let placed = false;
+            for (const [w, h] of [[15, 13], [12, 11], [9, 9]]) {
+              const box: AABB = { minX: nx > 0 ? ex : ex - w, maxX: nx > 0 ? ex + w : ex, minZ: nz > 0 ? ez : ez - h, maxZ: nz > 0 ? ez + h : ez };
+              if (box.minX < inner.minX || box.maxX > inner.maxX || box.minZ < inner.minZ || box.maxZ > inner.maxZ) continue;
+              if (mine().some((q) => q.box.maxX > box.minX - 0.4 && q.box.minX < box.maxX + 0.4 && q.box.maxZ > box.minZ - 0.4 && q.box.minZ < box.maxZ + 0.4)) continue;
+              // The door faces the boulevard, on the longer of the two sides that look onto it.
+              const doorSide: Side = w >= h ? (nz > 0 ? 'z-' : 'z+') : nx > 0 ? 'x-' : 'x+';
+              const pick = rng.next();
+              const nb = make(box, doorSide, Math.round(rng.range(d.minHeight + 2, d.maxHeight + 4)), rng.pick(d.palette), blk.district, d.style, defaultInterior(blk.district, pick), rng.chance(0.3) ? rng.pick(d.neon) : null);
+              nb.pick = pick;
+              this.buildings.push(nb);
+              s += Math.min(w / Math.max(0.1, Math.abs(dx)), h / Math.max(0.1, Math.abs(dz))) + 0.5;
+              placed = true;
+              break;
+            }
+            if (!placed) s += 2;
+          }
+        }
+      }
+    });
+    // Nothing stands in a roundabout or a cul-de-sac's turning circle.
+    for (const r of this.roundabouts) removeIn((b) => boxCircle(b, r.x, r.z, r.outer + SIDEWALK));
+    for (const c of this.culdesacs) removeIn((b) => boxCircle(b, c.bulb.x, c.bulb.z, c.bulb.r + 1));
+    // Landmarks (last: nothing is removed after, so their building indices hold).
+    const sites = LANDMARKS.map((lp) => {
+      const [A, B] = lp.blocks.map(([bx, bz]) => blockAt(bx, bz));
+      const site: AABB = {
+        minX: Math.min(A.box.minX, B.box.minX), maxX: Math.max(A.box.maxX, B.box.maxX),
+        minZ: Math.min(A.box.minZ, B.box.minZ), maxZ: Math.max(A.box.maxZ, B.box.maxZ),
+      };
+      removeIn((b) => b.maxX > site.minX && b.minX < site.maxX && b.maxZ > site.minZ && b.minZ < site.maxZ);
+      return site;
+    });
+    LANDMARKS.forEach((lp, li) => {
+      const [A, B] = lp.blocks.map(([bx, bz]) => blockAt(bx, bz));
+      A.landmark = B.landmark = li;
+      const site = sites[li];
+      const inner = { minX: site.minX + SIDEWALK, maxX: site.maxX - SIDEWALK, minZ: site.minZ + SIDEWALK, maxZ: site.maxZ - SIDEWALK };
+      const lay = landmarkLayout(lp.kind, inner);
+      const nb = make(lay.box, lay.side, lay.height, LANDMARK_COLOR[lp.kind], A.district, lp.kind, LANDMARK_INTERIOR[lp.kind], null);
+      nb.landmark = li;
+      this.landmarks.push({ kind: lp.kind, name: lp.name, site, building: this.buildings.length, plaza: lay.plaza, lot: lay.lot, blocks: lp.blocks.map(([x, z]) => [x, z]), closedKey: landmarkKey(lp.blocks) });
+      this.buildings.push(nb);
+    });
+    this.buildPlanMask();
+  }
+
+  /**
+   * Street dressing for the plan: clear props off the new roads, plant the roundabout islands, line
+   * the boulevard with trees and lamps, bollards across the end of each cul-de-sac, benches and lamps
+   * on the landmark squares, lamps round the car park.
+   */
+  private dressPlan(rng: Rng): void {
+    const inBuilding = (x: number, z: number) =>
+      this.landmarks.some((l) => {
+        const b = this.buildings[l.building].box;
+        return x > b.minX - 0.5 && x < b.maxX + 0.5 && z > b.minZ - 0.5 && z < b.maxZ + 0.5;
+      });
+    for (let i = this.props.length - 1; i >= 0; i--) {
+      const p = this.props[i];
+      const off =
+        this.roundabouts.some((r) => Math.hypot(p.x - r.x, p.z - r.z) < r.outer + 1.5) ||
+        this.boulevardDist(p.x, p.z) < (this.blvdSegs[0]?.half ?? 0) + 1.2 ||
+        this.culdesacs.some((c) => Math.hypot(p.x - c.bulb.x, p.z - c.bulb.z) < c.bulb.r + 1.2) ||
+        inBuilding(p.x, p.z) ||
+        this.landmarks.some((l) => l.lot && p.x > l.lot.minX && p.x < l.lot.maxX && p.z > l.lot.minZ && p.z < l.lot.maxZ);
+      if (off) this.props.splice(i, 1);
+    }
+    // Roundabout islands: a ring of trees round the monument (a fountain stands alone in flowers).
+    for (const r of this.roundabouts) {
+      if (r.monument === 'fountain') continue;
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + 0.3;
+        this.props.push({ kind: 'palm', x: r.x + Math.sin(a) * (r.island - 2), z: r.z + Math.cos(a) * (r.island - 2), rot: rng.range(0, 6.28) });
+      }
+    }
+    // The boulevard: trees along both pavements, lamps between them.
+    for (const bv of this.boulevards) {
+      for (let k = 0; k + 1 < bv.pts.length; k++) {
+        const a = bv.pts[k];
+        const b = bv.pts[k + 1];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const dx = (b.x - a.x) / len;
+        const dz = (b.z - a.z) / len;
+        for (const side of [1, -1]) {
+          const nx = dz * side;
+          const nz = -dx * side;
+          for (let s = 26; s < len - 26; s += 12) {
+            const x = a.x + dx * s + nx * (bv.width / 2 + 2);
+            const z = a.z + dz * s + nz * (bv.width / 2 + 2);
+            if (this.isOnRoad(x, z) || this.buildingAt(x, z) >= 0) continue;
+            const lamp = Math.round(s / 12) % 2 === 0;
+            this.props.push(lamp ? { kind: 'lamp', x, z, rot: Math.atan2(-nx, -nz) } : { kind: 'palm', x, z, rot: rng.range(0, 6.28) });
+          }
+        }
+      }
+    }
+    // Cul-de-sacs: bollard planters across the footpath at the end of the turning circle, trees along it.
+    for (const c of this.culdesacs) {
+      const R = c.axis === 'x' ? this.roadsX[c.road] : this.roadsZ[c.road];
+      const toPath = c.axis === 'x' ? Math.sign((c.path.minZ + c.path.maxZ) / 2 - c.bulb.z) : Math.sign((c.path.minX + c.path.maxX) / 2 - c.bulb.x);
+      const at = (along: number, across: number) => (c.axis === 'x' ? { x: R.c + across, z: along } : { x: along, z: R.c + across });
+      const end = (c.axis === 'x' ? c.bulb.z : c.bulb.x) + toPath * (c.bulb.r + 0.6);
+      for (const across of [-4.5, -1.5, 1.5, 4.5]) this.props.push({ kind: 'planter', ...at(end, across), rot: 0 });
+      const lo = c.axis === 'x' ? c.path.minZ : c.path.minX;
+      const hi = c.axis === 'x' ? c.path.maxZ : c.path.maxX;
+      for (let t = lo + 6; t < hi - 4; t += 10) {
+        if (Math.abs(t - end) < 4) continue;
+        for (const across of [-3.6, 3.6]) this.props.push({ kind: 'palm', ...at(t, across), rot: rng.range(0, 6.28) });
+      }
+    }
+    // Landmark squares and forecourts: benches, lamps, trees; lamps round the car park.
+    for (const l of this.landmarks) {
+      const p = l.plaza;
+      if (p) {
+        const w = p.maxX - p.minX;
+        const h = p.maxZ - p.minZ;
+        const alongX = w >= h;
+        const n = Math.max(2, Math.floor((alongX ? w : h) / 16));
+        for (let k = 0; k < n; k++) {
+          const t = (k + 0.5) / n;
+          const cx = alongX ? p.minX + w * t : (p.minX + p.maxX) / 2;
+          const cz = alongX ? (p.minZ + p.maxZ) / 2 : p.minZ + h * t;
+          if (l.kind === 'station' || l.kind === 'hospital') {
+            // A forecourt: lamps only (the taxis and ambulances pull in here).
+            this.props.push({ kind: 'lamp', x: alongX ? cx : p.minX + 1.2, z: alongX ? p.minZ + 1.2 : cz, rot: alongX ? Math.PI : -Math.PI / 2 });
+            continue;
+          }
+          this.props.push({ kind: k % 2 ? 'bench' : 'palm', x: cx, z: cz, rot: alongX ? 0 : Math.PI / 2 });
+          this.props.push({ kind: 'lamp', x: alongX ? cx : p.minX + 1.2, z: alongX ? p.minZ + 1.2 : cz, rot: alongX ? Math.PI : -Math.PI / 2 });
+        }
+      }
+      const lot = l.lot;
+      if (lot) {
+        for (let x = lot.minX + 6; x < lot.maxX - 3; x += 18) for (let z = lot.minZ + 8; z < lot.maxZ - 3; z += 16) this.props.push({ kind: 'lamp', x, z, rot: 0 });
+      }
+    }
+  }
+
+  /**
+   * Traffic for the plan: one-way lanes lose their reverse link; each roundabout replaces its junction
+   * with a one-way ring (approaches give way); the boulevard links its junctions diagonally and they
+   * get three-phase lights and a bigger box.
+   */
+  private planTraffic(): void {
+    const g = this.traffic;
+    for (const [key, dir] of this.oneWay) {
+      const [r, sg] = key.slice(1).split(',').map(Number);
+      const a = key[0] === 'x' ? this.nodeAt[r][sg] : this.nodeAt[sg][r];
+      const b = key[0] === 'x' ? this.nodeAt[r][sg + 1] : this.nodeAt[sg + 1][r];
+      if (dir > 0) g.removeEdge(b, a, true);
+      else g.removeEdge(a, b, true);
+    }
+    const ringNodes: [number, number][] = [];
+    const dead: number[] = [];
+    this.roundabouts.forEach((rb, ri) => {
+      const J = this.nodeAt[rb.i][rb.j];
+      dead.push(J);
+      const armNodes = [this.nodeAt[rb.i][rb.j + 1], this.nodeAt[rb.i + 1]?.[rb.j], this.nodeAt[rb.i][rb.j - 1], this.nodeAt[rb.i - 1]?.[rb.j]];
+      const armRoad = [this.roadsX[rb.i], this.roadsZ[rb.j], this.roadsX[rb.i], this.roadsZ[rb.j]];
+      const step = (Math.PI * 2) / RB_NODES;
+      for (let k = 0; k < RB_NODES; k++) {
+        const id = g.addNode(rb.x + Math.sin(k * step) * rb.ring, rb.z + Math.cos(k * step) * rb.ring, rb.i, rb.j);
+        rb.nodes.push(id);
+        ringNodes.push([id, ri]);
+      }
+      for (let k = 0; k < RB_NODES; k++) g.addEdge(rb.nodes[k], rb.nodes[(k + 1) % RB_NODES], false);
+      for (let m = 0; m < 4; m++) {
+        const G = armNodes[m];
+        if (G === undefined || !g.hasEdge(J, G)) continue;
+        g.removeEdge(J, G);
+        g.addEdge(G, rb.nodes[(m * RB_NODES) / 4]);
+        rb.arms[m] = G;
+        rb.armLane[m] = armRoad[m].lane;
+      }
+      const R = rb.ring;
+      for (let k = 0; k < RB_NODES; k++) {
+        const na = g.nodes[rb.nodes[k]];
+        const nb = g.nodes[rb.nodes[(k + 1) % RB_NODES]];
+        this.setSpec(rb.nodes[k], rb.nodes[(k + 1) % RB_NODES], {
+          x0: na.x, z0: na.z, x1: nb.x, z1: nb.z, lane: 0, crossHalf: 0.5, startHalf: 0, roadHalf: (rb.outer - rb.island) / 2, cruise: RB_SPEED, axis: 'x',
+          ring: { cx: rb.x, cz: rb.z, r: R, a0: k * step, a1: (k + 1) * step }, rb: -1, mergeA: 0, exitA: NaN,
+        });
+      }
+      for (let m = 0; m < 4; m++) {
+        const G = rb.arms[m];
+        if (G < 0) continue;
+        const P = rb.nodes[(m * RB_NODES) / 4];
+        const gn = g.nodes[G];
+        const L = rb.armLane[m];
+        const road = armRoad[m];
+        const dl = Math.hypot(rb.x - gn.x, rb.z - gn.z);
+        const ux = (rb.x - gn.x) / dl;
+        const uz = (rb.z - gn.z) / dl;
+        const axis: TravelAxis = m % 2 === 0 ? 'z' : 'x';
+        const start = axis === 'z' ? this.roadsZ[gn.gz] : this.roadsX[gn.gx];
+        const cruise = road.avenue ? 16 : 12;
+        // In: the lane line (right of heading u is (-uz, ux)) up to where it meets the ring.
+        const ox = gn.x - uz * L;
+        const oz = gn.z + ux * L;
+        const tM = lineCircle(ox, oz, ux, uz, rb.x, rb.z, R);
+        const tG = lineCircle(ox, oz, ux, uz, rb.x, rb.z, rb.outer + 0.5);
+        const mx = ox + ux * tM;
+        const mz = oz + uz * tM;
+        this.setSpec(G, P, {
+          x0: ox, z0: oz, x1: mx, z1: mz, lane: L, crossHalf: tM - tG - 2, startHalf: start.width / 2, roadHalf: road.width / 2, cruise, axis,
+          ring: null, rb: ri, mergeA: ringAngle(rb.x, rb.z, mx, mz), exitA: NaN,
+        });
+        // Out: heading -u; its lane line from where it leaves the ring.
+        const vx = -ux;
+        const vz = -uz;
+        const sX = Math.sqrt(R * R - L * L);
+        const xx = rb.x - vz * L + vx * sX;
+        const xz = rb.z + vx * L + vz * sX;
+        this.setSpec(P, G, {
+          x0: xx, z0: xz, x1: gn.x - vz * L, z1: gn.z + vx * L, lane: L, crossHalf: start.width / 2, startHalf: rb.outer - sX, roadHalf: road.width / 2, cruise, axis,
+          ring: null, rb: -1, mergeA: 0, exitA: ringAngle(rb.x, rb.z, xx, xz),
+        });
+      }
+    });
+    // Boulevards: diagonal links between their junctions.
+    const diag: number[] = [];
+    BOULEVARDS.forEach((bp, bi) => {
+      const bv = this.boulevards[bi];
+      bv.nodes = bp.junctions.map(([i, j]) => this.nodeAt[i][j]);
+      for (let k = 0; k + 1 < bv.nodes.length; k++) g.addEdge(bv.nodes[k], bv.nodes[k + 1]);
+      diag.push(...bv.nodes);
+    });
+    this.lightPhases = new Uint8Array(g.nodes.length).fill(2);
+    this.ringOf = new Int8Array(g.nodes.length).fill(-1);
+    for (const [id, ri] of ringNodes) {
+      this.lightPhases[id] = 0;
+      this.ringOf[id] = ri;
+    }
+    for (const J of dead) this.lightPhases[J] = 0;
+    for (const n of diag) this.lightPhases[n] = 3;
+    // Every edge into or out of a junction the boulevard crosses: its box reaches further.
+    for (const n of diag) {
+      for (const m of [...g.neighbours(n)]) {
+        this.setSpec(n, m, this.straightSpec(n, m));
+        this.setSpec(m, n, this.straightSpec(m, n));
+      }
+    }
+  }
+
+  private setSpec(a: number, b: number, s: LaneSpec): void {
+    this.laneSpecs.set(a * 65536 + b, s);
+  }
+
+  /** Lane geometry of a traffic edge that isn't a plain grid street (null: work it out from the grid). */
+  laneSpec(a: number, b: number): LaneSpec | null {
+    return this.laneSpecs.get(a * 65536 + b) ?? null;
+  }
+
+  /** Lights at this traffic node? (Roundabouts have none.) */
+  hasLights(id: number): boolean {
+    return (this.lightPhases[id] ?? 2) > 0;
+  }
+
+  /** The boulevard a diagonal edge a-b belongs to, or null. */
+  private boulevardOf(a: number, b: number): Boulevard | null {
+    for (const bv of this.boulevards) {
+      const ia = bv.nodes.indexOf(a);
+      const ib = bv.nodes.indexOf(b);
+      if (ia >= 0 && ib >= 0 && Math.abs(ia - ib) === 1) return bv;
+    }
+    return null;
+  }
+
+  /**
+   * A straight edge at a junction the boulevard runs through: the lane line, and how far the box
+   * reaches along it at each end (until it's clear of every other road there, and past the crossing).
+   */
+  private straightSpec(a: number, b: number): LaneSpec {
+    const na = this.traffic.nodes[a];
+    const nb = this.traffic.nodes[b];
+    const len = Math.hypot(nb.x - na.x, nb.z - na.z) || 1;
+    const dx = (nb.x - na.x) / len;
+    const dz = (nb.z - na.z) / len;
+    const bv = this.boulevardOf(a, b);
+    const axis: TravelAxis = bv ? 'd' : Math.abs(dx) > Math.abs(dz) ? 'x' : 'z';
+    const road = bv ? { width: bv.width, lane: bv.lane, avenue: true } : axis === 'z' ? this.roadsX[na.gx] : this.roadsZ[na.gz];
+    const lane = road.lane;
+    const rx = -dz;
+    const rz = dx;
+    const x0 = na.x + rx * lane;
+    const z0 = na.z + rz * lane;
+    const x1 = nb.x + rx * lane;
+    const z1 = nb.z + rz * lane;
+    const gridReach = (n: GraphNode, alongZ: boolean) => (alongZ ? this.roadsZ[n.gz].width : this.roadsX[n.gx].width) / 2;
+    const reach = (n: number, ox: number, oz: number, ex: number, ez: number, alongZ: boolean): number => {
+      if (this.lightPhases[n] !== 3) return axis === 'd' ? 0 : gridReach(this.traffic.nodes[n], alongZ);
+      return this.boxReach(n, ox, oz, ex, ez, axis, bv);
+    };
+    const crossHalf = reach(b, x1, z1, -dx, -dz, axis === 'z');
+    const startHalf = reach(a, x0, z0, dx, dz, axis === 'z');
+    return {
+      x0, z0, x1, z1, lane, crossHalf, startHalf, roadHalf: road.width / 2, cruise: road.avenue ? 16 : 12, axis,
+      ring: null, rb: -1, mergeA: 0, exitA: NaN,
+    };
+  }
+
+  /**
+   * How far from junction n a lane line (through o, running away from n along e) is still in the box:
+   * inside another road that meets there, or short of the pedestrian crossing on its arm.
+   */
+  private boxReach(n: number, ox: number, oz: number, ex: number, ez: number, axis: TravelAxis, own: Boulevard | null): number {
+    const nd = this.traffic.nodes[n];
+    const X = this.roadsX[nd.gx];
+    const Z = this.roadsZ[nd.gz];
+    const arms: { ax: number; az: number; bx: number; bz: number; half: number }[] = [];
+    for (const bv of this.boulevards) {
+      const k = bv.nodes.indexOf(n);
+      if (k < 0) continue;
+      for (const o of [k - 1, k + 1]) {
+        if (o < 0 || o >= bv.nodes.length) continue;
+        const q = this.traffic.nodes[bv.nodes[o]];
+        // (Not the edge's own stretch of boulevard.)
+        if (own === bv && Math.abs((q.x - nd.x) * ex + (q.z - nd.z) * ez) > 1 && (q.x - nd.x) * ex + (q.z - nd.z) * ez > 0) continue;
+        arms.push({ ax: nd.x, az: nd.z, bx: q.x, bz: q.z, half: bv.width / 2 });
+      }
+    }
+    // Start from where the line is level with the junction centre.
+    const t0 = (nd.x - ox) * ex + (nd.z - oz) * ez;
+    let t = Math.max(0, t0);
+    for (; t < 60; t += 0.25) {
+      const x = ox + ex * t;
+      const z = oz + ez * t;
+      const inX = axis !== 'z' && Math.abs(x - X.c) < X.width / 2 + 0.5;
+      const inZ = axis !== 'x' && Math.abs(z - Z.c) < Z.width / 2 + 0.5;
+      let inD = false;
+      for (const s of arms) if (segDist(x, z, s.ax, s.az, s.bx, s.bz) < s.half + 0.5) inD = true;
+      if (!inX && !inZ && !inD) break;
+    }
+    const along = t - t0;
+    // The crossing on this arm.
+    const cross = this.junctionCrossing(n, ex, ez, axis);
+    return Math.max(along, cross - 2.5);
+  }
+
+  /**
+   * Distance from junction n to the pedestrian crossing on the arm leaving it along (ex, ez): set back
+   * past the boulevard's mouth (the corner it cuts) and round a roundabout's ring. 0 = the usual place.
+   */
+  junctionCrossing(n: number, ex: number, ez: number, axis: TravelAxis): number {
+    const plan = this.crossingPlan(n);
+    if (!plan) return 0;
+    if (axis === 'd') return plan.diag;
+    if (Math.abs(ex) > Math.abs(ez)) return ex > 0 ? plan.e : plan.w;
+    return ez > 0 ? plan.n : plan.s;
+  }
+
+  private crossingPlans = new Map<number, ReturnType<City['makeCrossingPlan']>>();
+
+  private crossingPlan(n: number): ReturnType<City['makeCrossingPlan']> {
+    if (!this.crossingPlans.has(n)) this.crossingPlans.set(n, this.makeCrossingPlan(n));
+    return this.crossingPlans.get(n)!;
+  }
+
+  /**
+   * Where the pedestrian crossings go round junction n (a boulevard junction or a roundabout): distance
+   * from the centre along each grid arm (n, e, s, w) and, for the cut corners, the two points either
+   * side of the boulevard's mouth (on the block's two edges) and the crossing over the boulevard.
+   */
+  private makeCrossingPlan(n: number): {
+    n: number; e: number; s: number; w: number; diag: number;
+    cuts: { q: 'ne' | 'sw'; a: Pt; b: Pt }[];
+  } | null {
+    const nd = this.traffic.nodes[n];
+    const rb = this.roundabouts.find((r) => this.nodeAt[r.i][r.j] === n);
+    const onBlvd = this.boulevards.some((bv) => bv.nodes.includes(n));
+    if (!rb && !onBlvd) return null;
+    const X = this.roadsX[nd.gx];
+    const Z = this.roadsZ[nd.gz];
+    const out = { n: Z.width / 2 + PED_INSET, s: Z.width / 2 + PED_INSET, e: X.width / 2 + PED_INSET, w: X.width / 2 + PED_INSET, diag: 0, cuts: [] as { q: 'ne' | 'sw'; a: Pt; b: Pt }[] };
+    if (rb) {
+      for (const k of ['n', 's', 'e', 'w'] as const) out[k] = RB_CROSSING;
+      return out;
+    }
+    for (const bv of this.boulevards) {
+      const k = bv.nodes.indexOf(n);
+      if (k < 0) continue;
+      const half = bv.width / 2 + PED_INSET;
+      for (const o of [k + 1, k - 1]) {
+        if (o < 0 || o >= bv.nodes.length) continue;
+        const q = this.traffic.nodes[bv.nodes[o]];
+        const sx = Math.sign(q.x - nd.x);
+        const sz = Math.sign(q.z - nd.z);
+        const dist = (x: number, z: number) => segDist(x, z, nd.x, nd.z, q.x, q.z);
+        // Along the vertical edge (x fixed at the block's inset line) and the horizontal one.
+        const xv = nd.x + sx * (X.width / 2 + PED_INSET);
+        const zh = nd.z + sz * (Z.width / 2 + PED_INSET);
+        let dv = Z.width / 2 + PED_INSET;
+        while (dist(xv, nd.z + sz * dv) < half && dv < 60) dv += 0.25;
+        let dh = X.width / 2 + PED_INSET;
+        while (dist(nd.x + sx * dh, zh) < half && dh < 60) dh += 0.25;
+        const a = { x: xv, z: nd.z + sz * dv };
+        const b = { x: nd.x + sx * dh, z: zh };
+        out.cuts.push({ q: sz > 0 ? 'ne' : 'sw', a, b });
+        if (sz > 0) out.n = Math.max(out.n, dv);
+        else out.s = Math.max(out.s, dv);
+        if (sx > 0) out.e = Math.max(out.e, dh);
+        else out.w = Math.max(out.w, dh);
+        // The crossing over the boulevard: the midpoint of a-b, measured along it.
+        const len = Math.hypot(q.x - nd.x, q.z - nd.z);
+        out.diag = Math.max(out.diag, (((a.x + b.x) / 2 - nd.x) * (q.x - nd.x) + ((a.z + b.z) / 2 - nd.z) * (q.z - nd.z)) / len);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Pedestrians round the plan's junctions: crossings set back round each roundabout, and where the
+   * boulevard cuts a block's corner, the corner gives way to a node either side of its mouth with a
+   * crossing over it (the crossings over the side streets move out to line up).
+   */
+  private planPedGraph(): void {
+    const g = this.peds;
+    const corner = (bx: number, bz: number, k: number) => this.pedCorner.get(`${bx},${bz},${k}`) ?? -1;
+    const link = (a: number, b: number) => {
+      if (a >= 0 && b >= 0 && a !== b) g.addEdge(a, b);
+    };
+    const junctions = new Set<number>();
+    for (const r of this.roundabouts) junctions.add(this.nodeAt[r.i][r.j]);
+    for (const bv of this.boulevards) for (const n of bv.nodes) junctions.add(n);
+    for (const n of junctions) {
+      const plan = this.crossingPlan(n)!;
+      const nd = this.traffic.nodes[n];
+      const i = nd.gx;
+      const j = nd.gz;
+      const X = this.roadsX[i];
+      const Z = this.roadsZ[j];
+      const cut = new Set<'ne' | 'nw' | 'sw' | 'se'>(plan.cuts.map((c) => c.q));
+      // Quadrants: block, its corner at the junction, and the far corners along its vertical / horizontal edges.
+      const quads = {
+        ne: { bx: i, bz: j, k: 0, kv: 3, kh: 1, sx: 1, sz: 1 },
+        nw: { bx: i - 1, bz: j, k: 1, kv: 2, kh: 0, sx: -1, sz: 1 },
+        sw: { bx: i - 1, bz: j - 1, k: 2, kv: 1, kh: 3, sx: -1, sz: -1 },
+        se: { bx: i, bz: j - 1, k: 3, kv: 0, kh: 2, sx: 1, sz: -1 },
+      } as const;
+      const def = { n: Z.width / 2 + PED_INSET, s: Z.width / 2 + PED_INSET, e: X.width / 2 + PED_INSET, w: X.width / 2 + PED_INSET };
+      // Arm -> its two quadrants (the vertical arms n/s cross on vertical edges, e/w on horizontal ones).
+      const arms = [
+        { arm: 'n' as const, qs: ['nw', 'ne'] as const, vertical: true },
+        { arm: 's' as const, qs: ['sw', 'se'] as const, vertical: true },
+        { arm: 'e' as const, qs: ['ne', 'se'] as const, vertical: false },
+        { arm: 'w' as const, qs: ['nw', 'sw'] as const, vertical: false },
+      ];
+      const cutNodes = new Map<string, { v: number; h: number }>();
+      for (const q of cut) {
+        const Q = quads[q];
+        const c = corner(Q.bx, Q.bz, Q.k);
+        if (c >= 0) for (const m of [...g.neighbours(c)]) g.removeEdge(c, m);
+        cutNodes.set(q, { v: -1, h: -1 });
+      }
+      for (const { arm, qs, vertical } of arms) {
+        const D = plan[arm];
+        if (D <= def[arm] + 0.01 && !qs.some((q) => cut.has(q))) continue;
+        const ids: number[] = [];
+        for (const q of qs) {
+          const Q = quads[q];
+          const c = corner(Q.bx, Q.bz, Q.k);
+          const far = corner(Q.bx, Q.bz, vertical ? Q.kv : Q.kh);
+          const x = vertical ? nd.x + Q.sx * (X.width / 2 + PED_INSET) : nd.x + Q.sx * D;
+          const z = vertical ? nd.z + Q.sz * D : nd.z + Q.sz * (Z.width / 2 + PED_INSET);
+          if (this.waterAt(x, z) && !this.isBridge(x, z)) {
+            ids.push(-1);
+            continue;
+          }
+          const gx = Q.bx * 2 + (Q.sx < 0 ? 1 : 0);
+          const gz = Q.bz * 2 + (Q.sz < 0 ? 1 : 0);
+          const id = g.addNode(x, z, gx, gz);
+          ids.push(id);
+          if (!cut.has(q)) link(c, id);
+          else {
+            const cn = cutNodes.get(q)!;
+            if (vertical) cn.v = id;
+            else cn.h = id;
+          }
+          link(id, far);
+        }
+        // The old crossing at the corners goes; the new one is straight across, further out.
+        const [q1, q2] = qs;
+        g.removeEdge(corner(quads[q1].bx, quads[q1].bz, quads[q1].k), corner(quads[q2].bx, quads[q2].bz, quads[q2].k));
+        link(ids[0], ids[1]);
+      }
+      // Over the boulevard's mouth.
+      for (const cn of cutNodes.values()) link(cn.v, cn.h);
+    }
+  }
+
+  /** A pedestrian crossing over a boulevard (rather than a grid street)? */
+  crossesBoulevard(ax: number, az: number, bx: number, bz: number): boolean {
+    const mx = (ax + bx) / 2;
+    const mz = (az + bz) / 2;
+    return this.boulevardDist(mx, mz) < (this.blvdSegs[0]?.half ?? 0) && roadAt(this.roadsX, mx) < 0 && roadAt(this.roadsZ, mz) < 0;
+  }
+
+  /** Solids for the plan: the monuments on the roundabout islands. */
+  private planSolids(): void {
+    for (const r of this.roundabouts) {
+      const g = this.terrain(r.x, r.z);
+      const s = r.monument === 'fountain' ? 3.4 : r.monument === 'statue' ? 1.6 : 1.3;
+      const h = r.monument === 'fountain' ? 0.8 : r.monument === 'statue' ? 2.6 : 3;
+      this.solids.push({ box: { minX: r.x - s, maxX: r.x + s, minZ: r.z - s, maxZ: r.z + s }, minY: g - 1, maxY: g + h, kind: 'wall', building: -1, color: 0xcfc6b4, glow: 0, collide: true });
+    }
+  }
+
+  /** Signal heads for every approach to every junction with lights (renderer and knock-down poles share these). */
+  signals(): SignalHead[] {
+    if (this.signalCache) return this.signalCache;
+    const out: SignalHead[] = [];
+    const g = this.traffic;
+    // Every approach: traffic coming from m into n (one-way lanes have it one way only).
+    const into: number[][] = g.nodes.map(() => []);
+    for (const n of g.nodes) for (const m of g.neighbours(n.id)) into[m].push(n.id);
+    for (const n of g.nodes) {
+      if (!this.hasLights(n.id)) continue;
+      for (const m of into[n.id]) {
+        const nm = g.nodes[m];
+        const dx = n.x - nm.x;
+        const dz = n.z - nm.z;
+        const len = Math.hypot(dx, dz);
+        const ux = dx / len;
+        const uz = dz / len;
+        const spec = this.laneSpec(m, n.id);
+        const diag = spec?.axis === 'd';
+        const axis: TravelAxis = diag ? 'd' : Math.abs(ux) > Math.abs(uz) ? 'x' : 'z';
+        const travel = diag ? { width: spec!.roadHalf * 2, avenue: true } : axis === 'z' ? this.roadsX[n.gx] : this.roadsZ[n.gz];
+        const reach = spec ? spec.crossHalf : (axis === 'z' ? this.roadsZ[n.gz] : this.roadsX[n.gx]).width / 2;
+        // right(h) for h = atan2(ux, uz) is (-uz, ux).
+        const rx = -uz;
+        const rz = ux;
+        out.push({
+          node: n.id, from: m, x: n.x + rx * (travel.width / 2 + 1) - ux * (reach + 1), z: n.z + rz * (travel.width / 2 + 1) - uz * (reach + 1),
+          ux, uz, axis, half: travel.width / 2, avenue: travel.avenue,
+        });
+      }
+    }
+    return (this.signalCache = out);
+  }
+
+  private signalCache: SignalHead[] | null = null;
+
+  /**
+   * No parking here: on a roundabout or just off it, in a cul-de-sac's turning circle, on the boulevard,
+   * or by a junction it crosses (the box reaches further there).
+   */
+  noParking(x: number, z: number): boolean {
+    for (const r of this.roundabouts) if (Math.hypot(x - r.x, z - r.z) < RB_CROSSING + 6) return true;
+    for (const c of this.culdesacs) if (Math.hypot(x - c.bulb.x, z - c.bulb.z) < c.bulb.r + 3) return true;
+    if (this.boulevardDist(x, z) < (this.blvdSegs[0]?.half ?? 0) + 2) return true;
+    for (const bv of this.boulevards) {
+      for (const n of bv.nodes) {
+        const nd = this.traffic.nodes[n];
+        if (Math.hypot(x - nd.x, z - nd.z) < 40) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Lane offset for driving from a to b where the grid's guess is wrong: 0 round a roundabout (the
+   * middle of the ring), the boulevard's own lane along it; -1 = no opinion.
+   */
+  laneHint(ax: number, az: number, bx: number, bz: number): number {
+    for (const r of this.roundabouts) {
+      const R = r.outer + 2;
+      if ((ax - r.x) ** 2 + (az - r.z) ** 2 < R * R && (bx - r.x) ** 2 + (bz - r.z) ** 2 < R * R) return 0;
+    }
+    for (const bv of this.boulevards) {
+      const half = bv.width / 2;
+      if (this.boulevardDist(ax, az) < half && this.boulevardDist(bx, bz) < half) {
+        // Along it (not across): the segment runs diagonally.
+        const dx = Math.abs(bx - ax);
+        const dz = Math.abs(bz - az);
+        if (dx > 0.3 * dz && dz > 0.3 * dx) return bv.lane;
+      }
+    }
+    return -1;
+  }
+
+  /** The roundabout at a point (within its outer kerb, plus `margin`), or null. */
+  roundaboutAt(x: number, z: number, margin = 0): Roundabout | null {
+    for (const r of this.roundabouts) {
+      const dx = x - r.x;
+      const dz = z - r.z;
+      const R = r.outer + margin;
+      if (dx * dx + dz * dz < R * R) return r;
+    }
+    return null;
+  }
+
+  /** Light phase of a three-phase junction for travel along `axis`. */
+  private static light3(t: number, axis: TravelAxis): LightState {
+    const p = ((t % LIGHT_CYCLE_3) + LIGHT_CYCLE_3) % LIGHT_CYCLE_3;
+    const third = LIGHT_CYCLE_3 / 3;
+    const local = (p - (axis === 'z' ? 0 : axis === 'x' ? third : 2 * third) + LIGHT_CYCLE_3) % LIGHT_CYCLE_3;
+    if (local < GREEN) return 'green';
+    if (local < GREEN + AMBER) return 'amber';
+    return 'red';
+  }
+
+
   /** Natural terrain height (hills), without buildings. */
   terrain(x: number, z: number): number {
     return terrainHeight(x, z, this.shoreX);
@@ -1376,6 +2250,9 @@ export class City {
   raisedAt(x: number, z: number): boolean {
     const bd = this.bounds;
     if (x >= this.beach.minX || x < bd.minX || z < bd.minZ || z > bd.maxZ) return false;
+    const plan = this.planRoad(x, z);
+    if (plan === 2) return true;
+    if (plan === 1) return false;
     if (roadAt(this.roadsX, x) >= 0 || roadAt(this.roadsZ, z) >= 0) return false;
     const w = this.waterAt(x, z);
     return !w || this.isBridge(x, z);
@@ -1399,14 +2276,19 @@ export class City {
     const w = this.waterAt(x, z);
     const bridge = !!w && this.isBridge(x, z);
     if (w && !bridge) return 'water';
-    if (this.isOnRoad(x, z)) return bridge && w!.kind === 'river' ? 'metal' : 'asphalt';
+    const plan = this.planRoad(x, z);
+    if (plan === 2) return 'grass';
+    if (plan === 1 || (plan === 0 && this.isOnRoad(x, z))) return bridge && w!.kind === 'river' ? 'metal' : 'asphalt';
+    const paved = this.planPaved(x, z);
+    if (paved) return paved;
     if (roadAt(this.roadsX, x) >= 0 || roadAt(this.roadsZ, z) >= 0) {
       // A closed stretch of street: paving, or a lawn with a gravel path down the middle.
       this.closedBoxes ??= this.closedAreas();
       for (const a of this.closedBoxes) {
         const b = a.box;
         if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
-        if (a.kind === 'plaza') return 'cobbles';
+        if (a.kind === 'plaza' || a.kind === 'civic') return 'cobbles';
+        if (a.kind === 'culdesac') return 'concrete';
         const alongZ = b.maxZ - b.minZ >= b.maxX - b.minX;
         const off = alongZ ? Math.abs(x - (b.minX + b.maxX) / 2) : Math.abs(z - (b.minZ + b.maxZ) / 2);
         return off < 1.4 ? 'dirt' : 'grass';
@@ -1435,8 +2317,88 @@ export class City {
     return pave;
   }
 
+  /**
+   * The road plan at a point: 1 road (a roundabout's ring, the boulevard, a cul-de-sac's stub or
+   * turning circle), 2 a roundabout's island (kerbed, planted), -1 not road (a stretch the plan
+   * took off the grid that the grid would call road), 0 nothing to say (ask the grid).
+   */
+  planRoad(x: number, z: number): number {
+    if (!this.nearPlan(x, z)) return 0;
+    for (const r of this.roundabouts) {
+      const dx = x - r.x;
+      const dz = z - r.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < r.island * r.island) return 2;
+      if (d2 < r.outer * r.outer) return 1;
+    }
+    for (const c of this.culdesacs) {
+      const s = c.stub;
+      if (x >= s.minX && x <= s.maxX && z >= s.minZ && z <= s.maxZ) return 1;
+      if (Math.hypot(x - c.bulb.x, z - c.bulb.z) < c.bulb.r) return 1;
+    }
+    for (const s of this.blvdSegs) {
+      if (x < s.box.minX || x > s.box.maxX || z < s.box.minZ || z > s.box.maxZ) continue;
+      if (segDist(x, z, s.ax, s.az, s.bx, s.bz) <= s.half) return 1;
+    }
+    return 0;
+  }
+
+  /** 16 m cells that something in the road plan touches (the road queries are hot: most points skip it all). */
+  private planMask: Uint8Array | null = null;
+  private planMaskNx = 0;
+
+  private nearPlan(x: number, z: number): boolean {
+    const m = this.planMask;
+    if (!m) return true;
+    const i = Math.floor((x - this.bounds.minX) / 16);
+    const j = Math.floor((z - this.bounds.minZ) / 16);
+    if (i < 0 || j < 0 || i >= this.planMaskNx) return false;
+    return m[j * this.planMaskNx + i] === 1;
+  }
+
+  private buildPlanMask(): void {
+    const nx = Math.ceil((this.bounds.maxX + 40 - this.bounds.minX) / 16);
+    const nz = Math.ceil((this.bounds.maxZ - this.bounds.minZ) / 16) + 1;
+    const m = new Uint8Array(nx * nz);
+    const mark = (b: AABB) => {
+      for (let j = Math.max(0, Math.floor((b.minZ - this.bounds.minZ) / 16)); j <= Math.min(nz - 1, Math.floor((b.maxZ - this.bounds.minZ) / 16)); j++)
+        for (let i = Math.max(0, Math.floor((b.minX - this.bounds.minX) / 16)); i <= Math.min(nx - 1, Math.floor((b.maxX - this.bounds.minX) / 16)); i++) m[j * nx + i] = 1;
+    };
+    const disc = (x: number, z: number, r: number) => mark({ minX: x - r, maxX: x + r, minZ: z - r, maxZ: z + r });
+    for (const r of this.roundabouts) disc(r.x, r.z, r.outer + 1);
+    for (const c of this.culdesacs) {
+      mark(c.stub);
+      disc(c.bulb.x, c.bulb.z, c.bulb.r + 1);
+    }
+    for (const s of this.blvdSegs) {
+      const w = BOULEVARD_WALK + 1;
+      mark({ minX: s.box.minX - w, maxX: s.box.maxX + w, minZ: s.box.minZ - w, maxZ: s.box.maxZ + w });
+    }
+    for (const l of this.landmarks) {
+      if (l.plaza) mark(l.plaza);
+      if (l.lot) mark(l.lot);
+    }
+    this.planMask = m;
+    this.planMaskNx = nx;
+  }
+
+  /** Paving the plan laid off the grid: the boulevard's pavements, the landmark squares and car park. */
+  private planPaved(x: number, z: number): SurfaceKind | null {
+    if (!this.nearPlan(x, z)) return null;
+    for (const l of this.landmarks) {
+      const p = l.plaza;
+      if (p && x >= p.minX && x <= p.maxX && z >= p.minZ && z <= p.maxZ) return 'cobbles';
+      const q = l.lot;
+      if (q && x >= q.minX && x <= q.maxX && z >= q.minZ && z <= q.maxZ) return 'asphalt';
+    }
+    if (this.blvdSegs.length && this.boulevardDist(x, z) <= this.blvdSegs[0].half + BOULEVARD_WALK) return 'concrete';
+    return null;
+  }
+
   /** Is the point on a road surface (not sidewalk / block / beach)? */
   isOnRoad(x: number, z: number): boolean {
+    const plan = this.planRoad(x, z);
+    if (plan !== 0) return plan === 1;
     const i = roadAt(this.roadsX, x);
     const j = roadAt(this.roadsZ, z);
     if (i >= 0) {
@@ -1543,8 +2505,11 @@ export class City {
   }
 
   /** Traffic light state for traffic travelling along `axis` into intersection node `id`. */
-  lightState(id: number, axis: 'x' | 'z', time: number): LightState {
-    return lightStateAt(time + this.lightOffset[id], axis);
+  lightState(id: number, axis: TravelAxis, time: number): LightState {
+    const ph = this.lightPhases[id] ?? 2;
+    if (ph === 0) return 'green';
+    if (ph === 3) return City.light3(time + this.lightOffset[id], axis);
+    return lightStateAt(time + this.lightOffset[id], axis === 'z' ? 'z' : 'x');
   }
 }
 
@@ -1579,6 +2544,16 @@ function segAt(roads: Road[], v: number): number {
   let k = 0;
   for (let i = 0; i < roads.length - 1; i++) if (v >= roads[i].c) k = i;
   return k;
+}
+
+/** Inset of the pedestrian corners from a block's edge. */
+const PED_INSET = 2.5;
+
+/** Does a box come within r of a point? */
+function boxCircle(b: AABB, x: number, z: number, r: number): boolean {
+  const dx = Math.max(b.minX - x, 0, x - b.maxX);
+  const dz = Math.max(b.minZ - z, 0, z - b.maxZ);
+  return dx * dx + dz * dz < r * r;
 }
 
 export type LightState = 'green' | 'amber' | 'red';

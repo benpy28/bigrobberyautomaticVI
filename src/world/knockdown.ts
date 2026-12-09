@@ -162,7 +162,7 @@ const LOW_SHAPE: Partial<Record<StreetKind, { len: number; depth: number; h: num
   bench: { len: 1.8, depth: 0.6, h: 0.8 },
 };
 
-type StreetCity = Pick<City, 'props'> & Partial<Pick<City, 'roadsX' | 'roadsZ' | 'traffic' | 'forEachSolidNear' | 'groundHeight'>>;
+type StreetCity = Pick<City, 'props'> & Partial<Pick<City, 'roadsX' | 'roadsZ' | 'traffic' | 'forEachSolidNear' | 'groundHeight' | 'signals'>>;
 
 const CELL = 8;
 
@@ -203,29 +203,9 @@ export function classify(city: StreetCity, p: Prop): StreetItem {
  * Traffic-signal poles, placed exactly as the renderer places them: on the near-right
  * corner of every approach to every junction, in traffic-graph order.
  */
-export function signalPoles(city: Pick<City, 'traffic' | 'roadsX' | 'roadsZ'>): { x: number; z: number }[] {
-  const out: { x: number; z: number }[] = [];
-  for (const n of city.traffic.nodes) {
-    for (const nb of city.traffic.neighbours(n.id)) {
-      const m = city.traffic.nodes[nb];
-      const dx = n.x - m.x;
-      const dz = n.z - m.z;
-      const len = Math.hypot(dx, dz);
-      const ux = dx / len;
-      const uz = dz / len;
-      const axis = Math.abs(ux) > Math.abs(uz) ? 'x' : 'z';
-      const travelRoad = axis === 'z' ? city.roadsX[n.gx] : city.roadsZ[n.gz];
-      const crossRoad = axis === 'z' ? city.roadsZ[n.gz] : city.roadsX[n.gx];
-      // right(h) for h = atan2(ux, uz) is (-uz, ux).
-      const rx = -uz;
-      const rz = ux;
-      out.push({
-        x: n.x + rx * (travelRoad.width / 2 + 1) - ux * (crossRoad.width / 2 + 1),
-        z: n.z + rz * (travelRoad.width / 2 + 1) - uz * (crossRoad.width / 2 + 1),
-      });
-    }
-  }
-  return out;
+export function signalPoles(city: Pick<City, 'signals'>): { x: number; z: number }[] {
+  // (City.signals: every approach to every junction with lights; roundabouts have none.)
+  return city.signals();
 }
 
 export class StreetProps {
@@ -240,8 +220,8 @@ export class StreetProps {
 
   constructor(private readonly city: StreetCity) {
     this.items = city.props.map((p) => classify(city, p));
-    if (city.traffic && city.roadsX && city.roadsZ) {
-      for (const s of signalPoles(city as Pick<City, 'traffic' | 'roadsX' | 'roadsZ'>)) {
+    if (city.signals) {
+      for (const s of signalPoles(city as Pick<City, 'signals'>)) {
         this.items.push({ kind: 'signal', x: s.x, z: s.z, cls: 'rooted', r: PROP_RADIUS.signal, mass: PROP_MASS.signal, snaps: false });
       }
     }

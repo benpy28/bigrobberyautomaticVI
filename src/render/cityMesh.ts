@@ -13,7 +13,7 @@ import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
 import { mergeByCell, mergeStatic } from './staticMerge';
-import { Building, City, LIGHT_CYCLE, SIDEWALK } from '../world/city';
+import { Building, City, LIGHT_CYCLE, SIDEWALK, type TravelAxis } from '../world/city';
 import { buildTerrain, TerrainView } from './terrainMesh';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
@@ -709,34 +709,27 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const street = hd ? buildStreetHD(city, propInstances, uNight) : null;
   if (street) group.add(street.group);
   const poles = new BoxBatch();
-  const lampSlots: { node: number; axis: 'x' | 'z'; color: 'red' | 'amber' | 'green' }[] = street ? street.slots : [];
+  const lampSlots: { node: number; axis: TravelAxis; color: 'red' | 'amber' | 'green' }[] = street ? street.slots : [];
   const lamps = new BoxBatch();
   // Signal poles can be knocked down (by a tank): tagged after the props, as in knockdown.ts.
   poles.registry = propInstances;
   lamps.registry = propInstances;
   lamps.hideTagged = true;
   let signalTag = city.props.length;
-  if (!street) for (const n of city.traffic.nodes) {
-    for (const nb of city.traffic.neighbours(n.id)) {
+  // (City.signals: every approach to every junction with lights, in the order knockdown.ts tags them.)
+  if (!street) for (const s of city.signals()) {
+    {
       poles.tag = lamps.tag = signalTag++;
-      const m = city.traffic.nodes[nb];
-      // Traffic coming from m towards n.
-      const dx = n.x - m.x;
-      const dz = n.z - m.z;
-      const len = Math.hypot(dx, dz);
-      const ux = dx / len;
-      const uz = dz / len;
-      const axis: 'x' | 'z' = Math.abs(ux) > Math.abs(uz) ? 'x' : 'z';
-      const travelRoad = axis === 'z' ? city.roadsX[n.gx] : city.roadsZ[n.gz];
-      const crossRoad = axis === 'z' ? city.roadsZ[n.gz] : city.roadsX[n.gx];
+      const n = { id: s.node };
+      const { ux, uz, axis } = s;
       const h = Math.atan2(ux, uz);
       const rr = right(h);
-      const px = n.x + rr.x * (travelRoad.width / 2 + 1) - ux * (crossRoad.width / 2 + 1);
-      const pz = n.z + rr.z * (travelRoad.width / 2 + 1) - uz * (crossRoad.width / 2 + 1);
+      const px = s.x;
+      const pz = s.z;
       const gy = city.terrain(px, pz);
       poles.add(px, gy + 2.6, pz, 0.18, 5.2, 0.18, 0x2a2a30);
       // Arm reaching over the road.
-      const armLen = travelRoad.width / 2;
+      const armLen = s.half;
       poles.add(px - rr.x * armLen / 2, gy + 5.1, pz - rr.z * armLen / 2, Math.abs(rr.x) * armLen + 0.15, 0.14, Math.abs(rr.z) * armLen + 0.15, 0x2a2a30);
       const hx = px - rr.x * (armLen - 0.5);
       const hz = pz - rr.z * (armLen - 0.5);

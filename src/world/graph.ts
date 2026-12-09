@@ -33,6 +33,22 @@ export class WaypointGraph {
     this.buckets = null;
   }
 
+  /** Remove the link a -> b (and b -> a too unless `oneWay`). */
+  removeEdge(a: number, b: number, oneWay = false): void {
+    const i = this.edges[a].indexOf(b);
+    if (i >= 0) this.edges[a].splice(i, 1);
+    if (!oneWay) {
+      const k = this.edges[b].indexOf(a);
+      if (k >= 0) this.edges[b].splice(k, 1);
+    }
+    this.buckets = null;
+  }
+
+  /** Is there a link a -> b? */
+  hasEdge(a: number, b: number): boolean {
+    return this.edges[a].includes(b);
+  }
+
   neighbours(id: number): readonly number[] {
     return this.edges[id];
   }

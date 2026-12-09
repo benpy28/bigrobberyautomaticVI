@@ -464,3 +464,46 @@ export function defaultInterior(district: string, rngPick: number): InteriorKind
     default: return rngPick < 0.45 ? 'diner' : rngPick < 0.8 ? 'boutique' : 'apartment';
   }
 }
+
+/**
+ * The extra furnishing of a civic landmark's big hall (on top of what `furnish` puts in): columns
+ * down the hall, rows of benches (court, station, arena stands), kiosks in the mall, booths. All
+ * clear of the door (|u| > 3 near the front wall).
+ */
+export function landmarkInterior(kind: 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital', f: Frame, base: number, building: number): Solid[] {
+  const out: Solid[] = [];
+  const W = f.width;
+  const D = f.depth;
+  const add = (u: number, d: number, hu: number, hd: number, h: number, color: number, glow = 0) => {
+    if (Math.abs(u) < 3 + hu && d < 6 + hd) return;
+    if (Math.abs(u) + hu > W / 2 - 0.3 || d - hd < 0.3 || d + hd > D - 0.3) return;
+    out.push({ box: localBox(f, u, d, hu, hd), minY: base, maxY: base + h, kind: 'furniture', building, color, glow, collide: true });
+  };
+  switch (kind) {
+    case 'cityhall':
+    case 'courthouse':
+    case 'hospital':
+      // Two rows of columns down the hall.
+      for (let u = -W / 2 + 6; u < W / 2 - 4; u += 8) for (const d of [D * 0.3, D * 0.7]) add(u, d, 0.45, 0.45, CEILING, 0xe8e2d0);
+      if (kind === 'courthouse') for (let k = 0; k < 4; k++) add(0, D * 0.4 + k * 1.6, 4, 0.3, 0.9, 0x6b4f3a); // the public benches
+      break;
+    case 'station':
+      // Benches in the concourse and a row of ticket booths at the back.
+      for (let u = -W / 2 + 8; u < W / 2 - 6; u += 10) for (const d of [D * 0.35, D * 0.5]) add(u, d, 2.2, 0.35, 0.8, 0x6b4f3a);
+      for (let u = -12; u <= 12; u += 6) add(u, D - 1.5, 2, 1, 2.6, 0xb7c3c9, 0.3);
+      break;
+    case 'arena':
+      // Stands round the floor: tiers stepping up towards the walls.
+      for (let t = 0; t < 3; t++) {
+        const h = 0.6 + t * 0.6;
+        add(0, D - 1.5 - t * 1.5, W / 2 - 4 - t * 1.5, 0.7, h, 0x8a8f99);
+        for (const s of [-1, 1]) add(s * (W / 2 - 1.5 - t * 1.5), D / 2 + 3, 0.7, D / 2 - 8, h, 0x8a8f99);
+      }
+      break;
+    case 'mall':
+      // Kiosks down the middle of the arcade.
+      for (let d = 10; d < D - 6; d += 12) add(0, d, 1.6, 1.6, 2.2, 0xf2e6c9, 0.4);
+      break;
+  }
+  return out;
+}

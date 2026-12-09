@@ -191,6 +191,8 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   const market = pickIn(['strip']);
   if (market) add('fishmarket', 'Wharf Fish Market', market, 0);
   for (let i = firstExtra; i < out.length; i++) out[i].extra = true;
+  // Wend General, the hospital campus landmark (last, so nothing above moves).
+  for (const l of city.landmarks) if (l.kind === 'hospital') add('hospital', l.name, city.buildings[l.building], 0);
   return { locations: out, cameras };
 }
 
@@ -206,7 +208,8 @@ export const DEALER_REACH = 750;
 function roomy(b: Building): boolean {
   const w = b.box.maxX - b.box.minX;
   const d = b.box.maxZ - b.box.minZ;
-  return Math.min(w, d) > 9 && footprint(b) > 150;
+  // (The civic landmarks are what they are: never a shop.)
+  return Math.min(w, d) > 9 && footprint(b) > 150 && b.landmark === undefined;
 }
 
 function footprint(b: Building): number {
