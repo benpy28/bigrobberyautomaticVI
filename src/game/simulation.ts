@@ -327,6 +327,10 @@ export const BAIL_DELAY = 0.5;
 /** Seconds after a traffic car catches fire before its driver (and passenger) get out; they pull up first, at most FIRE_BAIL_MAX longer. */
 export const FIRE_BAIL = 0.8;
 export const FIRE_BAIL_MAX = 3;
+/** A car in deep water: how fast its drift dies (1/s), how fast it goes under (m/s) and its nose-down settle (rad). */
+export const SINK_DRAG = 1.2;
+export const SINK_RATE = 0.4;
+export const SINK_PITCH = 0.3;
 /** Bailing off a boat at speed hurts this share of a car bail at the same speed (water, not tarmac). */
 export const BOAT_BAIL_HURT = 0.7;
 /** Fuel docks: a boat stopped within this (m) of one fills up there. */
@@ -948,6 +952,7 @@ export class Simulation {
     this.lastPlayerHit.delete(id);
     this.owners.delete(id);
     this.extinguished.delete(id);
+    this.sinkingCars.delete(id);
   }
 
   spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
@@ -1430,7 +1435,7 @@ export class Simulation {
       for (const v of this.vehicles) {
         const d = dist2(v.x, v.z, p.x, p.z);
         if (d > 36) continue;
-        if (this.cableCars.has(v.id)) continue;
+        if (this.cableCars.has(v.id) || this.sinkingCars.has(v.id)) continue;
         candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: this.occupied(v), alive: v.alive });
         if (v.alive && d < best) {
           best = d;
@@ -1527,6 +1532,13 @@ export class Simulation {
           startSwimming(p);
         }
         p.vx = p.vz = 0;
+        this.bus.emit('vehicleExited', { vehicleId: v.id });
+      } else if (e.type === 'exited' && this.sinkingCars.has(e.vehicleId) && this.vehicleById(e.vehicleId)) {
+        // Out of a car in the water: you swim.
+        const v = this.vehicleById(e.vehicleId)!;
+        this.hotwire = null;
+        if (v.driver === 'player') v.driver = 'none';
+        this.swimFrom(v);
         this.bus.emit('vehicleExited', { vehicleId: v.id });
       } else if (e.type === 'exited') {
         const v = this.vehicleById(e.vehicleId);
@@ -2856,6 +2868,93 @@ export class Simulation {
     v.driver = 'none';
   }
 
+  /** Land vehicles in deep water (vehicle id -> when it went in, the water's surface there). */
+  readonly sinkingCars = new Map<number, { t: number; surface: number }>();
+
+  /** A car in the water: the engine's dead, whoever's in it (not you) gets out and swims. */
+  private startSinking(v: VehicleState): void {
+    const surface = swimSurfaceAt(this.city, v.x, v.z, v.y) ?? v.y;
+    this.sinkingCars.set(v.id, { t: this.time, surface });
+    v.siren = false;
+    v.burning = 0;
+    v.airborne = false;
+    v.vy = 0;
+    if (v === this.playerVehicle) {
+      this.notify('In the water: the engine is dead. F to get out and swim');
+      return;
+    }
+    const r = right(v.heading);
+    const cop = v.driver === 'police';
+    const crew = (this.occupied(v) && !v.deadDriver ? 1 : 0) + (this.hasPassenger(v) ? 1 : 0);
+    for (let i = 0; i < crew; i++) {
+      const side = i === 0 ? -1 : 1;
+      const ped = this.spawnPed(v.x + r.x * side * (v.spec.width / 2 + 0.6), v.z + r.z * side * (v.spec.width / 2 + 0.6), cop ? 'cop' : 'civ');
+      ped.armed = false;
+      ped.swimming = true;
+      ped.y = (swimSurfaceAt(this.city, ped.x, ped.z, -99) ?? surface) - SWIM_DEPTH;
+    }
+    this.traffic.delete(v.id);
+    if (this.police.has(v.id)) this.abandonPoliceVehicle(v);
+    this.fireBail.delete(v.id);
+    if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /**
+   * Sinking: it drifts to a stop, settles nose first and goes under (SINK_RATE). You're out of it
+   * (swimming) by the time the roof goes under; once it's gone it's gone.
+   */
+  private stepSinking(v: VehicleState, dt: number): void {
+    const s = this.sinkingCars.get(v.id)!;
+    const k = Math.exp(-SINK_DRAG * dt);
+    v.vx *= k;
+    v.vz *= k;
+    v.yawRate *= k;
+    const nx = v.x + v.vx * dt;
+    const nz = v.z + v.vz * dt;
+    // (Drifting on: never out of the water, through a quay wall onto land.)
+    if (swimSurfaceAt(this.city, nx, nz, s.surface) !== null) {
+      v.x = nx;
+      v.z = nz;
+    } else v.vx = v.vz = 0;
+    v.heading += v.yawRate * dt;
+    // Down to the surface (it may have flown in), then under.
+    v.y = v.y > s.surface ? Math.max(s.surface, v.y - 8 * dt) : v.y - SINK_RATE * dt;
+    v.pitch += (SINK_PITCH - v.pitch) * Math.min(1, dt * 0.8);
+    v.throttle = 0;
+    v.rpm = 0;
+    if (v === this.playerVehicle && v.y + v.spec.height * 0.6 < s.surface && !this.death) {
+      // The water's up to the roof: you're out.
+      this.mode = initialModeState();
+      v.driver = 'none';
+      this.swimFrom(v);
+      this.bus.emit('vehicleExited', { vehicleId: v.id });
+      this.notify('The car went under: swim for it');
+    }
+    if (v.y + v.spec.height < s.surface - 0.5) {
+      this.sinkingCars.delete(v.id);
+      if (this.mode.vehicleId === v.id) this.mode = initialModeState();
+      if (this.lastVehicleId === v.id) this.lastVehicleId = null;
+      this.hotVehicles.delete(v.id);
+      this.removeVehicle(v.id);
+    }
+  }
+
+  /** You in the water beside a vehicle (out of a sinking car, or over the side). */
+  private swimFrom(v: VehicleState): void {
+    const p = this.player;
+    const l = right(v.heading);
+    p.x = v.x - l.x * (v.spec.width / 2 + 0.6);
+    p.z = v.z - l.z * (v.spec.width / 2 + 0.6);
+    if (swimSurfaceAt(this.city, p.x, p.z, -99) === null) {
+      p.x = v.x;
+      p.z = v.z;
+    }
+    p.y = (swimSurfaceAt(this.city, p.x, p.z, -99) ?? WATER_Y) - SWIM_DEPTH;
+    p.vx = p.vz = 0;
+    p.heading = v.heading;
+    startSwimming(p);
+  }
+
   /** The helicopter is going down (shot or caught in a blast). */
   private heliDown(h: Helicopter, byPlayer: boolean): void {
     if (!h.alive) return;
@@ -3956,8 +4055,16 @@ export class Simulation {
           this.boatSunk(v);
           continue;
         }
+      } else if (this.sinkingCars.has(v.id)) {
+        this.stepSinking(v, dt);
+        continue;
       } else {
         stepVehicle(v, input, dt, this.city);
+        // Driven (or shoved, or flown) off the edge into the bay, a canal or a lake: it stalls and sinks.
+        if (v.alive && swimSurfaceAt(this.city, v.x, v.z, v.y) !== null) {
+          this.startSinking(v);
+          continue;
+        }
         this.knockProps(v);
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);

@@ -2518,10 +2518,10 @@ export class City {
   }
 
   /** Clamp a position inside the world bounds. Returns the clamped value and whether it was clamped. */
-  clampToBounds(x: number, z: number, r: number): { x: number; z: number; hitX: boolean; hitZ: boolean } {
+  clampToBounds(x: number, z: number, r: number, sea = 0): { x: number; z: number; hitX: boolean; hitZ: boolean } {
     const cz = clamp(z, this.bounds.minZ + r, this.bounds.maxZ - r);
-    // East: the water's edge, wherever the coast is.
-    const cx = clamp(x, this.bounds.minX + r, Math.min(this.bounds.maxX, this.coastX(cz)) - r);
+    // East: the water's edge, wherever the coast is (`sea` m out past it: a car can drive into the bay).
+    const cx = clamp(x, this.bounds.minX + r, Math.min(this.bounds.maxX + sea, this.coastX(cz) + sea) - r);
     return { x: cx, z: cz, hitX: cx !== x, hitZ: cz !== z };
   }
 

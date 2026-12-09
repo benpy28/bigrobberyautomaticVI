@@ -750,9 +750,12 @@ function vertical(v: VehicleState, dt: number, city: City): void {
   }
 }
 
+/** Land vehicles can go this far (m) out past the coast line: into the bay, where they sink (sim.stepSinking). */
+export const CAR_SEA_REACH = 8;
+
 function resolveWorld(v: VehicleState, city: City): void {
   const r = v.spec.width / 2;
-  const c = city.clampToBounds(v.x, v.z, r);
+  const c = city.clampToBounds(v.x, v.z, r, CAR_SEA_REACH);
   if (c.hitX) {
     const nx = c.x < v.x ? -1 : 1;
     v.x = c.x;
@@ -778,28 +781,18 @@ function resolveWorld(v: VehicleState, city: City): void {
   worldCirc = null;
 }
 
-/**
- * Closing speed (m/s) into the map edge from which it counts as hitting a wall (`impactAt`: damage, jolt,
- * a rider thrown off from ~25 km/h). Below it the edge is soft: no damage, no jolt.
- */
-export const EDGE_CRASH_SPEED = 6; // ~22 km/h
 /** Share of the speed along the edge scrubbed per sub-step while pressed against it. */
 const EDGE_SCRUB = 0.006;
 /** Most the heading is turned along the edge per sub-step (rad). */
 const EDGE_TURN = 0.012;
 
 /**
- * The invisible map edge (inward normal nx, nz). Below `EDGE_CRASH_SPEED` it is a soft boundary: the
- * velocity into it is taken away (no bounce), speed along it is scrubbed gently and the vehicle is
- * turned along it (not at the coast), so pushing at it just slides you along. A genuine high-speed run into it is a wall
- * hit scaled by the real closing speed (the same rules as a building).
+ * The invisible map edge (inward normal nx, nz): a soft boundary at any speed, never a wall. The
+ * velocity into it is taken away (no bounce, no damage, no jolt), speed along it is scrubbed gently
+ * and the vehicle is turned along it (not at the coast), so pushing at it just slides you along.
  */
-function mapEdge(v: VehicleState, nx: number, nz: number, r: number, turn = true): void {
+function mapEdge(v: VehicleState, nx: number, nz: number, _r: number, turn = true): void {
   const vn = -(v.vx * nx + v.vz * nz); // closing speed (positive = into the edge)
-  if (vn >= EDGE_CRASH_SPEED) {
-    impactAt(v, v.x - nx * r, v.z - nz * r, nx, nz);
-    return;
-  }
   if (vn > 0) {
     v.vx += vn * nx;
     v.vz += vn * nz;

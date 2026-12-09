@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { emptyInput } from '../src/core/input';
 import { Simulation } from '../src/game/simulation';
-import { createVehicle, EDGE_CRASH_SPEED, speed, stepVehicle } from '../src/vehicle/vehicle';
+import { createVehicle, speed, stepVehicle } from '../src/vehicle/vehicle';
 import type { VehicleKind } from '../src/vehicle/specs';
 import { City } from '../src/world/city';
 
 /**
  * The map edge (city.clampToBounds) is invisible: grass and the edge road run on past it, and the coast
- * clamp sits a little out in the shallows. It used to be a wall hit every sub-step (a bike nudging it was
- * thrown off and hurt); now it's a soft boundary below EDGE_CRASH_SPEED and a wall hit above.
+ * clamp for land vehicles sits CAR_SEA_REACH out in the bay (they drive in and sink). It used to be a wall hit every sub-step (a bike nudging it was
+ * thrown off and hurt); now it is a soft boundary at any speed.
  */
 
 const DT = 1 / 60;
@@ -77,11 +77,13 @@ describe('the map edge', () => {
         expect(sim.player.health).toBeGreaterThanOrEqual(edge === 'coast' ? 95 : 100);
       });
     }
-    it(`a bike into the ${edge} edge at 30 km/h: a crash like a wall, survivable`, () => {
+    it(`a bike into the ${edge} edge at 30 km/h: still no damage, no hurt`, () => {
       const { sim, v } = atEdge(edge, 30);
-      pushInto(sim, v, 30);
+      const r = pushInto(sim, v, 30);
       expect(sim.death).toBeNull();
-      expect(sim.player.health).toBeGreaterThan(40);
+      expect(r.damage).toBe(0);
+      // (At the coast it rides on into the bay and sinks: you swim, unhurt.)
+      expect(sim.player.health).toBeGreaterThanOrEqual(edge === 'coast' ? 95 : 100);
     });
     it(`a car into the ${edge} edge at 20 km/h: no damage`, () => {
       const { sim, v } = atEdge(edge, 20, 'sedan');
@@ -102,7 +104,7 @@ describe('the map edge', () => {
     expect(Math.abs(Math.sin(v.heading))).toBeLessThan(0.5); // nose turned along it (west edge: heading ~0 or pi)
   });
 
-  it('above the crash speed it is a wall hit scaled by the closing speed (pure)', () => {
+  it('it is never a wall, however fast (pure)', () => {
     const city = new City(21);
     const b = city.bounds;
     const hit = (ms: number) => {
@@ -112,9 +114,9 @@ describe('the map edge', () => {
       for (let i = 0; i < 30; i++) stepVehicle(v, { throttle: 0, steer: 0, handbrake: false, boost: false }, DT, city);
       return h0 - v.health;
     };
-    expect(hit(EDGE_CRASH_SPEED * 0.9)).toBe(0);
-    expect(hit(14)).toBeGreaterThan(0);
-    expect(hit(25)).toBeGreaterThan(hit(14));
+    expect(hit(5)).toBe(0);
+    expect(hit(14)).toBe(0);
+    expect(hit(25)).toBe(0);
   });
 
   it('on foot you just stop at it', () => {
