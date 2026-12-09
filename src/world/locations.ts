@@ -26,6 +26,8 @@ export interface GameLocation {
   cooldown: number;
   /** Robbery progress 0..1 while the player holds E. */
   progress: number;
+  /** Added by the shop coverage pass (or a later shop kind), after the original hand-placed set. */
+  extra?: boolean;
 }
 
 export const ROB_TIME: Partial<Record<LocationKind, number>> = { store: 3.5, bank: 12 };
@@ -130,6 +132,7 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
 
   // The city is ~2 km across: fill the gaps so every part of it has its shops (farthest-point coverage,
   // deterministic and with no Rng draws, so everything picked above stays exactly as it was).
+  const firstExtra = out.length;
   const eligible = city.buildings.filter((b) => roomy(b) && onOpenStreet(b));
   const pts: number[] = [];
   const bd = city.bounds;
@@ -187,6 +190,7 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   }
   const market = pickIn(['strip']);
   if (market) add('fishmarket', 'Wharf Fish Market', market, 0);
+  for (let i = firstExtra; i < out.length; i++) out[i].extra = true;
   return { locations: out, cameras };
 }
 

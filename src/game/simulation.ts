@@ -283,10 +283,13 @@ export function bodyPart(y: number, side: number, crouched = false): keyof typeo
   return y < (crouched ? 0.35 : 0.85) ? 'leg' : 'torso';
 }
 
+/** Ids of the clerks of the shops added by the coverage pass (their own range and Rng stream). */
+const EXTRA_CLERK_ID = 2_000_000;
+
 export class Simulation {
   readonly bus = new EventBus();
   readonly city: City;
-  readonly rng: Rng;
+  rng: Rng;
   readonly locations: GameLocation[];
   readonly cameras: Camera[];
   time = 0;
@@ -357,6 +360,9 @@ export class Simulation {
 
   private nextVehicleId = 1;
   private nextPedId = 1;
+  /** Clerks of the extra shops (spawnClerk): their own Rng stream and id range. */
+  private readonly clerkRng = new Rng(0xc1e4);
+  private nextClerkId = EXTRA_CLERK_ID;
   private perceptionTimer = 0;
   private spawnTimer = 0;
   private policeSpawnTimer = 0;
@@ -485,7 +491,7 @@ export class Simulation {
       for (const s of this.city.base.heliSpots) this.milHelis.push(this.parkedMilHeli(s.x, s.z, s.heading));
     }
     // Clerks behind every shop counter.
-    for (const l of this.locations) this.spawnClerk(l.building);
+    for (const l of this.locations) this.spawnClerk(l.building, l.extra);
     this.populate(true);
     // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
     // second of play (it was a 30-50 ms step).
@@ -498,9 +504,20 @@ export class Simulation {
     return curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...stations, ...this.pumps]);
   }
 
-  private spawnClerk(b: import('../world/city').Building): PedState | null {
+  private spawnClerk(b: import('../world/city').Building, extra = false): PedState | null {
     if (!b.clerk) return null;
-    const p = this.spawnPed(b.clerk.x, b.clerk.z);
+    let p: PedState;
+    if (extra) {
+      // The shops added across the wider city get their clerks from their own stream and id range, so
+      // adding them leaves every other draw and id (and so every seeded scene) as it was.
+      const rng = this.rng;
+      const id = this.nextPedId;
+      this.rng = this.clerkRng;
+      this.nextPedId = this.nextClerkId++;
+      p = this.spawnPed(b.clerk.x, b.clerk.z);
+      this.rng = rng;
+      this.nextPedId = id;
+    } else p = this.spawnPed(b.clerk.x, b.clerk.z);
     p.fixed = { ...b.clerk };
     p.mode = 'idle';
     p.heading = b.clerk.facing;
@@ -7010,7 +7027,7 @@ export class Simulation {
       if (!b.clerk || dist(b.clerk.x, b.clerk.z, this.px, this.pz) < 120) continue;
       if (this.clerksIn(b).length === 0) {
         this.peds = this.peds.filter((p) => !(p.fixed && dist(p.fixed.x, p.fixed.z, b.clerk!.x, b.clerk!.z) < 0.5));
-        this.spawnClerk(b);
+        this.spawnClerk(b, l.extra);
       }
     }
     // Police.
@@ -7152,7 +7169,8 @@ export class Simulation {
       this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
       budget--;
     }
-    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive && p.gang === undefined).length;
+    // (The extra shops' clerks are indoors all over the city: they don't stand in for the street crowd.)
+    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive && p.gang === undefined && p.id < EXTRA_CLERK_ID).length;
     let pb = initial ? pedTarget : 3;
     const pRing = this.nodesNear('peds', this.px, this.pz, initial ? 6 : 55, 130);
     for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget && pRing.length; n++) {
