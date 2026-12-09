@@ -10,9 +10,11 @@ import { DARK, GLASS } from './materials';
 import { holeMaxDepth, holeProbes } from './holeProbe';
 import type { HoleSide } from './holeProbe';
 
-/** The puncture (unlit near-black) and the glass's frosted star (pale, see-through). */
+/** The puncture (unlit near-black) and the glass's frosted star (grey, see-through). */
 export const HOLE_BODY = new THREE.MeshBasicMaterial({ color: 0x0b0b0b });
-export const HOLE_GLASS = new THREE.MeshBasicMaterial({ color: 0xb8c0c8, transparent: true, opacity: 0.22, depthWrite: false });
+// Lit like the cracked glass (an unlit pale colour comes out pure white once Ultra's exposure scales
+// the frame up: the old starbursts read as white blobs).
+export const HOLE_GLASS = new THREE.MeshStandardMaterial({ color: 0x8a949e, roughness: 0.6, metalness: 0.2, transparent: true, opacity: 0.45, depthWrite: false });
 
 /** A flat disc facing +Z (shared). */
 const DISC = new THREE.CircleGeometry(0.5, 12);
