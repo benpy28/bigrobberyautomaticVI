@@ -71,6 +71,7 @@ import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/want
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
+import { PickpocketRun } from './pickpocketRun';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
@@ -166,6 +167,8 @@ export interface Stats {
   maxStars: number;
   mugged: number;
   safes: number;
+  /** Pockets picked (activities). */
+  pickpockets?: number;
 }
 
 /** Seconds a dropped gun lies on the ground before it's gone. */
@@ -357,6 +360,8 @@ export function bodyPart(y: number, side: number, crouched = false): keyof typeo
 const EXTRA_CLERK_ID = 2_000_000;
 /** People and vehicles the activities put in the world (contracts, street events...): their own id range. */
 const ACTIVITY_ID = 3_000_000;
+/** Stolen goods stay too hot for a pawn shop this long (s). */
+export const HOT_GOODS_TIME = 600;
 /** The added shops' clerks are in the world within this distance of you (m), and gone past EXTRA_CLERK_FAR. */
 const EXTRA_CLERK_NEAR = 200;
 const EXTRA_CLERK_FAR = 260;
@@ -583,6 +588,29 @@ export class Simulation {
     this.curb = this.kerbSpots();
     this.contracts = new ContractRun(this);
     this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
+    this.pickpocket = new PickpocketRun(this);
+  }
+
+  /** Pickpocketing (pickpocketRun.ts). */
+  readonly pickpocket: PickpocketRun;
+
+  /**
+   * Stolen goods are hot for a while (item id -> sim time it cools off): a pawn shop won't touch them
+   * till then; a fence will (fence.ts).
+   */
+  readonly hotGoods = new Map<string, number>();
+
+  markHotGoods(id: string): void {
+    this.hotGoods.set(id, this.time + HOT_GOODS_TIME);
+  }
+
+  goodsHot(id: string): boolean {
+    return (this.hotGoods.get(id) ?? -1) > this.time;
+  }
+
+  /** Something an activity gives you: into the backpack if it fits. */
+  receiveItem(id: string, n: number): boolean {
+    return this.receive(id, n, false) === 'pack';
   }
 
   /** Car theft orders and the chop shops (chopRun.ts). */
@@ -1317,6 +1345,7 @@ export class Simulation {
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
+    this.pickpocket.step(input, dt);
     this.lap('other');
     this.stepPopulation(dt);
     this.lap('spawning');
@@ -7238,7 +7267,7 @@ export class Simulation {
     if (this.death) return null;
     if (this.mode.mode === 'driving') return this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt();
+    return this.contracts.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */

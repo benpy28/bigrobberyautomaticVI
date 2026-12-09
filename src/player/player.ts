@@ -15,6 +15,8 @@ import type { ItemStack, Stash } from '../systems/inventory';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
+/** Creeping up behind someone (pickpocketing): about their walking pace. */
+export const SNEAK_SPEED = 1.6;
 export const JUMP_SPEED = 8.5;
 export const PLAYER_GRAVITY = 24;
 export const PLAYER_RADIUS = 0.42;
@@ -110,6 +112,8 @@ export interface PlayerState {
   punchAnim: number;
   muzzleFlash: number;
   sprinting: boolean;
+  /** Creeping up on someone (holding E behind them to pick a pocket): a slow walk. */
+  sneaking: boolean;
   walkPhase: number;
   regenDelay: number;
   /** Timed consumable effects (seconds remaining). */
@@ -142,7 +146,7 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), slots: startSlots(), locker: [],
     lockerItems: [], home: { guns: [], items: [] }, keyItems: new Array<string | null>(SLOT_COUNT).fill(null), pack: [],
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
-    punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
+    punchAnim: 0, muzzleFlash: 0, sprinting: false, sneaking: false, walkPhase: 0, regenDelay: 0, swimming: false,
     mags: fullMags(WEAPON_IDS), reload: null, vault: undefined, limp: 0, armHurt: 0, fallHurt: 0,
   };
 }
@@ -242,6 +246,7 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   p.softTire = soft && p.sprinting && mag > 0.1 ? Math.min(1, tire + dt / SOFT_SPRINT) : Math.max(0, tire - dt / (soft ? 8 : 4));
   if (p.sprinting) spd *= footing.sprint * (1 - 0.3 * (soft ? p.softTire : 0));
   else spd *= footing.walk;
+  if (p.sneaking && !p.sprinting) spd = Math.min(spd, SNEAK_SPEED);
   const accel = p.onGround ? 14 : 3;
   p.vx = damp(p.vx, mx * spd, accel, dt);
   p.vz = damp(p.vz, mz * spd, accel, dt);

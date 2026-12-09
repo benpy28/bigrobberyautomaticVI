@@ -71,6 +71,12 @@ const SHOP_ITEMS: ItemSpec[] = [
   it('rod', 'Fishing Rod', 'tool', 1.2, 1, 'none', 'In your backpack: hold E at a quay, bank or shore, facing the water'),
   it('worms', 'Worms', 'consumable', 0.02, 50, 'none', 'Bait: river, canals, lakes'),
   it('lures', 'Spinner Lures', 'consumable', 0.03, 20, 'none', 'Bait: the bay and pike'),
+  // Stolen goods (a fence buys them; a pawn shop only once they've cooled off) and heist gear.
+  it('stolen_phone', 'Smartphone (not yours)', 'valuable', 0.2, 10, 'none', 'Lifted. A fence pays best for it'),
+  it('stolen_watch', 'Wristwatch (not yours)', 'valuable', 0.1, 10, 'none', 'Lifted. A fence pays best for it'),
+  it('jewellery', 'Jewellery', 'valuable', 0.05, 100, 'none', 'Rings, chains, stones. Only a fence will touch it'),
+  it('drill', 'Safe Drill', 'tool', 3, 1, 'none', 'Works from your backpack: opens a safe quietly'),
+  it('thermal', 'Thermal Charge', 'consumable', 1, 5, 'none', 'Burns through a vault door. Used up on the job'),
 ];
 
 /** Fish and the rest of a catch weigh what they would (a tuna is a load). */
