@@ -2194,7 +2194,18 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const [cx3, cz3] = P(f, off, -2.2);
       const yb = roofY + 2.4;
       adB.add(cx3 + f.nx * 0.08, yb + bh2 / 2, cz3 + f.nz * 0.08, bw2, bh2, 1, 0xffffff, f.ry, 0, Math.floor(H(322) * AD_CELLS));
-      metalFar.add(cx3 - f.nx * 0.08, yb + bh2 / 2, cz3 - f.nz * 0.08, Math.abs(f.tx) * (bw2 + 0.3) + Math.abs(f.nx) * 0.25, bh2 + 0.3, Math.abs(f.tz) * (bw2 + 0.3) + Math.abs(f.nz) * 0.25, 0x3a3d42);
+      // The back: a thin galvanised panel on a frame of uprights and stringers (inside the sim's box:
+      // roofProps.ts). It was one solid dark plate: from above, over a junction, it read as a grey slab.
+      metalFar.add(cx3 - f.nx * 0.08, yb + bh2 / 2, cz3 - f.nz * 0.08, bw2 + 0.3, bh2 + 0.3, 0.12, 0x80858c, f.ry);
+      const nUp = Math.max(3, Math.round(bw2 / 2) + 1);
+      for (let k = 0; k < nUp; k++) {
+        const [ux, uz] = P(f, off + (k / (nUp - 1) - 0.5) * bw2, -2.36);
+        metalFar.add(ux, yb + bh2 / 2, uz, 0.12, bh2 + 0.2, 0.2, 0x6c7178, f.ry);
+      }
+      for (const hy of [0.22, 0.78]) {
+        const [sx2, sz2] = P(f, off, -2.36);
+        metalFar.add(sx2, yb + bh2 * hy, sz2, bw2, 0.14, 0.22, 0x6c7178, f.ry);
+      }
       for (const s2 of [-0.4, 0, 0.4]) {
         const [lx, lz] = P(f, off + s2 * bw2, -2.6);
         metalFar.add(lx, roofY + (yb + bh2 * 0.6 - roofY) / 2, lz, 0.22, yb + bh2 * 0.6 - roofY, 0.22, 0x4a4d52);

@@ -862,6 +862,10 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
   (plateMat.map as THREE.CanvasTexture).needsUpdate = true;
 
   // Billboards on a few low roofs facing the street, floodlit from below at night.
+  // Struts and lamps pitch about their own (turned) axis: with M's XYZ order the pitch was about the world
+  // x axis, so on east / west facing roofs the struts leaned along the wall instead of back.
+  const MYX = (x: number, y: number, z: number, rx: number, ry: number, sx: number, sy: number, sz: number) =>
+    new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0, 'YXZ')), new THREE.Vector3(sx, sy, sz));
   const boardFrame = new Geo();
   const flood = new Geo();
   let nBoards = 0;
@@ -879,11 +883,11 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
     const face = b.door.facing;
     const y0 = top + 1.6;
     billboards.add(M(cx + w.fx * 0.16, y0 + H / 2, cz + w.fz * 0.16, 0, face, 0, W, H, 1), 0xffffff, -1, billboardCell(Math.floor(h2(bi, 9) * 8)));
-    boardFrame.add(BOXG, M(cx, y0 + H / 2, cz, 0, face, 0, W + 0.3, H + 0.3, 0.3), 0x2a2c2e, 0.6, 0.5);
+    boardFrame.add(BOXG, M(cx, y0 + H / 2, cz, 0, face, 0, W + 0.3, H + 0.3, 0.3), 0x6c7178, 0.6, 0.5);
     for (const s of [-W / 3, W / 3]) {
       const [lx, lz] = w.at(sMid + s, -2.5);
       boardFrame.add(BOXG, M(lx, top + 0.9, lz, 0, face, 0, 0.25, 1.8, 0.25), 0x3a3c3e, 0.6, 0.5);
-      boardFrame.add(BOXG, M(lx - w.fx * 0.5, top + 0.9, lz - w.fz * 0.5, -0.6, face, 0, 0.12, 2.0, 0.12), 0x3a3c3e, 0.6, 0.5);
+      boardFrame.add(BOXG, MYX(lx - w.fx * 0.5, top + 0.9, lz - w.fz * 0.5, -0.6, face, 0.12, 2.0, 0.12), 0x3a3c3e, 0.6, 0.5);
     }
     // Catwalk and three flood lights on arms reaching out over it.
     const [kx, kz] = w.at(sMid, -1.6);
@@ -891,7 +895,7 @@ export function buildStreetClutter(city: City, o: ClutterOptions): THREE.Group {
     for (const s of [-W / 3, 0, W / 3]) {
       const [lx, lz] = w.at(sMid + s, -1.0);
       boardFrame.add(BOXG, M(lx, y0 - 0.1, lz, 0, face, 0, 0.05, 0.05, 1.2), 0x222222, 0.6, 0.5);
-      flood.add(BOXG, M(lx + w.fx * 0.55, y0 - 0.05, lz + w.fz * 0.55, 0.9, face, 0, 0.35, 0.05, 0.2), 0xffffff, 0.5, 0);
+      flood.add(BOXG, MYX(lx + w.fx * 0.55, y0 - 0.05, lz + w.fz * 0.55, 0.9, face, 0.35, 0.05, 0.2), 0xffffff, 0.5, 0);
     }
   });
   if (nBoards > 0) {
