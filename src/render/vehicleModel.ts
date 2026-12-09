@@ -142,6 +142,37 @@ function truncPane(u: number): THREE.BufferGeometry {
   return g;
 }
 
+/**
+ * A unit wedge (x, y, z in -0.5..0.5): the triangle (z -0.5, y -0.5), (z 0.5, y -0.5), (z -0.5, y 0.5)
+ * across x. Scaled, it is a van's raked windscreen with its two little quarter lights.
+ */
+let wedgeGeo: THREE.BufferGeometry | null = null;
+function wedge(): THREE.BufferGeometry {
+  if (wedgeGeo) return wedgeGeo;
+  const h = 0.5;
+  const pos: number[] = [];
+  const nrm: number[] = [];
+  const tri = (a: number[], b: number[], c: number[], n: number[]) => {
+    for (const p of [a, b, c]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(n[0], n[1], n[2]);
+    }
+  };
+  const s = Math.SQRT1_2;
+  // The sloped face (outward normal up and forward).
+  tri([-h, -h, h], [h, -h, h], [h, h, -h], [0, s, s]);
+  tri([-h, -h, h], [h, h, -h], [-h, h, -h], [0, s, s]);
+  // The two side triangles.
+  tri([h, -h, -h], [h, h, -h], [h, -h, h], [1, 0, 0]);
+  tri([-h, -h, -h], [-h, -h, h], [-h, h, -h], [-1, 0, 0]);
+  wedgeGeo = new THREE.BufferGeometry();
+  wedgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  wedgeGeo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  wedgeGeo.setAttribute('uv', new THREE.Float32BufferAttribute(new Array((pos.length / 3) * 2).fill(0.5), 2));
+  wedgeGeo.computeBoundingSphere();
+  return wedgeGeo;
+}
+
 const boxDoorGeos = new Map<string, THREE.BufferGeometry>();
 
 /** High / Low: a front door cut from the box body: the panel, its window and frame, the inner card; the opening. */
@@ -386,22 +417,28 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const bh = H * 0.5;
       P(0, base + bh / 2, 0, W, bh, L);
       box(body, DARK, 0, base + 0.2, L / 2 + 0.04, W, 0.26, 0.14);
-      const cabLen = L * 0.32;
-      const cabZ = L * 0.1;
+      // The cab is where the sim has it (bodyBox.ts cabinSpan: -0.05 L .. 0.3 L), its roof clear of the
+      // driver's head (a few cm over the spec height, like the Ultra cab).
+      const cabLen = L * 0.35;
+      const cabZ = L * 0.125;
       seat = { x: W * 0.2, y: base + bh - 0.1, z: cabZ, scale: 1 };
-      const cabGlass = box(body, GLASS, 0, base + bh + (H - bh) * 0.45, cabZ, W * 0.9, (H - bh) * 0.9, cabLen);
-      P(0, base + H - 0.06, cabZ, W * 0.9, 0.12, cabLen);
-      boxDoor = { z0: cabZ + cabLen / 2 - 0.04, z1: cabZ - cabLen / 2 + 0.1, yb: base + 0.08, belt: base + bh, x: W / 2, top: base + bh + (H - bh) * 0.84, winX: W * 0.45, glass: cabGlass };
-      // Bed walls.
-      const bedZ = -L * 0.25;
-      P(-W / 2 + 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
-      P(W / 2 - 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, L * 0.45);
+      const gTop = base + H - 0.02;
+      const cabGlass = box(body, GLASS, 0, (base + bh + gTop) / 2, cabZ, W * 0.9, gTop - base - bh, cabLen);
+      P(0, base + H + 0.02, cabZ, W * 0.9, 0.1, cabLen);
+      boxDoor = { z0: cabZ + cabLen / 2 - 0.04, z1: cabZ - cabLen / 2 + 0.1, yb: base + 0.08, belt: base + bh, x: W / 2, top: base + bh + (gTop - base - bh) * 0.93, winX: W * 0.45, glass: cabGlass };
+      // Bed walls, from the back of the cab to the tailgate.
+      const bed0 = cabZ - cabLen / 2 - 0.02;
+      const bed1 = -L / 2;
+      const bedZ = (bed0 + bed1) / 2;
+      const bedL = bed0 - bed1;
+      P(-W / 2 + 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, bedL);
+      P(W / 2 - 0.06, base + bh + 0.25, bedZ, 0.12, 0.5, bedL);
       P(0, base + bh + 0.25, -L / 2 + 0.06, W, 0.5, 0.12);
-      box(body, DARK, 0, base + bh + 0.02, bedZ, W - 0.3, 0.04, L * 0.44, false);
+      box(body, DARK, 0, base + bh + 0.02, bedZ, W - 0.3, 0.04, bedL - 0.1, false);
       if (spec.kind === 'towtruck') {
         box(body, DARK, 0, base + bh + 0.9, -L * 0.32, 0.18, 1.6, 0.18); // boom
         box(body, DARK, 0, base + bh + 1.6, -L * 0.42, 0.14, 0.14, 0.9);
-        box(body, mat(0xffb703), 0, base + H + 0.05, L * 0.1, W * 0.6, 0.12, 0.25, false); // amber bar
+        box(body, mat(0xffb703), 0, base + H + 0.13, cabZ, W * 0.6, 0.12, 0.25, false); // amber bar
       }
       lights(base + bh * 0.75, L / 2 + 0.02, -L / 2 - 0.02, W);
       break;
@@ -409,16 +446,24 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     case 'van': {
       seat = { x: W * 0.22, y: base + H * 0.42, z: L / 2 - 0.75, scale: 1 };
       // The driver sits where the sim says (drivers.ts DRAWN_SEAT), the glass starts at its glassLine.
+      // Like the Ultra van: a short bonnet, a raked windscreen just ahead of the driver's head.
       const sz = drawnSeat(spec.kind)?.z ?? seat.z;
       const g0 = glassLine(spec);
       const g1 = base + H * 0.93;
-      P(0, base + H / 2, -0.1, W, H, L - 0.2);
-      box(body, GLASS, 0, (g0 + g1) / 2, L / 2 - 0.12, W * 0.9, g1 - g0, 0.06);
-      // Side windows from behind the seat to the front; the front doors cut from them over the seat.
-      const dz0 = Math.min(L / 2 - 0.3, sz + 0.85);
+      const zfb = Math.min(L / 2 - 0.6, sz + 1.1);
+      const zt = zfb - (g1 - g0) * 0.5;
+      // Below the glass line the full length; above it the box stops at the windscreen's top.
+      P(0, (base + g0) / 2, -0.03, W, g0 - base, L - 0.06);
+      P(0, (g0 + base + H) / 2, (zt - L / 2) / 2, W, base + H - g0, zt + L / 2);
+      const ws = new THREE.Mesh(wedge(), GLASS);
+      ws.position.set(0, (g0 + g1) / 2, (zt + zfb) / 2);
+      ws.scale.set(W * 0.96, g1 - g0, zfb - zt);
+      body.add(ws);
+      // Side windows from behind the seat to the windscreen; the front doors cut from them over the seat.
+      const dz0 = Math.min(zt - 0.03, sz + 0.85);
       const dz1 = dz0 - 1.3;
       const pz1 = dz1 - 0.8;
-      const pz0 = L / 2 - 0.25;
+      const pz0 = zt - 0.02;
       const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), (g0 + g1) / 2, (pz0 + pz1) / 2, 0.02, g1 - g0, pz0 - pz1));
       boxDoor = { z0: dz0, z1: dz1, yb: base + 0.1, belt: g0, x: W / 2, top: g1, winX: W / 2 - 0.01, panes };
       // Side stripes along the back, clear of the windows.
@@ -429,15 +474,15 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       if (spec.kind === 'ambulance') {
         box(body, mat(0xd62828), W / 2 + 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
         box(body, mat(0xd62828), -W / 2 - 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
-        sirenRed.push(box(body, mat(0x550000), -0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
-        sirenBlue.push(box(body, mat(0x000055), 0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
+        sirenRed.push(box(body, mat(0x550000), -0.4, base + H + 0.08, zt - 0.3, 0.5, 0.14, 0.25, false));
+        sirenBlue.push(box(body, mat(0x000055), 0.4, base + H + 0.08, zt - 0.3, 0.5, 0.14, 0.25, false));
       }
       if (spec.kind === 'icecream') {
         box(body, mat(0xf4a261), 0, base + H + 0.25, 0, 0.35, 0.5, 0.35); // cone
         box(body, mat(0xffc8dd), 0, base + H + 0.6, 0, 0.5, 0.35, 0.5); // scoop
         box(body, mat(0xffc8dd), W / 2 + 0.02, base + H * 0.55, (sz0 + sz1) / 2, 0.01, 0.6, Math.min(L * 0.45, sz1 - sz0), false); // serving hatch
       }
-      lights(base + 0.6, L / 2 - 0.08, -L / 2 - 0.12, W);
+      lights(base + 0.6, L / 2 - 0.04, -L / 2 - 0.02, W);
       break;
     }
     case 'bus': {

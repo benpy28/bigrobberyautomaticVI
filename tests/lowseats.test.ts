@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { SPECS, type VehicleKind } from '../src/vehicle/specs';
 import { drawnSeat, frontSeats } from '../src/ai/drivers';
-import { glassLine } from '../src/vehicle/bodyBox';
+import { cabinSpan, glassLine } from '../src/vehicle/bodyBox';
 
 // The models paint a few canvas textures: a do-nothing 2D canvas is enough in Node.
 function stubCanvas(): void {
@@ -62,6 +62,37 @@ describe('High / Low seated people agree with the sim', () => {
       const [drv] = frontSeats(spec);
       expect(drv.head, kind).toBeGreaterThan(gl);
       expect(glass.some((p) => p.position.y + p.scale.y / 2 > drv.head + 0.1), kind).toBe(true);
+    }
+  });
+
+  it('a van driver sits just behind the windscreen, not two metres back', () => {
+    for (const kind of ['van', 'ambulance', 'icecream', 'minivan'] as VehicleKind[]) {
+      const spec = SPECS[kind];
+      const m = buildVehicle(spec, 0xffffff, false);
+      const glass = (m.body.children as import('three').Mesh[]).filter((c) => c.material === GLASS);
+      // The windscreen is the glass reaching furthest forward; raked, its top edge is at its back.
+      const ws = glass.reduce((a, b) => (b.position.z + b.scale.z / 2 > a.position.z + a.scale.z / 2 ? b : a));
+      const head = drawnSeat(kind)!.z;
+      const top = ws.position.z - ws.scale.z / 2;
+      const foot = ws.position.z + ws.scale.z / 2;
+      expect(top - head, kind).toBeGreaterThan(0.2);
+      expect(top - head, kind).toBeLessThan(0.8);
+      expect(foot - head, kind).toBeLessThan(1.4);
+    }
+  });
+
+  it('a pickup cab is where the sim has it and its roof clears the driver', () => {
+    for (const kind of ['pickup', 'towtruck'] as VehicleKind[]) {
+      const spec = SPECS[kind];
+      const m = buildVehicle(spec, 0xffffff, false);
+      const span = cabinSpan(spec)!;
+      const cab = (m.body.children as import('three').Mesh[]).filter((c) => c.material === GLASS)[0];
+      expect(cab.position.z - cab.scale.z / 2, kind).toBeCloseTo(span[0], 2);
+      expect(cab.position.z + cab.scale.z / 2, kind).toBeCloseTo(span[1], 2);
+      const g = m.occupants[0].group;
+      const head = g.children[1] as import('three').Mesh;
+      const headTop = g.position.y + head.position.y + head.scale.y / 2;
+      expect(cab.position.y + cab.scale.y / 2 - headTop, kind).toBeGreaterThan(0.05);
     }
   });
 });
