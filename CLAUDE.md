@@ -362,6 +362,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   rise at most one level every 12 s (30 s to reach 5 or 6). Chase crimes (`CHASE_CRIMES`: ramming police,
   clipping traffic, a stolen car, gunfire...) can't push past 4 on their own; ramming one police car is one
   charge per 10 s; a police car that rams you and wrecks itself (or its crew dies) is not on you.
+- A stolen tank is not a car chase: taking one is 4 stars, and what you destroy from it (`RAMPAGE_CRIMES`: wrecked
+  cars and police cars, killings, run-downs; `Incident.rampage`) counts `RAMPAGE_HEAT_MULT` (2.5x) and is never held
+  under the chase cap, so a visible rampage reaches 5 in about a minute and 6 if it goes on (gunfire and ramming stay
+  chase crimes). Still only what the police get to know: police see a tank as if 1.5x nearer (`TANK_SIGHT_SCALE`,
+  360 deg within `TANK_SENSE`), and officers within `TANK_GUN_HEARD` (220 m) of its main gun get a radio fix on the
+  spot (not a live fix). Measured with `tests/helpers/tankBot.ts` (`TANK=1 npx vitest run tests/tank.measure.test.ts`;
+  heat by crime, how each was reported, chase-cap clipping, police distance, roadblocks met, helicopters up).
 - Roadblocks ahead of you only after 45 s at 3 stars (then every 40 s, and only if a car from the
   station can really beat you there); barricades only after 40 s at 4 stars (every 30 s, at most 4). Repeated hits on one officer count as one assault (6 s window);
   police ramming you is never your crime; crash injuries are capped so one hit rarely kills.

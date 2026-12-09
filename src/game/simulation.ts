@@ -230,6 +230,14 @@ export const MOVING_VIOLATIONS = false;
 /** Crash jolt (m/s change of speed) below which nobody in a car gets hurt. */
 export const CRASH_HURT_JOLT = 14;
 export const BARRICADE_DELAY = 40;
+/** Your tank's main gun reloads in this long (s). */
+export const TANK_RELOAD = 2.5;
+/** Police see a tank as if it were this many times nearer (it's a 45-tonne tank)... */
+export const TANK_SIGHT_SCALE = 1.5;
+/** ...and hear it all round them within this (m), whichever way they face. */
+export const TANK_SENSE = 40;
+/** Officers this close hear the tank's main gun and know where it fired from (m). */
+export const TANK_GUN_HEARD = 220;
 
 /** Damage multiplier by where a round lands. A head shot from the pistol (34 x 4 = 136) drops a civilian or a patrol officer. */
 /**
@@ -859,9 +867,11 @@ export class Simulation {
 
   private policeCarSees(u: PoliceUnit, v: VehicleState): boolean {
     if (!v.alive || u.crewOut) return false;
-    const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather);
+    // A 45-tonne tank is seen (and heard) a long way off: it looks nearer than it is.
+    const tank = this.inTank();
+    const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > CAR_SIGHT) return false;
-    if (d > CLOSE_SENSE && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
+    if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
   }
 
@@ -869,9 +879,10 @@ export class Simulation {
     if (!p.alive) return false;
     // The garrison: their own cones and ranges (army.ts); calm, only you inside the wire matters to them.
     if (p.soldier) return this.soldierSees(p) >= 0;
-    const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather);
+    const tank = this.inTank();
+    const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > FOOT_SIGHT) return false;
-    if (d > CLOSE_SENSE && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
+    if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
   }
 
@@ -1003,7 +1014,7 @@ export class Simulation {
     }
     // Anything done from behind the wheel (a drive-by, running someone down) comes with the car's plate.
     const plate = extra.vehicleId ?? (this.mode.mode === 'driving' ? this.mode.vehicleId ?? undefined : undefined);
-    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds }, plate);
+    const report = this.detection.register(c, x, z, this.time, { policeSaw, cameras, peds }, plate, this.inTank());
     if (report) this.applyReport(report);
     // Scare everyone nearby (sound travels further than sight).
     const scareR = audible ? 55 : 18;
@@ -1046,7 +1057,7 @@ export class Simulation {
     this.wanted.extraCooldown = fx.extraCooldown;
     for (const inc of r.incidents) {
       markKnown(this.record, inc.crime);
-      this.wanted.commit(inc.crime);
+      this.wanted.commit(inc.crime, inc.rampage);
       // A report from someone who saw the car (a carjacking, a theft, a hit-and-run, a drive-by)
       // puts its plate on every patrol's list.
       if (inc.vehicleId !== undefined && r.described) this.hotVehicles.add(inc.vehicleId);
@@ -5430,9 +5441,40 @@ export class Simulation {
   private barricadeT = 0;
   private tankSpawnT = 0;
 
+  /**
+   * A tank's main gun is heard a long way off: officers within TANK_GUN_HEARD know where it fired from
+   * (a radio fix on the spot, not a live fix: they still have to see it to chase it).
+   */
+  private tankGunHeard(): void {
+    if (this.liveFix || this.wanted.stars === 0) return;
+    let heard = false;
+    for (const [id, u] of this.police) {
+      const pv = this.vehicleById(id);
+      if (pv && pv.alive && u.mode !== 'leave' && dist(pv.x, pv.z, this.px, this.pz) < TANK_GUN_HEARD) heard = true;
+    }
+    for (const p of this.peds) if (!heard && p.alive && p.role === 'cop' && dist(p.x, p.z, this.px, this.pz) < TANK_GUN_HEARD) heard = true;
+    if (!heard) return;
+    this.knownX = this.px;
+    this.knownZ = this.pz;
+    this.knownUpdatedAt = this.time;
+    for (const u of this.police.values()) {
+      if (u.mode !== 'search') continue;
+      u.searchX = this.px;
+      u.searchZ = this.pz;
+      u.repath = 0;
+    }
+  }
+
+  /** At the wheel of a tank (a stolen one: the army's own are never yours to drive legally). */
+  inTank(): boolean {
+    const v = this.playerVehicle;
+    return !!v && v.spec.kind === 'tank' && this.mode.mode === 'driving';
+  }
+
   /** Your tank's main gun: a shell where you aim (2.5 s reload). */
   private fireTankGun(v: VehicleState, input: InputFrame): void {
-    this.tankGunCd = 2.5;
+    this.tankGunCd = TANK_RELOAD;
+    this.tankGunHeard();
     const yaw = input.aimYaw ?? input.cameraYaw;
     const pitch = Math.max(-AIM_PITCH_LIMIT, Math.min(AIM_PITCH_LIMIT, input.aimPitch ?? input.cameraPitch));
     const launcher = WEAPONS.find((w) => w.id === 'launcher')!;

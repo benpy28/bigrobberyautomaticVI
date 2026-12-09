@@ -114,6 +114,18 @@ export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
   'brandishing', 'gunfire', 'trafficViolation', 'theft', 'mugging', 'assault', 'disorderly', 'trespass', 'vandalism',
 ]);
 
+/**
+ * A rampage in a stolen tank (the army's armour loose in the streets) is not a car chase: what it
+ * destroys counts RAMPAGE_HEAT_MULT times over and is never held under the chase cap, so a visible
+ * rampage climbs from the four stars the theft gives to five in about a minute (~10 wrecked cars or
+ * dead), and to six if it keeps going. Gunfire, ramming and the like stay chase crimes: only the
+ * destruction itself escalates (tests/tankrampage.test.ts measures it).
+ */
+export const RAMPAGE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
+  'vehicleDestroyed', 'policeVehicleDestroyed', 'pedKilled', 'policeKilled', 'vehicularManslaughter',
+]);
+export const RAMPAGE_HEAT_MULT = 2.5;
+
 /** A reported bank robbery takes the heat to here at once: a hair under three stars (~2.9). */
 export const BANK_JOB_HEAT = STAR_THRESHOLDS[3] - 1;
 
@@ -188,8 +200,10 @@ export class WantedSystem {
     return this.stars === 0 ? 0 : Math.min(1, this.unseenTime / (cooldownFor(this.stars) + this.extraCooldown));
   }
 
-  commit(crime: Crime): void {
+  /** `rampage`: done from the wheel of a stolen tank (RAMPAGE_CRIMES count RAMPAGE_HEAT_MULT times over). */
+  commit(crime: Crime, rampage = false): void {
     let amount = CRIME_HEAT[crime] * this.heatMult;
+    if (rampage && RAMPAGE_CRIMES.has(crime)) amount *= RAMPAGE_HEAT_MULT;
     // A bank job puts you just short of three stars at once, whatever your record (BANK_JOB_HEAT):
     // two stars now, the third as soon as anything else comes in or they get eyes on you.
     if (crime === 'bankRobbery' && this.heat < BANK_JOB_HEAT) amount = BANK_JOB_HEAT - this.heat;
