@@ -57,6 +57,15 @@ export interface PersonDraw {
   /** Gunshot wounds (every quality): where they are, and the latest hit (seconds ago in hitAge). */
   wounds?: WoundSet;
   hitAge?: number;
+  /**
+   * Knocked off their feet (knockPose.ts): how far over, signed (+ on their front, - on their back),
+   * knees bent while getting up 0..1, and the shove when they went down (Ultra's ragdoll direction).
+   * With `knock` set, `pose: 'dead'` means lying there alive (eyes open, no blood).
+   */
+  knock?: number;
+  kneel?: number;
+  slideX?: number;
+  slideZ?: number;
 }
 
 const HAIR = [0x1b1b1b, 0x3b2314, 0x6b4423, 0xa0522d, 0xd9b26f, 0xe8e1d5, 0x7a7a7a, 0x9b2335, 0x2b4c7e];
@@ -123,7 +132,10 @@ export class PeopleRenderer {
     if (this.count >= this.max) return;
     const i = this.count++;
     // Base transform: position + heading (+ falling over when dead).
-    const fall = p.pose === 'dead' ? Math.min(1, p.deadTime * 3) : 0;
+    const knocked = p.knock !== undefined;
+    const fall = knocked ? Math.abs(p.knock!) : p.pose === 'dead' ? Math.min(1, p.deadTime * 3) : 0;
+    const tip = knocked && p.knock! > 0 ? 1 : -1;
+    const kneel = p.kneel ?? 0;
     // hit: the body jerks away along the shot (a leg hit sags), more as they weaken
     let leanX = 0, leanZ = 0, sag = 0;
     const w = p.wounds;
@@ -137,17 +149,19 @@ export class PeopleRenderer {
       leanZ = -hx * g * k;
       if (w.lastPart === 'leg') sag = 0.12 * k;
     }
-    this.e.set(-fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
+    this.e.set(tip * fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
     this.q.setFromEuler(this.e);
     this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15 - sag, p.z), this.q, this.s.set(1, 1, 1));
 
     // Vaulting: legs swung up and through, body leaning over, hands planted on the top.
     const vault = p.act === 'vault' ? Math.sin(Math.PI * Math.min(1, Math.max(0, p.actT ?? 0))) : 0;
-    const swing = (p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0) * (1 - vault);
-    const crouch = p.pose === 'cower' ? -0.35 : 0;
+    const swing = (p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0) * (1 - vault) * (1 - fall * (knocked ? 1 : 0)) * (1 - kneel);
+    // getting up: knees under them (the cower crouch), one leg first
+    const crouch = p.pose === 'cower' ? -0.35 : -0.35 * kneel;
+    const legBend = p.pose === 'cower' ? -1.2 : -1.3 * kneel;
     const hip = 0.92 + crouch;
-    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + (p.pose === 'cower' ? -1.2 : 0) - vault * 1.3, 0, 0, hip, p.pants);
-    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + (p.pose === 'cower' ? -1.2 : 0) - vault * 1.1, 0, 0, hip, p.pants);
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + legBend - vault * 1.3, 0, 0, hip, p.pants);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + legBend * 0.75 - vault * 1.1, 0, 0, hip, p.pants);
     this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, p.pose === 'cower' ? 0.3 : vault * 0.35, 0, 0, hip, p.shirt);
     const sh = hip + 0.62;
     let aL = -swing * 0.8;
@@ -171,6 +185,16 @@ export class PeopleRenderer {
     if (vault > 0) {
       aL = -0.55 * vault;
       aR = -0.55 * vault;
+    }
+    if (knocked) {
+      // on the way down the arms fly out to break the fall; lying, sprawled; getting up, they push
+      // the chest off the ground (on their front) or prop them up behind (on their back)
+      const brace = tip > 0 ? -1.5 : -2.4;
+      const k = Math.min(1, fall * 1.6);
+      aL += (brace - aL) * k;
+      aR += (brace + 0.25 - aR) * k;
+      zL += (0.35 - zL) * k;
+      zR += (-0.45 - zR) * k;
     }
     // Reloading: the gun held in front, angled down; the off hand down to the belt for a fresh
     // magazine (drawn in it on the way), up to the gun to seat it, and a rack; a pump gun shell by
@@ -237,7 +261,7 @@ export class PeopleRenderer {
         this.put(part, i, left ? 0.33 : -0.33, sh - 0.12 - wd.u * 0.4, 0, 0.152, 0.08, 0.172, left ? aR : aL, 0, left ? zR : zL, sh, col);
       } else {
         const left = wd.side > 0;
-        this.put(part, i, left ? 0.12 : -0.12, hip - 0.15 - wd.u * 0.6, 0, 0.192, 0.09, 0.212, (left ? -swing : swing) + (p.pose === 'cower' ? -1.2 : 0), 0, 0, hip, col);
+        this.put(part, i, left ? 0.12 : -0.12, hip - 0.15 - wd.u * 0.6, 0, 0.192, 0.09, 0.212, (left ? -swing + legBend * 0.75 : swing + legBend), 0, 0, hip, col);
       }
     }
   }

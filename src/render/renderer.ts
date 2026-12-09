@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
+import { KnockTracker } from './knockPose';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
@@ -1978,6 +1979,8 @@ export class GameRenderer {
     return Number.isFinite(g) && g > s && g - s < 0.4 ? g : s;
   };
 
+  /** Who is knocked off their feet or getting up (pose blend per person). */
+  private knocks = new KnockTracker();
   /** The player's hands-up pose, 0..1 (eased). */
   private handsUpT = 0;
 
@@ -1985,11 +1988,13 @@ export class GameRenderer {
     const sim = this.sim;
     const pr = this.people;
     pr.begin();
+    this.knocks.beginFrame();
     this.blood.beginPools();
     const p = sim.player;
     const w = WEAPONS[p.weapon];
     if ((sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) && !sim.metro) {
       let pose: Pose = 'walk';
+      const kn = sim.death ? null : this.knocks.update(-1, p.down > 0, p.heading, p.vx, p.vz, this.frameDt);
       if (sim.death?.kind === 'flatlined' || p.down > 0) pose = 'dead';
       else if (sim.death?.kind === 'cuffed') pose = 'cower';
       else if (p.punchAnim > 0) pose = 'punch';
@@ -1999,7 +2004,7 @@ export class GameRenderer {
       const up = sim.handsUp && pose === 'walk' ? 1 : 0;
       this.handsUpT += (up - this.handsUpT) * (1 - Math.exp(-this.frameDt / 0.1));
       pr.add({
-        x: pp[0], y: pp[1], z: pp[2], heading: pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
+        x: pp[0], y: pp[1], z: pp[2], heading: kn ? kn.heading : pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
@@ -2008,6 +2013,7 @@ export class GameRenderer {
         reloadKind: p.reload ? (p.reload.tube ? 'shell' : p.reload.id === 'revolver' ? 'cyl' : 'mag') : undefined,
         act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : p.vault ? 'vault' : undefined,
         actT: sim.mode.mode === 'entering' ? 1 - sim.mode.timer / (sim.mode.jacking ? JACK_DURATION : ENTER_DURATION) : p.vault ? p.vault.t / p.vault.dur : undefined,
+        ...(kn ? { knock: kn.lie * kn.dir, kneel: kn.kneel, slideX: kn.slideX, slideZ: kn.slideZ, deadTime: 0 } : null),
       });
     }
     for (const q of sim.peds) {
@@ -2019,7 +2025,10 @@ export class GameRenderer {
       }
       if (Math.abs(q.x - p.x) > 160 || Math.abs(q.z - p.z) > 160) continue;
       let pose: Pose = 'walk';
-      if (!q.alive) pose = 'dead';
+      const down = q.alive && (q.down ?? 0) > 0;
+      // knocked off their feet: lying ('dead' with `knock` set = down but alive), then getting up
+      const kq = q.alive ? this.knocks.update(q.id, down, q.heading, q.vx, q.vz, this.frameDt) : null;
+      if (!q.alive || down) pose = 'dead';
       else if (q.mode === 'cower') pose = 'cower';
       else if (q.mode === 'call') pose = 'phone';
       else if (q.mode === 'watch') pose = 'watch';
@@ -2029,12 +2038,13 @@ export class GameRenderer {
       const qp = this.pedPose(q);
       const ws = this.woundSets.get(q.id);
       pr.add({
-        x: qp[0], y: qp[1], z: qp[2], heading: qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
-        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: q.role === 'cop' || (q.armed && q.mode === 'fight'), gunSize: 1, deadTime: q.deadTime,
+        x: qp[0], y: qp[1], z: qp[2], heading: kq ? kq.heading : qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
+        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: !down && (q.role === 'cop' || (q.armed && q.mode === 'fight')), gunSize: 1, deadTime: kq ? 0 : q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
         ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
         wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
+        ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : null),
       });
     }
     pr.end();

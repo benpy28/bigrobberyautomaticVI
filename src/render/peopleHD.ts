@@ -1073,8 +1073,15 @@ export class PeopleRendererHD {
       st.gait.hy = st.rag.p[1];
       st.rag = null;
       st.gait.init = false;
-      this.anim.kick(0.7, true);
+      // knocked down and alive: a slower get-up through a crouch (dead-and-revived keeps the quick blend)
+      const knocked = p.knock !== undefined;
+      this.anim.kick(knocked ? 1.0 : 0.7, true);
+      if (knocked) {
+        st.upT = 0;
+        st.crouch = 1;
+      }
     }
+    if (st.upT < 9) st.upT += dt;
     // a driver dragged out of a car: stumbles out, arms flung out, catching their balance
     if (!st.has && this.anim.time - this.ejT < 1 && len2(p.x - this.ejX, p.z - this.ejZ) < 2.5) st.ejectT = this.anim.time;
     // reactions: a health drop the sim didn't announce is a hit from the player's side (or unseen)
@@ -1106,7 +1113,9 @@ export class PeopleRendererHD {
     bd.strideK = (look?.walk.stride ?? 1) * (1 - old * 0.22);
     bd.sway = (look?.walk.sway ?? 1) * lerp(1, 1.45, fem);
     bd.stagger = (((tr.seed * 3.7) % 1) - 0.5) * 0.14 + st.crouch * 0.12;
-    const crouchT = pose === 'cower' ? 1 : guard ? 0.18 : act === 'vault' ? 0.75 : 0;
+    // getting up: still crouched as the body comes off the ground, then up
+    const rising = st.upT < 1.3 ? 1 - smooth(0.45, 1.3, st.upT) : 0;
+    const crouchT = Math.max(pose === 'cower' ? 1 : guard ? 0.18 : act === 'vault' ? 0.75 : 0, rising);
     st.crouch += (crouchT - st.crouch) * (1 - Math.exp(-dt / (player ? 0.1 : 0.2)));
     const gin = this.gin;
     gin.x = p.x;
@@ -1774,7 +1783,19 @@ export class PeopleRendererHD {
       let dx = recent ? st.hitX : -fx, dz = recent ? st.hitZ : -fz;
       let part = recent ? st.hitPart : 'torso';
       const sp = st.go.speed;
-      if (!recent && p.face === 424242 && fresh) {
+      const sl = p.knock !== undefined ? len2(p.slideX ?? 0, p.slideZ ?? 0) : 0;
+      if (p.knock !== undefined && !recent) {
+        // knocked off their feet (alive): thrown along the shove, or toppled backwards by a weak one
+        if (sl > 1.2) {
+          part = 'car';
+          dx = (p.slideX ?? 0) / sl;
+          dz = (p.slideZ ?? 0) / sl;
+        } else {
+          part = 'torso';
+          dx = -fx;
+          dz = -fz;
+        }
+      } else if (!recent && p.face === 424242 && fresh) {
         // the player knocked down (a car): thrown along
         part = 'car';
         dx = sp > 0.5 ? st.gait.vx / sp : -fx;
@@ -1786,13 +1807,14 @@ export class PeopleRendererHD {
       // a little sideways variety per person
       const j = (tr.seed - 0.5) * 0.8;
       const rx = dx * Math.cos(j) - dz * Math.sin(j), rz = dx * Math.sin(j) + dz * Math.cos(j);
-      collapse(rag, fx, fz, rx, rz, part, part === 'car' ? 4 : recent ? 1 : 0.6, tr.seed);
+      const power = p.knock !== undefined ? (part === 'car' ? clamp(sl * 0.35, 1, 3.5) : 0.8) : part === 'car' ? 4 : recent ? 1 : 0.6;
+      collapse(rag, fx, fz, rx, rz, part, power, tr.seed);
       st.rag = rag;
       st.ragX = p.x;
       st.ragY = p.y;
       st.ragZ = p.z;
       this.setFloor(p.x, p.y, p.z);
-      if (!fresh && p.deadTime > 1) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
+      if (!fresh && p.deadTime > 1 && p.knock === undefined) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
     }
     const rag = st.rag;
     // the sim moved the corpse (knocked along, dragged): the body comes with it
