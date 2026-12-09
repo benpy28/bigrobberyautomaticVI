@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { KnockTracker } from './knockPose';
+import { sinkPose } from './boatSink';
+import type { SinkPose } from './boatSink';
 import { SHIRTS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
@@ -1741,6 +1743,8 @@ export class GameRenderer {
     const cf = this.dirV;
     this.headPool?.begin();
     this.buildNewVehicles();
+    // (before the burnt look is decided: a boat that sank keeps its paint)
+    this.effects.sinks.update(sim.vehicles, sim.explosions, sim.time);
     for (const v of sim.vehicles) {
       seen.add(v.id);
       const m = this.vehicles.get(v.id);
@@ -1786,6 +1790,20 @@ export class GameRenderer {
         m.root.position.y += rp.dy;
       }
       m.body.rotation.x = v.pitch;
+      const sink = v.alive ? null : this.effects.sinks.sinking(v.id);
+      if (sink) {
+        // Holed / smashed on a quay (boatSink.ts): stern down, a list, under it goes; hidden once well under.
+        const sp = sinkPose(sim.time - sink.t0, v.spec.height, v.spec.length, sink.side, this.sinkP);
+        const level = sim.city.waterLevelAt(v.x, v.z);
+        if (level !== null) m.root.position.y = level - sp.depth;
+        m.root.rotation.x = -sp.pitch;
+        m.root.rotation.z = sp.roll;
+        if (sp.gone) {
+          m.root.visible = false;
+          m.root.matrixWorldAutoUpdate = false;
+          continue;
+        }
+      }
       // Rough ground (cobbles, gravel, sand): a little ride jitter from the sim.
       m.body.position.y = v.bump;
       m.body.rotation.z = v.spec.body === 'bike' ? -v.steer * Math.min(1, speed(v) / 20) * 0.45 : v.roll;
@@ -1888,7 +1906,7 @@ export class GameRenderer {
         const dm = m.body.userData.dents as THREE.Material | undefined;
         if (dm) for (const pm of m.paint) if (pm.material === m.body.userData.dentFrom) pm.material = dm;
       }
-      if (!v.alive && !m.burnt) {
+      if (!v.alive && !m.burnt && !sink) {
         m.burnt = true;
         for (const pm of m.paint) pm.material = BURNT;
         if (m.underglow) m.underglow.visible = false;
@@ -1979,6 +1997,7 @@ export class GameRenderer {
     return Number.isFinite(g) && g > s && g - s < 0.4 ? g : s;
   };
 
+  private sinkP: SinkPose = { pitch: 0, roll: 0, depth: 0, churn: 0, gone: false };
   /** Who is knocked off their feet or getting up (pose blend per person). */
   private knocks = new KnockTracker();
   /** The player's hands-up pose, 0..1 (eased). */

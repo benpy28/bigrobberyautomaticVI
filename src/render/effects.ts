@@ -5,6 +5,8 @@ import type { Simulation } from '../game/simulation';
 import { BOX, SPHERE } from './materials';
 import { GunEffectsHD } from './effectsHD';
 import { EffectsHD } from './fxHD';
+import { SinkTracker, sinkPose } from './boatSink';
+import type { SinkPose } from './boatSink';
 import { GroundFx, MARK_COLOR } from './groundFx';
 
 function softTexture(): THREE.CanvasTexture {
@@ -60,6 +62,9 @@ export class Effects {
   private hd: EffectsHD | null = null;
   /** Dust, sand, clumps, spray, leaves, scrape sparks and ruts (groundFx.ts). */
   readonly ground = new GroundFx();
+  /** Boats that sank (no blast): drawn going under with bubbles and foam, not as a burning wreck. */
+  readonly sinks = new SinkTracker();
+  private sinkP: SinkPose = { pitch: 0, roll: 0, depth: 0, churn: 0, gone: false };
   private skidColor = new THREE.Color();
 
   constructor() {
@@ -119,6 +124,8 @@ export class Effects {
   }
 
   update(sim: Simulation, dt: number, camPos: THREE.Vector3, night = 0): void {
+    this.sinks.update(sim.vehicles, sim.explosions, sim.time);
+    if (this.hd) this.hd.sinks = this.sinks;
     // Tracers.
     let n = 0;
     const c = new THREE.Color();
@@ -230,6 +237,21 @@ export class Effects {
         }
       } else this.lastSkid.delete(v.id);
       const hp = v.health / v.spec.maxHealth;
+      const sink = v.alive ? null : this.sinks.sinking(v.id);
+      if (sink) {
+        // Going under: air bubbling up and breaking the surface over the hull, then a few last ones.
+        if (this.hd || (v.x - camPos.x) ** 2 + (v.z - camPos.z) ** 2 > 150 * 150) continue;
+        const sp = sinkPose(sim.time - sink.t0, v.spec.height, v.spec.length, sink.side, this.sinkP);
+        const level = sim.city.waterLevelAt(v.x, v.z);
+        if (level === null || sp.churn <= 0) continue;
+        if (Math.random() < dt * 26 * sp.churn) {
+          const f = forward(v.heading);
+          const u = (Math.random() - 0.3) * v.spec.length * 0.5;
+          const w = (Math.random() - 0.5) * v.spec.width;
+          this.emit('water', v.x + f.x * u + f.z * w, level + 0.05, v.z + f.z * u - f.x * w, (Math.random() - 0.5) * 0.6, 1.2 + Math.random() * 2.2, (Math.random() - 0.5) * 0.6, 0.45, 0.35 + Math.random() * 0.35);
+        }
+        continue;
+      }
       if ((hp < 0.45 || !v.alive) && Math.random() < (v.alive ? (0.5 - hp) * 0.6 : 0.25) * dt * 60) {
         const f = forward(v.heading);
         this.emit(false, v.x + f.x * v.spec.length * 0.35, v.y + v.spec.height, v.z + f.z * v.spec.length * 0.35, 0, 1.5, 0, 2, 1.2);

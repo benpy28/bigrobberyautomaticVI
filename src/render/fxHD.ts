@@ -21,6 +21,8 @@
  *    mist in heavy rain, low fog banks, spray behind cars on wet roads.
  */
 import * as THREE from 'three';
+import { sinkPose } from './boatSink';
+import type { SinkPose, SinkTracker } from './boatSink';
 import { forward, right } from '../core/math';
 import type { Simulation } from '../game/simulation';
 import type { VehicleState } from '../vehicle/vehicle';
@@ -1189,6 +1191,11 @@ export class EffectsHD {
           });
         }
       }
+      const sink = v.alive ? null : this.sinks?.sinking(v.id);
+      if (sink) {
+        if (d2 < 160 * 160) this.sinkingBoat(sim, v, f, sim.time - sink.t0, sink.side, dt);
+        continue;
+      }
       if (!v.alive) {
         const age = this.time - (this.wrecks.get(v.id) ?? this.time);
         const flames = Math.max(0, 1 - age / 28);
@@ -1432,6 +1439,40 @@ export class EffectsHD {
         const g = rnd(0.8, 0.9);
         this.smoke.add({ x: sx, y: level + 0.4, z: sz, vx: v.vx * 0.3, vy: 0.3, vz: v.vz * 0.3, life: rnd(1, 1.8), s0: 0.6, s1: rnd(2.5, 3.5), alpha: 0.18 * k, drag: 1.5, gy: level, r: g, g, b: g * 1.02, wind: 0.8 });
       }
+    }
+  }
+
+  /** Boats that sank (no blast; effects.ts decides): set by Effects each frame. */
+  sinks: SinkTracker | null = null;
+  private sinkP: SinkPose = { pitch: 0, roll: 0, depth: 0, churn: 0, gone: false };
+  private lastSinkFoam = new Map<number, number>();
+
+  /** A holed boat going under: foam spreading over the hull, air bubbling up, a little spray as it goes. */
+  private sinkingBoat(sim: Simulation, v: VehicleState, f: { x: number; z: number }, t: number, side: number, dt: number): void {
+    const sp = sinkPose(t, v.spec.height, v.spec.length, side, this.sinkP);
+    const level = sim.city.waterLevelAt(v.x, v.z);
+    if (level === null || sp.churn <= 0) {
+      this.lastSinkFoam.delete(v.id);
+      return;
+    }
+    const len = v.spec.length;
+    const wid = v.spec.width;
+    // foam: patches round the hull where the water comes over the sides, a ring as it goes under
+    const last = this.lastSinkFoam.get(v.id) ?? -1;
+    if (this.time - last > 0.35) {
+      this.lastSinkFoam.set(v.id, this.time);
+      const u = rnd(-0.5, 0.35) * len;
+      this.addFoam(v.x + f.x * u + f.z * rnd(-0.6, 0.6) * wid, level, v.z + f.z * u - f.x * rnd(-0.6, 0.6) * wid, wid * rnd(0.9, 1.6) * (sp.gone ? 1.6 : 1), 0.45 + 0.4 * sp.churn);
+    }
+    // bubbles breaking the surface: short hops of droplets
+    const n = poisson(dt * 70 * sp.churn);
+    for (let i = 0; i < n; i++) {
+      const u = rnd(-0.5, 0.3) * len;
+      const w = rnd(-0.5, 0.5) * wid;
+      this.drops.add({
+        x: v.x + f.x * u + f.z * w, y: level + 0.03, z: v.z + f.z * u - f.x * w, vx: rnd(-0.4, 0.4), vy: rnd(0.8, 2.2), vz: rnd(-0.4, 0.4),
+        life: rnd(0.25, 0.5), s0: 0.012, alpha: 0.6, drag: 0.5, buoy: -9.8, gy: level, r: 1.1, stretch: 0.02, wind: 0.1,
+      });
     }
   }
 
