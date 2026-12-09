@@ -60,6 +60,7 @@ import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './fo
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
+import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
 import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
@@ -1549,12 +1550,13 @@ export class GameRenderer {
   }
 
   /**
-   * Which lamps get the real lights: the nearest to where the camera will be in ~1 s (so lamps ahead
-   * are already lit when you drive at them), weighted to what's in front. Lamps are bucketed in a
-   * grid, so a re-pick only scores the few cells around that point (no allocation), and it runs often.
-   * Each light slot keeps its lamp until that lamp drops out of the wanted set, then fades out
-   * (~0.3 s) before moving; a new lamp fades in. The number of lights never changes, so no shader
-   * ever recompiles for it.
+   * Which lamps get the real lights (lampPick.ts): the nearest to where the camera will be in ~1.6 s
+   * (so lamps ahead are already lit when you drive at them), weighted to what's in front; a lamp whose
+   * light can't reach anything in view gets none. Lamps are bucketed in a grid, so a re-pick only
+   * scores the few cells around that point (no allocation), and it runs every other frame. Each light
+   * slot keeps its lamp until that lamp drops out of the wanted set, then fades out (0.3 s) before
+   * moving; a new lamp fades in (0.15 s). The number of lights never changes, so no shader ever
+   * recompiles for it.
    */
   private updateLampLights(night: number, dt: number): void {
     const n = this.lampLights.length;
@@ -1575,18 +1577,16 @@ export class GameRenderer {
     const fallen = this.sim.streetProps.fallen;
     this.lampPick -= 1;
     if (on > 0 && this.lampPick <= 0) {
-      this.lampPick = 4;
-      const ahead = Math.min(1, 40 / Math.max(1, Math.hypot(this.lampVel.x, this.lampVel.y)));
-      const px = cam.x + this.lampVel.x * ahead;
-      const pz = cam.z + this.lampVel.y * ahead;
+      this.lampPick = 2;
       this.camera.getWorldDirection(this.lampLook);
-      const lx = this.lampLook.x;
-      const lz = this.lampLook.z;
+      const lv = lampView(this.lampV, cam.x, cam.z, this.lampLook.x, this.lampLook.z, this.lampVel.x, this.lampVel.y);
+      const px = lv.px;
+      const pz = lv.pz;
       // Top-n by score into fixed arrays (insertion: n is 14).
       const best = this.lampBest;
       const bestS = this.lampBestS;
       let cnt = 0;
-      const R = 110;
+      const R = LAMP_PICK_R;
       const g = this.lampGrid;
       const c0 = Math.max(0, Math.floor((px - R - g.x0) / g.cell));
       const c1 = Math.min(g.nx - 1, Math.floor((px + R - g.x0) / g.cell));
@@ -1599,17 +1599,9 @@ export class GameRenderer {
             const li = g.items[q];
             const l = this.lamps[li];
             if (fallen.has(l.prop)) continue;
-            const dx = l.x - px;
-            const dz = l.z - pz;
-            const d = Math.hypot(dx, dz);
-            if (d > R) continue;
-            // Also count the distance from the camera now: lamps you are passing stay lit.
-            const ex = l.x - cam.x;
-            const ez = l.z - cam.z;
-            const dNow = Math.hypot(ex, ez);
-            const front = (ex * lx + ez * lz) / Math.max(dNow, 1);
-            const s = Math.min(d, dNow * 1.3) * (front > 0 ? 1 : 1.8);
-            if (cnt === n && s >= bestS[n - 1]) continue;
+            if (Math.hypot(l.x - px, l.z - pz) > R) continue;
+            const s = lampScore(l.x, l.z, lv);
+            if (s === Infinity || (cnt === n && s >= bestS[n - 1])) continue;
             let j = cnt < n ? cnt++ : n - 1;
             while (j > 0 && bestS[j - 1] > s) {
               bestS[j] = bestS[j - 1];
@@ -1623,38 +1615,23 @@ export class GameRenderer {
       }
       this.lampWantN = cnt;
     }
-    // Slots: keep the lamp if it's still wanted; otherwise fade out, then take a wanted lamp nobody has.
-    const want = this.lampBest;
-    const wn = on > 0 ? this.lampWantN : 0;
-    const fade = Math.min(1, dt / 0.3);
+    // Slots: keep the lamp while it's still wanted; otherwise fade out, then take a wanted lamp nobody has.
+    stepLampSlots(this.lampSlot, this.lampFade, this.lampBest, on > 0 ? this.lampWantN : 0, dt, this.lampGone, this.lampPicked);
     for (let i = 0; i < n; i++) {
-      const light = this.lampLights[i];
-      const cur = this.lampSlot[i];
-      let wanted = false;
-      if (cur >= 0) for (let j = 0; j < wn; j++) if (want[j] === cur) { wanted = true; break; }
-      if (cur >= 0 && fallen.has(this.lamps[cur].prop)) wanted = false;
-      if (wanted) this.lampFade[i] = Math.min(1, this.lampFade[i] + fade);
-      else this.lampFade[i] = Math.max(0, this.lampFade[i] - fade);
-      if (!wanted && this.lampFade[i] <= 0) {
-        // Free: take the best wanted lamp no slot is showing.
-        let pick = -1;
-        for (let j = 0; j < wn && pick < 0; j++) {
-          let taken = false;
-          for (let k = 0; k < n; k++) if (this.lampSlot[k] === want[j]) { taken = true; break; }
-          if (!taken) pick = want[j];
-        }
-        this.lampSlot[i] = pick;
-        if (pick >= 0) {
-          const l = this.lamps[pick];
-          light.position.set(l.x, l.y, l.z);
-          if (l.warm) light.color.setRGB(1.0, 0.56, 0.22);
-          else light.color.setRGB(1.0, 0.86, 0.68);
-        }
-      }
       const f = this.lampFade[i];
-      light.intensity = this.lampSlot[i] >= 0 ? 60 * on * f * f * (3 - 2 * f) : 0;
+      this.lampLights[i].intensity = this.lampSlot[i] >= 0 ? 60 * on * f * f * (3 - 2 * f) : 0;
     }
   }
+  private lampV: LampView = { cx: 0, cz: 0, lx: 0, lz: 1, px: 0, pz: 0 };
+  /** (bound once: no closure per frame) */
+  private lampGone = (lamp: number): boolean => this.sim.streetProps.fallen.has(this.lamps[lamp].prop);
+  private lampPicked = (light: number, lamp: number): void => {
+    const l = this.lamps[lamp];
+    const L = this.lampLights[light];
+    L.position.set(l.x, l.y, l.z);
+    if (l.warm) L.color.setRGB(1.0, 0.56, 0.22);
+    else L.color.setRGB(1.0, 0.86, 0.68);
+  };
   private lampPrev = new THREE.Vector3();
   private lampVel = new THREE.Vector2();
   private lampLook = new THREE.Vector3();
