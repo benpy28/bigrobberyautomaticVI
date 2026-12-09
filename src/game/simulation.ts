@@ -147,6 +147,20 @@ export function isPoliceVehicle(v: { spec: { kind: VehicleKind } }): boolean {
   return POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'policeboat';
 }
 
+/** Six in ten ordinary cars have an alarm (by id: no Rng draw); bikes, boats, buses, trucks, the army's and the services' don't. */
+export function hasCarAlarm(v: { id: number; spec: { kind: VehicleKind; body: string } }): boolean {
+  const b = v.spec.body;
+  if (b === 'bike' || b === 'boat' || b === 'bus' || b === 'truck' || b === 'cablecar' || b === 'tank' || b === 'buggy') return false;
+  if (POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'guard' || v.spec.kind === 'ambulance') return false;
+  return v.id % 5 < 3;
+}
+/** A car alarm wails this long (s) and is heard (people look over) within this (m); a bump this hard (m/s) sets one off. */
+export const CAR_ALARM_TIME = 20;
+export const CAR_ALARM_HEARD = 30;
+export const CAR_ALARM_BUMP = 2;
+/** People who hear one stop and look over for this long (s). */
+export const CAR_ALARM_LOOK = 4;
+
 /** Has a siren you can switch on (police cars and boat, the ambulance, the fire engine). */
 export function hasSiren(v: { spec: { kind: VehicleKind } }): boolean {
   return isPoliceVehicle(v) || v.spec.kind === 'ambulance' || v.spec.kind === 'firetruck';
@@ -2266,6 +2280,7 @@ export class Simulation {
 
   /** A melee blow lands on a vehicle at (x, y, z): see meleeSwing. */
   private meleeOnVehicle(v: VehicleState, weapon: WeaponId, dmg: number, x: number, y: number, z: number): void {
+    this.carAlarm(v);
     const side = sideFacing(v, this.px, this.pz);
     const bike = v.spec.body === 'bike';
     // Driver on the left, a passenger on the right (drivers.ts frontSeats).
@@ -2889,6 +2904,7 @@ export class Simulation {
     if (v.health - amount < floor) amount = Math.max(0, v.health - floor);
     damage(v, amount);
     this.lastPlayerHit.set(v.id, this.time);
+    this.carAlarm(v);
     this.sparks.push({ x: v.x, y: v.y + 1, z: v.z, t: 0.12, big: false });
     this.bus.emit('vehicleHit', { vehicleId: v.id, amount, part: 'body', health: Math.max(0, v.health), maxHealth: v.spec.maxHealth, x: v.x, y: v.y + v.spec.height * 0.6, z: v.z });
     if (v.driver === 'npc') {
@@ -4106,6 +4122,7 @@ export class Simulation {
 
   /** A stray round (not yours) into a vehicle: the full bullet model, and whoever's behind the glass. */
   private strayIntoVehicle(v: VehicleState, sx: number, sz: number, x: number, y: number, z: number, dmg: number): void {
+    this.carAlarm(v);
     const side = sideFacing(v, sx, sz);
     const f = forward(v.heading);
     const rt = right(v.heading);
@@ -4313,6 +4330,11 @@ export class Simulation {
         const bInto = -(b.vx * nx + b.vz * nz) / nl;
         const impact = collideVehicles(a, b);
         if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
+        // A parked car knocked hard enough sets its alarm off.
+        if (impact > CAR_ALARM_BUMP) {
+          if (a.driver === 'none' && a.alarm <= 0) this.carAlarm(a);
+          if (b.driver === 'none' && b.alarm <= 0) this.carAlarm(b);
+        }
         if (impact > 0 && pv && (a === pv || b === pv)) {
           const other = a === pv ? b : a;
           // Only your fault if you drove into them (police ramming you is not a crime of yours,
@@ -5591,7 +5613,7 @@ export class Simulation {
       if (b.t <= 0) {
         // Smash and grab.
         this.sparks.push({ x: v.x, y: v.y + 1.1, z: v.z, t: 0.4, big: true });
-        v.alarm = 25;
+        this.carAlarm(v);
         damage(v, 3);
         p.wallet += this.rng.int(40, 400);
         scare(p, v.x, v.z, 1, 12);
@@ -7538,11 +7560,32 @@ export class Simulation {
     return this.locations.filter((l) => l.kind === 'store').map(pumpSpot);
   }
 
-  /** Smash a window: maybe the alarm goes off, and anyone watching may call it in. */
+  /** Smash a window: the alarm goes off if it has one (else the glass is loud now and then), and anyone watching may call it in. */
   private breakIn(v: VehicleState): void {
-    const loud = this.rng.chance(0.4);
-    if (loud) v.alarm = 20;
+    const smash = this.rng.chance(0.4);
+    const loud = hasCarAlarm(v) || smash;
+    this.carAlarm(v);
     this.crime('carTheft', v.x, v.z, { loud, vehicleId: v.id });
+  }
+
+  /**
+   * A parked car's alarm goes off (hit, shot, struck or broken into; see hasCarAlarm): it wails for
+   * CAR_ALARM_TIME, and people about within CAR_ALARM_HEARD stop and look over at it, which is how
+   * whoever's at it gets seen. A mild noise: nobody runs, nobody calls about the noise itself.
+   */
+  carAlarm(v: VehicleState): void {
+    if (!hasCarAlarm(v) || !v.alive || v.driver !== 'none') return;
+    const fresh = v.alarm <= 0;
+    v.alarm = CAR_ALARM_TIME;
+    if (!fresh) return;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || (p.mode !== 'walk' && p.mode !== 'idle') || p.fixed || p.gang !== undefined) continue;
+      if (Math.abs(p.x - v.x) > CAR_ALARM_HEARD || Math.abs(p.z - v.z) > CAR_ALARM_HEARD || dist(p.x, p.z, v.x, v.z) > CAR_ALARM_HEARD) continue;
+      // They stop and look over (a pause, not the witness's stare: they walk on after).
+      p.mode = 'idle';
+      p.heading = Math.atan2(v.x - p.x, v.z - p.z);
+      p.timer = CAR_ALARM_LOOK;
+    }
   }
 
   private stepFuel(input: InputFrame, dt: number): void {
