@@ -2,6 +2,7 @@
  * Pedestrians: civilians wander the sidewalk graph and flee from gunfire,
  * collisions and violence. Cops on foot (role 'cop') are driven by police.ts.
  */
+import type { SoldierState } from './army';
 import { AABB, circleVsAABB, damp, wrapAngle } from '../core/math';
 import { chooseNextNode } from '../world/graph';
 import { footWaypoint } from './navigation';
@@ -100,6 +101,8 @@ export interface PedState {
   post?: { x: number; z: number };
   /** Who they're fighting: a ped id, or -1 for the player. */
   fightTarget: number;
+  /** Fort Bayview's garrison (army.ts): their post, patrol, awareness. */
+  soldier?: SoldierState;
   /** Long gun carried (SWAT, soldiers): what they drop when killed instead of a pistol. */
   gun?: 'rifle';
   /** Their gun has already hit the ground (dropped or killed). */

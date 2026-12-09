@@ -609,8 +609,21 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 ## The army
 
 `src/world/military.ts`: Fort Bayview takes the south-west corner block (its buildings are generated then
-cleared so the rest of the city is unchanged): chain-link fence with a south gate, guard booth, soldiers
-on posts, two parked tanks. Trespassing 5 s = 3 stars; getting into a tank = 4 stars at once. Your tank:
+cleared so the rest of the city is unchanged): chain-link fence with a south gate, guard booth, two parked
+tanks. Guarded but breachable (`src/ai/army.ts`, `sim.stepGarrison`, `tests/fortguard.test.ts`): four corner
+towers (guard on top at `TOWER_TOP`; the gate pair watch the street, the back pair the yard; long narrow cones
+sweeping a little), posted guards at the gate (all round), the tanks and the helipad, two patrols walking the
+inside of the fence; the barracks, containers and sandbag walls are solids (cover from sight and rounds); a
+gap in the west fence where the wire is down, hidden behind the barracks. Each guard has its own cone and
+range (`SOLDIER_SIGHT`); at night they see `NIGHT_SIGHT` as far except in a floodlight's pool. Seen inside the
+wire, a guard's awareness builds (faster up close) and drains out of sight; at 1, or a guard sees a body in
+the yard, is hit and still up, or sees you commit a crime: the alarm (`sim.baseAlarm`): 3 stars (the old
+trespass rule; a live fix if they saw you), four reinforcements out of the barracks door then one every 8 s
+(up to 8), and every soldier fights (traced rounds; tower guards from the tower). Shots they hear (within
+`SOLDIER_HEAR`) send them to look, no alarm: a guard dropped with one round unseen (a tower: the body stays up
+there) is one fewer. The garrison is posted while you're within 300 m (own Rng stream: the main one never
+shifts) and a dead guard's slot refills only once you've gone. The alarm ends with the stars. Getting into a
+tank = 4 stars at once. Your tank:
 heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
 hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to
 barricade junctions 110-230 m away that you can't see (they swing across the road out of sight).

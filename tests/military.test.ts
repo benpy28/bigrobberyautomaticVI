@@ -14,7 +14,8 @@ describe('Fort Bayview', () => {
     const sim = new Simulation(41);
     const base = sim.city.base!;
     expect(base).not.toBeNull();
-    expect(base.fences.length).toBe(5);
+    // North, east, the south pair either side of the gate, the west pair either side of the breach.
+    expect(base.fences.length).toBe(6);
     const tanks = sim.vehicles.filter((v) => v.spec.kind === 'tank');
     expect(tanks.length).toBe(2);
     for (const t of tanks) expect(insideBase(base, t.x, t.z)).toBe(true);

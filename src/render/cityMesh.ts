@@ -606,6 +606,38 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     pad.scale.set(yard.maxX - yard.minX - 1, 0.06, yard.maxZ - yard.minZ - 1);
     pad.position.set((yard.minX + yard.maxX) / 2, city.terrain((yard.minX + yard.maxX) / 2, (yard.minZ + yard.maxZ) / 2) + 0.04, (yard.minZ + yard.maxZ) / 2);
     group.add(pad);
+    // Guard towers, the barracks, containers and sandbag walls (military.ts structures: the sim's
+    // solids, drawn at exactly their boxes), and floodlight masts.
+    const fort = new BoxBatch();
+    for (const s of city.base.structures) {
+      const w = s.box.maxX - s.box.minX;
+      const d = s.box.maxZ - s.box.minZ;
+      const x = (s.box.minX + s.box.maxX) / 2;
+      const z = (s.box.minZ + s.box.maxZ) / 2;
+      const gy = city.terrain(x, z);
+      fort.add(x, gy + s.h / 2 - 0.5, z, w, s.h + 1, d, s.color);
+      if (s.kind === 'tower') {
+        // A rail round the top and a roof on four posts over the guard.
+        for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) fort.add(x + ox * (w / 2 - 0.1), gy + s.h + 1.2, z + oz * (d / 2 - 0.1), 0.12, 2.4, 0.12, 0x3d4036);
+        fort.add(x, gy + s.h + 2.45, z, w + 0.5, 0.15, d + 0.5, 0x3d4036);
+        fort.add(x, gy + s.h + 0.5, z - d / 2 + 0.05, w, 0.08, 0.08, 0x3d4036);
+        fort.add(x, gy + s.h + 0.5, z + d / 2 - 0.05, w, 0.08, 0.08, 0x3d4036);
+        fort.add(x - w / 2 + 0.05, gy + s.h + 0.5, z, 0.08, 0.08, d, 0x3d4036);
+        fort.add(x + w / 2 - 0.05, gy + s.h + 0.5, z, 0.08, 0.08, d, 0x3d4036);
+      } else if (s.kind === 'barracks') fort.add(x, gy + s.h + 0.1, z, w + 0.6, 0.2, d + 0.6, 0x4a4d40);
+      else if (s.kind === 'container') for (let k = -2; k <= 2; k++) fort.add(x + (w > d ? k * w * 0.2 : 0), gy + s.h / 2, z + (w > d ? 0 : k * d * 0.2), w > d ? 0.06 : w + 0.04, s.h - 0.1, w > d ? d + 0.04 : 0.06, 0x2a2a2a);
+    }
+    const door = city.base.barracksDoor;
+    fort.add(door.x - 0.75, city.terrain(door.x, door.z) + 1.05, door.z, 0.08, 2.1, 1.2, 0x2f3128);
+    const lamps = new BoxBatch();
+    for (const f of city.base.floodlights) {
+      const gy = city.terrain(f.x, f.z);
+      if (f.h < 7.5) fort.add(f.x, gy + f.h / 2, f.z, 0.18, f.h, 0.18, 0x55595a);
+      const a = Math.atan2(f.lx - f.x, f.lz - f.z);
+      lamps.add(f.x + Math.sin(a) * 0.3, gy + f.h + 0.2, f.z + Math.cos(a) * 0.3, 0.9, 0.5, 0.35, 0xfff2c4, a);
+    }
+    group.add(fort.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
+    group.add(lamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff }), { cast: false, receive: false }));
   }
 
   section = 'busShelters';

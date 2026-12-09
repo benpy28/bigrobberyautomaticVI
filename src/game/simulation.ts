@@ -28,6 +28,7 @@ import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { insideBase } from '../world/military';
+import { awarenessRate, darkAt, floodlit, hear, newSoldier, reserveSoldier, SOLDIER_HEAR, SOLDIER_SIGHT, soldierCanSee, stepSoldierCalm, AWARE_DRAIN, NOISE_TIME } from '../ai/army';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { CrowdGrid, VehicleGrid } from '../ai/crowd';
@@ -415,6 +416,7 @@ export class Simulation {
     this.parkRng = new Rng(seed ^ 0x9a4c);
     this.weatherRng = new Rng(seed ^ 0x3e77);
     this.newsRng = new Rng(seed ^ 0x6e65);
+    this.armyRng = new Rng(seed ^ 0x4a52);
     this.fishRng = new Rng(seed ^ 0xf15c);
     this.city = new City(seed);
     this.locations = this.city.locations;
@@ -728,7 +730,7 @@ export class Simulation {
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
       coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, restX: NaN, restZ: NaN, gang: undefined, post: undefined,
-      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined,
+      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined, soldier: undefined,
     };
     this.peds.push(p);
     return p;
@@ -854,6 +856,8 @@ export class Simulation {
 
   private copSees(p: PedState): boolean {
     if (!p.alive) return false;
+    // The garrison: their own cones and ranges (army.ts); calm, only you inside the wire matters to them.
+    if (p.soldier) return this.soldierSees(p) >= 0;
     const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather);
     if (d > FOOT_SIGHT) return false;
     if (d > CLOSE_SENSE && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
@@ -916,6 +920,15 @@ export class Simulation {
   crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean; vehicleId?: number; seatVehicle?: number } = {}): void {
     if (this.death) return;
     const policeSaw = this.computePoliceSight();
+    // A soldier who sees it raises the base alarm.
+    if (policeSaw && this.city.base && !this.baseAlarm) {
+      for (const p of this.peds) {
+        if (p.soldier && this.copsSeeing.has(p.id)) {
+          this.raiseBaseAlarm(true, this.px, this.pz);
+          break;
+        }
+      }
+    }
     const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
@@ -1746,6 +1759,7 @@ export class Simulation {
       return;
     }
     this.lastShotAt = this.time;
+    this.soldiersHear(this.px, this.pz);
     this.brandishTimer = Math.max(this.brandishTimer, 8); // gunfire supersedes "person with a gun"
     if (this.gunfireTimer <= 0) {
       this.gunfireTimer = 2;
@@ -2242,6 +2256,8 @@ export class Simulation {
     }
     const killed = hurtPed(p, amount, kx, kz);
     if (!killed && part === 'head') p.hurtHead = true;
+    // A soldier who's hit and still up knows the base is under attack.
+    if (p.soldier && !killed) this.raiseBaseAlarm(this.soldierSees(p) >= 0, this.px, this.pz);
     // A heavy blow (a bat, a hand cannon round) sends them off their feet.
     if (!killed && Math.hypot(kx, kz) >= 6) knockDownPed(p, 1.2 + Math.hypot(kx, kz) * 0.15);
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
@@ -3031,6 +3047,32 @@ export class Simulation {
     for (const p of this.peds) {
       // Knocked off their feet: nothing but lying there till they're up (peds.ts stepDownPed).
       if (p.down && p.alive && stepDownPed(p, dt, this.city)) continue;
+      const sol = p.soldier;
+      if (sol && this.city.base) {
+        if (sol.role === 'tower' && !p.alive) {
+          // A guard dropped on their tower lies up there.
+          p.deadTime += dt;
+          p.vx = 0;
+          p.vz = 0;
+          p.y = this.city.groundHeight(sol.postX, sol.postZ) + sol.up;
+          continue;
+        }
+        if (p.alive && !this.armyFighting()) {
+          stepSoldierCalm(p, sol, this.city.base, this.city, this.time, dt);
+          continue;
+        }
+        if (sol.role === 'tower' && p.alive) {
+          // Fighting from the tower: they stay up there.
+          const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
+          p.x = sol.postX;
+          p.z = sol.postZ;
+          p.vx = 0;
+          p.vz = 0;
+          p.y = this.city.groundHeight(sol.postX, sol.postZ) + sol.up;
+          if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot, 'rifle', p.id);
+          continue;
+        }
+      }
       if (p.role === 'cop') {
         const car = this.copCar.get(p.id);
         const unit = car !== undefined ? this.police.get(car) : undefined;
@@ -5140,8 +5182,179 @@ export class Simulation {
   // ------------------------------------------------------------ the army
 
   private tankGunCd = 0;
-  private soldierT = 0;
   private trespassT = 0;
+  /** Fort Bayview's garrison: the soldier (ped id) in each slot of base.guards (-1: none yet). */
+  private garrison: number[] = [];
+  /** Slots whose soldier was killed: refilled only once you're well away (and the alarm is off). */
+  private garrisonDead = new Set<number>();
+  /** The base alarm is up: soldiers fight, reinforcements come out of the barracks. */
+  baseAlarm = false;
+  private reserves = 0;
+  private reserveT = 0;
+  private garrisonT = 0;
+  private bodyScanT = 0;
+  /** Its own stream: the garrison never shifts the main one. */
+  private readonly armyRng: Rng;
+
+  /** A soldier of the garrison (or a reinforcement) at (x, z): olive, a rifle, tougher than a patrol officer. */
+  private spawnSoldier(x: number, z: number, role: 'garrison' | 'reserve'): PedState {
+    const main = this.rng;
+    this.rng = this.armyRng;
+    const s = this.spawnPed(x, z, 'cop');
+    this.rng = main;
+    s.shirt = 0x4b5320;
+    s.pants = 0x3b4220;
+    s.health = 140;
+    s.gun = 'rifle';
+    if (role === 'reserve') s.soldier = reserveSoldier(x, z, Math.atan2(this.px - x, this.pz - z));
+    return s;
+  }
+
+  /**
+   * Fort Bayview (army.ts): the garrison in its slots while you're within 300 m (towers, posts,
+   * patrols; nobody pops in closer than that), what they see (awareness builds while one can see you
+   * inside the wire; at 1 the alarm), bodies they find, and the alarm: three stars (the trespass
+   * rule), reinforcements out of the barracks, every soldier fights. It ends with the stars.
+   */
+  private stepGarrison(dt: number): void {
+    const base = this.city.base!;
+    const bx = (base.yard.minX + base.yard.maxX) / 2;
+    const bz = (base.yard.minZ + base.yard.maxZ) / 2;
+    const near = dist(bx, bz, this.px, this.pz);
+    if (this.baseAlarm && this.wanted.stars === 0) {
+      this.baseAlarm = false;
+      this.reserves = 0;
+    }
+    this.garrisonT -= dt;
+    if (this.garrisonT <= 0) {
+      this.garrisonT = 1;
+      for (let i = 0; i < base.guards.length; i++) {
+        const id = this.garrison[i] ?? -1;
+        const p = id >= 0 ? this.peds.find((q) => q.id === id) : undefined;
+        if (p && p.alive) continue;
+        if (p && !p.alive) this.garrisonDead.add(i);
+        if (near > 300) {
+          if (!p) this.garrisonDead.delete(i);
+          continue;
+        }
+        if (this.garrisonDead.has(i) || p) continue;
+        const g = base.guards[i];
+        const s = this.spawnSoldier(g.x, g.z, 'garrison');
+        s.soldier = newSoldier(base, i);
+        s.heading = g.facing;
+        s.y = this.city.groundHeight(g.x, g.z) + g.up;
+        this.garrison[i] = s.id;
+      }
+    }
+    if (near > 200 || this.death) return;
+    // Entering: a warning sign at the wire.
+    const inside = insideBase(base, this.px, this.pz);
+    if (inside) {
+      if (this.trespassT === 0) this.notify('Restricted military area: keep out of sight');
+      this.trespassT += dt;
+    } else this.trespassT = 0;
+    if (this.baseAlarm) {
+      // Reinforcements: four at once out of the barracks, then one every 8 s (up to 8) while you're near.
+      this.reserveT -= dt;
+      if (this.reserves < 8 && this.reserveT <= 0 && near < 160) {
+        const d = base.barracksDoor;
+        const s = this.spawnSoldier(d.x + (this.reserves % 2 ? 0.8 : -0.8), d.z + ((this.reserves % 3) - 1) * 0.8, 'reserve');
+        s.heading = Math.atan2(this.px - s.x, this.pz - s.z);
+        this.reserves++;
+        this.reserveT = this.reserves < 4 ? 0.4 : 8;
+      }
+      return;
+    }
+    const dark = darkAt(this.clock);
+    const vis = visibility(this.weather);
+    if (inside) {
+      const lit = floodlit(base, this.px, this.pz);
+      for (const p of this.peds) {
+        const s = p.soldier;
+        if (!s || !p.alive) continue;
+        const d = this.soldierSees(p, dark, lit, vis);
+        if (d >= 0) {
+          s.aware += dt * awarenessRate(d, SOLDIER_SIGHT[s.role].range);
+          // Something's not right: they turn (and walk) towards you.
+          if (s.aware > 0.3) {
+            s.noiseX = this.px;
+            s.noiseZ = this.pz;
+            s.noiseT = NOISE_TIME;
+          }
+          if (s.aware >= 1) {
+            this.raiseBaseAlarm(true, this.px, this.pz);
+            return;
+          }
+        } else s.aware = Math.max(0, s.aware - AWARE_DRAIN * dt);
+      }
+    } else {
+      for (const p of this.peds) if (p.soldier) p.soldier.aware = Math.max(0, p.soldier.aware - AWARE_DRAIN * dt);
+    }
+    // Bodies in the yard: a guard who sees one raises the alarm.
+    this.bodyScanT -= dt;
+    if (this.bodyScanT > 0) return;
+    this.bodyScanT = 0.5;
+    const y = base.yard;
+    for (const b of this.peds) {
+      if (b.alive || b.deadTime < 0.3 || b.x < y.minX - 3 || b.x > y.maxX + 3 || b.z < y.minZ - 3 || b.z > y.maxZ + 3) continue;
+      const lit = floodlit(base, b.x, b.z);
+      for (const p of this.peds) {
+        const s = p.soldier;
+        if (!s || !p.alive) continue;
+        const d = soldierCanSee(s, p.x, p.z, p.heading, b.x, b.z, dark, lit, vis);
+        if (d < 0 || d > 30) continue;
+        if (!this.clearShot(p.x, p.y + 1.6, p.z, b.x, b.y + 0.3, b.z)) continue;
+        this.notify('A soldier found a body');
+        this.raiseBaseAlarm(false, b.x, b.z);
+        return;
+      }
+    }
+  }
+
+  /** Can this soldier see you right now (their cone, range, night, line of sight)? Distance or -1. */
+  private soldierSees(p: PedState, dark = darkAt(this.clock), lit = this.city.base ? floodlit(this.city.base, this.px, this.pz) : false, vis = visibility(this.weather)): number {
+    const s = p.soldier;
+    if (!s || !p.alive || this.metro || this.death) return -1;
+    const d = soldierCanSee(s, p.x, p.z, p.heading, this.px, this.pz, dark, lit, vis);
+    if (d < 0) return -1;
+    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
+  }
+
+  /** The base alarm: three stars (a live fix if they saw you), every soldier on alert, reinforcements. */
+  raiseBaseAlarm(sawYou: boolean, x: number, z: number): void {
+    if (this.baseAlarm || this.death) return;
+    this.baseAlarm = true;
+    this.reserves = 0;
+    this.reserveT = 0;
+    this.notify('ALARM at Fort Bayview! Soldiers are pouring out of the barracks');
+    this.wanted.setMinimum(3);
+    if (sawYou) {
+      this.liveFix = true;
+      this.anonymous = false;
+      this.knownX = this.px;
+      this.knownZ = this.pz;
+      this.lastFixAt = this.time;
+    } else if (!this.liveFix) {
+      this.knownX = x;
+      this.knownZ = z;
+    }
+    for (const p of this.peds) if (p.soldier) p.soldier.aware = 1;
+  }
+
+  /** You fired: guards within earshot go to look where it came from. A guard you hit (and didn't drop) raises the alarm. */
+  private soldiersHear(x: number, z: number): void {
+    if (!this.city.base || this.baseAlarm) return;
+    for (const p of this.peds) {
+      if (p.soldier && p.alive && dist(p.x, p.z, x, z) < SOLDIER_HEAR) hear(p.soldier, x, z);
+    }
+  }
+
+  /** Is the garrison fighting (the alarm is up and you're near the base)? */
+  private armyFighting(): boolean {
+    const b = this.city.base;
+    if (!b || !this.baseAlarm || this.wanted.stars === 0) return false;
+    return dist((b.yard.minX + b.yard.maxX) / 2, (b.yard.minZ + b.yard.maxZ) / 2, this.px, this.pz) < 170;
+  }
   private barricadeT = 0;
   private tankSpawnT = 0;
 
@@ -5165,35 +5378,7 @@ export class Simulation {
   private stepArmy(dt: number): void {
     const base = this.city.base;
     const stars = this.wanted.stars;
-    // Guards at the base while you're around.
-    this.soldierT -= dt;
-    if (base && this.soldierT <= 0) {
-      this.soldierT = 3;
-      const near = dist(base.gate.x, base.gate.z, this.px, this.pz) < 180;
-      for (const post of base.posts) {
-        if (!near) break;
-        const has = this.peds.some((p) => p.alive && p.post && dist(p.post.x, p.post.z, post.x, post.z) < 0.5);
-        if (has || (dist(post.x, post.z, this.px, this.pz) < 50 && this.clearShot(post.x, 1.6, post.z, this.px, this.player.y + 1.6, this.pz))) continue;
-        const s = this.spawnPed(post.x, post.z, 'cop');
-        s.post = { x: post.x, z: post.z };
-        s.shirt = 0x4b5320;
-        s.pants = 0x3b4220;
-        s.health = 140;
-        s.gun = 'rifle';
-      }
-    }
-    // Trespassing: a warning, then they open fire.
-    if (base && insideBase(base, this.px, this.pz) && !this.death) {
-      this.trespassT += dt;
-      if (this.trespassT > 0 && this.trespassT - dt <= 0) this.notify('Restricted military area! Leave now.');
-      if (this.trespassT > 5 && stars < 3) {
-        this.wanted.setMinimum(3);
-        this.liveFix = true;
-        this.anonymous = false;
-        this.knownX = this.px;
-        this.knownZ = this.pz;
-      }
-    } else this.trespassT = 0;
+    if (base) this.stepGarrison(dt);
     // Tanks join the hunt at 5-6 stars, out of the base gate.
     const tanks = [...this.police.keys()].filter((id) => this.vehicleById(id)?.spec.kind === 'tank').length;
     const wantTanks = stars >= 6 ? 2 : stars >= 5 ? 1 : 0;
@@ -7282,6 +7467,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
+      if (p.soldier && p.soldier.slot >= 0) return p.alive || p.deadTime < 400;
       if (p.role === 'cop' && p.alive && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) {
         const body = this.bodies.get(p.id);

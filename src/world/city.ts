@@ -452,6 +452,11 @@ export class City {
         const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
         this.solids.push({ box: f, minY: g - 1, maxY: g + FENCE_HEIGHT, kind: 'wall', building: -1, color: 0x7d8471, glow: 0, collide: true });
       }
+      // Towers, the barracks, containers and sandbags: solid, and they block sight and rounds.
+      for (const s of this.base.structures) {
+        const g = this.terrain((s.box.minX + s.box.maxX) / 2, (s.box.minZ + s.box.maxZ) / 2);
+        this.solids.push({ box: s.box, minY: g - 1, maxY: g + s.h, kind: 'wall', building: -1, color: s.color, glow: 0, collide: true });
+      }
     }
     this.grid = new StaticGrid(this.solids, 24);
   }
