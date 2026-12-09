@@ -1854,6 +1854,7 @@ export class GameRenderer {
     // (before the burnt look is decided: a boat that sank keeps its paint)
     this.effects.sinks.update(sim.vehicles, sim.explosions, sim.time);
     holePlaceLeft = HOLE_PLACE_BUDGET;
+    holePlaceUntil = performance.now() + HOLE_PLACE_MS;
     for (const v of sim.vehicles) {
       seen.add(v.id);
       const m = this.vehicles.get(v.id);
@@ -2735,8 +2736,11 @@ function glassSide(p: THREE.Vector3, _halfL: number, halfW: number): number {
  * new or moved ones, a few a frame, and only on cars near the camera (3 cm holes don't show past that).
  */
 const HOLE_PLACE_BUDGET = 6;
+/** ...and at most this much time (ms): one cast into a lofted Ultra body can take a few ms. */
+const HOLE_PLACE_MS = 1.5;
 const HOLE_PLACE_RANGE = 70;
 let holePlaceLeft = HOLE_PLACE_BUDGET;
+let holePlaceUntil = 0;
 
 function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState, camD: number): void {
   const shown: THREE.Mesh[] = (m.body.userData.holes ??= []);
@@ -2767,7 +2771,10 @@ function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').Vehicle
   const sp = v.spec;
   const targets: THREE.Mesh[] = (m.body.userData.holeTargets ??= holeTargets(m.body));
   for (const h of v.holes) {
-    if (holePlaceLeft <= 0) break;
+    if (holePlaceLeft <= 0 || performance.now() > holePlaceUntil) {
+      holePlaceLeft = 0;
+      break;
+    }
     let hole = map.get(h);
     if (hole && !stale.has(hole)) continue;
     if (!hole && miss.has(h)) continue;
