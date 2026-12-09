@@ -181,11 +181,18 @@ export class TouchControls {
       down = null;
       const b = t.closest('.item')?.querySelector('b');
       const dg = b ? menuDigit(b.textContent ?? '') : -1;
+      const row = t.closest<HTMLElement>('[data-locker]');
       if (dg >= 0) this.d.input.virtualTap(dg < 9 ? `Digit${dg + 1}` : 'Digit0');
-      else if (t.closest('.pager')) this.d.input.virtualTap('KeyQ');
+      else if (row && this.d.sim.lockerOpen) {
+        // A gun in the locker: pick it (Q steps the pick through the list and back to none).
+        const n = this.d.sim.player.locker.length + 1;
+        this.lockerTaps = (((Number(row.dataset.locker) - this.d.sim.lockerPick) % n) + n) % n;
+      } else if (t.closest('.pager')) this.d.input.virtualTap('KeyQ');
     });
   }
 
+  /** Q presses still to send to move the locker pick to the tapped row (one per sim step). */
+  private lockerTaps = 0;
   private sysFns = new Map<string, () => void>();
 
   /** No page scroll, pinch-zoom, double-tap zoom, long-press callouts or text selection. */
@@ -450,6 +457,11 @@ export class TouchControls {
   update(): void {
     if (!this.enabled) return;
     const sim = this.d.sim;
+    if (!sim.lockerOpen) this.lockerTaps = 0;
+    else if (this.lockerTaps > 0 && !this.d.input.wasPressed('KeyQ')) {
+      this.d.input.virtualTap('KeyQ');
+      this.lockerTaps--;
+    }
     const p = sim.player;
     const mode = sim.mode.mode;
     const promptEl = document.querySelector('.hud .prompt') as HTMLElement | null;

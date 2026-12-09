@@ -288,7 +288,7 @@ export class Hud {
     // Gun locker.
     if (sim.lockerOpen) {
       const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
-      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
+      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}" data-locker="${i}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
         || '<div class="item">Locker empty. Guns you buy end up on a free key, or here.</div>';
       setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it</div>`);
       this.shop.style.display = 'block';
