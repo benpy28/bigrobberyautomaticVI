@@ -11,8 +11,16 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
 - URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
-  "Graphics" button on the start screen cycles Low -> High -> Ultra, saved in localStorage: low = no shadows/AA, 0.8x
-  resolution, shorter view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 = noon), `?weather=clear|fog|rain`
+  Settings menu (start / pause screen and the phone's Settings app; schema, defaults and validation pure in
+  `src/systems/settings.ts`, saved in localStorage) picks the preset: low = no shadows/AA, 0.8x resolution, shorter
+  view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 =
+  noon), `?weather=clear|fog|rain`
+- Settings menu tabs: Graphics (preset, render scale, view distance, shadows, AA, Ultra post toggles, FPS cap /
+  counter; rows marked "after a reload" need one), Camera & controls (sensitivities, invert Y, FOV, shake, stick
+  size), Audio (master / effects / radio / ambience buses), HUD, Content (blood Full / Reduced / Off: Off also hides
+  wounds and bullet holes on people; car holes stay). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
+- Pointer-lock mouse deltas go through `src/core/mouseFilter.ts` (drops the bogus jumps Chromium sends after a lock,
+  focus or visibility change, and lone spikes far above recent motion).
 - Browser console: `window.game.sim` / `window.game.view` for debugging
 - F3 (in game, any setting) toggles the debug screen (`src/render/perfOverlay.ts`, `frameProfiler.ts`): frame-time split
   (sim and its parts, render JS, shadow, scene, post, HUD, idle; GPU timers where supported) with a CPU/GPU-bound
