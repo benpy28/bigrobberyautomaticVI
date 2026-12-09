@@ -1603,36 +1603,40 @@ export class City {
         blk.cut = bi;
         if (blk.park || blk.lake) continue;
         const d = DISTRICTS[blk.district];
-        const a = bv.pts[k];
-        const b = bv.pts[k + 1];
-        const len = Math.hypot(b.x - a.x, b.z - a.z);
-        const dx = (b.x - a.x) / len;
-        const dz = (b.z - a.z) / len;
         const inner = { minX: blk.box.minX + SIDEWALK, maxX: blk.box.maxX - SIDEWALK, minZ: blk.box.minZ + SIDEWALK, maxZ: blk.box.maxZ - SIDEWALK };
-        const mine = () => this.buildings.filter((q) => q.box.maxX > blk.box.minX && q.box.minX < blk.box.maxX && q.box.maxZ > blk.box.minZ && q.box.minZ < blk.box.maxZ);
-        for (const side of [1, -1]) {
-          const nx = dz * side;
-          const nz = -dx * side;
-          for (let s = 0; s < len; ) {
-            const ex = a.x + dx * s + nx * (half + 0.4);
-            const ez = a.z + dz * s + nz * (half + 0.4);
-            let placed = false;
-            for (const [w, h] of [[15, 13], [12, 11], [9, 9]]) {
-              const box: AABB = { minX: nx > 0 ? ex : ex - w, maxX: nx > 0 ? ex + w : ex, minZ: nz > 0 ? ez : ez - h, maxZ: nz > 0 ? ez + h : ez };
-              if (box.minX < inner.minX || box.maxX > inner.maxX || box.minZ < inner.minZ || box.maxZ > inner.maxZ) continue;
-              if (mine().some((q) => q.box.maxX > box.minX - 0.4 && q.box.minX < box.maxX + 0.4 && q.box.maxZ > box.minZ - 0.4 && q.box.minZ < box.maxZ + 0.4)) continue;
-              // The door faces the boulevard, on the longer of the two sides that look onto it.
-              const doorSide: Side = w >= h ? (nz > 0 ? 'z-' : 'z+') : nx > 0 ? 'x-' : 'x+';
-              const pick = rng.next();
-              const nb = make(box, doorSide, Math.round(rng.range(d.minHeight + 2, d.maxHeight + 4)), rng.pick(d.palette), blk.district, d.style, defaultInterior(blk.district, pick), rng.chance(0.3) ? rng.pick(d.neon) : null);
-              nb.pick = pick;
-              this.buildings.push(nb);
-              s += Math.min(w / Math.max(0.1, Math.abs(dx)), h / Math.max(0.1, Math.abs(dz))) + 0.5;
-              placed = true;
-              break;
+        const mine = this.buildings.filter((q) => q.box.maxX > blk.box.minX && q.box.minX < blk.box.maxX && q.box.maxZ > blk.box.minZ && q.box.minZ < blk.box.maxZ).map((q) => q.box);
+        // New frontages along the cut: try every spot on a 1 m grid, nearest the boulevard first,
+        // biggest first; each keeps clear of the corridor and of the others.
+        const cands: { box: AABB; d: number; area: number }[] = [];
+        for (const [w, h] of [[14, 12], [12, 14], [11, 10], [10, 11], [8, 9], [9, 8], [7, 8]]) {
+          for (let x = inner.minX; x + w <= inner.maxX + 1e-6; x += 1) {
+            for (let z = inner.minZ; z + h <= inner.maxZ + 1e-6; z += 1) {
+              const box = { minX: x, maxX: x + w, minZ: z, maxZ: z + h };
+              const d = this.boulevardDistToBox(box);
+              if (d < half + 0.4 || d > half + 40) continue;
+              cands.push({ box, d, area: w * h });
             }
-            if (!placed) s += 2;
           }
+        }
+        cands.sort((p, q) => p.d - q.d || q.area - p.area);
+        for (const cnd of cands) {
+          const box = cnd.box;
+          if (mine.some((q) => q.maxX > box.minX - 0.5 && q.minX < box.maxX + 0.5 && q.maxZ > box.minZ - 0.5 && q.minZ < box.maxZ + 0.5)) continue;
+          // The door on the face nearest the boulevard.
+          const cx = (box.minX + box.maxX) / 2;
+          const cz = (box.minZ + box.maxZ) / 2;
+          const faces: [Side, number, number][] = [['x-', box.minX, cz], ['x+', box.maxX, cz], ['z-', cx, box.minZ], ['z+', cx, box.maxZ]];
+          let doorSide: Side = 'x-';
+          let best = Infinity;
+          for (const [s, fx, fz] of faces) {
+            const dd = this.boulevardDist(fx, fz);
+            if (dd < best) (best = dd), (doorSide = s);
+          }
+          const pick = rng.next();
+          const nb = make(box, doorSide, Math.round(rng.range(d.minHeight + 2, d.maxHeight + 4)), rng.pick(d.palette), blk.district, d.style, defaultInterior(blk.district, pick), rng.chance(0.3) ? rng.pick(d.neon) : null);
+          nb.pick = pick;
+          this.buildings.push(nb);
+          mine.push(box);
         }
       }
     });
