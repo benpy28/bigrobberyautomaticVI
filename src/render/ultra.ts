@@ -297,6 +297,8 @@ const LightShader = {
     uAO: { value: 1 },
     uGI: { value: 1 },
     uWet: { value: 0 },
+    uWater: { value: 1 },
+    uTime: { value: 0 },
     uNear: { value: 0.1 },
     uFar: { value: 1000 },
     uProj: { value: new THREE.Matrix4() },
@@ -331,7 +333,7 @@ const LightShader = {
     uniform sampler2D tAO;
     uniform sampler2D tGI;
     uniform vec3 uGround;
-    uniform float uNear, uFar, uDensity, uHeight, uClear, uAO, uGI, uWet, uFrame;
+    uniform float uNear, uFar, uDensity, uHeight, uClear, uAO, uGI, uWet, uWater, uTime, uFrame;
     uniform mat4 uProj, uProjInv, uCamWorld;
     uniform vec3 uCamPos;
     varying vec2 vUv;
@@ -341,12 +343,55 @@ const LightShader = {
       return v.xyz / v.w;
     }
     float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+    // Screen-space reflection march from O along R (view space): steps from t0, growing by 'grow' each
+    // step, then a short bisection. Returns the screen uv of the hit (x < 0: none) and its distance.
+    // occ: where the ray first went behind something deeper than the thickness (x < 0: never), the
+    // surface hiding it (a facade's balcony or cornice the steps jumped over).
+    vec2 ssrMarch(vec3 O, vec3 R, float t0, float grow, out float ht, out vec2 occ) {
+      float t = t0;
+      ht = 0.0;
+      occ = vec2(-1.0);
+      for (int i = 0; i < 28; i++) {
+        vec3 Q = O + R * t;
+        vec4 c = uProj * vec4(Q, 1.0);
+        if (c.w <= 0.0) break;
+        vec2 suv = c.xy / c.w * 0.5 + 0.5;
+        if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
+        float sd = texture2D(tDepth, suv).x;
+        float dz = perspectiveDepthToViewZ(sd, uNear, uFar) - Q.z;
+        if (dz >= 0.4 + t * 0.12 && occ.x < 0.0 && sd < 0.99999) { occ = suv; ht = t; }
+        if (dz > 0.0 && dz < 0.4 + t * 0.12 && sd < 0.99999) {
+          float a = t / grow;
+          float b = t;
+          for (int k = 0; k < 4; k++) {
+            float m = 0.5 * (a + b);
+            vec3 Qm = O + R * m;
+            vec4 cm = uProj * vec4(Qm, 1.0);
+            vec2 um = cm.xy / cm.w * 0.5 + 0.5;
+            float dm = perspectiveDepthToViewZ(texture2D(tDepth, um).x, uNear, uFar) - Qm.z;
+            if (dm > 0.0) b = m; else a = m;
+          }
+          vec4 cb = uProj * vec4(O + R * b, 1.0);
+          ht = b;
+          return cb.xy / cb.w * 0.5 + 0.5;
+        }
+        t *= grow;
+      }
+      return vec2(-1.0);
+    }
+    // A hit only counts on a surface facing the ray: a ray that slipped behind a pole, a person or a
+    // kerb within the march's thickness 'hit' its back and smeared it down the road in streaks.
+    float frontHit(vec2 hit, vec3 R) {
+      vec3 nH = normalize(texture2D(tNormal, hit).xyz * 2.0 - 1.0);
+      return smoothstep(0.02, 0.2, -dot(nH, R));
+    }
     float skyAmbDebug(vec3 a) { return skyLuma(a); }
 
     void main() {
       vec2 uv = vUv;
       float d = texture2D(tDepth, uv).x;
-      vec3 col = texture2D(tDiffuse, uv).rgb;
+      vec4 col4 = texture2D(tDiffuse, uv);
+      vec3 col = col4.rgb;
       if (d >= 0.99999) { gl_FragColor = vec4(col, 1.0); return; }
       vec3 P = viewPos(uv, d);
       vec3 world = (uCamWorld * vec4(P, 1.0)).xyz;
@@ -385,57 +430,69 @@ const LightShader = {
         return;
       }
 
+      // Inland water, the bay: the water shader marks its pixels with alpha 0.5 (foam towards 1; every
+      // other opaque surface writes 1). Its own reflection is the baked sky; swap in what is really
+      // across the water (the far bank, boats, bridges, lit windows) where the ray stays on screen.
+      float water = (1.0 - smoothstep(0.56, 0.72, col4.a)) * step(0.3, col4.a) * step(0.9, nW.y) * uWater;
+      if (water > 0.01) {
+        vec3 V = normalize(P);
+        float NoV = max(dot(nV, -V), 0.0);
+        float F = 0.02 + 0.98 * pow(1.0 - NoV, 5.0);
+        float fr = mod(uFrame, 64.0);
+        // Ripples (world space, calmer with distance): the far bank wavers in the water.
+        vec2 wp = world.xz;
+        // (faded out well before the waves get finer than a pixel: far off they only made speckle)
+        float wd = length(world - uCamPos);
+        vec2 g = vec2(sin(dot(wp, vec2(0.9, 0.4)) * 1.3 - uTime * 1.7), sin(dot(wp, vec2(-0.3, 1.0)) * 1.9 - uTime * 2.1)) * 0.012 * (1.0 - smoothstep(15.0, 60.0, wd))
+          + vec2(sin(dot(wp, vec2(2.7, -1.6)) - uTime * 3.1), sin(dot(wp, vec2(1.1, 3.3)) - uTime * 2.7)) * 0.006 * (1.0 - smoothstep(8.0, 30.0, wd));
+        vec3 nWr = normalize(vec3(-g.x, 1.0, -g.y));
+        mat3 cw = mat3(uCamWorld);
+        vec3 nVr = normalize(vec3(dot(cw[0], nWr), dot(cw[1], nWr), dot(cw[2], nWr)));
+        vec3 R = reflect(V, nVr);
+        vec3 rW = cw * R;
+        float ht;
+        vec2 occ;
+        vec2 hit = rW.y > 0.0 ? ssrMarch(P + nV * 0.05, R, 0.4 * (1.0 + fract(fr * 0.618034) * 0.28), 1.28, ht, occ) : vec2(-1.0);
+        if (hit.x >= 0.0) {
+          vec2 e = smoothstep(0.0, 0.06, hit) * smoothstep(1.0, 0.94, hit);
+          float fade = e.x * e.y * (1.0 - smoothstep(260.0, 420.0, ht)) * frontHit(hit, R);
+          vec3 Lr = texture2D(tDiffuse, hit).rgb;
+          // What the water shader put there: the sky, darkened for a low ray (it guesses at the bank).
+          vec3 skyR = skyAir(rW) * mix(0.45, 1.0, smoothstep(0.02, 0.32, rW.y));
+          float k = min(1.0, F * 1.15) * fade * water;
+          col = max(col + k * (Lr - skyR), col * 0.3);
+        }
+      }
+
       // Wet ground: screen-space reflections. Not on floors indoors: the sky-swap and puddle test are for
       // the rained-on street, and on a room's boards they came and went with the view (lamps mirrored,
       // the floor darkened where the ray left the screen).
-      if (uWet > 0.01 && nW.y > 0.7 && !inRoom(world)) {
+      if (uWet > 0.01 && nW.y > 0.7 && water < 0.5 && !inRoom(world)) {
         vec3 V = normalize(P);
         float NoV = max(dot(nV, -V), 0.0);
         float F = 0.03 + 0.97 * pow(1.0 - NoV, 5.0);
         float fr = mod(uFrame, 64.0);
-        float j = ign(gl_FragCoord.xy + 5.588238 * fr);
-        float j2 = ign(gl_FragCoord.yx + 3.13 * fr + 17.0);
         // By day a pixel about as bright as the sky it reflects is a puddle (a mirror).
         vec3 skyR = skyAir(mat3(uCamWorld) * reflect(V, nV));
         float pud = smoothstep(0.6, 1.2, skyLuma(col) / max(skyLuma(skyR), 1e-6)) * (1.0 - uNight);
-        // A little roughness: the reflection is soft and stretched (TAA averages the jitter).
-        vec3 nR = normalize(nV + (vec3(j, j2, fract(j + j2)) - 0.5) * mix(0.03, 0.006, pud));
-        vec3 R = reflect(V, nR);
-        vec3 O = P + nV * 0.05;
-        // The march offset is the same for the whole frame (neighbours agree on hit or miss: no speckle).
-        float t = 0.25 * (1.0 + fract(fr * 0.618034) * 0.22);
-        vec2 hit = vec2(-1.0);
-        float ht = 0.0;
-        for (int i = 0; i < 28; i++) {
-          vec3 Q = O + R * t;
-          vec4 c = uProj * vec4(Q, 1.0);
-          if (c.w <= 0.0) break;
-          vec2 suv = c.xy / c.w * 0.5 + 0.5;
-          if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
-          float sd = texture2D(tDepth, suv).x;
-          float dz = perspectiveDepthToViewZ(sd, uNear, uFar) - Q.z;
-          if (dz > 0.0 && dz < 0.4 + t * 0.12 && sd < 0.99999) {
-            float a = t / 1.22;
-            float b = t;
-            for (int k = 0; k < 4; k++) {
-              float m = 0.5 * (a + b);
-              vec3 Qm = O + R * m;
-              vec4 cm = uProj * vec4(Qm, 1.0);
-              vec2 um = cm.xy / cm.w * 0.5 + 0.5;
-              float dm = perspectiveDepthToViewZ(texture2D(tDepth, um).x, uNear, uFar) - Qm.z;
-              if (dm > 0.0) b = m; else a = m;
-            }
-            vec4 cb = uProj * vec4(O + R * b, 1.0);
-            hit = cb.xy / cb.w * 0.5 + 0.5;
-            ht = b;
-            break;
-          }
-          t *= 1.22;
-        }
+        // No per-pixel jitter of the normal (at a grazing angle it scattered the rays into speckled
+        // streaks the TAA couldn't settle): the march offset is the same for the whole frame, and the
+        // roughness is a short smear along the screen's vertical, longer the farther the reflected thing.
+        vec3 R = reflect(V, nV);
+        float ht;
+        vec2 occ;
+        vec2 hit = ssrMarch(P + nV * 0.05, R, 0.25 * (1.0 + fract(fr * 0.618034) * 0.22), 1.22, ht, occ);
+        // A ray that slipped behind a facade's balcony or cornice missed: the sky it left in punched pale
+        // holes and streaks into the building's reflection. Something hides the sky there: use it.
+        float hitW = 1.0;
+        if (hit.x < 0.0 && occ.x >= 0.0) { hit = occ; hitW = 0.85; }
         if (hit.x >= 0.0) {
           vec2 e = smoothstep(0.0, 0.08, hit) * smoothstep(1.0, 0.92, hit);
-          float fade = e.x * e.y * (1.0 - smoothstep(60.0, 90.0, ht));
-          vec3 Lr = texture2D(tDiffuse, hit).rgb;
+          float fade = e.x * e.y * (1.0 - smoothstep(60.0, 90.0, ht)) * frontHit(hit, R) * hitW;
+          float sm = clamp(ht * 0.0005, 0.0015, 0.012) * (1.0 - 0.75 * pud);
+          vec3 Lr = texture2D(tDiffuse, hit).rgb * 0.3
+            + (texture2D(tDiffuse, hit + vec2(0.0, sm)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm)).rgb) * 0.22
+            + (texture2D(tDiffuse, hit + vec2(0.0, sm * 2.2)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm * 2.2)).rgb) * 0.13;
           // The ground shader reflects the sky at about 1.8x Fresnel when wet; swap in what's there.
           float k = min(0.9, F * 1.8) * uWet * fade;
           vec3 wetC = max(col + k * (Lr - skyR), col * 0.15);
@@ -955,6 +1012,8 @@ export class UltraPipeline {
     lu.uAO.value = this.ao ? 1 : 0;
     lu.uGI.value = g.enabled ? 1 : 0;
     lu.uWet.value = this.ssr ? f.wet : 0;
+    lu.uWater.value = this.ssr ? 1 : 0;
+    lu.uTime.value = this.time % 1000;
     lu.uNear.value = cam.near;
     lu.uFar.value = cam.far;
     (lu.uProj.value as THREE.Matrix4).copy(this.projJ);
