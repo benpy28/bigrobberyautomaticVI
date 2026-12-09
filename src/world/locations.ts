@@ -125,8 +125,56 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   if (gun3) add('gunstore', 'Bullseye Arms', gun3, 1);
   const dealer3 = pickIn(['palmcrest']);
   if (dealer3) add('dealership', 'Crest Motor Gallery', dealer3, 0);
+
+  // The city is ~2 km across: fill the gaps so every part of it has its shops (farthest-point coverage,
+  // deterministic and with no Rng draws, so everything picked above stays exactly as it was).
+  const eligible = city.buildings.filter((b) => roomy(b) && onOpenStreet(b));
+  const pts: number[] = [];
+  const bd = city.bounds;
+  for (let x = bd.minX + 20; x < bd.maxX; x += COVER_STEP) {
+    for (let z = bd.minZ + 20; z < bd.maxZ; z += COVER_STEP) if (x < city.coastX(z) - 5) pts.push(x, z);
+  }
+  const cover = (kind: LocationKind, target: number, max: number, name: (n: number) => string, cams: number) => {
+    const n = pts.length / 2;
+    const best = new Float64Array(n).fill(Infinity);
+    for (const l of out) {
+      if (l.kind !== kind) continue;
+      for (let i = 0; i < n; i++) best[i] = Math.min(best[i], Math.hypot(pts[i * 2] - l.x, pts[i * 2 + 1] - l.z));
+    }
+    for (let added = 0; added < max; added++) {
+      let wi = -1;
+      for (let i = 0; i < n; i++) if (wi < 0 || best[i] > best[wi]) wi = i;
+      if (wi < 0 || best[wi] <= target) return;
+      const px = pts[wi * 2], pz = pts[wi * 2 + 1];
+      let pick: Building | null = null;
+      let pd = Infinity;
+      for (const b of eligible) {
+        if (used.has(b)) continue;
+        const d = Math.hypot(b.door.x - px, b.door.z - pz);
+        if (d < pd) { pd = d; pick = b; }
+      }
+      if (!pick) return;
+      add(kind, name(added), pick, cams);
+      const l = out[out.length - 1];
+      for (let i = 0; i < n; i++) best[i] = Math.min(best[i], Math.hypot(pts[i * 2] - l.x, pts[i * 2 + 1] - l.z));
+      // A point we can't get closer to (deep in a park, out on a lake) mustn't keep pulling shops in.
+      if (Math.hypot(l.x - px, l.z - pz) > target) best[wi] = 0;
+    }
+  };
+  cover('gunstore', GUNSTORE_REACH, 14, () => 'Bullseye Arms', 1);
+  cover('store', STORE_REACH, 40, (k) => STORE_NAMES[(k + 3) % STORE_NAMES.length], 1);
+  cover('dealership', DEALER_REACH, 6, (k) => (k % 2 === 0 ? 'Sunset Motors' : 'Prestige Autohaus'), 0);
   return { locations: out, cameras };
 }
+
+/** Grid spacing of the coverage points. */
+const COVER_STEP = 40;
+/** A gun store within this of (nearly) anywhere on land. */
+export const GUNSTORE_REACH = 500;
+/** A corner shop within this. */
+export const STORE_REACH = 300;
+/** A car dealership within this. */
+export const DEALER_REACH = 750;
 
 function roomy(b: Building): boolean {
   const w = b.box.maxX - b.box.minX;
