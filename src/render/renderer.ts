@@ -2010,6 +2010,43 @@ export class GameRenderer {
     }
   }
 
+  private heliBurnt = false;
+  /** The helicopter's bounds (local, at rest), measured once for seating the wreck on the ground. */
+  private heliFoot: THREE.Box3 | null = null;
+  /** Charred copies of the helicopter's materials (same programs: clones), made at its first crash. */
+  private heliChar = new Map<THREE.Material, THREE.Material>();
+  private heliOrig = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+
+  /** Swap the helicopter's paint for burnt copies (a wreck), or put it back (a new one is up). */
+  private burnHeli(on: boolean): void {
+    this.heliBurnt = on;
+    const char = (m: THREE.Material): THREE.Material => {
+      let c = this.heliChar.get(m);
+      if (!c) {
+        c = m.clone();
+        const sm = c as THREE.MeshStandardMaterial;
+        sm.color?.multiplyScalar(0.12).offsetHSL(0, -0.3, 0);
+        if ('roughness' in sm) sm.roughness = 0.95;
+        if ('metalness' in sm) sm.metalness = Math.min(sm.metalness, 0.2);
+        sm.emissive?.setScalar(0);
+        this.heliChar.set(m, c);
+      }
+      return c;
+    };
+    this.heli.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || mesh === this.heliRotor) return;
+      if (on) {
+        if (!this.heliOrig.has(mesh)) this.heliOrig.set(mesh, mesh.material);
+        const orig = this.heliOrig.get(mesh)!;
+        mesh.material = Array.isArray(orig) ? orig.map(char) : char(orig);
+      } else {
+        const orig = this.heliOrig.get(mesh);
+        if (orig) mesh.material = orig;
+      }
+    });
+  }
+
   private drawHeli(): void {
     const h = this.sim.heli;
     this.heli.visible = !!h;
@@ -2018,10 +2055,23 @@ export class GameRenderer {
       this.spotCone.visible = false;
       return;
     }
-    this.heli.position.set(h.x, h.y, h.z);
-    this.heli.rotation.y = h.heading;
-    this.heli.rotation.x = h.alive ? 0.1 : 0.6;
-    this.heliRotor.rotation.y = h.rotor;
+    // Shot down: nose-down and spinning as it falls (the sim's heading spins), then the wreck where
+    // the sim put it (sim.heli.y: the roof or street it hit), settled on its belly with a list, the
+    // rotor gone, the paint burnt; it burns and smoulders while it's there (effects.ts / fxHD.ts).
+    const wreck = !h.alive && !!h.crashed;
+    if (wreck !== this.heliBurnt) this.burnHeli(wreck);
+    if (wreck && !this.heliFoot) {
+      this.heli.position.set(0, 0, 0);
+      this.heli.rotation.set(0, 0, 0);
+      this.heli.updateMatrixWorld(true);
+      this.heliFoot = new THREE.Box3().setFromObject(this.heli);
+    }
+    // (on its belly: the skids crushed under it)
+    const sink = wreck ? Math.max(0, -this.heliFoot!.min.y * 0.92 - 0.35) : 0;
+    this.heli.position.set(h.x, h.y + (wreck ? sink : 0), h.z);
+    this.heli.rotation.set(h.alive ? 0.1 : wreck ? 0.12 : 0.45, h.heading, wreck ? 0.32 : 0);
+    if (!wreck) this.heliRotor.rotation.y = h.rotor;
+    this.heliRotor.visible = !wreck;
     const on = h.alive;
     this.spot.intensity = on ? 3000 : 0;
     this.spot.position.set(h.x, h.y - 1.5, h.z);

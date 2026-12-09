@@ -1272,6 +1272,33 @@ export class EffectsHD {
       }
     }
     for (const id of this.wrecks.keys()) if (!seen.has(id)) this.wrecks.delete(id);
+    // A shot-down helicopter: black smoke from the engine as it falls, then the wreck burns (as a car
+    // wreck does) and smoulders while it's there.
+    const h = sim.heli;
+    if (h && !h.alive) {
+      if (this.heliDownAt < 0) this.heliDownAt = this.time;
+      const hv = this.heliBurn;
+      hv.x = h.x; hv.y = h.y - 0.4; hv.z = h.z; hv.vx = h.vx; hv.vz = h.vz; hv.heading = h.heading;
+      const d2 = (h.x - cam.x) ** 2 + (h.z - cam.z) ** 2;
+      const f = forward(h.heading);
+      const r = right(h.heading);
+      if (!h.crashed) {
+        if (Math.random() < dt * 30) {
+          const g = rnd(0.05, 0.1);
+          this.smoke.add({ x: h.x + rnd(-0.5, 0.5), y: h.y + 1, z: h.z + rnd(-0.5, 0.5), vy: 1, life: rnd(2.5, 4), s0: 0.8, s1: rnd(3, 5), alpha: 0.8, drag: 1, buoy: 1.5, gy: h.y - 30, r: g, g, b: g, wind: 1 });
+        }
+      } else {
+        if (this.heliCrashAt < 0) this.heliCrashAt = this.time;
+        const age = this.time - this.heliCrashAt;
+        const flames = Math.max(0, 1 - age / 35);
+        const smoke = Math.max(0, 1 - age / 100);
+        if (flames > 0 && d2 < 260 * 260) fireBest = Math.max(fireBest, this.burnCar(hv as unknown as VehicleState, f, r, dt, 0.4 + flames * 0.6, 1, d2, fireBest));
+        else if (smoke > 0 && Math.random() < dt * 6 * smoke) {
+          const g = rnd(0.07, 0.14);
+          this.smoke.add({ x: h.x + rnd(-1.5, 1.5), y: h.y + 1.2, z: h.z + rnd(-1.5, 1.5), vy: 1, life: rnd(4, 7), s0: 0.7, s1: rnd(3.5, 6), alpha: 0.35 * smoke, drag: 0.8, buoy: 1.5, gy: h.y, r: g, wind: 1 });
+        }
+      }
+    } else this.heliDownAt = this.heliCrashAt = -1;
     if (this.glassSeen.size > sim.vehicles.length + 64) {
       const live = new Set(sim.vehicles.map((v) => v.id));
       for (const id of this.glassSeen.keys()) if (!live.has(id)) this.glassSeen.delete(id);
@@ -1306,6 +1333,11 @@ export class EffectsHD {
       }
     }
   }
+
+  private heliDownAt = -1;
+  private heliCrashAt = -1;
+  /** The helicopter wreck as burnCar sees a car (reused). */
+  private heliBurn = { x: 0, y: 0, z: 0, vx: 0, vz: 0, heading: 0, spec: { length: 7, width: 2.2, height: 1.6 } };
 
   /** Flames, embers and smoke on a burning car; returns the light it gives (and places the fire light). */
   private burnCar(v: VehicleState, f: { x: number; z: number }, r: { x: number; z: number }, dt: number, strength: number, spread: number, d2: number, best: number): number {

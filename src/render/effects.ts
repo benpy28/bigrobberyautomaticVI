@@ -94,6 +94,9 @@ export class Effects {
     this.waterMat = new THREE.SpriteMaterial({ map: tex, color: 0xd8e8f2, transparent: true, depthWrite: false, opacity: 0.7 });
   }
 
+  /** When the helicopter wreck hit the ground (sim time; -1: none). */
+  private heliCrashAt = -1;
+
   enableHD(camera: THREE.PerspectiveCamera): void {
     this.hd = new EffectsHD(camera, this.flash);
     this.group.add(this.hd.group);
@@ -240,6 +243,21 @@ export class Effects {
         this.emit(true, v.x - f.x * v.spec.length * 0.55, v.y + 0.45, v.z - f.z * v.spec.length * 0.55, -f.x * 4, 0.2, -f.z * 4, 0.25, 0.7);
       }
     }
+
+    // A shot-down helicopter (Low / High; Ultra: fxHD.ts): smoke as it falls, then the wreck burns
+    // and smoulders while it's there.
+    const h = sim.heli;
+    if (h && !h.alive && !this.hd) {
+      if (!h.crashed) {
+        if (Math.random() < dt * 20) this.emit(false, h.x, h.y + 1, h.z, 0, 1.5, 0, 2.5, 2);
+        this.heliCrashAt = -1;
+      } else {
+        if (this.heliCrashAt < 0) this.heliCrashAt = sim.time;
+        const age = sim.time - this.heliCrashAt;
+        if (age < 35 && Math.random() < dt * 40) this.emit(true, h.x + (Math.random() - 0.5) * 3, h.y + 0.6, h.z + (Math.random() - 0.5) * 3, 0, 2.2, 0, 0.6, 1.6);
+        if (age < 100 && Math.random() < dt * (age < 35 ? 14 : 5)) this.emit(false, h.x + (Math.random() - 0.5) * 2, h.y + 1.6, h.z + (Math.random() - 0.5) * 2, 0, 1.8, 0, 3.5, 2.4);
+      }
+    } else this.heliCrashAt = -1;
 
     // A hydrant knocked off its stand gushes for a while (knockdown.ts keeps it "fallen").
     for (const [i, f] of sim.streetProps.fallen) {
