@@ -740,6 +740,41 @@ faster. Exhaustion blocks sprinting. Bank
 money is safe from death/arrest; transfers need an ATM (inside a store or the bank). Owned homes have a
 bed: hold E beside it to sleep 8 hours, heal and save (not while wanted), and a stash (inventory, I).
 
+## Activities (`src/game/*Run.ts` runners, pure rules in `src/systems/`)
+
+Each runner hangs off `sim` (`contracts`, `chop`, `pickpocket`, `fence`, `streetEvents`, `races`, `heists`), has its own
+Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVITY_ID`, `spawnPedFrom` /
+`spawnVehicleFrom`: the main stream and ambient ids never shift), out of sight (`inView`), kept from despawn by
+`keepsPed` / `keepsVehicle`. Hooks: `activityObjective` (one line; `subtle` = minimap marker, no beam),
+`activityPrompt`, `activityTalk` (T), phone rows (`contactRows` -> Contacts, `planRows` -> Plans; Enter sends
+`act:<verb>:<what>` to `activityAction`). Tests: `contracts`, `chopshop`, `pickpocket`, `fence`, `streetevents`,
+`races`, `heists`.
+- **Hit contracts** (`contracts.ts`): three handlers in three dens (bar, laundromat, pool hall), tiers 1-3 unlock by
+  contracts done (an armed nobody / minders / a motorcade: VIP in the passenger seat, two escort cruisers in police mode
+  `escort`). T at the handler twice to accept; paid only at the same den at 0 stars (`claimCheck`). Targets keep the
+  plain x4 head-shot maths. The old phone hit job is gone.
+- **Car orders / chop shops** (`chopShop.ts`): two harbor garages. An order (kind + colour) comes by text, one is
+  parked at a kerb; hold E at the door in it: pay by worth and condition, hot plates half. Any other car strips for a
+  little (cooldown). Shut while wanted.
+- **Pickpocketing** (`pickpocket.ts`): from behind, sneaking (slow walk), hold E `PICK_TIME`; their eyes, a wary mark
+  or a watching crowd and you're caught (`theft`). Stolen phones / watches go in the pack, hot `HOT_GOODS_TIME`.
+- **Fence** (`fence.ts`): call Silk from Contacts, meet out of sight a short walk off, T sells all stolen goods at 80%
+  (pawn shops 45%, never while hot, never jewellery). Gone if you're wanted.
+- **Street events** (`streetEvents.ts`): rare, one at a time, heard on the subtitle line: bag snatch (stop the thief:
+  no assault; E the bag, T it back for a thank-you or keep it), hold-up (step in / face him down: a thank-you; ignored,
+  it's called in, not about you), club fight at night (T breaks it up), drunk driver (`weave`; boxed in, he gets out).
+  Culprits are fair game (`isCulprit`).
+- **Street races** (`races.ts`): 22:00-04:00 at two meets (`pickMeets`, far from stations): three rivals and a crowd.
+  Pull up in a car, hold E to pay the entry; seeded checkpoint route of junctions (`makeRoute`), road flares at the
+  next two (`flarePts`, drawn by the renderer), rivals drive it with `driveRoute` (`races.drive` in `stepAi`). Winner
+  takes the pot (`racePot`). A patrol that sees the crowd (`CROWD_SEEN`, LOS) breaks it up: no stars, entry lost.
+- **Heists** (`heists.ts`): a jeweller's (boutique), the armoured-van depot (harbor warehouse), a club's back office.
+  Case it (`casingRate`: on foot by the door or inside, gun away, no stars, not seen by a guard near the safe,
+  `CASE_TIME`) -> the Plans app shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
+  from a store). Cased: 1 guard, reported only if seen; blind: 3 guards, the alarm at once; no tool: a slow locked
+  safe. One `heist` crime per job (bank-job stars); the take is hot cash (+ fence-only jewellery). Cooldown two days.
+- Saved: contracts, chop order / cooldowns, hot goods, heists (cased, casing, cooldowns, getaway).
+
 ## Conventions
 
 - Strict TS (`noUnusedLocals/Parameters`). Prefix intentionally unused params with `_`.
