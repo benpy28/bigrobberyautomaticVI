@@ -56,7 +56,7 @@ import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
 import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
-import type { AiContext } from '../ai/context';
+import type { AiContext, Hazard } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { headShotLethal, hitSide, torsoHurt } from '../ai/wounds';
 import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
@@ -83,7 +83,7 @@ import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contract
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
-import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
+import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
@@ -322,6 +322,14 @@ export const PED_KNOCKDOWN_SPEED = 5;
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
+/** Seconds after a traffic car catches fire before its driver (and passenger) get out; they pull up first, at most FIRE_BAIL_MAX longer. */
+export const FIRE_BAIL = 0.8;
+export const FIRE_BAIL_MAX = 3;
+/** A blast site is avoided (traffic steers round, walkers go wide) for this long (s), within this radius (m). */
+export const BLAST_HAZARD_TIME = 15;
+export const BLAST_HAZARD_R = 4;
+const FIRE_STOP: VehicleInput = { throttle: -1, steer: 0, handbrake: false, boost: false };
+const FIRE_HOLD: VehicleInput = { throttle: 0, steer: 0, handbrake: true, boost: false };
 /** A round passing this close to someone (m) counts as being shot at. */
 export const NEAR_MISS = 2.5;
 
@@ -475,6 +483,10 @@ export class Simulation {
   /** Burning vehicles this step (pooled; `fireCount` in use) and whose doing each fire is. */
   readonly fires: FireSource[] = [];
   fireCount = 0;
+  /** Fires and fresh blast sites for the AI to keep clear of (pooled; its length is the count). */
+  readonly hazards: Hazard[] = [];
+  /** Where things blew up lately (x, z, sim time), oldest first; kept BLAST_HAZARD_TIME. */
+  private readonly blastSites: { x: number; z: number; t: number }[] = [];
   private fireBy = new Map<number, boolean>();
   /** Lingering burn left on you / on people who stepped out of the flames (s). */
   playerBurn = 0;
@@ -958,6 +970,7 @@ export class Simulation {
       rng: this.rng,
       vehicles: this.vehicles,
       peds: this.peds,
+      hazards: this.hazards,
       player: {
         x: this.player.x, z: this.player.z, vx: vel.vx, vz: vel.vz,
         heading: v ? v.heading : this.player.heading, vehicleId: v ? v.id : null,
@@ -2363,6 +2376,8 @@ export class Simulation {
   explode(x: number, y: number, z: number, radius: number, power: number, byPlayer: boolean): void {
     this.explosions.push({ x, y, z, t: 0 });
     this.counters.explosions++;
+    if (this.blastSites.length >= 8) this.blastSites.shift();
+    this.blastSites.push({ x, z, t: this.time });
     // Bodies already on the ground (before this blast's own victims fall): a jolt away from it.
     for (const p of this.peds) {
       if (p.alive || p.swimming) continue;
@@ -3136,6 +3151,26 @@ export class Simulation {
       if (vehicleFire(v, since === undefined ? undefined : this.time - since, this.fireBy.get(v.id) ?? false, this.fires[n])) n++;
     }
     this.fireCount = n;
+    // What traffic and people keep clear of: the flames (body plus their reach), and fresh blast sites.
+    while (this.blastSites.length && this.time - this.blastSites[0].t > BLAST_HAZARD_TIME) this.blastSites.shift();
+    const hz = this.hazards;
+    let h = 0;
+    for (let i = 0; i < n + this.blastSites.length; i++) {
+      if (h === hz.length) hz.push({ x: 0, z: 0, r: 0 });
+      if (i < n) {
+        const f = this.fires[i];
+        hz[h].x = f.x;
+        hz[h].z = f.z;
+        hz[h].r = f.hw + FIRE_REACH + 0.6;
+      } else {
+        const b = this.blastSites[i - n];
+        hz[h].x = b.x;
+        hz[h].z = b.z;
+        hz[h].r = BLAST_HAZARD_R;
+      }
+      h++;
+    }
+    hz.length = h;
     if (this.fireBy.size > n) {
       for (const id of this.fireBy.keys()) {
         let live = false;
@@ -3173,9 +3208,19 @@ export class Simulation {
       if (rate > 0) this.hurtPlayer(rate * dt, { cause: 'fire', x: fx, z: fz });
     }
 
-    // People sitting in a burning car burn too (until they're out: bailing is the drivers' own business).
+    // People sitting in a burning car burn too, until they're out: drivers pull up and everyone
+    // gets out (FIRE_BAIL after it catches; police crews pile out).
     for (const v of this.vehicles) {
       if (!v.alive || v.burning <= 0 || v === this.playerVehicle) continue;
+      if (v.driver === 'npc' && !v.deadDriver && !this.cableCars.has(v.id) && !this.fireBail.has(v.id)) this.fireBail.set(v.id, this.time + FIRE_BAIL + (v.id % 5) * 0.12);
+      else if (this.crewAboard(v) && !isBoat(v)) {
+        const u = this.police.get(v.id);
+        if (u && v.burning > FIRE_BAIL && speed(v) < 3) {
+          this.dismountCrew(u, v);
+          // They're not going back in.
+          this.abandonPoliceVehicle(v);
+        }
+      }
       const rate = cabinBurn(v) * dt;
       if (rate <= 0) continue;
       const blame = this.fireBy.get(v.id) ?? false;
@@ -3194,6 +3239,9 @@ export class Simulation {
         }
       }
     }
+
+    if (this.fireBail.size) this.stepFireBail();
+    if (this.blastSites.length) this.walkWideOfBlasts();
 
     if (n === 0 && this.pedBurn.size === 0) return;
     for (const p of this.peds) {
@@ -3256,6 +3304,61 @@ export class Simulation {
         p.x += ((p.x - nx) / d) * 2.5 * dt;
         p.z += ((p.z - nz) / d) * 2.5 * dt;
       }
+    }
+  }
+
+  /** People out walking keep away from where something just blew up: they turn back from it. */
+  private walkWideOfBlasts(): void {
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || p.mode !== 'walk' || p.down) continue;
+      const ax = p.x + Math.sin(p.heading) * 2.5;
+      const az = p.z + Math.cos(p.heading) * 2.5;
+      for (const b of this.blastSites) {
+        if (Math.hypot(ax - b.x, az - b.z) > BLAST_HAZARD_R + 1) continue;
+        p.threatX = b.x;
+        p.threatZ = b.z;
+        p.mode = 'flee';
+        p.timer = Math.max(p.timer, 3);
+        break;
+      }
+    }
+  }
+
+  /** Burning cars with people in them: vehicle id -> sim time the driver gets out (once it has pulled up). */
+  private readonly fireBail = new Map<number, number>();
+
+  /**
+   * A traffic car on fire pulls up (stepAi brakes it) and everyone gets out and runs from the
+   * flames, as hurt as the cabin left them. They never wait for it to stop past FIRE_BAIL_MAX.
+   */
+  private stepFireBail(): void {
+    for (const [id, at] of this.fireBail) {
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'npc' || v.deadDriver) {
+        this.fireBail.delete(id);
+        continue;
+      }
+      if (this.time < at || (speed(v) > 3 && this.time < at + FIRE_BAIL_MAX)) continue;
+      this.fireBail.delete(id);
+      const passenger = this.hasPassenger(v);
+      this.traffic.delete(v.id);
+      this.crashedDrivers.delete(v.id);
+      this.bailing.delete(v.id);
+      v.driver = 'none';
+      this.keyed.add(v.id);
+      const l = right(v.heading);
+      const off = v.spec.width / 2 + 0.9;
+      const d = this.spawnPed(v.x - l.x * off, v.z - l.z * off, 'civ');
+      d.health = Math.max(5, Math.min(d.health, v.occupantHealth));
+      this.owners.set(v.id, d.id);
+      scare(d, v.x, v.z, 1, 10);
+      if (passenger) {
+        const q = this.spawnPed(v.x + l.x * off, v.z + l.z * off, 'civ');
+        q.health = Math.max(5, Math.min(q.health, this.passengerHealth.get(v.id) ?? 100));
+        scare(q, v.x, v.z, 1, 10);
+      }
+      this.passengerHealth.delete(v.id);
+      this.bus.emit('driverEjected', { vehicleId: v.id, x: d.x, z: d.z });
     }
   }
 
@@ -3801,6 +3904,7 @@ export class Simulation {
       if (v === pv) input = this.playerDriveInput(this.lastInput);
       else if (this.mode.mode === 'entering' && v.id === this.mode.vehicleId) input = { throttle: 0, steer: 0, handbrake: true, boost: false };
       else if (v.driver === 'none') input = { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
+      else if (v.driver === 'npc' && this.fireBail.has(v.id)) input = forwardSpeed(v) > 0.5 ? FIRE_STOP : FIRE_HOLD; // on fire: pull up
       else input = this.inputs.get(v.id) ?? NO_INPUT;
       const cc = this.cableCars.get(v.id);
       if (cc && v.alive) {
