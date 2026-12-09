@@ -289,7 +289,8 @@ export class GameRenderer {
       this.scene.add(this.gunWall);
     }
     crumb('world', { detail: 'city meshes' });
-    this.cityView = buildCity(sim.city, cityHD, budget);
+    // (High: the cheap procedural bark on the box-city trunks; Low keeps them plain)
+    this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD);
     crumb('world', { detail: 'lights, effects' });
     if (this.ultra) {
       this.setupLampLights();

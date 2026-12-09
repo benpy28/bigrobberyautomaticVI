@@ -6,6 +6,7 @@
  */
 import { metroStations } from '../world/metro';
 import { buildStairwell, metroStairMaterial, stairFade, StairKind } from './metroStairs';
+import { barkLiteMaterial } from './bark';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
@@ -170,7 +171,7 @@ class BoxBatch {
   }
 }
 
-export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA): CityView {
+export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false): CityView {
   const group = new THREE.Group();
   group.name = 'city';
   // Dev labels (drawStats.ts): everything added to the city is named after the section that made it.
@@ -732,6 +733,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const lampPole = new BoxBatch();
   const bulbs = new BoxBatch();
   const trunks = new BoxBatch();
+  // High: a cheap procedural bark on the trunks (bark.ts barkLiteMaterial: 0 street tree, 1 palm).
+  const aBarkK = barkLite ? trunks.attr('aBarkK', 1) : null;
   const fronds = new BoxBatch();
   const small = new BoxBatch();
   const crowns = new BoxBatch();
@@ -752,7 +755,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     } else if (p.kind === 'palm' && !palmy(p.x, p.z)) {
       // Street tree (plane / ficus): trunk + leafy crown.
       const h = 5 + Math.abs(Math.sin(p.rot * 5)) * 2.5;
-      trunks.add(p.x, gy + h / 2, p.z, 0.25, h, 0.25, 0x6b5440);
+      trunks.add(p.x, gy + h / 2, p.z, 0.25, h, 0.25, barkLite ? 0x8a8170 : 0x6b5440);
+      aBarkK?.push(0);
       crowns.add(p.x, gy + h + 0.6, p.z, 2.4 + Math.abs(Math.sin(p.rot * 3)), 2 + Math.abs(Math.cos(p.rot * 2)), 2.4 + Math.abs(Math.sin(p.rot * 7)), [0x3d6b35, 0x4a7d3a, 0x56853f][Math.floor(Math.abs(p.rot * 10)) % 3]);
     } else if (p.kind === 'palm') {
       const lean = 0.12 + (Math.abs(Math.sin(p.rot * 3)) * 0.12);
@@ -761,7 +765,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       const h = 7 + Math.abs(Math.sin(p.rot * 7)) * 4;
       for (let i = 0; i < 4; i++) {
         const t = (i + 0.5) / 4;
-        trunks.add(p.x + lx * h * t * t, gy + h * t, p.z + lz * h * t * t, 0.42 - i * 0.05, h / 4 + 0.1, 0.42 - i * 0.05, i % 2 ? 0x8b6a45 : 0x7a5c3c, 0, lz * 1.5 * t, -lx * 1.5 * t);
+        trunks.add(p.x + lx * h * t * t, gy + h * t, p.z + lz * h * t * t, 0.42 - i * 0.05, h / 4 + 0.1, 0.42 - i * 0.05, barkLite ? 0x8f8a80 : i % 2 ? 0x8b6a45 : 0x7a5c3c, 0, lz * 1.5 * t, -lx * 1.5 * t);
+        aBarkK?.push(1);
       }
       const tx = p.x + lx * h;
       const tz = p.z + lz * h;
@@ -813,7 +818,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   if (!street) {
   group.add(lampPole.buildChunked(BOX, metal, { cast: true, receive: false }, PROP_CELL));
   group.add(bulbs.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, PROP_CELL));
-  group.add(trunks.buildChunked(CYL, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }, PROP_CELL));
+  group.add(trunks.buildChunked(CYL, barkLite ? barkLiteMaterial() : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), { cast: true, receive: false }, PROP_CELL));
   group.add(fronds.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, side: THREE.DoubleSide }), { cast: true, receive: false }, PROP_CELL));
   group.add(small.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), { cast: true, receive: false }, PROP_CELL));
   group.add(crowns.buildChunked(new THREE.IcosahedronGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true }), { cast: true, receive: false }, PROP_CELL));

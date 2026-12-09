@@ -3,11 +3,13 @@
  * Everything is procedural in the fragment shader, per bark kind (a vertex attribute, so
  * one program serves every species):
  *
- * - London plane: smooth bark shedding in small jigsaw plates (warped Worley cells, 5-15 cm)
- *   in cream, olive, grey-green and tan, in larger patches, with a fine lip at the plate edges.
+ * - London plane: bark shedding in jigsaw plates (warped Worley cells, 8-14 cm, smaller higher up)
+ *   with crisp cracked edges and a lifted rim, each plate cream-yellow (fresh), olive, grey-green,
+ *   grey or tan, in larger patches, finely mottled inside.
  * - Linden / elm: deep, flat-topped ridges split by narrow interlacing furrows, dark grey-brown,
  *   cross-cracked; maple: the same, finer, shallower and greyer.
- * - Queen palm: smooth grey stem with wavy leaf-scar rings, vertical fibres, rain streaks.
+ * - Queen palm: smooth grey stem with irregular raised leaf-scar rings, slight bulges,
+ *   short horizontal cracks, weathered patches.
  * - Date palm: the diamond leaf-base "boots" (the same pattern the geometry is knobbed with),
  *   dark fibre-packed crevices between them.
  *
@@ -73,48 +75,43 @@ if (bKind > -0.5) {
   float cav = 1.0;
   float lichenAmt = 1.0;
   if (bKind < 0.5) {
-    // ---- London plane: the outer bark flakes off in thin jigsaw plates, layer over layer. Each layer
-    // shows where its own (warped) noise is high; the newest (cream) is underneath, the oldest
-    // (grey) on top, so every patch edge is a small step with a dark rim.
-    vec3 q = bc * vec3(12.0, 9.5, 12.0);
-    q += (vec3(bN(q * 0.45), bN(q * 0.45 + 5.3), bN(q * 0.45 + 9.1)) - 0.5) * 1.5;
-    q += (vec3(bN(q * 2.3 + 2.0), bN(q * 2.3 + 7.0), bN(q * 2.3 + 3.0)) - 0.5) * 0.42;
-    float l1 = bN(q) * 0.7 + bN(q * 2.9 + 1.7) * 0.3;
-    float l2 = bN(q * 1.25 + 11.0) * 0.7 + bN(q * 3.3 + 4.1) * 0.3;
-    float l3 = bN(q * 0.85 + 23.0) * 0.7 + bN(q * 2.6 + 8.3) * 0.3;
-    float l4 = bN(q * 1.6 + 31.0) * 0.75 + bN(q * 4.0 + 2.2) * 0.25;
-    float foot = 1.0 - smoothstep(0.0, 1.4, y);
-    float plateFade = 1.0 - smoothstep(0.018, 0.06, bFw);
+    // ---- London plane: the outer bark flakes off in thin jigsaw plates (warped Worley cells with
+    // crisp edges), smaller higher up the trunk. Each plate is its own shade (patches of them
+    // grouped): fresh cream-yellow where an old plate has just fallen (a little lower, no lip),
+    // olive, grey-green, grey and tan on the older ones, each mottled finely inside. The edge of an
+    // older plate is a dark hairline crack with a slightly lifted, light-catching rim inside it.
+    float sc = mix(7.0, 13.0, smoothstep(0.6, 6.0, y));
+    vec3 q = bc * vec3(sc, sc * 0.75, sc);
+    q += (vec3(bN(q * 0.7), bN(q * 0.7 + 5.3), bN(q * 0.7 + 9.1)) - 0.5) * 0.9;
+    q += (vec3(bN(q * 2.7 + 2.0), bN(q * 2.7 + 7.0), bN(q * 2.7 + 3.0)) - 0.5) * 0.3;
+    vec3 cid;
+    vec2 F = bCell(q, cid);
+    float gap = F.y - F.x;
+    float ch = bH1(cid + 0.37);
+    float plateFade = 1.0 - smoothstep(0.012, 0.045, bFw);
     float fineFade = 1.0 - smoothstep(0.0015, 0.006, bFw);
-    float ew = 0.012 + fwidth(l1) * 1.2;
-    float e1 = smoothstep(0.47 - ew, 0.47 + ew, l1);
-    float e2 = smoothstep(0.53 - ew, 0.53 + ew, l2);
-    float e3 = smoothstep(0.56 - foot * 0.14 - ew, 0.56 - foot * 0.14 + ew, l3);
-    float e4 = smoothstep(0.62 - ew, 0.62 + ew, l4);
-    vec3 cream = vec3(0.30, 0.28, 0.17);
-    vec3 yellow = vec3(0.27, 0.26, 0.12);
-    vec3 tan = vec3(0.21, 0.16, 0.09);
-    vec3 olive = vec3(0.14, 0.14, 0.08);
-    vec3 greyGreen = vec3(0.165, 0.165, 0.12);
-    vec3 grey = vec3(0.155, 0.148, 0.125);
-    vec3 pc = mix(cream, yellow, bN(q * 0.6 + 40.0));
-    pc = mix(pc, mix(tan, olive, smoothstep(0.35, 0.65, bN(q * 0.5 + 17.0))), e1);
-    pc = mix(pc, greyGreen, e2);
-    pc = mix(pc, grey, e3);
-    pc = mix(pc, mix(olive, tan, 0.4) * 0.9, e4 * e3);
-    // A thin dark rim where a plate lifts off the layer under it.
-    float rim = 0.0;
-    rim = max(rim, e1 * (1.0 - smoothstep(0.47 + ew, 0.47 + ew + 0.05, l1)));
-    rim = max(rim, e2 * (1.0 - smoothstep(0.53 + ew, 0.53 + ew + 0.05, l2)));
-    rim = max(rim, e3 * (1.0 - smoothstep(0.56 - foot * 0.14 + ew, 0.56 - foot * 0.14 + ew + 0.05, l3)));
-    pc *= 1.0 - rim * 0.35 * fineFade;
-    pc *= 0.9 + 0.2 * bN(q * 7.0);
+    float ew = fwidth(gap) * 1.2;
+    float pk = fract(ch * 0.6 + bN(bc * 2.4 + 3.0) * 0.85);
+    bool fresh = pk < 0.2;
+    float crack = (1.0 - smoothstep(0.0, 0.035 + ew, gap)) * (fresh ? 0.45 : 1.0);
+    float lip = fresh ? 0.0 : smoothstep(0.03 + ew, 0.07 + ew, gap) * (1.0 - smoothstep(0.08 + ew, 0.17 + ew, gap));
+    vec3 cream = mix(vec3(0.36, 0.33, 0.17), vec3(0.40, 0.36, 0.20), ch);
+    vec3 olive = vec3(0.21, 0.205, 0.115);
+    vec3 greyGreen = vec3(0.17, 0.175, 0.13);
+    vec3 grey = vec3(0.165, 0.158, 0.135);
+    vec3 tan = vec3(0.22, 0.17, 0.10);
+    vec3 pc = fresh ? cream : pk < 0.4 ? olive : pk < 0.62 ? greyGreen : pk < 0.85 ? grey : tan;
+    pc *= 0.92 + 0.16 * bH1(cid + 9.1);
+    // fine mottling inside each plate (and darker specks on the old ones)
+    float mot = bN(bc * 48.0 + cid) * 0.6 + bN(bc * 130.0) * 0.4;
+    pc *= 1.0 + (mot - 0.5) * (fresh ? 0.12 : 0.3) * fineFade;
+    pc *= 1.0 - smoothstep(0.72, 0.8, bN(bc * 95.0 + 4.0)) * (fresh ? 0.0 : 0.25) * fineFade;
+    pc *= (1.0 - crack * 0.65) * (1.0 + lip * 0.14);
     vec3 avg = vec3(0.2, 0.19, 0.135);
     alb = mix(avg, pc, plateFade);
-    alb *= 1.0 + (bN(bc * 220.0) - 0.5) * 0.14 * fineFade;
-    bHgt = (e1 + e2 + e3 * 1.3 + e4 * e3 * 0.7) * 0.0007 * plateFade + rim * 0.00035 + bN(bc * 120.0) * 0.00025 * fineFade;
-    cav = 1.0 - rim * 0.25 * plateFade;
-    bRough = mix(0.68, 0.86, max(e2, e3));
+    bHgt = ((fresh ? 0.0 : 0.0009) - crack * 0.0006 + lip * 0.00045) * plateFade + (mot - 0.5) * 0.0003 * fineFade;
+    cav = 1.0 - crack * 0.45 * plateFade;
+    bRough = fresh ? 0.62 : 0.8 + 0.06 * ch;
     lichenAmt = 0.35;
   } else if (bKind < 2.5) {
     // ---- Linden / elm (1), maple (2): long flat-topped ridges split by deep furrows that braid
@@ -151,34 +148,35 @@ if (bKind > -0.5) {
     cav = 1.0 - (1.0 - ridge) * 0.5 * detailFade;
     bRough = 0.94 - ridge * 0.04;
   } else if (bKind < 3.5) {
-    // ---- Queen palm: grey stem ringed by old leaf scars a few centimetres apart (a deeper one on
-    // each of the stem's bulges), each band a slightly different grey, rain streaks down it.
-    float wob = (bN(bc * vec3(5.0, 0.8, 5.0)) - 0.5) * 0.5 + (bN(bc * vec3(14.0, 2.0, 14.0)) - 0.5) * 0.15;
-    float ry = y / 0.32 + wob * 0.2;
+    // ---- Queen palm: a smooth grey stem. Old leaf scars stand out as low raised rings, irregularly
+    // spaced (8-20 cm), some fading out part way round, each with a crisp shadow under it; slight
+    // swellings along the stem, short horizontal cracks, paler weathered patches and faint streaks.
+    float wob = (bN(bc * vec3(4.0, 0.7, 4.0)) - 0.5) * 0.6;
+    float ry = y * 7.0 + bN(vec3(y * 1.3, 3.0, 1.0)) * 3.0 + wob * 0.5;
     float ph = fract(ry);
+    float ri = floor(ry);
+    float rk = bH1(vec3(ri, 4.0, 2.0));
     float fwR = fwidth(ry);
-    float ringFade = 1.0 - smoothstep(0.03, 0.12, fwR * 6.0);
-    float scar = 1.0 - smoothstep(0.008, 0.025 + fwR * 1.5, abs(ph - 0.5));
-    float scarLip = (1.0 - smoothstep(0.0, 0.05, abs(ph - 0.54))) * (1.0 - scar);
-    // Minor rings: uneven spacing and strength, the band between two of them its own shade.
-    float rm = ry * 6.0 + wob * 1.2 + bN(vec3(ry * 2.0, 0.0, 7.0)) * 0.8;
-    float band = floor(rm);
-    float mi = fract(rm);
-    float rk = bH1(vec3(band, 2.0, 3.0));
-    float minor = (1.0 - smoothstep(0.02, 0.05 + fwR * 9.0, abs(mi - 0.5))) * (0.25 + 0.75 * rk) * (1.0 - scar);
+    float ringFade = 1.0 - smoothstep(0.08, 0.3, fwR);
+    float rw = 0.05 + 0.04 * rk;
+    float ridge = exp(-((ph - 0.5) * (ph - 0.5)) / (rw * rw));
+    float shade = (1.0 - smoothstep(0.0, 0.035 + fwR, abs(ph - (0.5 - rw * 1.2)))) * (0.4 + 0.6 * rk);
+    float whole = smoothstep(0.2, 0.45, bN(vec3(bc.x * 5.0, ri * 1.7, bc.z * 5.0)) * 0.7 + rk * 0.5);
+    ridge *= whole;
+    shade *= whole;
     float fineFade = 1.0 - smoothstep(0.002, 0.008, bFw);
-    float rough = bN(bc * 90.0) * 0.6 + bN(bc * 230.0) * 0.4;
-    float streak = smoothstep(0.5, 0.85, bN(bc * vec3(16.0, 0.6, 16.0)) * 0.8 + bN(bc * vec3(50.0, 2.0, 50.0)) * 0.2) * (1.0 - smoothstep(0.5, 4.0, y) * 0.6);
-    vec3 base = mix(vec3(0.17, 0.163, 0.148), vec3(0.135, 0.13, 0.12), bN(bc * vec3(3.0, 0.6, 3.0)));
-    base = mix(base, vec3(0.17, 0.15, 0.12), smoothstep(0.55, 0.8, bN(bc * vec3(8.0, 1.5, 8.0) + 20.0)) * 0.6);
-    base *= 1.0 + (bH1(vec3(band, 5.0, 1.0)) - 0.5) * 0.14 * ringFade;
-    base *= 1.0 + (rough - 0.5) * 0.25 * fineFade;
-    base *= 0.78 + 0.44 * (bN(bc * vec3(7.0, 2.5, 7.0) + 9.0) * 0.6 + bN(bc * vec3(22.0, 9.0, 22.0)) * 0.4);
-    alb = mix(base, vec3(0.06, 0.052, 0.042), scar * 0.9 * ringFade);
-    alb *= 1.0 - minor * 0.4 * ringFade - streak * 0.4 + scarLip * 0.1 * ringFade;
-    bHgt = (-scar * 0.003 + scarLip * 0.001 - minor * 0.0006) * ringFade + (rough - 0.5) * 0.0005 * fineFade;
-    cav = 1.0 - scar * 0.3 * ringFade;
-    bRough = 0.84 + scar * 0.1;
+    float fine = bN(bc * 70.0) * 0.6 + bN(bc * 190.0) * 0.4;
+    float bulge = bN(vec3(bc.x * 0.5, y * 0.6, bc.z * 0.5) + 2.0);
+    float crk = bLine(bN(vec3(bc.x * 8.0, y * 30.0, bc.z * 8.0) + 5.0), 0.02) * smoothstep(0.58, 0.75, bN(bc * vec3(5.0, 1.2, 5.0) + 11.0)) * (1.0 - ridge);
+    float streak = smoothstep(0.62, 0.85, bN(bc * vec3(14.0, 0.5, 14.0))) * (1.0 - smoothstep(0.5, 5.0, y) * 0.5);
+    vec3 base = mix(vec3(0.205, 0.2, 0.185), vec3(0.165, 0.16, 0.15), bN(bc * vec3(2.0, 0.45, 2.0)));
+    base = mix(base, vec3(0.27, 0.268, 0.252), smoothstep(0.62, 0.82, bN(bc * vec3(9.0, 3.5, 9.0) + 20.0)) * 0.7);
+    base *= 1.0 + (bulge - 0.5) * 0.1;
+    alb = base * (1.0 + (fine - 0.5) * 0.12 * fineFade);
+    alb *= (1.0 + ridge * 0.07 * ringFade) * (1.0 - shade * 0.4 * ringFade) * (1.0 - crk * 0.5 * fineFade) * (1.0 - streak * 0.18);
+    bHgt = (ridge * (0.0011 + 0.0011 * rk) - shade * 0.0003) * ringFade + bulge * 0.012 - crk * 0.0005 * fineFade + (fine - 0.5) * 0.00025 * fineFade;
+    cav = 1.0 - (shade * 0.25 * ringFade + crk * 0.3);
+    bRough = 0.8 - ridge * 0.06;
     lichenAmt = 0.3;
   } else {
     // ---- Date palm: diamond leaf-base boots, fibre in the crevices.
@@ -274,5 +272,88 @@ export function barkMaterial(): THREE.MeshStandardMaterial {
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + NORMAL);
   };
   m.customProgramCacheKey = () => 'streetHD-bark';
+  return m;
+}
+
+/**
+ * High: a cheap bark for the instanced box-city trunks (cityMesh.ts props; one program). Per
+ * instance `aBarkK`: 0 street tree (plane-like jigsaw plates: a 2D Worley wrapped round the trunk,
+ * crisp dark edges, cream / olive / grey-green / tan plates), 1 palm stem (grey, irregular leaf-scar
+ * rings). The instance colour tints it. No bump, no weathering: a few hash lookups.
+ */
+export function barkLiteMaterial(): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aBarkK;\nvarying vec3 vBL;\nvarying float vBK;\nvarying float vBR;')
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 bw = vec4(transformed, 1.0);
+        vec3 bctr = vec3(0.0);
+        float brad = 0.15;
+        #ifdef USE_INSTANCING
+          bw = instanceMatrix * bw;
+          bctr = instanceMatrix[3].xyz;
+          brad = length(instanceMatrix[0].xyz) * 0.5;
+        #endif
+        // round the trunk's axis in x / z (from its centre), height in the world (continuous up a palm)
+        vec3 bwp = (modelMatrix * bw).xyz;
+        vec3 bwc = (modelMatrix * vec4(bctr, 1.0)).xyz;
+        vBL = vec3(bwp.x - bwc.x, bwp.y, bwp.z - bwc.z);
+        vBK = aBarkK + fract(bwc.x * 0.173 + bwc.z * 0.311) * 0.5;
+        vBR = brad;`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vBL;
+        varying float vBK;
+        varying float vBR;
+        float blH(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float seed = fract(vBK) * 20.0;
+          float ang = atan(vBL.z, vBL.x) / 6.2831853 + 0.5;
+          float px = max(fwidth(vBL.y), 1e-4);
+          if (vBK < 0.75) {
+            // plates: a Worley pattern wrapped round the trunk (n cells round, about 9 cm each)
+            float n = max(3.0, floor(vBR * 6.2831853 / 0.09));
+            vec2 q = vec2(ang * n, vBL.y / 0.11 + seed);
+            vec2 i = floor(q);
+            vec2 f = fract(q);
+            float d1 = 9.0;
+            float d2 = 9.0;
+            vec2 cid = i;
+            for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+              vec2 g = vec2(float(x), float(y));
+              vec2 c = i + g;
+              vec2 cw = vec2(mod(c.x, n), c.y);
+              vec2 r = g + vec2(blH(cw), blH(cw + 7.1)) * 0.8 + 0.1 - f;
+              float d = dot(r, r);
+              if (d < d1) { d2 = d1; d1 = d; cid = cw; } else if (d < d2) d2 = d;
+            }
+            float gap = sqrt(d2) - sqrt(d1);
+            float h = blH(cid + 3.3);
+            float fade = 1.0 - smoothstep(0.02, 0.06, px);
+            vec3 pc = h < 0.22 ? vec3(1.45, 1.35, 0.85) : h < 0.5 ? vec3(0.95, 0.95, 0.7) : h < 0.78 ? vec3(0.8, 0.84, 0.72) : vec3(0.85, 0.75, 0.62);
+            pc *= 1.0 - (1.0 - smoothstep(0.0, 0.08 + fwidth(gap), gap)) * 0.55;
+            diffuseColor.rgb *= mix(vec3(0.95, 0.92, 0.8), pc, fade);
+          } else {
+            // palm: grey, raised leaf-scar rings at irregular spacing
+            float ry = vBL.y * 6.0 + blH(vec2(floor(vBL.y * 1.5), seed)) * 0.6;
+            float ph = fract(ry);
+            float fade = 1.0 - smoothstep(0.03, 0.1, px * 6.0);
+            float ring = (1.0 - smoothstep(0.0, 0.07, abs(ph - 0.5))) * (0.5 + 0.5 * blH(vec2(floor(ry), 2.0)));
+            diffuseColor.rgb *= mix(1.0, 1.0 - ring * 0.4, fade);
+          }
+        }`,
+      );
+  };
+  m.customProgramCacheKey = () => 'barkLite';
   return m;
 }
