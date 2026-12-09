@@ -344,14 +344,18 @@ const LightShader = {
     }
     float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
     // Screen-space reflection march from O along R (view space): steps from t0, growing by 'grow' each
-    // step, then a short bisection. Returns the screen uv of the hit (x < 0: none) and its distance.
+    // step (at most 'steps', up to 32), then a short bisection. Returns the screen uv of the hit (x < 0:
+    // none) and its distance; 'dq' is how deep behind the surface the ray ended up there, as a fraction
+    // of the thickness allowed (0: right on it, 1: at the limit: a less certain hit).
     // occ: where the ray first went behind something deeper than the thickness (x < 0: never), the
     // surface hiding it (a facade's balcony or cornice the steps jumped over).
-    vec2 ssrMarch(vec3 O, vec3 R, float t0, float grow, out float ht, out vec2 occ) {
+    vec2 ssrMarch(vec3 O, vec3 R, float t0, float grow, int steps, out float ht, out vec2 occ, out float dq) {
       float t = t0;
       ht = 0.0;
+      dq = 1.0;
       occ = vec2(-1.0);
-      for (int i = 0; i < 28; i++) {
+      for (int i = 0; i < 32; i++) {
+        if (i >= steps) break;
         vec3 Q = O + R * t;
         vec4 c = uProj * vec4(Q, 1.0);
         if (c.w <= 0.0) break;
@@ -371,9 +375,12 @@ const LightShader = {
             float dm = perspectiveDepthToViewZ(texture2D(tDepth, um).x, uNear, uFar) - Qm.z;
             if (dm > 0.0) b = m; else a = m;
           }
-          vec4 cb = uProj * vec4(O + R * b, 1.0);
+          vec3 Qb = O + R * b;
+          vec4 cb = uProj * vec4(Qb, 1.0);
+          vec2 ub = cb.xy / cb.w * 0.5 + 0.5;
+          dq = clamp((perspectiveDepthToViewZ(texture2D(tDepth, ub).x, uNear, uFar) - Qb.z) / (0.4 + b * 0.12), 0.0, 1.0);
           ht = b;
-          return cb.xy / cb.w * 0.5 + 0.5;
+          return ub;
         }
         t *= grow;
       }
@@ -452,24 +459,35 @@ const LightShader = {
         vec3 rW = cw * R;
         float ht;
         vec2 occ;
+        float dq;
         vec2 hit = vec2(-1.0);
         occ = vec2(-1.0);
-        if (rW.y > 0.0) hit = ssrMarch(P + nV * 0.05, R, 0.4 * (1.0 + fract(fr * 0.618034) * 0.28), 1.28, ht, occ);
+        // (32 steps reach ~800 m: the far bank of the big lake; it was ~300 m, and the water nearer the
+        // camera, whose rays to the bank are longer, all missed at once along a hard horizontal line)
+        if (rW.y > 0.0) hit = ssrMarch(P + nV * 0.05, R, 0.4 * (1.0 + fract(fr * 0.618034) * 0.28), 1.28, 32, ht, occ, dq);
         // Far off the steps are long and the trees on the bank thin: a ray that went behind them is
         // hidden by them (else the bank's reflection was a speckle of hits and sky).
-        if (hit.x < 0.0) hit = occ;
+        float conf = 0.0;
+        vec3 Lr = vec3(0.0);
+        if (hit.x < 0.0 && occ.x >= 0.0) { hit = occ; dq = 0.4; }
         if (hit.x >= 0.0) {
-          vec2 e = smoothstep(0.0, 0.06, hit) * smoothstep(1.0, 0.94, hit);
-          // (leaf normals are noisy: only half the back-face test, or the trees came out in holes)
-          float fade = e.x * e.y * (1.0 - smoothstep(260.0, 420.0, ht)) * (0.5 + 0.5 * frontHit(hit, R));
+          // How far to trust the hit: well inside the screen, well short of the march's reach, close to
+          // the surface it hit, and on its front (leaf normals are noisy: only half the back-face test,
+          // or the trees came out in holes). The rest is the sky, so it blends in with no band.
+          vec2 e = smoothstep(0.0, 0.12, hit) * smoothstep(1.0, 0.88, hit);
+          conf = e.x * e.y * (1.0 - smoothstep(360.0, 800.0, ht)) * (1.0 - 0.6 * smoothstep(0.5, 1.0, dq)) * (0.5 + 0.5 * frontHit(hit, R));
           float sm = clamp(ht * 0.00005, 0.001, 0.004);
-          vec3 Lr = texture2D(tDiffuse, hit).rgb * 0.5
+          Lr = texture2D(tDiffuse, hit).rgb * 0.5
             + (texture2D(tDiffuse, hit + vec2(0.0, sm)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm)).rgb) * 0.25;
-          // What the water shader put there: the sky, darkened for a low ray (it guesses at the bank).
-          vec3 skyR = skyAir(rW) * mix(0.45, 1.0, smoothstep(0.02, 0.32, rW.y));
-          float k = min(1.0, F * 1.15) * fade * water;
-          col = max(col + k * (Lr - skyR), col * 0.3);
         }
+        // What the water shader put there: the sky, darkened for a low ray (it guesses at the bank).
+        vec3 skyW = skyAir(rW);
+        vec3 skyR = skyW * mix(0.45, 1.0, smoothstep(0.02, 0.32, rW.y));
+        // A ray that found nothing (or one not trusted) sees the sky, not the darkened guess: the
+        // reflection map's colour for that direction.
+        vec3 refl = mix(rW.y > 0.0 ? skyW : skyR, Lr, conf);
+        float k = min(1.0, F * 1.15) * water;
+        col = max(col + k * (refl - skyR), col * 0.3);
       }
 
       // Wet ground: screen-space reflections. Not on floors indoors: the sky-swap and puddle test are for
@@ -489,7 +507,8 @@ const LightShader = {
         vec3 R = reflect(V, nV);
         float ht;
         vec2 occ;
-        vec2 hit = ssrMarch(P + nV * 0.05, R, 0.25 * (1.0 + fract(fr * 0.618034) * 0.22), 1.22, ht, occ);
+        float dq;
+        vec2 hit = ssrMarch(P + nV * 0.05, R, 0.25 * (1.0 + fract(fr * 0.618034) * 0.22), 1.22, 28, ht, occ, dq);
         // A ray that slipped behind a facade's balcony or cornice missed: the sky it left in punched pale
         // holes and streaks into the building's reflection. Something hides the sky there: use it.
         float hitW = 1.0;
