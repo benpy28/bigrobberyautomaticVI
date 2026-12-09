@@ -676,3 +676,8 @@ bed: hold E beside it to sleep 8 hours, heal and save (not while wanted).
   the wall behind someone near passed up to ~0.6 m beside them: the camera is 0.7 m right of and 2.2 m behind you.)
   `rayVsPed` is the one person test (a muzzle already inside someone's cylinder hits them). A round that meets
   something the camera looks past leaves an impact puff. `tests/hitreg.test.ts` + `tests/helpers/aimHarness.ts`.
+  One trigger pull shoves a person at most `SHOT_KICK_CAP` (3 m/s; a shotgun inside 5 m `SHOTGUN_KICK_CAP`) however
+  many pellets land (`shotKick`); a knockdown still goes by the weapon's own blow (hand cannon, sniper). Blasts and
+  cars as before. `pedHit` carries `sx`/`sz` (where it came from) and `kind` (weapon id, an NPC gun, or 'blast' /
+  'debris' / 'fire'). Your rounds and blasts that hit a body on the ground emit `corpseHit` (no damage, no shove;
+  the body is low, `CORPSE_HEIGHT`, so it never stops a round at someone standing behind it). `tests/hitevents.test.ts`.

@@ -268,6 +268,15 @@ export const NEAR_MISS = 2.5;
 /** Top of a motorbike rider's helmet above the bike's base (vehicleModel.ts: helmet centre 0.26 + 1.75, 0.32 tall). */
 export const RIDER_TOP = 2.15;
 
+/** Most one shot (all its pellets) shoves someone, m/s: a 9-pellet kill used to send a body sliding ~5 m. */
+export const SHOT_KICK_CAP = 3;
+/** A shotgun blast closer than SHOT_KICK_CLOSE (m) shoves a little harder. */
+export const SHOTGUN_KICK_CAP = 4.5;
+export const SHOT_KICK_CLOSE = 5;
+/** A body on the ground as rounds see it: within this of where it lies, up to this high. */
+export const CORPSE_RADIUS = 0.6;
+export const CORPSE_HEIGHT = 0.45;
+
 /** A person's hit cylinder (m): arms out to the side are the widest part (bodyPart). */
 export const PED_HIT_RADIUS = 0.45;
 
@@ -1759,6 +1768,7 @@ export class Simulation {
       return;
     }
     this.lastShotAt = this.time;
+    this.kickN = 0;
     this.soldiersHear(this.px, this.pz);
     this.brandishTimer = Math.max(this.brandishTimer, 8); // gunfire supersedes "person with a gun"
     if (this.gunfireTimer <= 0) {
@@ -1878,6 +1888,31 @@ export class Simulation {
     vandal();
   }
 
+  /** The shove each person has had from the shot being resolved (ped ids / m/s; reset per trigger pull). */
+  private readonly kickIds: number[] = [];
+  private readonly kickAmt: number[] = [];
+  private kickN = 0;
+
+  /** How hard this pellet may shove person `id` (m/s) so the whole shot stays within `cap`. */
+  private shotKick(id: number, k: number, cap: number): number {
+    let i = 0;
+    while (i < this.kickN && this.kickIds[i] !== id) i++;
+    if (i === this.kickN) {
+      this.kickIds[i] = id;
+      this.kickAmt[i] = 0;
+      this.kickN++;
+    }
+    const give = Math.max(0, Math.min(k, cap - this.kickAmt[i]));
+    this.kickAmt[i] += give;
+    return give;
+  }
+
+  /** A round or a blast hits a body on the ground: an event for the renderer (it jolts the body); no damage, no shove. */
+  private corpseHit(p: PedState, x: number, y: number, z: number, dx: number, dy: number, dz: number, part: 'head' | 'torso' | 'arm' | 'leg', kind: string): void {
+    const l = Math.hypot(dx, dy, dz) || 1;
+    this.bus.emit('corpseHit', { pedId: p.id, x, y, z, dx: dx / l, dy: dy / l, dz: dz / l, part, kind });
+  }
+
   private hitscan(s: ShotRequest): void {
     this.counters.shots++;
     const max = s.weapon.range;
@@ -1919,7 +1954,30 @@ export class Simulation {
       // Which of their sides it hit (their own left / right), and whether it's a head shot nobody survives.
       const lr = hitSide(p.x, p.z, p.heading, s.ox + s.dx * tc, s.oz + s.dz * tc, s.ox, s.oz);
       const lethal = part === 'head' && headShotLethal(s.weapon.id, tc * h);
-      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], hx * s.weapon.knockback, hz * s.weapon.knockback, part, lr, lethal));
+      const range = tc * h;
+      consider(t, () => {
+        // However many pellets land, one shot shoves them at most SHOT_KICK_CAP (a shotgun up close a little more).
+        const k = this.shotKick(p.id, s.weapon.knockback, s.weapon.explosive ? Infinity : s.weapon.pellets > 1 && range < SHOT_KICK_CLOSE ? SHOTGUN_KICK_CAP : SHOT_KICK_CAP);
+        this.hitPed(p, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], hx * k, hz * k, part, lr, lethal, s.weapon.id, s.ox, s.oz, s.weapon.knockback);
+      });
+    }
+    // Bodies on the ground: a round that comes down to one (aimed at it) stops in it; one passing over a
+    // body at a standing person's height (the person behind) carries on.
+    for (const p of this.peds) {
+      if (p.alive || p.deadTime < 0.2 || p.swimming) continue;
+      const fx = p.x - s.ox;
+      const fz = p.z - s.oz;
+      const along = fx * hx + fz * hz;
+      const side = Math.abs(fx * hz - fz * hx);
+      if (along < 0 || side > CORPSE_RADIUS) continue;
+      const tc = along / h;
+      const y = s.oy + s.dy * tc - p.y;
+      if (y < -0.1 || y > CORPSE_HEIGHT) continue;
+      const t = Math.max(0, along - Math.sqrt(CORPSE_RADIUS * CORPSE_RADIUS - side * side)) / h;
+      const cx = s.ox + s.dx * tc;
+      const cy = s.oy + s.dy * tc;
+      const cz = s.oz + s.dz * tc;
+      consider(t, () => this.corpseHit(p, cx, cy, cz, s.dx, s.dy, s.dz, y > CORPSE_HEIGHT * 0.6 ? 'torso' : 'leg', s.weapon.id));
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
@@ -2070,6 +2128,13 @@ export class Simulation {
   explode(x: number, y: number, z: number, radius: number, power: number, byPlayer: boolean): void {
     this.explosions.push({ x, y, z, t: 0 });
     this.counters.explosions++;
+    // Bodies already on the ground (before this blast's own victims fall): a jolt away from it.
+    for (const p of this.peds) {
+      if (p.alive || p.swimming) continue;
+      const d = Math.hypot(p.x - x, p.y + 0.3 - y, p.z - z);
+      if (d > radius || this.blastExposure(x, y, z, p.x, p.y + 0.3, p.z) <= 0) continue;
+      this.corpseHit(p, p.x, p.y + 0.3, p.z, p.x - x, p.y + 0.3 - y, p.z - z, 'torso', 'blast');
+    }
     for (const p of this.peds) {
       if (!p.alive) continue;
       // 3D: a blast in the street doesn't reach the roof above, nor one on a roof the street.
@@ -2082,7 +2147,7 @@ export class Simulation {
       const kx = ((p.x - x) / h) * 12 * k;
       const kz = ((p.z - z) / h) * 12 * k;
       const killed = hurtPed(p, power * k, kx, kz);
-      this.bus.emit('pedHit', { pedId: p.id, amount: power * k, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      this.bus.emit('pedHit', { pedId: p.id, amount: power * k, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z, sx: x, sz: z, kind: 'blast' });
       if (!killed) knockDownPed(p, 1.5 + 3 * k);
       if (byPlayer) this.blastVictim(p, killed);
     }
@@ -2230,7 +2295,7 @@ export class Simulation {
    * stand). `lethalHead`: a head shot from a heavy gun (wounds.ts LETHAL_HEAD) drops an ordinary person
    * outright; officers (helmets) and a contract target keep the plain damage maths.
    */
-  private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso', side = 0, lethalHead = false): void {
+  private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso', side = 0, lethalHead = false, kind: string = WEAPONS[this.player.weapon].id, sx = this.px, sz = this.pz, knock = Math.hypot(kx, kz)): void {
     const cop = p.role === 'cop';
     if (side === 0) side = hitSide(p.x, p.z, p.heading, p.x, p.z, this.px, this.pz);
     if (part === 'leg') p.hurtLeg = side;
@@ -2259,9 +2324,10 @@ export class Simulation {
     // A soldier who's hit and still up knows the base is under attack.
     if (p.soldier && !killed) this.raiseBaseAlarm(this.soldierSees(p) >= 0, this.px, this.pz);
     // A heavy blow (a bat, a hand cannon round) sends them off their feet.
-    if (!killed && Math.hypot(kx, kz) >= 6) knockDownPed(p, 1.2 + Math.hypot(kx, kz) * 0.15);
+    // (`knock`: the blow's own strength, before the per-shot cap on how fast it shoves them.)
+    if (!killed && knock >= 6) knockDownPed(p, 1.2 + knock * 0.15);
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
-    this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z });
+    this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z, sx, sz, kind });
     if (killed) {
       this.stats.kills++;
       this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
@@ -2318,7 +2384,7 @@ export class Simulation {
     const p = seatWorld(v, st);
     const y = part === 'head' ? v.y + st.head : p.y;
     this.sparks.push({ x: p.x, y, z: p.z, t: 0.12, big: false });
-    this.bus.emit('pedHit', { pedId: -1, vehicleId: v.id, amount, part, health: Math.max(0, health), maxHealth: 100, x: p.x, y, z: p.z });
+    this.bus.emit('pedHit', { pedId: -1, vehicleId: v.id, amount, part, health: Math.max(0, health), maxHealth: 100, x: p.x, y, z: p.z, sx: this.px, sz: this.pz, kind: WEAPONS[this.player.weapon].id });
   }
 
   /** A bullet through the window. Killing the driver leaves the car coasting and the body to loot. */
@@ -2427,7 +2493,7 @@ export class Simulation {
       if (e <= 0) continue;
       const amount = (8 - d) * 20 * e;
       const killed = hurtPed(p, amount, (p.x - v.x) * 2 * e, (p.z - v.z) * 2 * e);
-      this.bus.emit('pedHit', { pedId: p.id, amount, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      this.bus.emit('pedHit', { pedId: p.id, amount, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z, sx: v.x, sz: v.z, kind: 'blast' });
       if (!killed) knockDownPed(p, 1.5 + 3 * (1 - d / 8) * e);
       if (blame) this.blastVictim(p, killed);
     }
@@ -2782,7 +2848,7 @@ export class Simulation {
     for (const p of this.peds) {
       if (!p.alive || p.swimming || !near(p.x, p.z)) continue;
       const killed = hurtPed(p, dmg, ux * speed * 0.3, uz * speed * 0.3);
-      this.bus.emit('pedHit', { pedId: p.id, amount: dmg, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1, z: p.z });
+      this.bus.emit('pedHit', { pedId: p.id, amount: dmg, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1, z: p.z, sx: ax, sz: az, kind: 'debris' });
       if (!killed && knock) knockDownPed(p, 1.5 + mass / 100);
       else if (!killed && p.role === 'civ' && !p.fixed && p.mode !== 'fight') scare(p, ax, az, this.rng.next(), 10);
       if (!yours) continue;
@@ -2928,7 +2994,7 @@ export class Simulation {
       }
       if (rate > 0 && hurtPed(p, rate * dt)) {
         this.pedBurn.delete(p.id);
-        this.bus.emit('pedHit', { pedId: p.id, amount: rate * dt, part: 'torso', health: 0, maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+        this.bus.emit('pedHit', { pedId: p.id, amount: rate * dt, part: 'torso', health: 0, maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z, sx: p.x, sz: p.z, kind: 'fire' });
         if (by) {
           this.angerCrew(p);
           this.stats.kills++;
@@ -3367,7 +3433,7 @@ export class Simulation {
       this.roundHitsPlayer(dmg, 'torso', sx, sz);
       return;
     }
-    this.strayRound(hit.kind, hit.id, hit.part, sx, sz, ex, ey, ez, dmg);
+    this.strayRound(hit.kind, hit.id, hit.part, sx, sz, ex, ey, ez, dmg, gun);
   }
 
   /**
@@ -3375,7 +3441,7 @@ export class Simulation {
    * (scared, maybe killed), a car is holed (its glass, the engine, a tyre, whoever's behind the
    * window), anything else throws sparks. None of it is your crime.
    */
-  private strayRound(kind: RoundKind, id: number, part: 'head' | 'torso' | 'arm' | 'leg', sx: number, sz: number, x: number, y: number, z: number, dmg: number): void {
+  private strayRound(kind: RoundKind, id: number, part: 'head' | 'torso' | 'arm' | 'leg', sx: number, sz: number, x: number, y: number, z: number, dmg: number, gun: NpcGun): void {
     if (kind === 'ped') {
       const p = this.peds.find((q) => q.id === id);
       if (!p) return;
@@ -3383,7 +3449,7 @@ export class Simulation {
       p.maxHealth ??= p.health;
       p.wounds = (p.wounds ?? 0) + 1;
       const killed = hurtPed(p, amount);
-      this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x, y, z });
+      this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x, y, z, sx, sz, kind: gun });
       if (killed) this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
       else if (p.role === 'civ' && p.mode !== 'fight' && !p.fixed) {
         this.detection.interrupt(p.id);

@@ -18,7 +18,17 @@ export interface GameEvents {
   fishCaught: { id: string; x: number; z: number };
   /** The player hurt someone (for the F3 debug screen's damage numbers). `health` is after the hit. */
   /** `pedId` -1 with `vehicleId`: someone in that car's front seats (shot through the glass). */
-  pedHit: { pedId: number; vehicleId?: number; amount: number; part: 'head' | 'torso' | 'arm' | 'leg'; health: number; maxHealth: number; x: number; y: number; z: number };
+  /**
+   * `sx`/`sz`: where it came from (the shooter, the blast's centre, the car or thrown thing; a fire: where
+   * they stand). `kind`: the weapon (a WeaponId for your rounds and blows, an NPC's gun: 'pistol' | 'rifle'
+   * | 'shotgun' | 'heli') or the cause: 'blast' | 'debris' | 'fire'.
+   */
+  pedHit: { pedId: number; vehicleId?: number; amount: number; part: 'head' | 'torso' | 'arm' | 'leg'; health: number; maxHealth: number; x: number; y: number; z: number; sx: number; sz: number; kind: string };
+  /**
+   * A round or a blast hit a body on the ground (dead: no damage). (x, y, z) where; (dx, dy, dz) the unit
+   * direction it was travelling (a blast: away from its centre); `kind` as pedHit's.
+   */
+  corpseHit: { pedId: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; part: 'head' | 'torso' | 'arm' | 'leg'; kind: string };
   /** The player's round hit a vehicle's bodywork or a tyre (debug damage numbers). */
   vehicleHit: { vehicleId: number; amount: number; part: 'body' | 'tyre'; health: number; maxHealth: number; x: number; y: number; z: number };
   /**
