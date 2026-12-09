@@ -86,7 +86,7 @@ describe('police deal with NPC attackers', () => {
     const a = sim.spawnPed(x, z, 'civ');
     const b = sim.spawnPed(x + 1, z, 'civ');
     a.armed = b.armed = false;
-    a.health = b.health = 400;
+    a.health = b.health = 900; // the fight must still be on when the car gets there (it can take ~60 s)
     sim.startFight(a, b.id);
     sim.startFight(b, a.id);
     sim.requestResponse(x, z);

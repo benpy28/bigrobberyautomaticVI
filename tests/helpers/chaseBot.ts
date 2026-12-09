@@ -205,7 +205,9 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
       if (h0 === undefined || p.health >= h0 || p.role === 'cop' || pedsHit.has(p.id)) continue;
       // The simulation's run-over test, against police cars only.
       const cop = [...sim.police.keys()].map((id) => sim.vehicleById(id)).find((v) => v && Math.hypot(v.vx, v.vz) >= 2.3 && collisionCircles(v).some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r + PED_RADIUS + 0.3));
-      if (cop) {
+      // Not when another car ran them down right beside it (a limo nudging a walker as a unit swept past).
+      const other = cop && sim.vehicles.some((v) => !sim.police.has(v.id) && Math.hypot(v.vx, v.vz) >= 2.5 && collisionCircles(v).some((c) => Math.hypot(p.x - c.x, p.z - c.z) < c.r + PED_RADIUS));
+      if (cop && !other) {
         pedsHit.add(p.id);
         r.pedsHitByPolice[starsBefore] = (r.pedsHitByPolice[starsBefore] ?? 0) + 1;
         const u = sim.police.get(cop.id)!;
