@@ -327,6 +327,10 @@ export const BAIL_DELAY = 0.5;
 /** Seconds after a traffic car catches fire before its driver (and passenger) get out; they pull up first, at most FIRE_BAIL_MAX longer. */
 export const FIRE_BAIL = 0.8;
 export const FIRE_BAIL_MAX = 3;
+/** Bailing off a boat at speed hurts this share of a car bail at the same speed (water, not tarmac). */
+export const BOAT_BAIL_HURT = 0.7;
+/** Fuel docks: a boat stopped within this (m) of one fills up there. */
+export const FUEL_DOCK_REACH = 9;
 /** A blast site is avoided (traffic steers round, walkers go wide) for this long (s), within this radius (m). */
 export const BLAST_HAZARD_TIME = 15;
 export const BLAST_HAZARD_R = 4;
@@ -1456,11 +1460,7 @@ export class Simulation {
       if (this.metro) interact = false;
     }
     if (this.riding) candidates.length = 0;
-    // Out on the water you can only get off near the shore.
-    if (interact && this.mode.mode === 'driving' && cur && isBoat(cur) && !this.landingFor(cur)) {
-      interact = false;
-      this.notify('Get closer to the shore to get off');
-    }
+    // (Out on the water you can always get off: you go over the side and swim. See 'exited' below.)
     const events = stepMode(this.mode, dt, interact, p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
     for (const e of events) {
       if (e.type === 'startEnter') {
@@ -1500,7 +1500,13 @@ export class Simulation {
         const v = this.vehicleById(e.vehicleId)!;
         this.hotwire = null;
         if (v.driver === 'player') v.driver = 'none';
-        const land = this.landingFor(v);
+        // Over the side at speed: you hit the water hard (like bailing out of a car, a little softer).
+        const sp = speed(v);
+        const land = sp > BAIL_SPEED ? null : this.landingFor(v);
+        if (sp > BAIL_SPEED && v.alive) {
+          this.hurtPlayer(bailHurt(sp) * BOAT_BAIL_HURT, { cause: 'crash' });
+          this.notify('You bailed out');
+        }
         if (land) {
           p.x = land.x;
           p.z = land.z;
@@ -7192,6 +7198,28 @@ export class Simulation {
   private dryWarned = false;
 
   /** Gas pumps: one at the kerb outside every store. */
+  private fuelDockList: { x: number; z: number }[] | null = null;
+
+  /**
+   * Fuel docks for boats: the marina, and one on each stretch of water where boats are moored
+   * (by the first berth along its shore).
+   */
+  get fuelDocks(): { x: number; z: number }[] {
+    if (!this.fuelDockList) {
+      const out = [{ x: this.marina.x, z: this.marina.z }];
+      const named = new Set<string>();
+      for (const w of this.city.water) {
+        if (!w.moor || named.has(w.name)) continue;
+        const b = this.city.berths(w, 1, 8, 3)[0];
+        if (!b) continue;
+        named.add(w.name);
+        out.push({ x: b.x, z: b.z });
+      }
+      this.fuelDockList = out;
+    }
+    return this.fuelDockList;
+  }
+
   get pumps(): { x: number; z: number }[] {
     return this.locations.filter((l) => l.kind === 'store').map(pumpSpot);
   }
@@ -7222,11 +7250,12 @@ export class Simulation {
       this.pumpBill = 0;
       return;
     }
+    const boat = isBoat(v);
     if (v.fuel <= 0 && !this.dryWarned) {
       this.dryWarned = true;
-      this.notify('Out of gas. Push on, or find a pump outside any store.');
+      this.notify(boat ? 'Out of fuel: you drift. Fuel docks at the marina and on the canals, river and lakes; F to swim for it.' : 'Out of gas. Push on, or find a pump outside any store.');
     } else if (v.fuel > 0.05) this.dryWarned = false;
-    const atPump = speed(v) < 1.5 && this.pumps.some((p) => dist(p.x, p.z, v.x, v.z) < 5);
+    const atPump = speed(v) < 1.5 && (boat ? this.fuelDocks.some((p) => dist(p.x, p.z, v.x, v.z) < FUEL_DOCK_REACH) : this.pumps.some((p) => dist(p.x, p.z, v.x, v.z) < 5));
     this.nearPump = atPump && v.fuel < 0.995;
     if (atPump && input.rob && v.fuel < 0.995) {
       const add = Math.min(1 - v.fuel, PUMP_RATE * dt);
