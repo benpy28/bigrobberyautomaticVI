@@ -85,6 +85,8 @@ export interface AnimState {
   jpPrevT: number;
   jpOk: boolean;
   rag: Ragdoll | null;
+  /** A body first seen dead is settled off screen a little each frame: calls left (0: done). */
+  settle: number;
   ragX: number;
   ragZ: number;
   ragY: number;
@@ -118,7 +120,7 @@ function newState(key: string, seed: number, time: number): AnimState {
     hitT: -9, hitPart: 'torso', hitSev: 0, hitX: 0, hitZ: 0, health: -1, startleT: -9, speechT: -9, provoke: false, ejectT: -9,
     lookBackT: 1 + seed * 2, lookBack: 0,
     jp: new Float64Array(NRP * 3), jpPrev: new Float64Array(NRP * 3), jpT: -9, jpPrevT: -9, jpOk: false,
-    rag: null, ragX: 0, ragZ: 0, ragY: 0, pelX: 0, pelZ: 0, upT: 9, upRoot: null,
+    rag: null, settle: 0, ragX: 0, ragZ: 0, ragY: 0, pelX: 0, pelZ: 0, upT: 9, upRoot: null,
     skip: 0, local: null, lodRoot: new Float64Array(4), lodKey: '', skipDt: 0, acc: 0, punch: 0, punchSide: 1, legsToo: false,
   };
 }

@@ -54,6 +54,9 @@ function bits(seed: number): number {
   h = Math.imul(h, 2246822519) >>> 0;
   return (h ^ (h >>> 13)) >>> 0;
 }
+/** Settling bodies first seen dead: at most this many 0.1 s ragdoll steps, SETTLE_MS a frame for all of them. */
+const SETTLE_CALLS = 60;
+const SETTLE_MS = 1.5;
 const clamp = (x: number, a: number, b: number) => (x < a ? a : x > b ? b : x);
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const smooth = (a: number, b: number, x: number) => {
@@ -708,7 +711,12 @@ export class PeopleRendererHD {
     setTimeout(next, 0);
   }
 
+  /** poseDead: this body is still settling, don't draw it this frame. */
+  private hideBody = false;
+  /** Shared time limit this frame for settling bodies first seen dead (performance.now() ms). */
+  private settleUntil = 0;
   begin(): void {
+    this.settleUntil = performance.now() + SETTLE_MS;
     const now = performance.now() / 1000;
     this.dt = this.last ? clamp(now - this.last, 0, 0.1) : 0;
     this.last = now;
@@ -785,6 +793,14 @@ export class PeopleRendererHD {
     this.lv = lv;
 
     this.poseLod(p, tr, dist, face);
+    if (this.hideBody) {
+      // still settling (poseDead): not drawn yet, and fully posed next frame
+      this.hideBody = false;
+      lv.seen = this.time;
+      const sx = this.anim.peek(face);
+      if (sx) sx.skip = 0;
+      return;
+    }
     // outfit after the bones
     this.block.set(tr.gpu ?? tr.outfit, NBONES * 16);
     crowd[lod].push(this.block);
@@ -2013,9 +2029,25 @@ export class PeopleRendererHD {
       st.pelX = rag.p[0];
       st.pelZ = rag.p[2];
       this.setFloor(p.x, p.y, p.z);
-      if (!fresh && p.deadTime > 1 && p.knock === undefined) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
+      // A body first seen dead (not watched falling) is settled before it is shown: up to 60 x 0.1 s of
+      // fall, which took 20-70 ms in one frame (a death at the wheel, a body coming into view in a
+      // fight). Now SETTLE_MS a frame over every such body; it isn't drawn until it lies still.
+      if (!fresh && p.deadTime > 1 && p.knock === undefined) st.settle = SETTLE_CALLS;
     }
     const rag = st.rag;
+    if (st.settle > 0) {
+      this.setFloor(p.x, p.y, p.z);
+      let first = true;
+      while (st.settle > 0 && (first || performance.now() < this.settleUntil)) {
+        first = false;
+        st.settle--;
+        if (!stepRagdoll(rag, 0.1, this.groundFn)) st.settle = 0;
+      }
+      if (st.settle > 0) {
+        this.hideBody = true;
+        return;
+      }
+    }
     // The sim moves the corpse (its slide, a car pushing it, dragged out of a seat): the body is
     // tethered to it. Its own tumble covers what it can; only what's left past TETHER is a shift (a
     // rigid shift every frame made bodies glide along the road like a sled).
