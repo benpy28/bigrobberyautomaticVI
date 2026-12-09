@@ -6,7 +6,7 @@
  *    and only the nearest of each kind, so the rim never fills up.
  *  - Everything further away is hidden: the full map (M) shows the whole city.
  */
-export type MapIconKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro';
+export type MapIconKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military';
 
 /** The map symbol for a location: the smaller counter shops (tackle, pawn, fish market) share the shop symbol. */
 export function iconFor(kind: string): MapIconKind {
@@ -39,6 +39,7 @@ export const ICON_COLOR: Record<MapIconKind, string> = {
   police: '#37b6ff',
   home: '#7cff6b',
   metro: '#18f0ff',
+  military: '#c9d36a',
 };
 
 export const ICON_LABEL: Record<MapIconKind, string> = {
@@ -50,6 +51,7 @@ export const ICON_LABEL: Record<MapIconKind, string> = {
   police: 'Police station',
   home: 'Your home',
   metro: 'Metro',
+  military: 'Army base (no entry)',
 };
 
 /** The places to draw on a minimap of radius `range` metres around (px, pz). */

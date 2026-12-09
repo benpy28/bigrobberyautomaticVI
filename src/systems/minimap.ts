@@ -30,6 +30,8 @@ export function mapPlaces(sim: Simulation): MapPlace[] {
     if (b) out.push({ kind: 'home', x: b.door.x, z: b.door.z });
   }
   for (const st of metroStations(sim.city)) out.push({ kind: 'metro', x: st.x, z: st.z });
+  const fort = sim.city.base;
+  if (fort) out.push({ kind: 'military', x: (fort.yard.minX + fort.yard.maxX) / 2, z: (fort.yard.minZ + fort.yard.maxZ) / 2 });
   return out;
 }
 
@@ -128,10 +130,34 @@ export class Minimap {
     // Fort Bayview.
     if (c.base) {
       const y = c.base.yard;
+      const x0 = X(y.minX);
+      const y0 = Z(y.maxZ);
+      const w = (y.maxX - y.minX) * SCALE;
+      const h = (y.maxZ - y.minZ) * SCALE;
       g.fillStyle = '#4b5320';
       g.globalAlpha = 0.85;
-      g.fillRect(X(y.minX), Z(y.maxZ), (y.maxX - y.minX) * SCALE, (y.maxZ - y.minZ) * SCALE);
+      g.fillRect(x0, y0, w, h);
+      // Restricted: diagonal warning hatching over the yard, and the fence drawn as a bold dashed line.
+      g.save();
+      g.beginPath();
+      g.rect(x0, y0, w, h);
+      g.clip();
+      g.strokeStyle = 'rgba(214,190,70,0.35)';
+      g.lineWidth = 3 * (SCALE / 2);
+      const step = 14 * SCALE;
+      for (let d = -h; d < w + h; d += step) {
+        g.beginPath();
+        g.moveTo(x0 + d, y0);
+        g.lineTo(x0 + d - h, y0 + h);
+        g.stroke();
+      }
+      g.restore();
       g.globalAlpha = 1;
+      g.strokeStyle = '#e3d06a';
+      g.lineWidth = 2.5 * (SCALE / 2);
+      g.setLineDash([6 * SCALE, 3 * SCALE]);
+      g.strokeRect(x0, y0, w, h);
+      g.setLineDash([]);
     }
     g.fillStyle = '#4a4458';
     for (const bd of c.buildings) g.fillRect(X(bd.box.minX), Z(bd.box.maxZ), (bd.box.maxX - bd.box.minX) * SCALE, (bd.box.maxZ - bd.box.minZ) * SCALE);

@@ -9,7 +9,7 @@ import { clampMapZoom, ICON_LABEL, MapIconKind } from './mapIcons';
 import { drawMapIcon } from './mapDraw';
 import { mapPlaces, Minimap, SCALE } from './minimap';
 
-const LEGEND: MapIconKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'home', 'metro'];
+const LEGEND: MapIconKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'home', 'metro', 'military'];
 
 export class FullMap {
   readonly el: HTMLCanvasElement;
@@ -165,6 +165,22 @@ export class FullMap {
     }
     // Biggest districts first; skip a name that would overlap one already drawn.
     const placed: { x0: number; x1: number; y0: number; y1: number }[] = [];
+    // Fort Bayview first, at every zoom: it's a no-go area, so it must never lose its name.
+    const fort = sim.city.base;
+    if (fort) {
+      const fx = sx((fort.yard.minX + fort.yard.maxX) / 2);
+      // Just outside the fence (south), so the name never covers the yard or its symbol.
+      const fy = sy(fort.yard.minZ) + 14 * dpr;
+      for (const [text, dy, color] of [['FORT BAYVIEW', 0, '#e3d06a'], ['ARMY - NO ENTRY', 15 * dpr, 'rgba(227,208,106,0.8)']] as const) {
+        const w = g.measureText(text).width / 2 + 6 * dpr;
+        placed.push({ x0: fx - w, x1: fx + w, y0: fy + dy - 10 * dpr, y1: fy + dy + 10 * dpr });
+        g.lineWidth = 4 * dpr;
+        g.strokeStyle = 'rgba(11,6,24,0.85)';
+        g.strokeText(text, fx, fy + dy);
+        g.fillStyle = color;
+        g.fillText(text, fx, fy + dy);
+      }
+    }
     for (const [name, s] of [...seen].sort((a, b) => b[1].n - a[1].n)) {
       const x = sx(s.x / s.n);
       const y = sy(s.z / s.n);

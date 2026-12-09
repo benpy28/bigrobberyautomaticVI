@@ -51,3 +51,18 @@ describe('minimap places', () => {
     expect(clampMapZoom(1, 0.5)).toBe(1);
   });
 });
+
+describe('Fort Bayview on the map', () => {
+  it('is a place with its own symbol, in the yard', async () => {
+    const { Simulation } = await import('../src/game/simulation');
+    const { mapPlaces } = await import('../src/systems/minimap');
+    const sim = new Simulation(1);
+    const fort = sim.city.base!;
+    const p = mapPlaces(sim).filter((q) => q.kind === 'military');
+    expect(p).toHaveLength(1);
+    expect(p[0].x).toBeGreaterThan(fort.yard.minX);
+    expect(p[0].x).toBeLessThan(fort.yard.maxX);
+    expect(p[0].z).toBeGreaterThan(fort.yard.minZ);
+    expect(p[0].z).toBeLessThan(fort.yard.maxZ);
+  });
+});

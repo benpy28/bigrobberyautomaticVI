@@ -147,6 +147,30 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
       g.stroke();
       break;
     }
+    case 'military': {
+      // A five-point star on a shield: the army base.
+      g.beginPath();
+      g.moveTo(-4.6, -5);
+      g.lineTo(4.6, -5);
+      g.lineTo(4.6, 0.5);
+      g.quadraticCurveTo(4.6, 4.2, 0, 6);
+      g.quadraticCurveTo(-4.6, 4.2, -4.6, 0.5);
+      g.closePath();
+      g.fill();
+      g.fillStyle = ICON_COLOR.military;
+      g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const rr = i % 2 ? 1.3 : 3.2;
+        const px = Math.cos(a) * rr;
+        const py = Math.sin(a) * rr + 0.2;
+        if (i) g.lineTo(px, py);
+        else g.moveTo(px, py);
+      }
+      g.closePath();
+      g.fill();
+      break;
+    }
   }
   g.restore();
 }
