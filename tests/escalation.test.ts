@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ROADBLOCK_DELAY, Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 import { CHASE_STAR_CAP, HIGH_STAR_RAISE_GAP, WantedSystem } from '../src/systems/wanted';
 
 const DT = 1 / 60;
@@ -116,8 +116,7 @@ describe('mugging victims', () => {
     v.mode = 'idle';
     v.timer = 999;
     const gun = weaponIndex('pistol');
-    sim.player.owned[gun] = true;
-    sim.player.carried[gun] = true;
+    ensureCarried(sim.player, gun);
     sim.player.weapon = gun;
     const input = { ...emptyInput(), cameraYaw: 0, aimYaw: 0 };
     let i = 0;

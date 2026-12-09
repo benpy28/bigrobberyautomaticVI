@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex, type WeaponId } from '../src/player/player';
+import { weaponIndex, type WeaponId, ensureCarried } from '../src/player/player';
 import type { VehicleState } from '../src/vehicle/vehicle';
 import { frontSeats, seatWorld } from '../src/ai/drivers';
 
@@ -42,7 +42,7 @@ function driverPoint(car: VehicleState, part: 'head' | 'chest') {
 /** Stand the player `d` metres from the driver in direction (ux, uz) and fire `weapon` at the target, `n` times at most. */
 function shoot(sim: Simulation, car: VehicleState, ux: number, uz: number, d: number, part: 'head' | 'chest', weapon: WeaponId, n: number) {
   sim.player.weapon = weaponIndex(weapon);
-  sim.player.carried[weaponIndex(weapon)] = true;
+  ensureCarried(sim.player, weaponIndex(weapon));
   const hits: string[] = [];
   const offHit = sim.bus.on('pedHit', (e) => hits.push(e.part));
   let shots = 0;

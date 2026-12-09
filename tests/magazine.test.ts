@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emptyInput, type InputFrame } from '../src/core/input';
-import { createPlayer, selectWeapon, updateWeapon, weaponIndex, WEAPONS, type PlayerState, type WeaponId } from '../src/player/player';
+import { createPlayer, selectWeapon, updateWeapon, weaponIndex, WEAPONS, type PlayerState, type WeaponId, ensureCarried, slotOf } from '../src/player/player';
 import {
   MAGAZINES, magCapacity, npcGunFired, npcGunReady, npcGunTick, npcReloadTime, npcStartRounds, reloadProgress, type GunEvent, type NpcGunHolder,
 } from '../src/player/magazine';
@@ -11,8 +11,7 @@ const DT = 1 / 60;
 function armed(id: WeaponId): PlayerState {
   const p = createPlayer(0, 0);
   const i = weaponIndex(id);
-  p.owned[i] = true;
-  p.carried[i] = true;
+  ensureCarried(p, i);
   p.weapon = i;
   return p;
 }
@@ -131,7 +130,7 @@ describe('player reloading', () => {
   it('switching guns cancels a reload: a magazine keeps its old count, a tube its loaded shells', () => {
     const p = armed('smg');
     const sg = weaponIndex('shotgun');
-    p.owned[sg] = p.carried[sg] = true;
+    ensureCarried(p, sg);
     const smg = weaponIndex('smg');
     p.mags[smg] = 4;
     step(p, { reload: true });
@@ -168,10 +167,11 @@ describe('player reloading', () => {
     const p = armed('lmg');
     const i = p.weapon;
     p.mags[i] = 7;
-    p.carried[i] = false;
+    const k = slotOf(p, i);
+    p.slots[k] = -1;
     p.weapon = weaponIndex('fists');
     step(p, {});
-    p.carried[i] = true;
+    p.slots[k] = i;
     p.weapon = i;
     expect(p.mags[i]).toBe(100);
   });
@@ -192,9 +192,9 @@ describe('reloading in the game', () => {
     sim.peds = [];
     const p = sim.player;
     const smg = weaponIndex('smg');
-    p.owned[smg] = p.carried[smg] = true;
+    ensureCarried(p, smg);
     expect(sim.mode.mode).toBe('onFoot');
-    sim.step({ ...emptyInput(), digit: smg }, DT);
+    sim.step({ ...emptyInput(), digit: slotOf(p, smg) }, DT);
     expect(p.weapon).toBe(smg);
     const starts: number[] = [];
     const ends: number[] = [];

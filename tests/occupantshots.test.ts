@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
 import { SPECS, type VehicleKind } from '../src/vehicle/specs';
-import { weaponIndex, WEAPONS, type WeaponId } from '../src/player/player';
+import { weaponIndex, WEAPONS, type WeaponId, ensureCarried } from '../src/player/player';
 import { frontSeats, seatWorld, SEATED_CHEST, SEATED_HEAD } from '../src/ai/drivers';
 import { glassLine } from '../src/vehicle/bodyBox';
 import type { VehicleState } from '../src/vehicle/vehicle';
@@ -49,7 +49,7 @@ function driverPoint(car: VehicleState, part: 'head' | 'chest') {
 /** Fire through the player's own aim path from `d` m away in direction (ux, uz) from the driver. */
 function shoot(sim: Simulation, car: VehicleState, ux: number, uz: number, d: number, part: 'head' | 'chest', weapon: WeaponId, n: number) {
   sim.player.weapon = weaponIndex(weapon);
-  sim.player.carried[weaponIndex(weapon)] = true;
+  ensureCarried(sim.player, weaponIndex(weapon));
   const hits: string[] = [];
   const off = sim.bus.on('pedHit', (e) => hits.push(e.part));
   let shots = 0;

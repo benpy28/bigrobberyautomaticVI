@@ -45,7 +45,7 @@ describe('criminal record', () => {
   it('saves and restores progress and the record', () => {
     const a = new Simulation(3);
     a.cash = 12345;
-    a.player.owned[5] = true;
+    a.player.locker.push(5);
     a.record.known.bankRobbery = 2;
     a.record.arrests = 3;
     a.step(emptyInput(), 1 / 60);
@@ -53,7 +53,8 @@ describe('criminal record', () => {
     const b = new Simulation(3);
     b.importSave(data);
     expect(b.cash).toBe(12345);
-    expect(b.player.owned[5]).toBe(true);
+    expect(b.player.locker).toEqual([5]);
+    expect(b.player.slots).toEqual(a.player.slots);
     expect(b.record.known.bankRobbery).toBe(2);
     expect(b.record.arrests).toBe(3);
   });

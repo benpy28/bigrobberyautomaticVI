@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { CALL_DELAY_MIN, DetectionSystem, SAFE_HOLD, SAFE_RANGE, type Report } from '../src/systems/detection';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 import type { PedState } from '../src/ai/peds';
 
 const DT = 1 / 60;
@@ -82,7 +82,7 @@ describe('in the city', () => {
   it('shot in the arm with an SMG: they run, never on the phone while you are shooting at them', () => {
     const sim = quiet();
     sim.player.weapon = weaponIndex('smg');
-    sim.player.carried[weaponIndex('smg')] = true;
+    ensureCarried(sim.player, weaponIndex('smg'));
     const p = sim.spawnPed(sim.player.x, sim.player.z + 8);
     p.heading = Math.PI;
     p.armed = false;
@@ -110,7 +110,7 @@ describe('in the city', () => {
   it('a caller already on the phone who is shot at drops the call and runs; the crime is still reported later', () => {
     const sim = quiet();
     sim.player.weapon = weaponIndex('pistol');
-    sim.player.carried[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     const p = sim.spawnPed(sim.player.x + 2, sim.player.z + 14);
     p.heading = Math.PI;
     p.armed = false;

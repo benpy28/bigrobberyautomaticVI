@@ -3,7 +3,7 @@ import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { createPoliceUnit } from '../src/ai/police';
 import { forward } from '../src/core/math';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 import { MUG_TIME } from '../src/game/simulation';
 
 const DT = 1 / 60;
@@ -415,7 +415,7 @@ describe('Shops and clerks', () => {
     expect(sim.inShopMenu()).toBe(false);
     sim.step({ ...emptyInput(), talk: true }, DT);
     expect(sim.inShopMenu()).toBe(true);
-    sim.player.owned[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     sim.player.weapon = weaponIndex('pistol');
     sim.step(emptyInput(), DT);
     expect(sim.inShopMenu()).toBe(false);
@@ -426,7 +426,7 @@ describe('Shops and clerks', () => {
     const clerks = sim.peds.filter((p) => p.fixed);
     expect(clerks.length).toBeGreaterThan(3);
     for (const c of clerks) expect(c.wallet).toBeLessThanOrEqual(80);
-    const owned = [...sim.player.owned];
+    const owned = JSON.stringify([sim.player.slots, sim.player.locker]);
     const c = clerks[0];
     c.alive = false;
     c.mode = 'dead';
@@ -435,7 +435,7 @@ describe('Shops and clerks', () => {
     const cash = sim.cash;
     for (let i = 0; i < 120; i++) sim.step({ ...emptyInput(), rob: true }, DT);
     expect(sim.cash - cash).toBeLessThanOrEqual(80);
-    expect(sim.player.owned).toEqual(owned);
+    expect(JSON.stringify([sim.player.slots, sim.player.locker])).toBe(owned);
   });
 });
 

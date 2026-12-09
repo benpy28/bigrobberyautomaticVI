@@ -85,9 +85,13 @@ export interface PlayerState {
   health: number;
   armor: number;
   weapon: number; // index into WEAPONS
-  owned: boolean[]; // per WEAPONS index: everything you own (kept in your gun locker)
-  /** What you're actually carrying (a subset of owned; fists always). */
-  carried: boolean[];
+  /**
+   * Weapon keys 1-9: the gun (WEAPONS index) in each slot, -1 empty: what you carry. Fists are always
+   * there: an empty key, or the drawn gun's own key, holsters.
+   */
+  slots: number[];
+  /** Your gun locker (one shared stash in every gun store): every gun you own that you aren't carrying, duplicates too. */
+  locker: number[];
   fireCooldown: number;
   /** A single-shot click made while the gun was cycling (seconds it stays queued). */
   fireQueued?: number;
@@ -134,7 +138,7 @@ export interface PlayerState {
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
-    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
+    health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), slots: startSlots(), locker: [],
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, rod: false, worms: 0, lures: 0, bag: {}, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
     mags: fullMags(WEAPON_IDS), reload: null, vault: undefined, limp: 0, armHurt: 0, fallHurt: 0,
@@ -490,40 +494,153 @@ export interface ShotRequest {
   dz: number;
 }
 
-/** Most guns you can carry at once (fists don't count). The rest stay in your locker. */
 /** Aim elevation limit (rad): near straight up or down (a helicopter overhead, the street below a roof). */
 export const AIM_PITCH_LIMIT = 1.45;
-export const CARRY_LIMIT = 4;
+/** Weapon keys 1-9: one gun each. Fists don't take a slot. */
+export const SLOT_COUNT = 9;
+/** Most guns you can carry at once (one per slot). The rest stay in your locker. */
+export const CARRY_LIMIT = SLOT_COUNT;
+const FISTS = 0;
 
-export function carriedCount(p: PlayerState): number {
-  return p.carried.filter((c, i) => c && WEAPONS[i].id !== 'fists').length;
+/** A new player: the old pistol on key 2 (key 1 left empty: it holsters). */
+function startSlots(): number[] {
+  const s = new Array<number>(SLOT_COUNT).fill(-1);
+  s[1] = WEAPONS.findIndex((w) => w.id === 'pistol');
+  return s;
 }
 
-/** Select a carried weapon by index, or cycle with index -2. Returns true if changed. */
+export function carriedCount(p: PlayerState): number {
+  let n = 0;
+  for (const g of p.slots) if (g >= 0) n++;
+  return n;
+}
+
+/** Are you carrying one of these (in any slot)? Fists always. */
+export function carries(p: PlayerState, wi: number): boolean {
+  return wi === FISTS || p.slots.indexOf(wi) >= 0;
+}
+
+/** How many of this gun you own, carried and in the locker. */
+export function ownedCount(p: PlayerState, wi: number): number {
+  let n = 0;
+  for (const g of p.slots) if (g === wi) n++;
+  for (const g of p.locker) if (g === wi) n++;
+  return n;
+}
+
+export function owns(p: PlayerState, wi: number): boolean {
+  return wi === FISTS || ownedCount(p, wi) > 0;
+}
+
+/** First free slot (key 2 first: key 1 is left as the holster key until the others fill up), or -1. */
+export function freeSlot(p: PlayerState): number {
+  for (let k = 1; k < SLOT_COUNT; k++) if (p.slots[k] < 0) return k;
+  return p.slots[0] < 0 ? 0 : -1;
+}
+
+/** A new gun: into a free slot if there is one (returns the slot), else into the locker (-1). */
+export function giveGun(p: PlayerState, wi: number): number {
+  const k = freeSlot(p);
+  if (k >= 0) p.slots[k] = wi;
+  else p.locker.push(wi);
+  return k;
+}
+
+/** Make sure you carry one of these (gives one if not). Returns its slot, or -1 if it went to the locker. */
+export function ensureCarried(p: PlayerState, wi: number): number {
+  if (wi === FISTS) return -1;
+  const k = p.slots.indexOf(wi);
+  return k >= 0 ? k : giveGun(p, wi);
+}
+
+/** The slot holding this gun (the first if you carry two), or -1. */
+export function slotOf(p: PlayerState, wi: number): number {
+  return p.slots.indexOf(wi);
+}
+
+/** Every gun you own (slots then locker), for saves and the record. */
+export function allGuns(p: PlayerState): number[] {
+  return [...p.slots.filter((g) => g >= 0), ...p.locker];
+}
+
+function draw(p: PlayerState, wi: number): boolean {
+  if (wi === p.weapon) return false;
+  p.weapon = wi;
+  p.fireQueued = 0; // a click queued for the old gun never fires the new one
+  cancelReload(p); // a magazine keeps its old count, a tube the shells already in it
+  return true;
+}
+
+/** Weapon key `slot` (0 = key 1): draw that slot's gun; an empty slot or the gun already drawn holsters. */
+export function selectSlot(p: PlayerState, slot: number): boolean {
+  if (p.swimming || slot < 0 || slot >= SLOT_COUNT) return false;
+  const g = p.slots[slot];
+  return draw(p, g < 0 || g === p.weapon ? FISTS : g);
+}
+
+/**
+ * Select a carried weapon by WEAPONS index (fists always), or cycle with index -2: fists, then each
+ * filled slot in key order. Returns true if changed.
+ */
 export function selectWeapon(p: PlayerState, index: number): boolean {
   if (p.swimming) return false;
   if (index === -2) {
-    for (let k = 1; k <= WEAPONS.length; k++) {
-      const i = (p.weapon + k) % WEAPONS.length;
-      if (p.carried[i]) {
-        const changed = i !== p.weapon;
-        p.weapon = i;
-        if (changed) {
-          p.fireQueued = 0; // a click queued for the old gun never fires the new one
-          cancelReload(p); // a magazine keeps its old count, a tube the shells already in it
-        }
-        return changed;
-      }
+    // Where are we in the cycle? -1 = fists.
+    let at = -1;
+    if (p.weapon !== FISTS) at = p.slots.indexOf(p.weapon);
+    for (let k = 1; k <= SLOT_COUNT + 1; k++) {
+      const pos = ((at + 1 + k) % (SLOT_COUNT + 1)) - 1; // -1..8
+      if (pos < 0) return draw(p, FISTS);
+      if (p.slots[pos] >= 0) return draw(p, p.slots[pos]);
     }
     return false;
   }
-  if (index >= 0 && index < WEAPONS.length && p.carried[index] && index !== p.weapon) {
-    p.weapon = index;
-    p.fireQueued = 0;
-    cancelReload(p);
-    return true;
-  }
+  if (index >= 0 && index < WEAPONS.length && carries(p, index)) return draw(p, index);
   return false;
+}
+
+/** Locker: put the gun in `slot` back in the locker (holstering it if drawn). */
+export function stashSlot(p: PlayerState, slot: number): number {
+  const g = p.slots[slot];
+  if (g === undefined || g < 0) return -1;
+  p.slots[slot] = -1;
+  p.locker.push(g);
+  if (p.weapon === g && p.slots.indexOf(g) < 0) draw(p, FISTS);
+  return g;
+}
+
+/** Locker: take locker entry `i` into `slot`; whatever was in that slot goes back in the locker. */
+export function takeFromLocker(p: PlayerState, i: number, slot: number): boolean {
+  if (i < 0 || i >= p.locker.length || slot < 0 || slot >= SLOT_COUNT) return false;
+  const g = p.locker[i];
+  p.locker.splice(i, 1);
+  if (p.slots[slot] >= 0) stashSlot(p, slot);
+  p.slots[slot] = g;
+  return true;
+}
+
+/** Arrested: every gun you carry is taken (the locker is safe). */
+export function confiscateCarried(p: PlayerState): number[] {
+  const taken = p.slots.filter((g) => g >= 0);
+  p.slots.fill(-1);
+  p.weapon = FISTS;
+  return taken;
+}
+
+/**
+ * Old saves had `owned` / `carried` flags per WEAPONS index: carried guns go into slots in catalogue
+ * order (key 2 on), the rest of what you owned into the locker.
+ */
+export function migrateGuns(owned: readonly boolean[], carried: readonly boolean[] | undefined): { slots: number[]; locker: number[] } {
+  const slots = new Array<number>(SLOT_COUNT).fill(-1);
+  const locker: number[] = [];
+  const p = { slots, locker } as PlayerState;
+  for (let i = 0; i < Math.min(owned.length, WEAPONS.length); i++) {
+    if (!owned[i] || i === FISTS) continue;
+    if ((carried ? carried[i] : true) && freeSlot(p) >= 0) giveGun(p, i);
+    else locker.push(i);
+  }
+  return { slots, locker };
 }
 
 /**
@@ -539,7 +656,7 @@ export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => numb
   const w = WEAPONS[p.weapon];
   const cap = magCapacity(w.id);
   // Guns in the locker are always full, so they come back full.
-  refillUncarried(p, p.carried, WEAPON_IDS);
+  refillUncarried(p, p.slots, WEAPON_IDS, p.weapon);
   if (p.reload) {
     const r = p.reload;
     // Pump gun: pulling the trigger stops the reload after the shell in hand, then it fires.

@@ -240,7 +240,7 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
    after you escape: an officer who gets a good look (cars 30 m, on foot 22 m) recognises you. A
    disguise kit clears it.
 5. **A drawn gun is itself noticed** (`brandishing`, one star if reported). The player starts holstered
-   (`Unarmed`, key 1). People who see a gun stare, back off, cower or run.
+   (`Unarmed`; the pistol is on key 2). People who see a gun stare, back off, cower or run.
 8. **Plates.** An incident carries the vehicle involved (`Incident.vehicleId`: any crime done at the wheel, a
    carjacking, a theft); a report WITH a description puts that plate on `hotVehicles` (heard-only calls don't).
    Police cars and the patrol boat are hot the moment you take one (and the body shop won't respray them). A driver
@@ -464,9 +464,15 @@ Stores, gun stores and dealerships open their menu only after you talk to the cl
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
 Clerks carry a little cash (looting one never gives items or guns).
-Gun locker: everything you own (`player.owned`) is stashed in a locker found in every gun store (one
-shared stash); you carry up to 4 guns (`player.carried`, fists free). T at the locker, number keys take
-out / put back. Weapon keys only cycle carried guns. Arrest confiscates carried guns; the locker is safe.
+Weapons: nine slots on keys 1-9 (`player.slots`, a WEAPONS index or -1), one gun each, duplicates allowed (two
+pistols are two guns); the key of the drawn gun, or an empty key, holsters (fists take no slot); Q cycles fists then
+each filled key. A new gun goes on the first free key (2..9, then 1), else into the locker. Gun locker
+(`player.locker`, a list: every gun you own and don't carry, duplicates kept) in every gun store (one shared stash):
+T at the locker, Q picks a gun in it, a number key puts the picked gun on that key (the gun there swaps into the
+locker); with nothing picked a number key puts that key's gun away (`stashSlot` / `takeFromLocker` in `player.ts`).
+Arrest confiscates every carried gun; the locker is safe. Old saves (`owned` / `carried` flags) are migrated by
+`migrateGuns` (carried guns onto keys 2.. in catalogue order, the rest into the locker); saves still write the old
+flags too.
 Shops are spread over the whole map (`locations.ts`: farthest-point coverage after the hand-placed ones, no Rng
 draws): a gun store within ~500 m of anywhere on land, a corner shop within ~300 m, a dealership within ~750 m
 (`tests/shopcoverage.test.ts`). Gun prices are street prices (`GUN_PRICE_CAP` $6,000 except the commented

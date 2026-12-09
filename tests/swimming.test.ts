@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { inlandWaterAt, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_SPEED, swimSurfaceAt } from '../src/player/swim';
-import { createPlayer, stepPlayerOnFoot, updateWeapon, weaponIndex, WEAPONS } from '../src/player/player';
+import { createPlayer, stepPlayerOnFoot, updateWeapon, weaponIndex, WEAPONS, slotOf } from '../src/player/player';
 import { City } from '../src/world/city';
 
 const DT = 1 / 60;
@@ -95,7 +95,7 @@ describe('swimming', () => {
     run(sim, 1.5, { moveZ: 1 });
     expect(sim.player.swimming).toBe(true);
     const pistol = weaponIndex('pistol');
-    sim.step({ ...emptyInput(), digit: pistol }, DT);
+    sim.step({ ...emptyInput(), digit: slotOf(sim.player, pistol) }, DT);
     expect(WEAPONS[sim.player.weapon].id).toBe('fists');
     const shots = sim.counters.shots;
     run(sim, 0.5, { fire: true, firePressed: true });

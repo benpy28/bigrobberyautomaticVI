@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bodyPart, PART_DAMAGE, runOverDamage } from '../src/game/simulation';
-import { createPlayer, selectWeapon, updateWeapon, WEAPONS, weaponIndex } from '../src/player/player';
+import { createPlayer, selectWeapon, updateWeapon, WEAPONS, weaponIndex, ensureCarried } from '../src/player/player';
 import { emptyInput } from '../src/core/input';
 
 const pistol = WEAPONS.find((w) => w.id === 'pistol')!;
@@ -33,7 +33,7 @@ describe('hit zones', () => {
 describe('shooting feels fair', () => {
   const setup = () => {
     const p = createPlayer(0, 0);
-    p.carried[weaponIndex('pistol')] = true;
+    ensureCarried(p, weaponIndex('pistol'));
     p.weapon = weaponIndex('pistol');
     return p;
   };
@@ -48,7 +48,7 @@ describe('shooting feels fair', () => {
   });
   it('a click queued for one gun is dropped when you switch weapons', () => {
     const p = setup();
-    p.carried[weaponIndex('fists')] = true;
+    ensureCarried(p, weaponIndex('fists'));
     const inp = { ...emptyInput(), firePressed: true };
     expect(updateWeapon(p, inp, () => 0.5).length).toBe(1);
     expect(updateWeapon(p, inp, () => 0.5).length).toBe(0); // queued

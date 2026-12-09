@@ -221,7 +221,7 @@ export class Hud {
     } else {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
-      const owned = WEAPONS.map((_x, i) => (p.carried[i] ? `<span class="${i === p.weapon ? 'sel' : ''}">${i + 1 <= 9 ? i + 1 : 0}</span>` : '')).join('');
+      const owned = p.slots.map((g, k) => (g >= 0 ? `<span class="${g === p.weapon ? 'sel' : ''}">${k + 1}</span>` : '')).join('');
       // Rounds in the magazine / unlimited reserve, and a thin line while reloading.
       const cap = magCapacity(wpn.id);
       const prog = reloadProgress(p);
@@ -257,8 +257,8 @@ export class Hud {
       : st > 0 && sim.anonymous ? "Police are searching, but they don't know what you look like. Keep your gun away."
       : '';
     // Early on: how to get your gun out (you start holstered).
-    const gunIdx = p.carried.findIndex((c, i) => c && !WEAPONS[i].melee);
-    const drawHint = !v && sim.time < 40 && wpn.melee && gunIdx >= 0 && !sim.death ? `Your ${WEAPONS[gunIdx].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunIdx + 1} or Q`} to draw it` : '';
+    const gunKey = p.slots.findIndex((g) => g >= 0 && !WEAPONS[g].melee);
+    const drawHint = !v && sim.time < 40 && wpn.melee && gunKey >= 0 && !sim.death ? `Your ${WEAPONS[p.slots[gunKey]].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunKey + 1} or Q`} to draw it` : '';
     const line = jm ? jm.label : hunt || drawHint;
     setText(this.objective, line);
     this.objective.style.display = line ? 'block' : 'none';
@@ -276,19 +276,18 @@ export class Hud {
 
     // Gun locker.
     if (sim.lockerOpen) {
-      const rows = WEAPONS.map((w, i) => ({ w, i })).filter(({ w, i }) => p.owned[i] && w.id !== 'fists');
-      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${rows
-        .map(({ w, i }) => `<div class="item ${p.carried[i] ? 'owned' : ''}"><b>${i + 1 <= 9 ? i + 1 : 0}</b> ${w.label}<span>${p.carried[i] ? 'CARRYING' : 'IN LOCKER'}</span></div>`)
-        .join('') || '<div class="item">Empty. Guns you buy end up here.</div>'}<div class="pager">Number key: take out / put back · carry up to 4</div>`);
+      const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
+      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
+        || '<div class="item">Locker empty. Guns you buy end up on a free key, or here.</div>';
+      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''}</div>`);
       this.shop.style.display = 'block';
     } else if (sim.inShopMenu()) {
       const { entries, page, pages } = sim.shopPageEntries();
       const l = sim.nearLocation!;
       setHtml(this.shop, `<div class="shop-title">${l.name}</div>${entries
         .map((e, i) => {
-          const owned = e.id.startsWith('w:') && p.owned[Number(e.id.slice(2))];
           const afford = e.sell || sim.cash >= e.price;
-          return `<div class="item ${owned ? 'owned' : afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${owned ? 'OWNED' : `${e.sell ? '+' : ''}$${e.price.toLocaleString()}`}</span><em>${e.detail}</em></div>`;
+          return `<div class="item ${afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${e.sell ? '+' : ''}$${e.price.toLocaleString()}</span><em>${e.detail}</em></div>`;
         })
         .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`);
       this.shop.style.display = 'block';

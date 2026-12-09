@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 import { bulletHitsCar } from '../src/vehicle/bullets';
 import { createVehicle, stepVehicle, type VehicleState } from '../src/vehicle/vehicle';
 import { rolloverJolt } from '../src/vehicle/rollover';
@@ -122,7 +122,7 @@ describe('your rounds on other cars', () => {
   it('rounds into the front hole the radiator: the engine loses power', () => {
     const sim = empty();
     const car = onStreet(sim, 'sedan');
-    sim.player.owned[weaponIndex('pistol')] = sim.player.carried[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     sim.player.weapon = weaponIndex('pistol');
     // Stand 8 m ahead of the grille, aim at the bonnet line (0.7 m up).
     sim.player.x = car.x;

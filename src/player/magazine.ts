@@ -154,8 +154,8 @@ export function reloadProgress(h: MagHolder): number {
 }
 
 /** Guns you aren't carrying (in the locker, never picked up) are always full. */
-export function refillUncarried(h: MagHolder, carried: readonly boolean[], ids: readonly WeaponId[]): void {
-  for (let i = 0; i < ids.length; i++) if (!carried[i]) h.mags[i] = magCapacity(ids[i]);
+export function refillUncarried(h: MagHolder, slots: readonly number[], ids: readonly WeaponId[], drawn = -1): void {
+  for (let i = 0; i < ids.length; i++) if (i !== drawn && slots.indexOf(i) < 0) h.mags[i] = magCapacity(ids[i]);
 }
 
 // ------------------------------------------------------------------ NPC shooters

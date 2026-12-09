@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { pedRunOverDamage, Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 import { strikeDamage, strikeKnocksDown, strikePath, StreetProps } from '../src/world/knockdown';
 import type { City } from '../src/world/city';
 
@@ -82,7 +82,7 @@ describe('people knocked off their feet', () => {
     sim.player.x = s.x;
     sim.player.z = s.z;
     sim.player.heading = 0;
-    sim.player.owned[weaponIndex('bat')] = sim.player.carried[weaponIndex('bat')] = true;
+    ensureCarried(sim.player, weaponIndex('bat'));
     sim.player.weapon = weaponIndex('bat');
     const p = sim.spawnPed(s.x, s.z + 1.5);
     p.health = 300;

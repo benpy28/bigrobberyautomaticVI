@@ -3,7 +3,7 @@ import { Simulation, WEAPON_PICKUP_TTL } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { hurtPed } from '../src/ai/peds';
 import { WATER_DROP } from '../src/world/city';
-import { carriedCount, CARRY_LIMIT, weaponIndex, WEAPONS } from '../src/player/player';
+import { carriedCount, CARRY_LIMIT, weaponIndex, WEAPONS, owns, carries, giveGun } from '../src/player/player';
 
 const DT = 1 / 60;
 const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
@@ -50,27 +50,22 @@ describe('dropped weapons', () => {
   it('walk over a gun to pick it up (carried if there is room)', () => {
     const sim = quiet();
     const rifle = weaponIndex('rifle');
-    expect(sim.player.owned[rifle]).toBe(false);
+    expect(owns(sim.player, rifle)).toBe(false);
     const pk = sim.dropWeapon(sim.player.x - 4, sim.player.z, 'rifle')!;
     run(sim, 2, { moveZ: 1, cameraYaw: -Math.PI / 2 });
     expect(sim.pickups.includes(pk)).toBe(false);
-    expect(sim.player.owned[rifle]).toBe(true);
-    expect(sim.player.carried[rifle]).toBe(true);
+    expect(carries(sim.player, rifle)).toBe(true);
   });
 
   it('with your hands full the gun stays on the ground', () => {
     const sim = quiet();
     const p = sim.player;
-    for (const id of ['smg', 'shotgun', 'revolver'] as const) {
-      p.owned[weaponIndex(id)] = true;
-      p.carried[weaponIndex(id)] = true;
-    }
+    for (const id of ['smg', 'shotgun', 'revolver', 'bat', 'knife', 'smg', 'shotgun', 'revolver'] as const) giveGun(p, weaponIndex(id));
     expect(carriedCount(p)).toBe(CARRY_LIMIT);
     const pk = sim.dropWeapon(p.x - 1, p.z, 'rifle')!;
     run(sim, 0.5, { moveZ: 1, cameraYaw: -Math.PI / 2 });
     expect(sim.pickups.includes(pk)).toBe(true);
-    expect(p.carried[weaponIndex('rifle')]).toBe(false);
-    expect(p.owned[weaponIndex('rifle')]).toBe(false);
+    expect(owns(p, weaponIndex('rifle'))).toBe(false);
   });
 
   it('dropped guns are gone after ~2 minutes', () => {

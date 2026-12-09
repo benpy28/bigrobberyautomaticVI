@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { hurtPed } from '../src/ai/peds';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried, slotOf } from '../src/player/player';
 
 const DT = 1 / 60;
 const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
@@ -68,10 +68,11 @@ describe('bodies and investigations', () => {
     const sim = quiet();
     secretKill(sim);
     sim.investigation = { x: sim.player.x, z: sim.player.z, t: 0, crime: 'pedKilled' };
-    sim.player.owned[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     const cop = sim.spawnPed(sim.player.x, sim.player.z + 10, 'cop');
     cop.heading = Math.PI; // facing the player
-    run(sim, 0.5, { digit: weaponIndex('pistol') });
+    sim.step({ ...emptyInput(), digit: slotOf(sim.player, weaponIndex('pistol')) }, 1 / 60); // draw it (one key press)
+    run(sim, 0.5);
     expect(sim.wanted.stars).toBeGreaterThanOrEqual(2);
     expect(sim.liveFix).toBe(true);
     expect(sim.record.known.pedKilled).toBe(1);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
-import { WEAPONS, weaponIndex } from '../src/player/player';
+import { WEAPONS, weaponIndex, ensureCarried, slotOf } from '../src/player/player';
 import { CRIME_HEAT, STAR_THRESHOLDS } from '../src/systems/wanted';
 
 const DT = 1 / 60;
@@ -55,9 +55,9 @@ describe('trespass, burglary, vandalism', () => {
     expect(charged(sim, 'trespass')).toBe(0);
     const sim2 = quiet();
     inside(sim2, 'office');
-    sim2.player.owned[weaponIndex('pistol')] = true;
-    sim2.player.carried[weaponIndex('pistol')] = true;
-    run(sim2, 4, { digit: weaponIndex('pistol') });
+    ensureCarried(sim2.player, weaponIndex('pistol'));
+    sim2.step({ ...emptyInput(), digit: slotOf(sim2.player, weaponIndex('pistol')) }, 1 / 60); // draw it (one key press)
+    run(sim2, 4);
     expect(charged(sim2, 'trespass')).toBe(1);
   });
 

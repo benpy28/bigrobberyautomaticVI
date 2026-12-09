@@ -19,7 +19,7 @@
 import './touch.css';
 import type { Simulation } from '../game/simulation';
 import type { InputManager } from '../core/input';
-import { WEAPONS } from '../player/player';
+import { WEAPONS, carriedCount } from '../player/player';
 import { magCapacity } from '../player/magazine';
 import {
   applyTouchMove, clampKnob, emptyPad, isTap, menuDigit, pinchToWheel, promptActions, stickVector, STICK_RADIUS,
@@ -392,7 +392,7 @@ export class TouchControls {
     if (b === 'gas') this.pad.gas = down;
     else if (b === 'brake') this.pad.brake = down;
     else if (b === 'weapon') {
-      if (!down) input.virtualTap(heldMs > 450 ? 'Digit1' : 'KeyQ'); // tap: next gun, hold: holster
+      if (!down) input.virtualTap(heldMs > 450 ? 'Digit0' : 'KeyQ'); // tap: next gun, hold: holster (key 0)
     } else if (down) {
       const tap = TAP[b];
       if (tap) input.virtualTap(tap);
@@ -461,7 +461,7 @@ export class TouchControls {
       dead: !!sim.death,
       tank: v?.spec.kind === 'tank',
       armed: !wpn.melee,
-      carried: p.carried.filter(Boolean).length,
+      carried: carriedCount(p) + 1, // + fists
       reloadable: !p.reload && p.mags[p.weapon] < magCapacity(wpn.id),
       menu: sim.inShopMenu() || sim.lockerOpen,
       wanted: sim.wanted.stars > 0,

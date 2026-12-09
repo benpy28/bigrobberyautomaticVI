@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { createPoliceUnit } from '../src/ai/police';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried } from '../src/player/player';
 
 const DT = 1 / 60;
 const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
@@ -83,7 +83,7 @@ describe('one assault per victim per 6 s', () => {
 
   it("shooting a police car's bodywork is attacking the police: the crew gets out", () => {
     const sim = quiet();
-    sim.player.owned[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     const car = sim.spawnVehicle('cruiser', sim.player.x + 15, sim.player.z, 0);
     car.driver = 'police';
     const u = createPoliceUnit(car.id, 'patrol', 0, 1, 1);

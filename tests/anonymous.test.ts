@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
-import { weaponIndex } from '../src/player/player';
+import { weaponIndex, ensureCarried, slotOf } from '../src/player/player';
 import { DetectionSystem, Report } from '../src/systems/detection';
 import { cooldownFor, STAR_THRESHOLDS, WantedSystem } from '../src/systems/wanted';
 
@@ -87,11 +87,11 @@ describe('an anonymous search', () => {
   it('pull a gun in front of them and they know who they are looking for', () => {
     const sim = quiet();
     anonymousSearch(sim);
-    sim.player.owned[weaponIndex('pistol')] = true;
-    sim.player.carried[weaponIndex('pistol')] = true;
+    ensureCarried(sim.player, weaponIndex('pistol'));
     const cop = sim.spawnPed(sim.player.x, sim.player.z + 10, 'cop');
     cop.heading = Math.PI;
-    run(sim, 0.6, { digit: weaponIndex('pistol') });
+    sim.step({ ...emptyInput(), digit: slotOf(sim.player, weaponIndex('pistol')) }, 1 / 60); // draw it (one key press)
+    run(sim, 0.6);
     expect(sim.anonymous).toBe(false);
     expect(sim.liveFix).toBe(true);
   });

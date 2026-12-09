@@ -14,7 +14,7 @@ import type { FootBox, FootWorld } from '../core/footCollision';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
-  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId, WeaponSpec, AIM_PITCH_LIMIT,
+  PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, selectSlot, SLOT_COUNT, giveGun, carries, owns, stashSlot, takeFromLocker, migrateGuns, freeSlot, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, weaponIndex, startSwimming, WeaponId, WeaponSpec, AIM_PITCH_LIMIT,
 } from '../player/player';
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
 import { pageCount, pageOf, pawnStock, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
@@ -179,6 +179,9 @@ export interface SaveData {
   cash: number;
   owned: boolean[];
   carried?: boolean[];
+  /** Weapon keys 1-9 (WEAPONS index or -1) and the gun locker (duplicates allowed). Saves without them are migrated. */
+  slots?: number[];
+  locker?: number[];
   armor: number;
   scanner: boolean;
   record: CrimeRecord;
@@ -1240,7 +1243,10 @@ export class Simulation {
           break;
         }
         if (!this.inShopMenu()) {
-          if (input.digit >= 0) selectWeapon(p, input.digit);
+          if (input.digit >= 0) {
+            if (input.digit < SLOT_COUNT) selectSlot(p, input.digit);
+            else selectWeapon(p, 0); // 0: holster
+          }
           if (input.cycleWeapon) selectWeapon(p, -2);
         }
         const wasSwimming = p.swimming;
@@ -4214,30 +4220,47 @@ export class Simulation {
     return false;
   }
 
-  /** Locker menu: number keys take a gun out or put it back. */
+  /**
+   * The gun in the locker picked to go into a slot (index into player.locker), or -1: nothing picked,
+   * and a slot number puts that slot's gun away.
+   */
+  lockerPick = -1;
+
+  /**
+   * Locker menu. Q picks the next gun in the locker (then back to "nothing picked"); a number key puts the
+   * picked gun on that weapon key (whatever was there goes into the locker). With nothing picked, a number
+   * key puts that key's gun back in the locker.
+   */
   private stepLocker(input: InputFrame): void {
     const near = this.nearLocker();
     if (!near || this.death) {
       this.lockerOpen = false;
+      this.lockerPick = -1;
       return;
     }
     if (input.talk && !this.lockerOpen) {
       this.lockerOpen = true;
+      this.lockerPick = this.player.locker.length ? 0 : -1;
       return;
     }
-    if (!this.lockerOpen || input.digit < 0) return;
+    if (!this.lockerOpen) return;
     const p = this.player;
-    const i = input.digit;
-    if (i >= WEAPONS.length || !p.owned[i] || WEAPONS[i].id === 'fists') return;
-    if (p.carried[i]) {
-      p.carried[i] = false;
-      if (p.weapon === i) p.weapon = weaponIndex('fists');
-      this.notify(`${WEAPONS[i].label} put in your locker`);
-    } else if (carriedCount(p) >= CARRY_LIMIT) {
-      this.notify(`You can carry ${CARRY_LIMIT} guns. Put one back first.`);
-    } else {
-      p.carried[i] = true;
-      this.notify(`Took the ${WEAPONS[i].label}`);
+    if (this.lockerPick >= p.locker.length) this.lockerPick = -1;
+    if (input.cycleWeapon) {
+      this.lockerPick = this.lockerPick + 1 < p.locker.length ? this.lockerPick + 1 : -1;
+      return;
+    }
+    const k = input.digit;
+    if (k < 0 || k >= SLOT_COUNT) return;
+    if (this.lockerPick >= 0) {
+      const g = p.locker[this.lockerPick];
+      const old = p.slots[k];
+      takeFromLocker(p, this.lockerPick, k);
+      this.notify(`${WEAPONS[g].label} on key ${k + 1}${old >= 0 ? ` (${WEAPONS[old].label} into the locker)` : ''}`);
+      this.lockerPick = p.locker.length ? Math.min(this.lockerPick, p.locker.length - 1) : -1;
+    } else if (p.slots[k] >= 0) {
+      const g = stashSlot(p, k);
+      this.notify(`${WEAPONS[g].label} put in your locker`);
     }
   }
 
@@ -5958,8 +5981,11 @@ export class Simulation {
       version: 1,
       seed: this.city.seed,
       cash: this.cash,
-      owned: [...this.player.owned],
-      carried: [...this.player.carried],
+      // Flags kept for older builds reading this save; slots + locker are the real thing.
+      owned: WEAPONS.map((_w, i) => owns(this.player, i)),
+      carried: WEAPONS.map((_w, i) => carries(this.player, i)),
+      slots: [...this.player.slots],
+      locker: [...this.player.locker],
       armor: this.player.armor,
       scanner: this.player.scanner,
       record: JSON.parse(JSON.stringify(this.record)),
@@ -5982,26 +6008,31 @@ export class Simulation {
    */
   ensureSidearm(): void {
     const p = this.player;
-    if (p.owned.some((o, i) => o && !WEAPONS[i].melee)) {
-      if (!p.carried.some((c, i) => c && !WEAPONS[i].melee)) this.notify('Your guns are in your locker at any gun store (T at the locker)');
+    const gun = (g: number) => g >= 0 && !WEAPONS[g].melee;
+    if (p.slots.some(gun) || p.locker.some(gun)) {
+      if (!p.slots.some(gun)) this.notify('Your guns are in your locker at any gun store (T at the locker)');
       return;
     }
-    const pistol = weaponIndex('pistol');
-    p.owned[pistol] = true;
-    p.carried[pistol] = true;
-    this.notify('You dug out your spare pistol (press 2 or Q to draw it)');
+    const k = giveGun(p, weaponIndex('pistol'));
+    this.notify(`You dug out your spare pistol (press ${k >= 0 ? k + 1 : 'Q'} to draw it)`);
   }
 
   importSave(d: SaveData): void {
     if (d.version !== 1) return;
     this.cash = d.cash;
-    if (d.carried) d.carried.forEach((c, i) => {
-      if (i < this.player.carried.length) this.player.carried[i] = c;
-    });
-    d.owned.forEach((o, i) => {
-      if (i < this.player.owned.length) this.player.owned[i] = o;
-      if (!d.carried && i < this.player.carried.length) this.player.carried[i] = o; // old saves: carry everything
-    });
+    const p = this.player;
+    if (Array.isArray(d.slots)) {
+      // Weapon keys and locker (gun instances; duplicates allowed).
+      const ok = (g: unknown): g is number => typeof g === 'number' && Number.isInteger(g) && g > 0 && g < WEAPONS.length;
+      p.slots = Array.from({ length: SLOT_COUNT }, (_x, k) => (ok(d.slots![k]) ? d.slots![k] : -1));
+      p.locker = (d.locker ?? []).filter(ok);
+    } else {
+      // Older saves: owned / carried flags per gun (and before that, everything owned was carried).
+      const m = migrateGuns(d.owned ?? [], d.carried);
+      p.slots = m.slots;
+      p.locker = m.locker;
+    }
+    p.weapon = 0;
     this.player.armor = d.armor;
     this.player.scanner = d.scanner;
     this.record = d.record;
@@ -6828,24 +6859,23 @@ export class Simulation {
 
   private fullHandsNotified = new Set<number>();
 
-  /** Walk over a gun to take it: carried if you've room (CARRY_LIMIT), else it stays where it is. */
+  /** Walk over a gun to take it: onto a free weapon key if you have one, else it stays where it is. */
   private takeWeapon(pk: Pickup): void {
     const p = this.player;
     const wi = pk.weapon ?? weaponIndex('pistol');
     const w = WEAPONS[wi];
-    if (p.carried[wi]) return; // already carrying one: leave it
-    if (carriedCount(p) >= CARRY_LIMIT) {
+    if (carries(p, wi)) return; // already carrying one: leave it
+    if (freeSlot(p) < 0) {
       if (!this.fullHandsNotified.has(pk.id)) {
         this.fullHandsNotified.add(pk.id);
-        this.notify(`Can't carry the ${w.label}: you've got ${CARRY_LIMIT} guns already`);
+        this.notify(`Can't carry the ${w.label}: all ${CARRY_LIMIT} weapon keys are taken`);
       }
       return;
     }
-    p.owned[wi] = true;
-    p.carried[wi] = true;
+    const k = giveGun(p, wi);
     pk.taken = Infinity;
     this.fullHandsNotified.delete(pk.id);
-    this.notify(`Picked up a ${w.label}. Press ${wi + 1 <= 9 ? wi + 1 : 0} to draw it`);
+    this.notify(`Picked up a ${w.label}. Press ${k + 1} to draw it`);
   }
 
   private buy(item: ShopEntry, l: GameLocation): void {
@@ -6873,10 +6903,6 @@ export class Simulation {
       this.notify('You already have a fishing rod');
       return;
     }
-    if (kind === 'w' && this.player.owned[Number(arg)]) {
-      this.notify(`You already own the ${item.label}`);
-      return;
-    }
     if (kind === 'item' && arg === 'scanner' && this.player.scanner) {
       this.notify('You already have a scanner');
       return;
@@ -6888,11 +6914,10 @@ export class Simulation {
     this.addCash(-item.price, `Bought ${item.label}`);
     if (kind === 'w') {
       const wi = Number(arg);
-      this.player.owned[wi] = true;
-      if (carriedCount(this.player) < CARRY_LIMIT) {
-        this.player.carried[wi] = true;
-        this.notify(`${item.label} bought. Press ${wi + 1 <= 9 ? wi + 1 : 0} to draw it (1 to holster)`);
-      } else this.notify(`${item.label} bought and put in your gun locker (you're carrying ${CARRY_LIMIT} already)`);
+      // Another of the same is fine: every gun is its own (the locker keeps duplicates).
+      const k = giveGun(this.player, wi);
+      if (k >= 0) this.notify(`${item.label} bought. Press ${k + 1} to draw it (press it again to holster)`);
+      else this.notify(`${item.label} bought and put in your gun locker (all ${CARRY_LIMIT} weapon keys are taken)`);
     } else if (kind === 'armor') {
       this.player.armor = Math.max(this.player.armor, arg ? Number(arg) : ARMOR_AMOUNT);
     } else if (kind === 'tool') {
@@ -7359,9 +7384,13 @@ export class Simulation {
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
       // Arrested: the guns you had on you are confiscated; your locker is untouched.
-      owned: kind === 'cuffed' ? this.player.owned.map((o, i) => o && (WEAPONS[i].id === 'fists' || !this.player.carried[i])) : this.player.owned,
-      carried: kind === 'cuffed' ? WEAPONS.map((w) => w.id === 'fists') : this.player.carried,
+      slots: kind === 'cuffed' ? new Array<number>(SLOT_COUNT).fill(-1) : [...this.player.slots],
+      locker: this.player.locker,
       scanner: this.player.scanner,
+      rod: this.player.rod,
+      worms: this.player.worms,
+      lures: this.player.lures,
+      bag: this.player.bag,
       hunger: Math.max(40, this.player.hunger),
       energy: Math.max(40, this.player.energy),
     };

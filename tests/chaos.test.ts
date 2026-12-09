@@ -13,7 +13,7 @@ function chaos(seed: number, seconds: number) {
   const sim = new Simulation(seed);
   const rng = new Rng(seed * 31 + 7);
   sim.cash = 200000;
-  sim.player.owned = WEAPONS.map(() => true);
+  sim.player.locker = WEAPONS.map((_w, i) => i).filter((i) => i > 0); // every gun in the locker
   let input: InputFrame = emptyInput();
   for (let i = 0; i < seconds * 60; i++) {
     if (i % 30 === 0) {

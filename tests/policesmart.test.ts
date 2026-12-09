@@ -8,6 +8,7 @@ import type { AiContext } from '../src/ai/context';
 import type { PedState } from '../src/ai/peds';
 import { Rng } from '../src/core/rng';
 import type { Report } from '../src/systems/detection';
+import { carriedCount, weaponIndex } from '../src/player/player';
 
 const DT = 1 / 60;
 
@@ -231,23 +232,25 @@ describe('reports', () => {
 describe('your sidearm', () => {
   it('you start with a pistol (holstered)', () => {
     const sim = new Simulation(4);
-    const pistol = sim.player.owned.findIndex((o, i) => o && i > 0);
-    expect(pistol).toBeGreaterThan(0);
-    expect(sim.player.carried[pistol]).toBe(true);
+    expect(sim.player.slots.filter((g) => g === weaponIndex('pistol')).length).toBe(1);
+    expect(sim.player.weapon).toBe(0);
   });
 
   it('after an arrest that took every gun, or loading such a save, you still have a pistol', () => {
     const sim = new Simulation(4);
     const save = sim.exportSave();
+    // An old-format save (no slots / locker) that owns nothing but fists.
     save.owned = save.owned.map((_o, i) => i === 0);
     save.carried = save.carried!.map((_o, i) => i === 0);
+    delete save.slots;
+    delete save.locker;
     const fresh = new Simulation(4);
     fresh.importSave(save);
-    expect(fresh.player.carried.filter(Boolean).length).toBe(2);
+    expect(carriedCount(fresh.player)).toBe(1);
     // Arrested with it on you: confiscated, then the spare comes out again.
     fresh.death = { kind: 'cuffed', timer: 0.01 };
     fresh.step(emptyInput(), DT);
     expect(fresh.death).toBeNull();
-    expect(fresh.player.carried.filter(Boolean).length).toBe(2);
+    expect(carriedCount(fresh.player)).toBe(1);
   });
 });

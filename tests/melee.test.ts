@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { weaponIndex, type WeaponId } from '../src/player/player';
+import { weaponIndex, type WeaponId, ensureCarried } from '../src/player/player';
 import { GLASS_BIT } from '../src/vehicle/bullets';
 
 const DT = 1 / 60;
@@ -16,7 +16,7 @@ function empty(seed = 12): Simulation {
 }
 
 function arm(sim: Simulation, w: WeaponId): void {
-  sim.player.owned[weaponIndex(w)] = sim.player.carried[weaponIndex(w)] = true;
+  ensureCarried(sim.player, weaponIndex(w));
   sim.player.weapon = weaponIndex(w);
 }
 

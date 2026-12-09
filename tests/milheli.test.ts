@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createHelicopter, HELI_HEALTH, heliRayHit } from '../src/ai/heli';
 import { emptyInput } from '../src/core/input';
 import { Simulation } from '../src/game/simulation';
-import { AIM_PITCH_LIMIT, createPlayer, updateWeapon, weaponIndex, WEAPONS } from '../src/player/player';
+import { AIM_PITCH_LIMIT, createPlayer, updateWeapon, weaponIndex, WEAPONS, ensureCarried } from '../src/player/player';
 import { insideBase } from '../src/world/military';
 
 const DT = 1 / 60;
@@ -12,8 +12,7 @@ describe('aiming at any angle', () => {
     for (const pitch of [1.4, -1.4, 0.8, -0.8]) {
       const p = createPlayer(0, 0);
       const gun = weaponIndex('revolver');
-      p.owned[gun] = true;
-      p.carried[gun] = true;
+      ensureCarried(p, gun);
       p.weapon = gun;
       const shots = updateWeapon(p, { ...emptyInput(), fire: true, firePressed: true, aim: true, aimYaw: 0, aimPitch: pitch }, () => 0.5);
       expect(shots.length).toBe(1);
