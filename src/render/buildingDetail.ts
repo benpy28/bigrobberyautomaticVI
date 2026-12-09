@@ -19,6 +19,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Building, City } from '../world/city';
 import { CEILING } from '../world/interiors';
 import { fireEscapes } from '../world/roofs';
+import { roofHash, roofLayouts } from '../world/roofProps';
 import { facadeTime, gH, windowAt, windowLayout } from './facade';
 import { AD_CELLS, AD_COLS, AD_ROWS, SIGN_ASPECT, SIGN_COLS, SIGN_KIND, SIGN_ROWS, SIGN_TO_LET, adAtlas, signAtlas } from './signAtlas';
 
@@ -26,15 +27,10 @@ import { AD_CELLS, AD_COLS, AD_ROWS, SIGN_ASPECT, SIGN_COLS, SIGN_KIND, SIGN_ROW
 const FLOOR0 = CEILING + 0.6;
 const FLOOR_H = 3.4;
 const BAY = 3.1;
-/** The existing roof membrane sits this far above the building top. */
-const ROOF_UP = 0.66;
 
 // ---------------------------------------------------------------------------
-// Deterministic per-building hash (renderer-only, but stable between runs).
-function hash(i: number, k: number): number {
-  const s = Math.sin(i * 127.1 + k * 311.7 + 17.3) * 43758.5453;
-  return s - Math.floor(s);
-}
+// Deterministic per-building hash (stable between runs; the roof layout uses the same one).
+const hash = roofHash;
 const pick = <T,>(arr: T[], h: number): T => arr[Math.floor(h * arr.length) % arr.length];
 const shade = (c: number, k: number): number => new THREE.Color(c).multiplyScalar(k).getHex();
 const lum = (c: number): number => {
@@ -1267,6 +1263,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   }
 
   const faces = city.buildings.map(facesOf);
+  /** What stands on each flat roof: the simulation's layout (roofProps.ts), so it is all solid. */
+  const roofs = roofLayouts(city);
   /** Buildings with a shop sign hanging 0.35 m off the wall over the door. */
   const signed = new Set(city.locations.map((l) => l.building));
   computeExposure(city, faces);
@@ -1924,10 +1922,11 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     }
 
-    // ---- Roofs: parapet coping, plant, tanks, bulkheads, skylights, dishes, rails.
-    if (!flatRoof) return;
-    const roofY = top + ROOF_UP;
-    const tall = b.height > 30;
+    // ---- Roofs: parapet coping, plant, tanks, bulkheads, skylights, dishes, rails. The layout is the
+    // simulation's (roofProps.ts): everything drawn here is solid to someone walking on the roof.
+    const L = roofs[i];
+    if (!flatRoof || !L) return;
+    const roofY = L.deck;
     // Parapet walls with a coping on top.
     {
       const ph = style === 'tower' ? 1.1 : 0.45 + H(160) * 0.9;
@@ -1950,49 +1949,6 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         }
       }
     }
-    // Free spots on the roof (rejection sampling around things already there).
-    const taken: [number, number, number][] = [];
-    if (b.roof === 1) taken.push([bx0 + bw * 0.2, bz0, 2.2]);
-    if (b.roof === 2) taken.push([bx0, bz0 + bd * 0.2, bw * 0.3 + 1.2]);
-    if (b.roof === 3 || style === 'waterfront') taken.push([bx0, bz0, 1.4]);
-    if (style === 'terrace') for (const s of [-1, 1]) taken.push([bx0 + f.tx * s * f.w * 0.3, bz0 + f.tz * s * f.w * 0.3, 1.2]);
-    let seed = 40;
-    const spot = (r: number): [number, number] | null => {
-      for (let tries = 0; tries < 12; tries++) {
-        const x = b.box.minX + 0.9 + r + H(seed++) * Math.max(0, bw - 1.8 - 2 * r);
-        const z = b.box.minZ + 0.9 + r + H(seed++) * Math.max(0, bd - 1.8 - 2 * r);
-        if (bw - 1.8 < 2 * r || bd - 1.8 < 2 * r) return null;
-        if (taken.every(([tx, tz, tr]) => Math.hypot(tx - x, tz - z) > tr + r)) {
-          taken.push([x, z, r]);
-          return [x, z];
-        }
-      }
-      return null;
-    };
-
-    // Rooftop extension set back from the street: glazed walls, a thin overhanging roof,
-    // a terrace rail along the front. Breaks up the roofline of the mid-rise blocks.
-    if (style !== 'tower' && b.height > 11 && bw > 9 && bd > 9 && H(170) < 0.25) {
-      const back = 2.6;
-      const w = (f.alongX ? bw : bd) - 2.2;
-      const d2 = (f.alongX ? bd : bw) - back - 1.4;
-      if (w > 5 && d2 > 4) {
-        const ph2 = 3.1;
-        // Centre: shifted back from the street face by half the setback.
-        const [cx3, cz3] = P(f, 0, -(back + d2 / 2));
-        const sx = f.alongX ? w : d2;
-        const sz = f.alongX ? d2 : w;
-        curtain.add(cx3, roofY + ph2 / 2, cz3, sx, ph2, sz, pick([0x46505a, 0x3c4a52, 0x58606a], H(171)));
-        stoneFar.add(cx3, roofY + ph2 + 0.12, cz3, sx + 0.9, 0.24, sz + 0.9, 0xd8d6d0);
-        const n = Math.floor(w / 2);
-        for (let k = 0; k < n; k++) {
-          const [rx2, rz2] = P(f, -w / 2 + 1 + k * 2 + (w - n * 2) / 2, -0.6);
-          roofRail.add(rx2, roofY + 0.4, rz2, 1, 0.9, 1, 0x2a2c30, f.ry);
-        }
-        taken.push([cx3, cz3, Math.max(sx, sz) * 0.6]);
-      }
-    }
-
     // Tower crowns first (they take the middle of the roof).
     if (style === 'tower') {
       const kind = Math.floor(H(50) * 3);
@@ -2079,41 +2035,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         }
         beacon.add(bx0, y + h + 0.8, bz0, 0.35, 0.35, 0.35, 0xff2020);
       }
-      taken.push([bx0, bz0, Math.min(bw, bd) * 0.45]);
       // Aviation lights on the corners, a window-cleaning crane.
       for (const [cx2, cz2] of [[b.box.minX + 0.4, b.box.minZ + 0.4], [b.box.maxX - 0.4, b.box.maxZ - 0.4], [b.box.minX + 0.4, b.box.maxZ - 0.4], [b.box.maxX - 0.4, b.box.minZ + 0.4]]) {
         beacon.add(cx2, roofY + 1.35, cz2, 0.18, 0.18, 0.18, 0xff3020);
       }
-      const bm = spot(1.6);
-      if (bm) {
-        metal.add(bm[0], roofY + 0.9, bm[1], 1.8, 1.8, 1.8, 0xd8dade);
-        metal.add(bm[0], roofY + 2.2, bm[1] + 2.5, 0.3, 0.3, 6, 0xd8dade);
-      }
     }
 
     const area = bw * bd;
-    // Stair / lift bulkhead with a door.
-    if ((tall || H(60) < 0.55) && style !== 'terrace' || (style === 'terrace' && H(60) < 0.15)) {
-      const s = spot(1.8);
-      if (s) {
-        const w = 2.6 + H(61);
-        const d = 2.2 + H(62) * 0.6;
-        const h = 2.4 + (tall ? 1.2 : 0);
-        const col = shade(wc, 0.92);
-        const ry = H(63) < 0.5 ? 0 : Math.PI / 2;
-        stoneFar.add(s[0], roofY + h / 2, s[1], w, h, d, col, ry);
-        stone.add(s[0], roofY + h + 0.07, s[1], w + 0.3, 0.14, d + 0.3, 0x8a8a88, ry);
-        const dx = Math.sin(ry) * (d / 2 + 0.02);
-        const dz = Math.cos(ry) * (d / 2 + 0.02);
-        paint.add(s[0] + dx, roofY + 1.05, s[1] + dz, 0.95, 2.05, 0.06, 0x3c3f44, ry);
-        lampGlow.add(s[0] + dx * 1.04, roofY + 2.25, s[1] + dz * 1.04, 0.22, 0.12, 0.08, 0xfff1d0, ry);
-      }
-    }
-    // Timber water tank on legs (New York style) on mid-rise blocks.
-    if (b.height > 13 && style !== 'terrace' && style !== 'tower' && H(64) < 0.45) {
-      const s = spot(1.8);
-      if (s) tank.add(s[0], roofY, s[1], 1, 1, 1, pick([0x8a6a4a, 0x7a5d42, 0x9a7b58, 0x6b5a4a], H(65)), H(66) * 6.28);
-    }
     // Membrane patches: the roof surface is never one even grey.
     const nPatch = style === 'terrace' ? 1 : 2 + Math.floor(area / 250);
     for (let k = 0; k < Math.min(7, nPatch); k++) {
@@ -2124,78 +2052,142 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       const pz = b.box.minZ + 0.7 + pd / 2 + H(230 + k) * (bd - 1.4 - pd);
       roofPatch.add(px, roofY + 0.012 + k * 0.004, pz, pw, 0.02, pd, pick([0x4a4852, 0x55535a, 0x34333a, 0x5e5a54, 0x6b6c70], H(240 + k)));
     }
-    // Air-handling unit on big roofs: a long cabinet with fans on top.
-    if (area > 380 && style !== 'terrace') {
-      const s = spot(3.2);
-      if (s) {
-        const ry = bw > bd ? 0 : Math.PI / 2;
-        const col = pick([0xc9ccce, 0xb8bcbf, 0xd5d3cc], H(250));
-        metal.add(s[0], roofY + 1.0, s[1], 5.6, 2.0, 2.3, col, ry);
-        for (const o of [-1.6, 0, 1.6]) ac.add(s[0] + Math.cos(ry) * o, roofY + 1.9, s[1] - Math.sin(ry) * o, 1.3, 0.35, 1.6, col, ry);
-        metalNear.add(s[0] - Math.sin(ry) * 1.6, roofY + 0.6, s[1] - Math.cos(ry) * 1.6, 0.6, 0.6, 0.9, 0x8a8e92, ry);
-      }
-    }
-    // Condensers.
-    const nAc = Math.min(14, Math.floor((style === 'terrace' ? (H(67) < 0.3 ? 1 : 0) : 1 + area / 90) * (0.6 + H(68))));
-    for (let k = 0; k < nAc; k++) {
-      const s = spot(0.85);
-      if (!s) break;
-      ac.add(s[0], roofY, s[1], 1, 1, 1, pick([0xd8d9d6, 0xc4c7c9, 0xb9bbb6], H(70 + k)), H(80 + k) < 0.5 ? 0 : Math.PI / 2);
-      // Refrigerant pipe run back to the nearest parapet.
-      if (H(90 + k) < 0.5) {
-        const ex = Math.abs(s[0] - b.box.minX) < Math.abs(s[0] - b.box.maxX) ? b.box.minX + 0.4 : b.box.maxX - 0.4;
-        metalNear.add((s[0] + ex) / 2, roofY + 0.12, s[1] + 0.3, Math.abs(ex - s[0]), 0.08, 0.08, 0x6a6e72);
-      }
-    }
-    // Vents and turbines.
-    const nV = style === 'terrace' ? 1 + Math.floor(H(100) * 2) : 2 + Math.floor(H(100) * 3);
-    for (let k = 0; k < nV; k++) {
-      const s = spot(0.3);
-      if (!s) break;
-      (H(101 + k) < 0.35 ? turbine : vent).add(s[0], roofY, s[1], 1, 0.8 + H(110 + k) * 0.8, 1, pick([0x9ea3a8, 0x7d8187, 0xb3b6b9], H(120 + k)));
-    }
-    // Skylights.
-    if (area > 120 && H(130) < 0.5) {
-      const s = spot(1.6);
-      if (s) {
-        const w = 2.2 + H(131) * 1.2;
-        const d = 1.6 + H(132) * 1.4;
-        metal.add(s[0], roofY + 0.2, s[1], w + 0.2, 0.4, d + 0.2, 0x7a7f85);
-        hip.add(s[0], roofY + 0.4, s[1], w, 0.55, d, 0xffffff);
-      }
-    }
-    // Satellite dish.
-    if (H(140) < (style === 'terrace' ? 0.35 : 0.5)) {
-      const s = spot(0.6);
-      if (s) dish.add(s[0], roofY, s[1], 1, 1, 1, 0xe8e8e4, H(141) * 6.28);
-    }
-    // TV aerials on the older blocks.
-    if (style !== 'tower' && H(300) < (grit === 0 ? 0.2 : 0.6)) {
-      const nA = 1 + Math.floor(H(301) * 2.2);
-      for (let k = 0; k < nA; k++) {
-        const s2 = spot(0.5);
-        if (!s2) break;
-        antenna.add(s2[0], roofY, s2[1], 1, 0.75 + H(302 + k) * 0.6, 1, pick([0x9a9ea3, 0x7d8187, 0xb3b6b9], H(305 + k)), H(308 + k) * 6.28);
-      }
-    }
-    // Solar arrays: rows of tilted panels on a steel rack (all facing the same way, south).
-    if (style !== 'tower' && area > 140 && H(310) < (dist === 'palmcrest' || dist === 'canals' || dist === 'heights' ? 0.4 : 0.18)) {
-      const nP = 3 + Math.floor(H(311) * 4);
-      const rows2 = area > 400 ? 2 : 1;
-      for (let rr = 0; rr < rows2; rr++) {
-        const s2 = spot((nP * 1.06) / 2 + 0.5);
-        if (!s2) break;
-        for (let k = 0; k < nP; k++) solar.add(s2[0] + (k - (nP - 1) / 2) * 1.06, roofY + 0.55, s2[1], 1.02, 0.04, 1.66, 0x5a74b0, 0, 0.42);
-        for (const dz of [-0.62, 0.62]) metalNear.add(s2[0], roofY + 0.55 - dz * 0.45, s2[1] + dz, nP * 1.06, 0.05, 0.05, 0x9a9ea3);
-        for (let k = 0; k <= nP; k += 2) {
-          const x = s2[0] + (k - nP / 2) * 1.06;
-          metalNear.add(x, roofY + 0.14, s2[1] - 0.62, 0.05, 0.3, 0.05, 0x8a8e92);
-          metalNear.add(x, roofY + 0.42, s2[1] + 0.62, 0.05, 0.86, 0.05, 0x8a8e92);
+    for (const it of L.items) {
+      const k = it.k;
+      switch (it.kind) {
+        case 'extension': {
+          // Glazed walls, a thin overhanging roof slab, a terrace rail along the front.
+          const ph2 = 3.1;
+          curtain.add(it.x, roofY + ph2 / 2, it.z, it.w, ph2, it.d, pick([0x46505a, 0x3c4a52, 0x58606a], H(171)));
+          stoneFar.add(it.x, roofY + ph2 + 0.12, it.z, it.w + 0.9, 0.24, it.d + 0.9, 0xd8d6d0);
+          // mullions every 1.5 m round the glass
+          for (const [len, ax, az, ry] of [[it.w, 0, it.d / 2, 0], [it.w, 0, -it.d / 2, Math.PI], [it.d, it.w / 2, 0, Math.PI / 2], [it.d, -it.w / 2, 0, -Math.PI / 2]] as [number, number, number, number][]) {
+            const n = Math.max(1, Math.round(len / 1.5));
+            for (let q = 0; q <= n; q++) {
+              const uu = -len / 2 + (q * len) / n;
+              metal.add(it.x + ax + Math.cos(ry) * uu, roofY + ph2 / 2, it.z + az - Math.sin(ry) * uu, 0.07, ph2, 0.07, 0x2e3236);
+            }
+          }
+          break;
         }
+        case 'bmu':
+          // Window-cleaning cradle crane: base, mast, jib.
+          metal.add(it.x, roofY + 0.9, it.z, 1.8, 1.8, 1.8, 0xd8dade);
+          metal.add(it.x, roofY + 2.2, it.z + 2.5, 0.3, 0.3, 6, 0xd8dade);
+          break;
+        case 'bulkhead': {
+          const h = it.h - 0.14;
+          const col = shade(wc, 0.92);
+          const ry = it.ry;
+          stoneFar.add(it.x, roofY + h / 2, it.z, it.w, h, it.d, col, ry);
+          stone.add(it.x, roofY + h + 0.07, it.z, it.w + 0.3, 0.14, it.d + 0.3, 0x8a8a88, ry);
+          // a kerb of membrane turned up round its foot
+          stone.add(it.x, roofY + 0.12, it.z, it.w + 0.12, 0.24, it.d + 0.12, 0x45434a, ry);
+          const dx = Math.sin(ry) * (it.d / 2 + 0.02);
+          const dz = Math.cos(ry) * (it.d / 2 + 0.02);
+          paint.add(it.x + dx, roofY + 1.05, it.z + dz, 0.95, 2.05, 0.06, 0x3c3f44, ry);
+          // door frame, a step, the lamp over it, a vent cowl on the roof
+          paint.add(it.x + dx * 1.01, roofY + 1.08, it.z + dz * 1.01, 1.12, 2.16, 0.04, 0x55585c, ry);
+          stone.add(it.x + dx * 1.18, roofY + 0.08, it.z + dz * 1.18, 1.2, 0.16, 0.45, 0x8a8a88, ry);
+          lampGlow.add(it.x + dx * 1.04, roofY + 2.25, it.z + dz * 1.04, 0.22, 0.12, 0.08, 0xfff1d0, ry);
+          vent.add(it.x - dx * 0.4, roofY + h + 0.14, it.z - dz * 0.4, 1, 0.6, 1, 0x9ea3a8);
+          break;
+        }
+        case 'tank':
+          tank.add(it.x, roofY, it.z, 1, 1, 1, pick([0x8a6a4a, 0x7a5d42, 0x9a7b58, 0x6b5a4a], H(65)), it.ry);
+          // steel dunnage beams the legs stand on
+          for (const s of [-1, 1]) metal.add(it.x + Math.cos(it.ry) * s * 1.05, roofY + 0.09, it.z - Math.sin(it.ry) * s * 1.05, 0.2, 0.18, 2.9, 0x4a4d50, it.ry);
+          break;
+        case 'ahu': {
+          // Air-handling unit: a long cabinet on a plinth, louvred intake end, access doors, fan
+          // housings on top and a big duct turning down into the roof.
+          const ry = it.ry;
+          const col = pick([0xc9ccce, 0xb8bcbf, 0xd5d3cc], H(250));
+          const c = Math.cos(ry);
+          const sn = Math.sin(ry);
+          stone.add(it.x, roofY + 0.1, it.z, 5.8, 0.2, 2.5, 0x6d6b68, ry);
+          metal.add(it.x, roofY + 1.08, it.z, 5.6, 1.76, 2.3, col, ry);
+          // panel seams and door handles along both long sides
+          for (const side of [-1, 1]) {
+            for (const o of [-2.1, -0.7, 0.7, 2.1]) {
+              metalNear.add(it.x + c * o + sn * side * 1.16, roofY + 1.08, it.z - sn * o + c * side * 1.16, 0.03, 1.6, 0.02, shade(col, 0.7), ry);
+              metalNear.add(it.x + c * (o + 0.5) + sn * side * 1.17, roofY + 1.1, it.z - sn * (o + 0.5) + c * side * 1.17, 0.05, 0.16, 0.04, 0x303336, ry);
+            }
+          }
+          // intake louvres on one end
+          louvre.add(it.x + c * 2.81, roofY + 0.25, it.z - sn * 2.81, 1.05, 0.62, 1, 0x9ca3aa, ry + Math.PI / 2);
+          for (const o of [-1.6, 0, 1.6]) ac.add(it.x + c * o, roofY + 1.96, it.z - sn * o, 1.3, 0.35, 1.6, col, ry);
+          // supply duct out of the other end and down through a curb
+          metal.add(it.x - c * 3.3, roofY + 1.3, it.z + sn * 3.3, 1.1, 0.9, 1.0, shade(col, 0.95), ry);
+          metal.add(it.x - c * 3.75, roofY + 0.65, it.z + sn * 3.75, 0.9, 1.3, 1.0, shade(col, 0.95), ry);
+          stone.add(it.x - c * 3.75, roofY + 0.15, it.z + sn * 3.75, 1.2, 0.3, 1.3, 0x45434a, ry);
+          break;
+        }
+        case 'condenser': {
+          const ry = it.ry;
+          // on two steel rails, a pipe pair running off to the parapet on stands
+          ac.add(it.x, roofY + 0.1, it.z, 1, 1, 1, pick([0xd8d9d6, 0xc4c7c9, 0xb9bbb6], H(70 + k)), ry);
+          for (const s of [-0.38, 0.38]) metalNear.add(it.x + Math.cos(ry) * s, roofY + 0.05, it.z - Math.sin(ry) * s, 0.09, 0.1, 1.2, 0x4a4d50, ry);
+          if (H(90 + k) < 0.5) {
+            const ex = Math.abs(it.x - b.box.minX) < Math.abs(it.x - b.box.maxX) ? b.box.minX + 0.5 : b.box.maxX - 0.5;
+            const len = Math.abs(ex - it.x);
+            metalNear.add((it.x + ex) / 2, roofY + 0.2, it.z + 0.3, len, 0.07, 0.07, 0x6a6e72);
+            metalNear.add((it.x + ex) / 2, roofY + 0.2, it.z + 0.42, len, 0.045, 0.045, 0x2b2d30);
+            for (let q = 1; q < len / 1.8; q++) metalNear.add(Math.min(it.x, ex) + q * 1.8, roofY + 0.08, it.z + 0.36, 0.16, 0.16, 0.3, 0x3a3c40);
+          }
+          break;
+        }
+        case 'vent':
+        case 'turbine': {
+          const sy = 0.8 + H(110 + k) * 0.8;
+          (it.kind === 'turbine' ? turbine : vent).add(it.x, roofY, it.z, 1, sy, 1, pick([0x9ea3a8, 0x7d8187, 0xb3b6b9], H(120 + k)));
+          // flashing collar where it goes through the membrane
+          stone.add(it.x, roofY + 0.04, it.z, 0.5, 0.08, 0.5, 0x3e3d44);
+          break;
+        }
+        case 'skylight': {
+          const w = it.w - 0.2;
+          const d = it.d - 0.2;
+          metal.add(it.x, roofY + 0.2, it.z, w + 0.2, 0.4, d + 0.2, 0x7a7f85);
+          hip.add(it.x, roofY + 0.4, it.z, w, 0.55, d, 0xffffff);
+          break;
+        }
+        case 'dish':
+          dish.add(it.x, roofY, it.z, 1, 1, 1, 0xe8e8e4, it.ry);
+          break;
+        case 'antenna':
+          if (k >= 0) antenna.add(it.x, roofY, it.z, 1, 0.75 + H(302 + k) * 0.6, 1, pick([0x9a9ea3, 0x7d8187, 0xb3b6b9], H(305 + k)), it.ry);
+          break;
+        case 'solar': {
+          const nP = k;
+          for (let q = 0; q < nP; q++) solar.add(it.x + (q - (nP - 1) / 2) * 1.06, roofY + 0.55, it.z, 1.02, 0.04, 1.66, 0x5a74b0, 0, 0.42);
+          for (const dz of [-0.62, 0.62]) metalNear.add(it.x, roofY + 0.55 - dz * 0.45, it.z + dz, nP * 1.06, 0.05, 0.05, 0x9a9ea3);
+          for (let q = 0; q <= nP; q += 2) {
+            const x = it.x + (q - nP / 2) * 1.06;
+            metalNear.add(x, roofY + 0.14, it.z - 0.62, 0.05, 0.3, 0.05, 0x8a8e92);
+            metalNear.add(x, roofY + 0.42, it.z + 0.62, 0.05, 0.86, 0.05, 0x8a8e92);
+          }
+          break;
+        }
+        case 'rail': {
+          // Guard rail on the deck inside the parapet: posts every 2 m.
+          const ff = fs[it.face];
+          const n = Math.max(1, Math.floor(it.w / 2));
+          const along = (it.x - ff.cx) * ff.tx + (it.z - ff.cz) * ff.tz;
+          const out = (it.x - ff.cx) * ff.nx + (it.z - ff.cz) * ff.nz;
+          for (let q = 0; q < n; q++) {
+            const uu = along - it.w / 2 + 1 + q * 2 + (it.w - n * 2) / 2;
+            const [x, z] = P(ff, uu, out);
+            roofRail.add(x, roofY, z, 1, 1, 1, 0xa8adb2, ff.ry);
+          }
+          break;
+        }
+        default:
+          break;
       }
     }
     // A billboard over the street on a few mid-rise roofs: poster, steel frame, catwalk and floodlights.
-    if (style !== 'tower' && b.height > 8 && b.height < 32 && f.w > 11 && H(320) < 0.1) {
+    if (L.items.some((it) => it.kind === 'billboard')) {
       const bw2 = Math.min(12, f.w - 2);
       const bh2 = bw2 / 2;
       const off = (H(321) - 0.5) * (f.w - bw2 - 1);
@@ -2212,18 +2204,6 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
       const [wx, wz] = P(f, off, -1.6);
       metal.add(wx, yb - 0.15, wz, Math.abs(f.tx) * bw2 + Math.abs(f.nx) * 0.8, 0.06, Math.abs(f.tz) * bw2 + Math.abs(f.nz) * 0.8, 0x5a5d62);
-      taken.push([cx3, cz3, bw2 / 2]);
-    }
-    // Guard rails along the roof edge on bigger roofs.
-    if (area > 200 && style !== 'terrace' && H(150) < 0.5) {
-      for (const ff of fs) {
-        const n = Math.floor(ff.w / 2);
-        for (let k = 0; k < n; k++) {
-          const uu = -ff.w / 2 + 1 + k * 2 + (ff.w - n * 2) / 2;
-          const [x, z] = P(ff, uu, -0.55);
-          roofRail.add(x, roofY + (style === 'tower' ? 1.1 : 0.55), z, 1, 0.9, 1, 0xa8adb2, ff.ry);
-        }
-      }
     }
   });
 

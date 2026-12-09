@@ -7,7 +7,8 @@
 import { metroStations } from '../world/metro';
 import { buildStairwell, metroStairMaterial, stairFade, StairKind } from './metroStairs';
 import { barkLiteMaterial } from './bark';
-import { fireEscapes } from '../world/roofs';
+import { roofLayouts } from '../world/roofProps';
+import { buildFireEscapes, buildRoofsLite } from './roofView';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
@@ -330,8 +331,6 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       roofCap(b, bx, by + b.height + 0.3, bz, bw + 0.3, 0.6, bd + 0.3, new THREE.Color(b.color).multiplyScalar(0.8).getHex());
       roofCap(b, bx, by + b.height + 0.35, bz, bw - 0.6, 0.62, bd - 0.6, 0x3b3946);
     }
-    if (!hd && b.roof === 1 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') trim.add(bx + bw * 0.2, by + b.height + 1.6, bz, 2.2, 2.6, 2.2, 0x7c5a3a);
-    if (!hd && b.roof === 2 && b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') for (let i = 0; i < 3; i++) trim.add(bx - bw * 0.25 + i * 1.6, by + b.height + 1, bz + bd * 0.2, 1.2, 0.9, 1.2, 0xb8c2cc);
     if (b.roof === 3 && b.height > 30 && b.style !== 'pyramid') {
       trim.add(bx, by + b.height + 6, bz, 0.25, 12, 0.25, 0x999999);
       neon.add(bx, by + b.height + 12.2, bz, 0.5, 0.5, 0.5, 0xff2030);
@@ -442,23 +441,13 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   }
 
   section = 'fireEscapes';
-  // ---- Fire escapes: rails, rungs and a landing every floor.
-  // (All fire escapes are one instanced batch: built from separate meshes they cost ~50k draw calls.)
-  const esc = new BoxBatch();
-  for (const e of fireEscapes(city)) {
-    const h = e.y1 - e.y0;
-    const c = Math.cos(e.facing);
-    const s = Math.sin(e.facing);
-    // Local (lx, ly, lz) in the ladder's frame, rotated by its facing.
-    const put = (lx: number, ly: number, lz: number, sx: number, sy: number, sz: number) =>
-      esc.add(e.x + lx * c + lz * s, e.y0 + ly, e.z - lx * s + lz * c, sx, sy, sz, 0x2b2b30, e.facing);
-    for (const side of [-0.32, 0.32]) put(side, h / 2 + 0.5, 0, 0.06, h + 1, 0.06);
-    for (let y = 0.4; y < h; y += 0.45) put(0, y, 0, 0.64, 0.04, 0.04);
-    for (let y = 4.2; y < h - 1; y += 4.2) put(0, y, 0.1, 1.8, 0.06, 0.9);
-  }
-  const escGroup = esc.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.5 }), { cast: true, receive: false });
+  // ---- Fire escapes: ladder, a landing every floor, the gooseneck over the parapet (roofView.ts).
+  const roofLayoutList = roofLayouts(city);
+  const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList);
   group.add(escGroup);
   ranged.push(...rangeItems(escGroup, 450));
+  // Low / High: the roof dressing as plain boxes (Ultra's buildingDetail draws the same layout in detail).
+  if (!hd) group.add(buildRoofsLite(city, roofLayoutList));
 
   section = 'metro';
   // ---- Metro entrances: a stairwell with railings and a lit sign.
