@@ -15,6 +15,26 @@ export function isBoat(v: VehicleState): boolean {
   return v.spec.body === 'boat';
 }
 
+/** Hitting a quay or the shore faster than this (m/s) damages the hull. */
+export const BOAT_CRASH_SPEED = 6;
+/** What hitting the shore at `speed` m/s feels like inside (a crash jolt, as for cars: a hull gives a little). */
+export function boatJolt(speed: number): number {
+  return speed * 0.7;
+}
+
+/**
+ * The hull takes `amount`: at nothing left it's smashed and sinks (no fireball: only a blast or
+ * fire blows a boat up). Returns true if it just went down.
+ */
+export function holeHull(v: VehicleState, amount: number): boolean {
+  if (!v.alive || amount <= 0) return false;
+  v.health = Math.max(0, v.health - amount);
+  if (v.health > 0) return false;
+  v.alive = false;
+  v.siren = false;
+  return true;
+}
+
 export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city: City, time: number): void {
   v.impact = 0;
   v.jolt = 0;
@@ -64,9 +84,11 @@ export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city:
     v.x = nx;
     v.z = nz;
   } else {
-    if (sp > 6) {
+    if (sp > BOAT_CRASH_SPEED) {
       v.impact = sp;
-      v.health = Math.max(0, v.health - (sp - 6) * 3);
+      v.jolt = boatJolt(sp);
+      v.joltZone = 'front';
+      holeHull(v, (sp - BOAT_CRASH_SPEED) * 3);
     }
     if (wet(nx, v.z)) {
       v.x = nx;

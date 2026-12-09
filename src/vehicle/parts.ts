@@ -231,7 +231,12 @@ export interface Debris {
   age: number;
   /** Seconds since it last moved (it sleeps once settled). */
   still: number;
+  /** Vehicle that sent it flying last (shed it or punted it), -1 for a blast or nobody. */
+  by: number;
 }
+
+/** Rough mass (kg) of a loose part: what it does to someone it hits. */
+export const DEBRIS_MASS: Record<PartKind, number> = { bumper: 9, panel: 14, door: 22, mirror: 1, hubcap: 1, lamp: 1.5 };
 
 /** Most debris kept at once (oldest go first). */
 export const MAX_DEBRIS = 30;
@@ -320,6 +325,7 @@ export class DebrisField {
         rolling: kind === 'hubcap',
         age: 0,
         still: 0,
+        by: v.id,
       };
       if (kind === 'hubcap') {
         // Rolls off the way the car was going (it's spinning with the wheel).
@@ -332,6 +338,27 @@ export class DebrisField {
       if (this.list.length > MAX_DEBRIS) this.list.shift();
     }
     v.shed.length = 0;
+  }
+
+  /** A blast at (x, z) throws loose parts lying within `reach` away from it, with a hop. */
+  blast(x: number, z: number, reach: number): void {
+    for (const d of this.list) {
+      const dx = d.x - x;
+      const dz = d.z - z;
+      const r = Math.hypot(dx, dz);
+      if (r >= reach) continue;
+      const k = 1 - r / reach;
+      const u = (DEBRIS_MASS[d.kind] < 5 ? 18 : 11) * k;
+      const ux = r > 1e-3 ? dx / r : 1;
+      const uz = r > 1e-3 ? dz / r : 0;
+      d.vx += ux * u;
+      d.vz += uz * u;
+      d.vy = Math.max(d.vy, 2 + 4 * k);
+      d.spin += 6 * k;
+      d.tiltRate += 5 * k;
+      d.still = 0;
+      d.by = -1;
+    }
   }
 
   step(dt: number, vehicles: readonly VehicleState[], city: DebrisCity | null, px: number, pz: number): void {
@@ -365,6 +392,7 @@ export class DebrisField {
         d.spin += side * (2 + sp * 0.3);
         d.tiltRate = d.kind === 'hubcap' ? 0 : side * (3 + sp * 0.4);
         d.still = 0;
+        d.by = v.id;
       }
       if (d.still > 2 && d.vy === 0) continue; // asleep
       const g = city ? city.groundHeight(d.x, d.z) : 0;

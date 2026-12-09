@@ -9,6 +9,7 @@ import type { City } from '../world/city';
 import { findVault, type FootWorld, moveFoot, stepVault, supportAt, type Vault } from '../core/footCollision';
 import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT_DRAIN, SWIM_SPRINT_SPEED, swimSurfaceAt } from './swim';
 import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
+import { aimShake, ARMOUR_SOAK, healWounds, type HurtKind, limpFactor } from './incoming';
 import { cancelReload, fullMags, type GunEventFn, magCapacity, refillUncarried, type ReloadState, startReload, tickReload } from './magazine';
 
 export const WALK_SPEED = 4.2;
@@ -117,6 +118,11 @@ export interface PlayerState {
   reload: ReloadState | null;
   /** Mid-vault (over a bonnet, a low wall, a bench) or climbing onto a car roof: a short timed move (footCollision.ts). */
   vault?: Vault;
+  /** Leg wound 0..0.4: you limp (slower). Arm wound 0..1: your aim shakes (incoming.ts). */
+  limp?: number;
+  armHurt?: number;
+  /** Fall damage from the last hard landing, waiting for the simulation to apply it (hurtPlayer). */
+  fallHurt?: number;
 }
 
 export function createPlayer(x: number, z: number, heading = 0): PlayerState {
@@ -125,7 +131,7 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
     buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
-    mags: fullMags(WEAPON_IDS), reload: null,
+    mags: fullMags(WEAPON_IDS), reload: null, vault: undefined, limp: 0, armHurt: 0, fallHurt: 0,
   };
 }
 
@@ -162,6 +168,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     p.vy -= PLAYER_GRAVITY * dt;
     p.y += p.vy * dt;
     if (p.y <= g) {
+      // Landing hard while tumbling hurts too (blasted off a roof, thrown out of a car off a bridge).
+      if (wl === null) landing(p);
       p.y = g;
       p.vy = 0;
       p.onGround = true;
@@ -213,7 +221,7 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   p.sprinting = input.sprint && mag > 0.1 && p.energy > 12;
   const buff = (p.buffs.speed > 0 ? 1.3 : 1) * WEAPONS[p.weapon].mobility;
   // Starving: sprinting is 20% slower (no damage).
-  let spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff;
+  let spd = (p.sprinting ? SPRINT_SPEED * (p.hunger <= 0 ? 0.8 : 1) : WALK_SPEED) * buff * limpFactor(p);
   // Sand and mud: slower going, and a sprint fades to a jog after a few seconds (surface.ts).
   const ground = city && p.onGround && p.y < city.groundHeight(p.x, p.z) + 0.3 ? city.surfaceKind(p.x, p.z) : 'concrete';
   const footing = footSpeed(ground);
@@ -281,10 +289,7 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
       startSwimming(p);
     } else if (p.y <= g) {
       // Fall damage for long drops.
-      if (p.vy < -13) {
-        damagePlayer(p, (-p.vy - 13) * 6);
-        if (p.vy < -17) p.down = 1.2;
-      }
+      landing(p);
       p.y = g;
       p.vy = 0;
       p.onGround = true;
@@ -292,6 +297,22 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
   }
   if (city && !foot) collidePlayer(p, city);
   tickTimers(p, dt);
+}
+
+/** Speed of a landing (m/s, downwards) above which it hurts. */
+export const FALL_HURT_SPEED = 13;
+
+/** Damage from landing at `vy` m/s (negative = falling): none up to 13 m/s (~3.5 m), then 6 per m/s. */
+export function fallDamage(vy: number): number {
+  return vy < -FALL_HURT_SPEED ? (-vy - FALL_HURT_SPEED) * 6 : 0;
+}
+
+/** A hard landing: the damage waits in `fallHurt` for the simulation (hurtPlayer), a big one floors you. */
+function landing(p: PlayerState): void {
+  const d = fallDamage(p.vy);
+  if (d <= 0) return;
+  p.fallHurt = (p.fallHurt ?? 0) + d;
+  if (p.vy < -17) p.down = Math.max(p.down, 1.2);
 }
 
 function tickTimers(p: PlayerState, dt: number): void {
@@ -410,6 +431,7 @@ export function tickBuffs(p: PlayerState, dt: number): void {
   b.jump = Math.max(0, b.jump - dt);
   b.disguise = Math.max(0, b.disguise - dt);
   b.damage = Math.max(0, b.damage - dt);
+  healWounds(p, dt);
 }
 
 export function regen(p: PlayerState, dt: number): void {
@@ -441,8 +463,12 @@ export function collidePlayer(p: PlayerState, city: City): void {
   });
 }
 
-export function damagePlayer(p: PlayerState, amount: number): void {
-  const absorbed = Math.min(p.armor, amount * 0.7);
+/**
+ * Take damage. Body armour (`kind`: incoming.ts ARMOUR_SOAK) takes most of a round, part of a
+ * blast and nothing of a fall, crash, run-over or fire; it doesn't cover the head.
+ */
+export function damagePlayer(p: PlayerState, amount: number, kind: HurtKind = 'other', head = false): void {
+  const absorbed = head ? 0 : Math.min(p.armor, amount * ARMOUR_SOAK[kind]);
   p.armor -= absorbed;
   p.health = clamp(p.health - (amount - absorbed), 0, PLAYER_MAX_HEALTH);
   p.regenDelay = 5;
@@ -535,7 +561,8 @@ export function updateWeapon(p: PlayerState, input: InputFrame, rand: () => numb
   }
   // Aimed, unhurried single shots go where the crosshair is (spread is for hip fire and spraying).
   const steady = !w.automatic && w.pellets === 1 && input.aim && (p.sinceShot ?? 9) > w.cooldown + 0.25;
-  const spread = steady ? w.spread * 0.15 : w.spread;
+  // A wounded arm shakes the aim (incoming.ts).
+  const spread = (steady ? w.spread * 0.15 : w.spread) * aimShake(p);
   p.sinceShot = 0;
   p.fireCooldown = w.cooldown;
   p.aimTimer = 1.2;

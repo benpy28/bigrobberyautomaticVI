@@ -257,6 +257,22 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   leaks fuel) or a window (it shatters). Only a round through a window can hurt you. Bullet holes and
   broken glass show on the model. Never below the 16% fire floor. Ducking while hot-wiring: only ~30% of
   rounds through the glass reach you.
+- NPC and police fire is a real round (`sim.npcFire` -> `traceRound`): aimed at the body (not the feet), a miss
+  flies on past you, and it stops at the first thing on the line: buildings and furniture/counters, the ground,
+  standing hedges, rooted props (`StreetProps.rayBlock`, by real trunk/pole radius), vehicles at their drawn
+  heights (`rolledBody` for a tipped car), people. Tracers end at the impact. A round that hits a bystander or
+  another car (glass, occupants, parts via `roundIntoCar`) is never your crime. Per-gun damage and range
+  falloff in `src/player/incoming.ts` (`NPC_GUNS`: pistol / shotgun / rifle (SWAT, soldiers) / heli).
+- Rounds that hit you land on a body part (`playerPartAt`, `PLAYER_PART`: head x1.8, unarmoured); arm / leg
+  wounds shake your aim / slow you (`woundPlayer`, heal in `WOUND_HEAL` s). Armour soaks by kind (`ARMOUR_SOAK`:
+  rounds 70%, blasts 40%, falls / crashes / run-overs / fire 0%). Falls over `FALL_HURT_SPEED` hurt (cause 'fall').
+- Tanks shrug off small arms (`smallArmsProof`); armored vans / SWAT trucks have bullet-resistant glass
+  (`bulletResistant`, 25% through). Your rounds on other cars use the same part model as theirs on yours.
+- Blasts are 3D (`explode`, `blastExposure`): a wall between halves them to `BLAST_BEHIND_WALL`, a floor / roof
+  blocks except right next to it; people inside a vehicle are shielded by its kind (`blastShelter`: tank 0,
+  armoured 0.25, car 0.5, bike / jet ski 1). Blasts flatten hedges, throw street props and debris (which hurt
+  people: `strikeAlong`), destroy CCTV in reach and knock people down. Your own car going up kills you (bike /
+  boat: thrown, badly hurt).
 - Driving is never a crime: no nitro (real cars), no speeding / red-light / phone stops
   (`MOVING_VIOLATIONS = false`), no reckless-driving charge for clipping cars. Running people over is.
   In a car only crashes with a jolt over `CRASH_HURT_JOLT` (14 m/s) hurt you.
@@ -369,6 +385,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   old forgiving contact (`AI_DRAG`: knock over, no damage, pass signal poles): their routing clips kerbs at corners
   and solid poles there made pursuits crash (chase measure 0 -> 6 wall crashes). Stood back up once you're 260 m away.
 - Some civilians are brave and fight back when punched (not when a gun is out).
+- Knocked down (`PedState.down`, `knockDownPed` / `stepDownPed` in `peds.ts`): blasts, a hard punch, a car
+  over `PED_KNOCKDOWN_SPEED`, thrown props; they slide, lie there (25 s if badly hurt) and get up to flee.
+  A car nudging someone hurts them once a second at most (`pedRunOverAt`), one charge per 6 s.
+- Melee (`meleeSwing`) needs a clear line and a body within 1.3 m of height; a seated occupant is hit only
+  through broken glass or an open / missing front door. A bat smashes glass (vandalism; assault on police on a
+  police car), dents panels and smashes a CCTV camera it can reach (vandalism).
+- Thrown props, falling poles and flying debris hurt people in their path (`strikeDamage`, `strikePath`):
+  your crime only if your car or your blast did it (debris remembers the car it came off: `Debris.by`).
 - Hit locations: tyres burst (grip loss, pull to that side, drag) and take no body damage; gunfire can
   wreck a car to 16% health but never sets it on fire or blows it up (crashes and explosives can).
   NPCs shot in an arm or leg are hurt (legs: limp, arms: may drop a gun) A first limb wound never kills someone healthy, but wounds add up (`limbCanKill`: from the third hit or below 40% health a limb hit does full damage), so nobody survives six pistol rounds.
@@ -412,6 +436,8 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   Only sideways kicks start it: side hits (`collideVehicles`), landing sideways, sliding into a kerb (player only).
   Tall vehicles go over far more easily; cornering never tips anything (tested on every kind). Overturned: no drive,
   slides to a stop, can be pushed; F crawls out; NPC drivers crawl out after 1.5 s. Renderer: `rollPose`.
+  Going over jolts the occupants by speed (`rolloverJolt`; x1.4 onto the roof), through the same
+  `CRASH_HURT_JOLT` rule as crashes; NPC passengers are hurt in crashes too, and people in a burning car burn.
 
 ## Shops
 
@@ -470,6 +496,9 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   speedboats are moored at the quay of every canal, the river and each lake (and off the beach). Get off
   onto the nearest quay/bank (`landingFor`, within 4 m) or the beach. At 3+ stars on the water, the
   water police launch on the body of water you're on (the marina for the bay).
+  Boats crash on the shore over `BOAT_CRASH_SPEED` (jolt, hull damage, jet ski riders thrown in); a holed
+  hull sinks (`holeHull`, `sim.boatSunk`: no explosion, everyone aboard swims). Crews are shootable above the
+  gunwale; blasts push boats.
 
 ## On foot: water, cars, crowds
 

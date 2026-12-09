@@ -101,6 +101,11 @@ export interface PedState {
   stuckT?: number;
   sidestepT?: number;
   sidestepSide?: number;
+  /**
+   * Seconds left lying on the ground after being knocked off their feet (a car, a bat, a blast,
+   * something thrown): no walking, fleeing or fighting until they're up. The renderer poses them.
+   */
+  down?: number;
 }
 
 export const PED_RADIUS = 0.35;
@@ -433,6 +438,58 @@ export function scare(p: PedState, x: number, z: number, r: number, duration = 9
   p.timer = duration;
 }
 
+/** Lying this long (s) after a knockdown, longer the harder the hit; badly hurt, they stay down. */
+export const DOWN_MIN = 1.2;
+export const DOWN_BADLY_HURT = 25;
+
+/**
+ * Knock someone off their feet (they slide along `kx, kz` m/s). `seconds` on the ground; someone
+ * left badly hurt (under 30% of their health) stays down much longer.
+ */
+export function knockDownPed(p: PedState, seconds: number, kx = 0, kz = 0): void {
+  if (!p.alive || p.swimming || p.fixed) return;
+  const max = p.maxHealth ?? 100;
+  const t = p.health < max * 0.3 ? DOWN_BADLY_HURT : Math.max(DOWN_MIN, seconds);
+  p.down = Math.max(p.down ?? 0, t);
+  p.vx += kx;
+  p.vz += kz;
+  p.dodgeT = undefined;
+  p.sidestepT = undefined;
+}
+
+/**
+ * One step on the ground: they slide to a stop (walls stop them, water takes them), then get up.
+ * Up again, a civilian runs from whatever floored them (a fighter fights on). Returns true while down.
+ */
+export function stepDownPed(p: PedState, dt: number, city: City): boolean {
+  if (!p.down) return false;
+  p.down = Math.max(0, p.down - dt);
+  p.vx = damp(p.vx, 0, 3, dt);
+  p.vz = damp(p.vz, 0, 3, dt);
+  p.x += p.vx * dt;
+  p.z += p.vz * dt;
+  const c = city.clampToBounds(p.x, p.z, PED_RADIUS);
+  p.x = c.x;
+  p.z = c.z;
+  const ground = city.groundHeight(p.x, p.z);
+  const wl = swimSurfaceAt(city, p.x, p.z, ground);
+  if (wl !== null) {
+    // Knocked into the water: they come up swimming.
+    p.swimming = true;
+    p.y = wl - SWIM_DEPTH;
+    p.down = 0;
+    return false;
+  }
+  p.y = ground;
+  pushOutOfWalls(p, city, p.y + 0.1, p.y + 1.2);
+  if (p.down > 0) return true;
+  if (p.role === 'civ' && p.mode !== 'fight' && !p.fixed) {
+    p.mode = 'flee';
+    p.timer = Math.max(p.timer, 6);
+  }
+  return false;
+}
+
 export function hurtPed(p: PedState, amount: number, kx = 0, kz = 0): boolean {
   if (!p.alive) return false;
   p.health -= amount;
@@ -440,6 +497,7 @@ export function hurtPed(p: PedState, amount: number, kx = 0, kz = 0): boolean {
   p.vz += kz;
   if (p.health <= 0) {
     p.alive = false;
+    p.down = 0;
     p.mode = 'dead';
     p.deadTime = 0;
     return true;

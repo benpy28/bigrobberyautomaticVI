@@ -19,7 +19,7 @@ import {
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
 import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
 import {
-  collideVehicles, collisionCircles, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
+  collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
@@ -31,11 +31,13 @@ import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { CrowdGrid, VehicleGrid } from '../ai/crowd';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
-import { StreetProps } from '../world/knockdown';
+import { StreetProps, strikeDamage, strikeKnocksDown, strikePath, PROP_MASS } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
 import { Foliage } from '../world/foliage';
-import { DebrisField } from '../vehicle/parts';
-import { bulletHitsCar, GLASS_BIT, MAX_HOLES, sideFacing } from '../vehicle/bullets';
+import { DEBRIS_MASS, DebrisField, partsBullet, partState } from '../vehicle/parts';
+import { bulletHitsCar, carPartAt, GLASS_BIT, MAX_HOLES, roundIntoCar, sideFacing, smallArmsProof } from '../vehicle/bullets';
+import { blastShelter, type HurtKind, npcRoundDamage, type NpcGun, PLAYER_PART, type PlayerPart, playerPartAt, woundPlayer } from '../player/incoming';
+import { rolledBody } from '../vehicle/rollover';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHitPart, frontSeats, seatWorld, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
   rageAction, rageFor, rageGetsOut, rammingInput, RESIST_EXTRA,
@@ -47,7 +49,7 @@ import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_T
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
-import { hurtPed, integrate, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian } from '../ai/peds';
+import { hurtPed, integrate, knockDownPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian, stepDownPed } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
   PoliceUnit, ARREST_HEIGHT, ARREST_REACH, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
@@ -82,6 +84,12 @@ export const TRANSIT_REFUSE_STARS = 3;
 /** A car going up: blast radius (m) and power, for the push it gives what is round it (blast.ts). */
 export const CAR_BLAST_RADIUS = 6;
 export const CAR_BLAST_POWER = 120;
+/** How far a boat's crew stands above the hull's top (their chest and head are exposed). */
+export const BOAT_CREW_ABOVE = 0.9;
+/** Share of a blast that gets round a wall to someone on the same level behind it. */
+export const BLAST_BEHIND_WALL = 0.2;
+/** Through a floor or roof a blast only reaches someone this close (m), and then weakly. */
+export const BLAST_ADJACENT = 2;
 export const TRAFFIC_TARGET = 30;
 export const PED_TARGET = 72;
 export const TRAFFIC_SPAWN_MIN = 90;
@@ -116,6 +124,8 @@ export function isPoliceVehicle(v: { spec: { kind: VehicleKind } }): boolean {
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
 }
+/** What a round met first (Simulation.traceRound). */
+export type RoundKind = 'none' | 'wall' | 'ground' | 'hedge' | 'prop' | 'vehicle' | 'ped' | 'player';
 export interface Explosion { x: number; y: number; z: number; t: number }
 export interface Spark { x: number; y: number; z: number; t: number; big: boolean }
 
@@ -225,6 +235,16 @@ export function runOverDamage(speed: number, health: number): number {
 export function limbCanKill(health: number, maxHealth: number, wounds: number): boolean {
   return wounds >= 3 || health <= maxHealth * 0.4;
 }
+
+/**
+ * Damage to a pedestrian hit by a vehicle at `speed` m/s: a nudge at walking pace is a bruise
+ * (1.5 per m/s), a real hit 6 per m/s as before.
+ */
+export function pedRunOverDamage(speed: number): number {
+  return speed < 4 ? speed * 1.5 : speed * 6;
+}
+/** A vehicle hitting someone faster than this (m/s, ~18 km/h) knocks them off their feet. */
+export const PED_KNOCKDOWN_SPEED = 5;
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
@@ -619,7 +639,7 @@ export class Simulation {
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
       coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, gang: undefined, post: undefined,
-      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined,
+      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined,
     };
     this.peds.push(p);
     return p;
@@ -991,6 +1011,7 @@ export class Simulation {
     // Bodywork that came off in crashes lies in the road; cars knock it about (parts.ts).
     for (const v of this.vehicles) this.debris.collect(v);
     this.debris.step(dt, this.vehicles, this.city, this.px, this.pz);
+    this.debrisStrikes();
     this.stepFire(dt);
     this.lap('vehicles');
     this.stepPerception(dt);
@@ -1221,6 +1242,12 @@ export class Simulation {
         if (!this.handsUp) this.surrenderNoted = false;
         input = footInput;
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
+        // A hard landing (a drop off a roof, thrown off a bridge or blasted into the air) hurts.
+        if (p.fallHurt) {
+          const f = p.fallHurt;
+          p.fallHurt = 0;
+          if (!this.death) this.hurtPlayer(f, { cause: 'fall' });
+        }
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
         const shots = updateWeapon(p, input, () => this.rng.next(), dt, this.onGun);
@@ -1617,20 +1644,7 @@ export class Simulation {
   private resolvePlayerAttack(shots: ShotRequest[]): void {
     const w = shots[0].weapon;
     if (w.melee) {
-      const f = forward(this.player.heading);
-      let target: PedState | null = null;
-      let best = w.range;
-      for (const p of this.peds) {
-        if (!p.alive) continue;
-        const dx = p.x - this.player.x;
-        const dz = p.z - this.player.z;
-        const d = Math.hypot(dx, dz);
-        if (d < best && (dx * f.x + dz * f.z) / (d || 1) > 0.4) {
-          best = d;
-          target = p;
-        }
-      }
-      if (target) this.hitPed(target, w.damage * this.damageMult(), f.x * w.knockback, f.z * w.knockback);
+      this.meleeSwing(w);
       // Knives are quiet; fists and bats only alarm people who see it.
       return;
     }
@@ -1641,6 +1655,116 @@ export class Simulation {
       this.crime('gunfire');
     }
     for (const s of shots) this.hitscan(s);
+  }
+
+  /**
+   * A punch, a bat swing or a stab: the nearest person in front within reach that you can really
+   * get at (no reaching through a wall or up to a roof). With nobody there, a vehicle in front: whoever
+   * sits on that side through a broken window or a missing door (or on a motorbike) is hit; a bat
+   * smashes the glass or dents the panel (your vandalism if it's someone else's car). A bat also
+   * reaches a CCTV camera on the ceiling.
+   */
+  private meleeSwing(w: (typeof WEAPONS)[number]): void {
+    const pl = this.player;
+    const f = forward(pl.heading);
+    const cy = pl.y + 1.2;
+    const dmg = w.damage * this.damageMult();
+    let target: PedState | null = null;
+    let best = w.range;
+    for (const p of this.peds) {
+      if (!p.alive) continue;
+      const dx = p.x - pl.x;
+      const dz = p.z - pl.z;
+      const d = Math.hypot(dx, dz);
+      if (d >= best || (dx * f.x + dz * f.z) / (d || 1) <= 0.4) continue;
+      // Someone on the floor above (or down in the water) is out of reach.
+      if (Math.abs(p.y - pl.y) > 1.3) continue;
+      if (!this.clearShot(pl.x, cy, pl.z, p.x, p.y + (p.down ? 0.3 : 1.2), p.z)) continue;
+      best = d;
+      target = p;
+    }
+    if (target) {
+      this.hitPed(target, dmg, f.x * w.knockback, f.z * w.knockback);
+      return;
+    }
+    const bat = w.id === 'bat';
+    // A vehicle in front of you, at the height you swing.
+    const sy = pl.y + (bat ? 1.15 : 1.25);
+    let car: VehicleState | null = null;
+    let tc = w.range;
+    for (const v of this.vehicles) {
+      if (v.driver === 'player' || dist2(v.x, v.z, pl.x, pl.z) > (v.spec.length / 2 + w.range + 1) ** 2) continue;
+      const t = this.rayVsVehicle(v, pl.x, sy, pl.z, f.x, 0, f.z, tc);
+      if (t >= 0 && t < tc) {
+        tc = t;
+        car = v;
+      }
+    }
+    if (car && this.clearShot(pl.x, sy, pl.z, pl.x + f.x * tc * 0.9, sy, pl.z + f.z * tc * 0.9)) {
+      this.meleeOnVehicle(car, w.id, dmg, pl.x + f.x * tc, sy, pl.z + f.z * tc);
+      return;
+    }
+    if (!bat) return;
+    for (const c of this.cameras) {
+      if (!c.alive || dist(c.x, c.z, pl.x, pl.z) > w.range + 0.4 || Math.abs(c.y - (pl.y + 2.7)) > 1.2) continue;
+      const dx = c.x - pl.x;
+      const dz = c.z - pl.z;
+      if ((dx * f.x + dz * f.z) / (Math.hypot(dx, dz) || 1) <= 0.3) continue;
+      if (!this.clearShot(pl.x, pl.y + 1.6, pl.z, c.x, c.y, c.z)) continue;
+      c.alive = false;
+      this.cameraHits.add(c.id);
+      this.sparks.push({ x: c.x, y: c.y, z: c.z, t: 0.4, big: true });
+      this.notify('CCTV camera smashed');
+      this.crime('vandalism', c.x, c.z);
+      return;
+    }
+  }
+
+  /** A melee blow lands on a vehicle at (x, y, z): see meleeSwing. */
+  private meleeOnVehicle(v: VehicleState, weapon: WeaponId, dmg: number, x: number, y: number, z: number): void {
+    const side = sideFacing(v, this.px, this.pz);
+    const bike = v.spec.body === 'bike';
+    // Driver on the left, a passenger on the right (drivers.ts frontSeats).
+    const seat = side === 'left' ? 0 : side === 'right' ? 1 : -1;
+    const glassBroken = (v.glass & GLASS_BIT[side]) !== 0;
+    const doorGone = seat >= 0 && !bike && partState(v, seat === 0 ? 'doorFL' : 'doorFR') !== 'intact' && partState(v, seat === 0 ? 'doorFL' : 'doorFR') !== 'dented';
+    const atSeat = seat >= 0 && (bike || ((glassBroken || doorGone) && y > v.y + glassLine(v.spec) - 0.3));
+    if (atSeat && seat === 0 && this.occupied(v) && !v.deadDriver) {
+      this.hitOccupant(v, dmg, 'torso');
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = Math.max(b.panic, 8);
+      return;
+    }
+    if (atSeat && seat === 1 && this.hasPassenger(v)) {
+      this.hitPassenger(v, dmg, 'torso');
+      return;
+    }
+    if (weapon !== 'bat' || bike || v.spec.body === 'tank') return;
+    const yours = this.mode.vehicleId === v.id || this.lastVehicleId === v.id;
+    const vandal = () => {
+      if (!yours && this.freshHit(seatBodyKey(v.id))) this.crime(v.driver === 'police' ? 'assaultPolice' : 'vandalism', v.x, v.z);
+    };
+    const glassy = v.spec.body !== 'boat' && v.spec.body !== 'cablecar' && v.spec.body !== 'buggy';
+    if (glassy && !glassBroken && y > v.y + glassLine(v.spec)) {
+      // The window goes.
+      this.shatter(v, this.px, this.pz, x, y, z);
+      this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 0, part: 'body', health: v.health, maxHealth: v.spec.maxHealth, x, y, z });
+      vandal();
+      return;
+    }
+    // A dent in the panel (parts.ts) and a little damage.
+    const f = forward(v.heading);
+    const rt = right(v.heading);
+    const lf = (x - v.x) * f.x + (z - v.z) * f.z;
+    const lr = (x - v.x) * rt.x + (z - v.z) * rt.z;
+    const along = side === 'front' || side === 'rear' ? lr / (v.spec.width / 2) : lf / (v.spec.length / 2);
+    partsBullet(v, side, Math.max(-1, Math.min(1, along)));
+    v.damage[side] = Math.min(1, v.damage[side] + 0.02);
+    crashDamage(v, 4);
+    this.sparks.push({ x, y, z, t: 0.1, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 4, part: 'body', health: v.health, maxHealth: v.spec.maxHealth, x, y, z });
+    if (v.driver === 'npc') this.annoy(v.id, 'bump', 2);
+    vandal();
   }
 
   private hitscan(s: ShotRequest): void {
@@ -1657,13 +1781,15 @@ export class Simulation {
     });
     // Where does the shot hit the (hilly) ground? March along the ray.
     for (let t = 1; t < tMax; t += 1.5) {
-      if (s.oy + s.dy * t < this.city.groundHeight(s.ox + s.dx * t, s.oz + s.dz * t)) {
+      if (s.oy + s.dy * t < this.floorAt(s.ox + s.dx * t, s.oz + s.dz * t)) {
         tMax = Math.max(0.5, t - 0.75);
         break;
       }
     }
     // A thick hedge stops a round (foliage.ts); shrubs don't.
-    tMax = this.foliage.stopsRound(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax, (x, z) => this.city.groundHeight(x, z));
+    tMax = this.foliage.stopsRound(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax, this.groundAt);
+    // So do tree trunks, lamp and signal poles, by their real radius (knockdown.ts).
+    tMax = this.streetProps.rayBlock(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax);
     const h = Math.hypot(s.dx, s.dz) || 1e-6;
     const hx = s.dx / h;
     const hz = s.dz / h;
@@ -1686,26 +1812,28 @@ export class Simulation {
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
-      // A rider sits up above a motorbike's body: their head is well over spec.height.
-      const top = v.spec.body === 'bike' && v.driver !== 'none' ? Math.max(bodyTop(v.spec), RIDER_TOP) : bodyTop(v.spec);
-      const t = rayVsOrientedBox(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + top, tMax);
+      // A rider sits up above a motorbike's body: their head is well over spec.height. On its side
+      // or roof, the box it lies in (rayVsVehicle).
+      const t = this.rayVsVehicle(v, s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax);
       if (t < 0) continue;
       const y = s.oy + s.dy * t;
       // Above the bottom of the glass it shatters, and the round hurts whoever it passes (front seats).
       // Heights are the drawn body's (bodyBox.ts: the shell sits on its wheels; a bus is glazed from
       // the driver's waist up), so a round aimed at a driver's head meets the glass.
-      const window = y > v.y + glassLine(v.spec) && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
-      const exposed = v.spec.body === 'bike' && v.driver !== 'none' && y > v.y + 0.8;
+      const window = !v.tip && y > v.y + glassLine(v.spec) && v.spec.body !== 'bike' && v.spec.body !== 'tank' && v.spec.body !== 'boat';
+      // A rider, or a boat's crew above the gunwale, is in the open.
+      const exposed = v.driver !== 'none' && (v.spec.body === 'bike' ? y > v.y + 0.8 : v.spec.body === 'boat' && y > v.y + v.spec.height * 0.7);
       // Tyres: low down, at an axle, at the edge of the car.
       const px = s.ox + s.dx * t - v.x;
       const pz = s.oz + s.dz * t - v.z;
       const lf = px * Math.sin(v.heading) + pz * Math.cos(v.heading);
       const lr = px * -Math.cos(v.heading) + pz * Math.sin(v.heading); // + = right
-      const tyre = v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && v.spec.body !== 'tank' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
+      const tyre = !v.tip && v.spec.body !== 'cablecar' && v.spec.body !== 'boat' && v.spec.body !== 'tank' && y < v.y + 0.8 && Math.abs(Math.abs(lf) - v.spec.wheelBase / 2) < 0.55 && Math.abs(lr) > v.spec.width / 2 - 0.5;
       if (tyre) consider(t, () => this.hitTyre(v, lf > 0, lr < 0));
       else if (exposed) {
         // The helmet is the top 0.33 m of the rider (vehicleModel.ts): a head shot there, else the body.
-        const part = y > v.y + RIDER_TOP - 0.33 ? 'head' : 'torso';
+        const headY = v.spec.body === 'boat' ? v.spec.height + BOAT_CREW_ABOVE - 0.3 : RIDER_TOP - 0.33;
+        const part = y > v.y + headY ? 'head' : 'torso';
         consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], part));
       }
       else if (window) {
@@ -1724,7 +1852,13 @@ export class Simulation {
           else this.hitPassenger(v, dmg, who.part);
         });
       }
-      else consider(t, () => this.hitVehicle(v, s.weapon.damage * 0.6 * this.damageMult()));
+      else {
+        // Bodywork: the full bullet model where it lands (bullets.ts): the radiator and engine from
+        // the front (less power), the tank from the back (a leak), mirrors, lamps, holes.
+        const hx = s.ox + s.dx * t;
+        const hz = s.oz + s.dz * t;
+        consider(t, () => this.yourRoundIntoCar(v, s.ox, s.oz, hx, y, hz, lf, lr, s.weapon.damage * this.damageMult()));
+      }
     }
     for (const c of this.cameras) {
       if (!c.alive) continue;
@@ -1772,7 +1906,13 @@ export class Simulation {
       const d = Math.hypot(s.ox + s.dx * tc - p.x, s.oy + s.dy * tc - (p.y + 1.2), s.oz + s.dz * tc - p.z);
       if (d < NEAR_MISS) this.underFire(p);
     }
-    if (s.weapon.explosive && (res || tMax < max)) this.explode(ex2, Math.max(0.5, ey2), ez2, s.weapon.explosive, s.weapon.damage * this.damageMult(), true);
+    if (s.weapon.explosive && (res || tMax < max)) {
+      // Goes off just short of what it hit (not inside the wall: blastExposure looks from there).
+      const back = Math.min(tEnd, 0.4 / (Math.hypot(s.dx, s.dy, s.dz) || 1));
+      const bx = s.ox + s.dx * (tEnd - back);
+      const bz = s.oz + s.dz * (tEnd - back);
+      this.explode(bx, Math.max(this.city.groundHeight(bx, bz) + 0.3, s.oy + s.dy * (tEnd - back)), bz, s.weapon.explosive, s.weapon.damage * this.damageMult(), true);
+    }
   }
 
   damageMult(): number {
@@ -1783,10 +1923,35 @@ export class Simulation {
    * Damage the player, honouring the adrenaline buff. `from` is where it came from, when known
    * (the HUD shows a damage-direction arc).
    */
-  hurtPlayer(amount: number, from?: { cause: GameEvents['playerHurt']['cause']; x?: number; z?: number }): void {
+  hurtPlayer(amount: number, from?: { cause: GameEvents['playerHurt']['cause']; x?: number; z?: number; part?: PlayerPart }): void {
     const a = amount * (this.player.buffs.damage > 0 ? 0.7 : 1);
-    damagePlayer(this.player, a);
-    if (a > 0) this.bus.emit('playerHurt', { amount: a, health: this.player.health, cause: from?.cause ?? 'other', x: from?.x, z: from?.z });
+    // Armour (incoming.ts): mostly stops rounds and fragments, some of a blast, nothing else.
+    const cause = from?.cause ?? 'other';
+    const kind: HurtKind = cause === 'shot' ? 'round' : cause === 'blast' ? 'blast' : 'other';
+    damagePlayer(this.player, a, kind, from?.part === 'head');
+    if (a > 0) this.bus.emit('playerHurt', { amount: a, health: this.player.health, cause, x: from?.x, z: from?.z, part: from?.part });
+  }
+
+  /**
+   * A round reaches you (on foot, or through your car's glass): damage by where it lands
+   * (incoming.ts PLAYER_PART), limb wounds limp you or spoil your aim for a while.
+   */
+  private roundHitsPlayer(amount: number, part: PlayerPart, x: number, z: number): void {
+    const dmg = amount * PLAYER_PART[part];
+    const hp = this.player.health;
+    this.hurtPlayer(dmg, { x, z, cause: 'shot', part });
+    if (this.player.health < hp && (part === 'arm' || part === 'leg')) woundPlayer(this.player, part, dmg);
+  }
+
+  /**
+   * How much of a blast at (x, y, z) reaches the point (tx, ty, tz): all of it in the open, a
+   * fraction (BLAST_BEHIND_WALL) round a wall on the same level, nothing through a floor or a roof
+   * unless it's right there (BLAST_ADJACENT). Building boxes only: furniture doesn't shield.
+   */
+  blastExposure(x: number, y: number, z: number, tx: number, ty: number, tz: number): number {
+    if (this.clearShot(x, y, z, tx, ty, tz)) return 1;
+    if (Math.abs(ty - y) > 2.5) return Math.hypot(tx - x, ty - y, tz - z) < BLAST_ADJACENT ? 0.3 : 0;
+    return BLAST_BEHIND_WALL;
   }
 
   /** Area blast: people, cars, the helicopter, and the player. */
@@ -1794,41 +1959,112 @@ export class Simulation {
     this.explosions.push({ x, y, z, t: 0 });
     this.counters.explosions++;
     for (const p of this.peds) {
-      const d = dist(p.x, p.z, x, z);
-      if (d > radius || !p.alive) continue;
-      const k = 1 - d / radius;
-      const killed = hurtPed(p, power * k, ((p.x - x) / (d || 1)) * 12 * k, ((p.z - z) / (d || 1)) * 12 * k);
+      if (!p.alive) continue;
+      // 3D: a blast in the street doesn't reach the roof above, nor one on a roof the street.
+      const d = Math.hypot(p.x - x, p.y + 1 - y, p.z - z);
+      if (d > radius) continue;
+      const e = this.blastExposure(x, y, z, p.x, p.y + 1, p.z);
+      if (e <= 0) continue;
+      const k = (1 - d / radius) * e;
+      const h = Math.hypot(p.x - x, p.z - z) || 1;
+      const kx = ((p.x - x) / h) * 12 * k;
+      const kz = ((p.z - z) / h) * 12 * k;
+      const killed = hurtPed(p, power * k, kx, kz);
       this.bus.emit('pedHit', { pedId: p.id, amount: power * k, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      if (!killed) knockDownPed(p, 1.5 + 3 * k);
       if (byPlayer) this.blastVictim(p, killed);
     }
     const reach = blastReach(radius);
     const strength = blastStrength(power);
+    const pv = this.playerVehicle;
     for (const v of this.vehicles) {
-      const d = dist(v.x, v.z, x, z);
+      const d = Math.hypot(v.x - x, v.y + 1 - y, v.z - z);
       if (d > reach) continue;
+      const e = this.blastExposure(x, y, z, v.x, v.y + 1, v.z);
+      if (e <= 0) continue;
       const was = v.alive;
       if (d <= radius + 1) {
-        const k = 1 - Math.min(1, d / (radius + 1));
+        const k = (1 - Math.min(1, d / (radius + 1))) * e;
         if (byPlayer) this.lastPlayerHit.set(v.id, this.time);
         damage(v, power * 1.3 * k);
+        // Whoever's inside takes a share by what they're sitting in (a tank: none).
+        if (v.alive && v !== pv) this.blastOccupants(v, power * 0.6 * k, byPlayer);
       }
-      if (!isBoat(v) && !this.cableCars.has(v.id)) blastVehicle(v, x, z, reach, strength);
+      this.pushVehicle(v, x, z, reach, strength * e);
       if (was && !v.alive) this.onVehicleDestroyed(v);
     }
-    this.blastSurroundings(x, z, radius, reach);
+    this.blastSurroundings(x, y, z, radius, reach, byPlayer);
     const h = this.heli;
     if (h?.alive && Math.hypot(h.x - x, h.y - y, h.z - z) < radius * 1.6) {
       h.health -= power * 1.5;
       if (h.health <= 0) this.heliDown(byPlayer);
     }
     if (!byPlayer) this.alarm(x, z, EARSHOT);
-    const pd = dist(this.px, this.pz, x, z);
-    if (pd < radius && !this.death) {
-      this.hurtPlayer(power * 0.6 * (1 - pd / radius), { x, z, cause: 'blast' });
-      if (this.mode.mode === 'onFoot') {
-        const k = 1 - pd / radius;
-        knockDown(this.player, ((this.px - x) / (pd || 1)) * 9 * k, ((this.pz - z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
+    this.blastPlayer(x, y, z, radius, power * 0.6);
+  }
+
+  /**
+   * A blast's push on a vehicle (blast.ts): cars are shoved, lifted and spun; boats are pushed
+   * across the water (no lift); the cable car runs on its cable.
+   */
+  private pushVehicle(v: VehicleState, x: number, z: number, reach: number, strength: number): void {
+    if (this.cableCars.has(v.id) || strength <= 0) return;
+    if (!isBoat(v)) {
+      blastVehicle(v, x, z, reach, strength);
+      return;
+    }
+    const d = Math.hypot(v.x - x, v.z - z);
+    if (d >= reach) return;
+    const k = 1 - d / reach;
+    const dv = Math.min(12, (strength * k * k) / v.spec.mass);
+    v.vx += ((v.x - x) / (d || 1)) * dv;
+    v.vz += ((v.z - z) / (d || 1)) * dv;
+  }
+
+  /**
+   * The people inside a vehicle caught in a blast (not the player's: see blastPlayer): `amount`
+   * scaled by how well it shelters them (incoming.ts blastShelter). Killing them with your blast is
+   * your killing; a blast that wasn't yours is nobody's crime.
+   */
+  private blastOccupants(v: VehicleState, amount: number, byPlayer: boolean): void {
+    const a = amount * blastShelter(v.spec);
+    if (a <= 0) return;
+    if (this.occupied(v) && !v.deadDriver) {
+      if (byPlayer) this.hitOccupant(v, a);
+      else {
+        v.occupantHealth -= a;
+        if (v.occupantHealth <= 0) this.occupantDiesUnblamed(v);
       }
+    }
+    if (this.hasPassenger(v)) {
+      if (byPlayer) this.hitPassenger(v, a);
+      else {
+        const hp = (this.passengerHealth.get(v.id) ?? 100) - a;
+        this.passengerHealth.set(v.id, hp);
+        if (hp <= 0) this.deadPassengers.add(v.id);
+      }
+    }
+  }
+
+  /**
+   * A blast at (x, y, z) and the player: on foot, by 3D distance and what's in between
+   * (blastExposure), knocked flying; in a vehicle, a share by what you're in (a tank: nothing).
+   * `power` is the damage at the centre.
+   */
+  private blastPlayer(x: number, y: number, z: number, radius: number, power: number): void {
+    if (this.death || this.metro) return;
+    const pv = this.playerVehicle;
+    const cy = pv ? pv.y + 1 : this.player.y + 1;
+    const pd = Math.hypot(this.px - x, cy - y, this.pz - z);
+    if (pd >= radius) return;
+    const e = this.blastExposure(x, y, z, this.px, cy, this.pz);
+    if (e <= 0) return;
+    const k = (1 - pd / radius) * e;
+    const share = pv ? blastShelter(pv.spec) : 1;
+    if (share > 0) this.hurtPlayer(power * k * share, { x, z, cause: 'blast' });
+    if (this.mode.mode === 'onFoot' && !this.riding) {
+      const h = Math.hypot(this.px - x, this.pz - z) || 1;
+      knockDown(this.player, ((this.px - x) / h) * 9 * k, ((this.pz - z) / h) * 9 * k, 5 * k, 1.5 * k);
     }
   }
 
@@ -1895,6 +2131,8 @@ export class Simulation {
       }
     }
     const killed = hurtPed(p, amount, kx, kz);
+    // A heavy blow (a bat, a hand cannon round) sends them off their feet.
+    if (!killed && Math.hypot(kx, kz) >= 6) knockDownPed(p, 1.2 + Math.hypot(kx, kz) * 0.15);
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
     this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z });
     if (killed) {
@@ -2001,6 +2239,22 @@ export class Simulation {
     this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z, { seatVehicle: v.id });
   }
 
+  /**
+   * Your round into a vehicle's bodywork at (x, y, z) (local lf ahead / lr right of centre): what it
+   * hits there (bullets.ts carPartAt / roundIntoCar), plus the usual body damage (hitVehicle).
+   */
+  private yourRoundIntoCar(v: VehicleState, sx: number, sz: number, x: number, y: number, z: number, lf: number, lr: number, dmg: number): void {
+    const side = sideFacing(v, sx, sz);
+    const along = side === 'front' || side === 'rear' ? lr / (v.spec.width / 2) : lf / (v.spec.length / 2);
+    if (!v.tip && v.spec.body !== 'boat' && v.spec.body !== 'cablecar' && v.spec.body !== 'bike') {
+      const part = carPartAt(v, side, y - v.y, glassLine(v.spec), () => this.rng.next());
+      roundIntoCar(v, side, part, Math.max(-1, Math.min(1, along)), y - v.y, dmg / 34, () => this.rng.next());
+    }
+    // Armour plate: rounds barely mark a tank.
+    this.hitVehicle(v, smallArmsProof(v.spec) ? dmg * 0.02 : dmg * 0.6);
+    this.sparks.push({ x, y, z, t: 0.1, big: false });
+  }
+
   private hitVehicle(v: VehicleState, amount: number): void {
     const was = v.alive;
     // Gunfire can wreck a car (smoking, barely running) but never makes it explode.
@@ -2031,41 +2285,50 @@ export class Simulation {
     this.chainBlasts.delete(v.id);
     // Whoever was inside dies with it; they lie by the wreck.
     this.occupantsDie(v, blame);
-    // Blast damage: every death you caused counts.
+    // You were in it: an enclosed vehicle going up kills you; off a bike or a jet ski you're thrown.
+    if (this.playerVehicle === v) this.playerInBlownVehicle(v);
+    // Blast damage (3D, and walls shield: blastExposure): every death you caused counts.
+    const cx = v.x;
+    const cy = v.y + 1;
+    const cz = v.z;
     for (const p of this.peds) {
-      const d = dist(p.x, p.z, v.x, v.z);
-      if (d >= 8 || !p.alive) continue;
-      const killed = hurtPed(p, (8 - d) * 20, (p.x - v.x) * 2, (p.z - v.z) * 2);
-      this.bus.emit('pedHit', { pedId: p.id, amount: (8 - d) * 20, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      if (!p.alive) continue;
+      const d = Math.hypot(p.x - cx, p.y + 1 - cy, p.z - cz);
+      if (d >= 8) continue;
+      const e = this.blastExposure(cx, cy, cz, p.x, p.y + 1, p.z);
+      if (e <= 0) continue;
+      const amount = (8 - d) * 20 * e;
+      const killed = hurtPed(p, amount, (p.x - v.x) * 2 * e, (p.z - v.z) * 2 * e);
+      this.bus.emit('pedHit', { pedId: p.id, amount, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z });
+      if (!killed) knockDownPed(p, 1.5 + 3 * (1 - d / 8) * e);
       if (blame) this.blastVictim(p, killed);
     }
     if (!blame) this.alarm(v.x, v.z, EARSHOT);
     const reach = blastReach(CAR_BLAST_RADIUS);
     const strength = blastStrength(CAR_BLAST_POWER);
+    const pv = this.playerVehicle;
     for (const o of this.vehicles) {
       if (o === v) continue;
-      const d = dist(o.x, o.z, v.x, v.z);
+      const d = Math.hypot(o.x - cx, o.y + 1 - cy, o.z - cz);
       if (d > reach) continue;
+      const e = this.blastExposure(cx, cy, cz, o.x, o.y + 1, o.z);
+      if (e <= 0) continue;
       if (d < 9) {
         const wasAlive = o.alive;
-        damage(o, (9 - d) * 9);
+        damage(o, (9 - d) * 9 * e);
         if (byPlayer) this.lastPlayerHit.set(o.id, this.time);
         // Chain reaction: a car the blast finishes off goes up a moment later, with its own blast.
         if (wasAlive && !o.alive) this.chainBlasts.set(o.id, this.time + 0.35);
-        // The heat sets a badly damaged neighbour burning (it goes up on its own fuse).
-        else if (o.alive && d < 6 && o.health < o.spec.maxHealth * 0.35) o.health = Math.min(o.health, o.spec.maxHealth * 0.15);
+        else {
+          // The heat sets a badly damaged neighbour burning (it goes up on its own fuse).
+          if (o.alive && d < 6 && o.health < o.spec.maxHealth * 0.35) o.health = Math.min(o.health, o.spec.maxHealth * 0.15);
+          if (o.alive && o !== pv && d < 8) this.blastOccupants(o, (8 - d) * 14 * e, blame);
+        }
       }
-      if (!isBoat(o) && !this.cableCars.has(o.id)) blastVehicle(o, v.x, v.z, reach, strength);
+      this.pushVehicle(o, v.x, v.z, reach, strength * e);
     }
-    this.blastSurroundings(v.x, v.z, CAR_BLAST_RADIUS, reach);
-    const pd = dist(this.px, this.pz, v.x, v.z);
-    if (pd < 8 && !this.death) {
-      this.hurtPlayer((8 - pd) * 14, { x: v.x, z: v.z, cause: 'blast' });
-      if (this.mode.mode === 'onFoot') {
-        const k = 1 - pd / 8;
-        knockDown(this.player, ((this.px - v.x) / (pd || 1)) * 9 * k, ((this.pz - v.z) / (pd || 1)) * 9 * k, 5 * k, 1.5 * k);
-      }
-    }
+    this.blastSurroundings(cx, cy, cz, CAR_BLAST_RADIUS, reach, blame);
+    if (this.playerVehicle !== v) this.blastPlayer(cx, cy, cz, 8, 8 * 14);
     if (blame && v.driver !== 'player') {
       this.crime(wasPolice ? 'policeVehicleDestroyed' : 'vehicleDestroyed', v.x, v.z);
     }
@@ -2079,6 +2342,61 @@ export class Simulation {
     const u = this.police.get(v.id);
     if (u) u.mode = 'leave';
     if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /**
+   * The vehicle you're in went up. Shut in (a car, a van, the tank) nobody survives it; off a
+   * motorbike or a jet ski you're thrown clear, badly hurt. Either way you're out of it.
+   */
+  private playerInBlownVehicle(v: VehicleState): void {
+    const p = this.player;
+    const open = v.spec.body === 'bike' || v.spec.body === 'boat';
+    v.driver = 'none';
+    this.mode = initialModeState();
+    this.hotwire = null;
+    const r = right(v.heading);
+    p.x = v.x + r.x * (v.spec.width / 2 + 0.8);
+    p.z = v.z + r.z * (v.spec.width / 2 + 0.8);
+    p.y = v.y + 0.6;
+    p.swimming = false;
+    if (this.death) return;
+    this.hurtPlayer(open ? 60 : PLAYER_MAX_HEALTH * 10, { x: v.x, z: v.z, cause: 'blast' });
+    knockDown(p, r.x * 7, r.z * 7, 4, 2.5);
+  }
+
+  /**
+   * A boat smashed on a quay or the shore goes down: you (or the crew) end up swimming. A crew
+   * that drowned... nobody drowns: they swim for the bank (peds.ts swimToBank).
+   */
+  private boatSunk(v: VehicleState): void {
+    this.bus.emit('vehicleDestroyed', { vehicleId: v.id, x: v.x, z: v.z });
+    this.wreckedAt.set(v.id, this.time);
+    const r = right(v.heading);
+    if (this.playerVehicle === v) {
+      const p = this.player;
+      v.driver = 'none';
+      this.mode = initialModeState();
+      p.x = v.x + r.x * (v.spec.width / 2 + 0.6);
+      p.z = v.z + r.z * (v.spec.width / 2 + 0.6);
+      const wl = this.city.waterLevelAt(p.x, p.z) ?? v.y;
+      p.y = wl - SWIM_DEPTH;
+      p.vx = p.vz = p.vy = 0;
+      startSwimming(p);
+      this.notify('The boat is going down: swim for it');
+      return;
+    }
+    const cop = v.driver === 'police';
+    const crew = (this.occupied(v) ? 1 : 0) + (this.hasPassenger(v) ? 1 : 0);
+    for (let i = 0; i < crew; i++) {
+      const side = i === 0 ? 1 : -1;
+      const ped = this.spawnPed(v.x + r.x * side * (v.spec.width / 2 + 0.6), v.z + r.z * side * (v.spec.width / 2 + 0.6), cop ? 'cop' : 'civ');
+      ped.armed = false;
+      ped.swimming = true;
+      ped.y = (this.city.waterLevelAt(ped.x, ped.z) ?? v.y) - SWIM_DEPTH;
+    }
+    this.traffic.delete(v.id);
+    this.police.delete(v.id);
+    v.driver = 'none';
   }
 
   /** The helicopter is going down (shot or caught in a blast). */
@@ -2156,17 +2474,117 @@ export class Simulation {
    * What a blast does to the street round it: loose furniture is thrown, poles bend, and people
    * near it who survive are knocked off their feet (they stay down a moment, then run).
    */
-  private blastSurroundings(x: number, z: number, radius: number, reach: number): void {
-    this.streetProps.blast(x, z, reach * 0.8, this.time);
+  private blastSurroundings(x: number, y: number, z: number, radius: number, reach: number, byPlayer: boolean): void {
+    // Thrown furniture and falling poles strike whoever's in the way (propStrike).
+    for (const i of this.streetProps.blast(x, z, reach * 0.8, this.time)) this.propStrike(i, byPlayer ? -2 : -1);
+    // Hedges and bushes are blown flat; loose car parts fly.
+    this.foliage.blast(x, z, radius * 0.8, this.time);
+    this.debris.blast(x, z, reach);
+    // CCTV cameras close by are wrecked (vandalism, if it was your blast).
+    for (const c of this.cameras) {
+      if (!c.alive || Math.hypot(c.x - x, c.y - y, c.z - z) > radius * 0.7) continue;
+      if (this.blastExposure(x, y, z, c.x, c.y, c.z) < 1) continue;
+      c.alive = false;
+      this.cameraHits.add(c.id);
+      this.sparks.push({ x: c.x, y: c.y, z: c.z, t: 0.4, big: true });
+      if (byPlayer) this.crime('vandalism', c.x, c.z);
+    }
+    // Everyone in the outer ring (officers too) is shoved; civilians cower; close in, off their feet.
     for (const p of this.peds) {
-      if (!p.alive || p.role === 'cop') continue;
+      if (!p.alive) continue;
       const d = dist(p.x, p.z, x, z);
-      if (d > radius * 1.6) continue;
-      const k = 1 - d / (radius * 1.6);
+      if (d > radius * 1.6 || Math.abs(p.y + 1 - y) > 4) continue;
+      const e = this.blastExposure(x, y, z, p.x, p.y + 1, p.z);
+      if (e <= 0) continue;
+      const k = (1 - d / (radius * 1.6)) * e;
       p.vx += ((p.x - x) / (d || 1)) * 6 * k;
       p.vz += ((p.z - z) / (d || 1)) * 6 * k;
+      if (k > 0.45) knockDownPed(p, 1 + 2 * k);
+      if (p.role === 'cop' || p.mode === 'fight') continue;
       p.mode = 'cower';
       p.timer = Math.max(p.timer, 2 + 3 * k);
+    }
+  }
+
+  /**
+   * Loose car parts flying fast (shed in a crash, punted by a car, blown by a blast) hit people
+   * in their way (strikeAlong over this step's flight). It loses most of its speed in them.
+   * Your doing if your car shed it or sent it flying.
+   */
+  private debrisStrikes(): void {
+    const pv = this.playerVehicle;
+    for (const d of this.debris.list) {
+      const sp = Math.hypot(d.vx, d.vz);
+      if (sp < 5 || d.y > this.city.groundHeight(d.x, d.z) + 2) continue;
+      const m = DEBRIS_MASS[d.kind];
+      if (strikeDamage(m, sp) < 1) continue;
+      const ax = d.x - d.vx / 60;
+      const az = d.z - d.vz / 60;
+      let struck = false;
+      for (const p of this.peds) if (p.alive && !p.swimming && dist2(p.x, p.z, d.x, d.z) < 1) struck = true;
+      if (this.playerOnFoot && dist2(this.px, this.pz, d.x, d.z) < 1) struck = true;
+      if (!struck) continue;
+      this.strikeAlong(ax, az, d.x, d.z, 1 - PED_RADIUS, m, sp, pv && d.by === pv.id ? 'car' : null);
+      d.vx *= 0.3;
+      d.vz *= 0.3;
+    }
+  }
+
+  /**
+   * A street item just went down (knockdown.ts): if it was thrown or a pole fell, anyone on its path
+   * is struck: hurt by its mass and speed, a heavy one knocks them off their feet. `by` is the
+   * vehicle that hit it (-2: your blast, -1: nobody's). Your doing (your car, your blast) is your crime.
+   */
+  private propStrike(i: number, by: number): void {
+    const item = this.streetProps.items[i];
+    const f = this.streetProps.fallen.get(i);
+    if (!item || !f) return;
+    const path = strikePath(item, f);
+    if (!path) return;
+    const mass = f.how === 'thrown' ? PROP_MASS[item.kind] : Math.min(PROP_MASS[item.kind], 150);
+    const pv = this.playerVehicle;
+    const yours = by === -2 || (pv !== null && by === pv.id);
+    this.strikeAlong(path.ax, path.az, path.bx, path.bz, path.w, mass, path.speed, yours ? (by === -2 ? 'blast' : 'car') : null);
+  }
+
+  /**
+   * People within `w` of the segment a->b are struck by something of `mass` kg at `speed` m/s
+   * (strikeDamage; strikeKnocksDown): pedestrians and you on foot. `yours` says how it was your
+   * doing (your car hit it, your blast threw it): then hurting someone is your crime, as if you'd
+   * hit them with the car / the blast; null: nobody's.
+   */
+  strikeAlong(ax: number, az: number, bx: number, bz: number, w: number, mass: number, speed: number, yours: 'car' | 'blast' | null): void {
+    const dmg = strikeDamage(mass, speed);
+    if (dmg <= 0) return;
+    const lx = bx - ax;
+    const lz = bz - az;
+    const l2 = lx * lx + lz * lz || 1e-6;
+    const ll = Math.sqrt(l2);
+    const ux = lx / ll;
+    const uz = lz / ll;
+    const near = (x: number, z: number): boolean => {
+      const t = Math.max(0, Math.min(1, ((x - ax) * lx + (z - az) * lz) / l2));
+      return Math.hypot(ax + lx * t - x, az + lz * t - z) < w + PED_RADIUS;
+    };
+    const knock = strikeKnocksDown(mass, speed);
+    for (const p of this.peds) {
+      if (!p.alive || p.swimming || !near(p.x, p.z)) continue;
+      const killed = hurtPed(p, dmg, ux * speed * 0.3, uz * speed * 0.3);
+      this.bus.emit('pedHit', { pedId: p.id, amount: dmg, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1, z: p.z });
+      if (!killed && knock) knockDownPed(p, 1.5 + mass / 100);
+      else if (!killed && p.role === 'civ' && !p.fixed && p.mode !== 'fight') scare(p, ax, az, this.rng.next(), 10);
+      if (!yours) continue;
+      this.angerCrew(p);
+      const car = yours === 'car';
+      if (killed) {
+        this.stats.kills++;
+        this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
+        this.crime(p.role === 'cop' ? 'policeKilled' : car ? 'vehicularManslaughter' : 'pedKilled', p.x, p.z, { byCar: car, victims: [p.id] });
+      } else if (this.freshHit(p.id)) this.crime(p.role === 'cop' ? 'assaultPolice' : car ? 'pedHit' : 'assault', p.x, p.z, { victims: [p.id], byCar: car });
+    }
+    if (this.playerOnFoot && !this.death && near(this.px, this.pz)) {
+      this.hurtPlayer(dmg, { cause: 'car', x: ax, z: az });
+      if (knock) knockDown(this.player, ux * speed * 0.3, uz * speed * 0.3, 1.5, 1.2);
     }
   }
 
@@ -2235,6 +2653,28 @@ export class Simulation {
         }
       } else this.playerBurn = 0;
       if (rate > 0) this.hurtPlayer(rate * dt, { cause: 'fire', x: fx, z: fz });
+    }
+
+    // People sitting in a burning car burn too (until they're out: bailing is the drivers' own business).
+    for (const v of this.vehicles) {
+      if (!v.alive || v.burning <= 0 || v === this.playerVehicle) continue;
+      const rate = cabinBurn(v) * dt;
+      if (rate <= 0) continue;
+      const blame = this.fireBy.get(v.id) ?? false;
+      if (this.hasPassenger(v)) {
+        const hp = (this.passengerHealth.get(v.id) ?? 100) - rate;
+        this.passengerHealth.set(v.id, hp);
+        if (hp <= 0) this.passengerDies(v, blame, false);
+      }
+      if (this.occupied(v) && !v.deadDriver) {
+        v.occupantHealth -= rate;
+        if (v.occupantHealth <= 0) {
+          if (blame) {
+            this.lastPlayerHit.set(v.id, this.time);
+            this.hitOccupant(v, 1);
+          } else this.occupantDiesUnblamed(v);
+        }
+      }
     }
 
     if (n === 0 && this.pedBurn.size === 0) return;
@@ -2388,11 +2828,13 @@ export class Simulation {
         act.dismount = false;
         act.shoot = 0;
       }
-      if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot);
+      if (act.shoot > 0) this.policeShot(v.x, v.y + 1.3, v.z, act.shoot, v.spec.kind === 'swat' || v.spec.kind === 'guard' ? 'rifle' : 'pistol', -1, v.id);
       if (act.dismount && !u.crewOut && this.wanted.stars > 0) this.dismountCrew(u, v);
     }
     this.lap('police');
     for (const p of this.peds) {
+      // Knocked off their feet: nothing but lying there till they're up (peds.ts stepDownPed).
+      if (p.down && p.alive && stepDownPed(p, dt, this.city)) continue;
       if (p.role === 'cop') {
         const car = this.copCar.get(p.id);
         const unit = car !== undefined ? this.police.get(car) : undefined;
@@ -2413,7 +2855,7 @@ export class Simulation {
           continue;
         }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
-        if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot);
+        if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot, this.copGun(p), p.id);
         if ((act.arresting || this.riding) && this.cuffReach(p)) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
@@ -2421,7 +2863,7 @@ export class Simulation {
     this.stepHarbourPatrol(dt);
     if (this.heli) {
       const shoot = stepHelicopter(this.heli, ctx, intel, dt);
-      if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot);
+      if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot, 'heli');
       if (this.heli.crashed && !this.heli.wreckDone) this.heliCrash(this.heli);
     }
     this.lap('police');
@@ -2429,30 +2871,261 @@ export class Simulation {
 
   private inputs = new Map<number, VehicleInput>();
 
-  /** A standing hedge between a shooter and you takes the round (foliage.ts). */
-  private hedgeCover(x: number, y: number, z: number, ty: number): boolean {
-    const dx = this.px - x;
-    const dy = ty - y;
-    const dz = this.pz - z;
-    return this.foliage.stopsRound(x, y, z, dx, dy, dz, 1, (gx, gz) => this.city.groundHeight(gx, gz)) < 0.98;
+  /** traceRound's answer (one object, reused: no allocation per shot). */
+  private readonly round: { t: number; kind: RoundKind; id: number; part: 'head' | 'torso' | 'arm' | 'leg' } = { t: 1, kind: 'none', id: -1, part: 'torso' };
+
+  /**
+   * One round along a + d t (t in [0, tMax]): the first thing it really meets. Building walls,
+   * floors and furniture (counters, shelves), the ground, a standing hedge (foliage.ts), tree trunks
+   * and poles (knockdown.ts rayBlock), vehicles (their drawn body, bodyBox.ts; on its side or roof,
+   * the rolled box), people (bodyPart), and you on foot when `player` is set. `skipPed` and
+   * `skipVehicle` / `skipVehicle2` are the shooter (and, for a miss, your car). Answer in `this.round`.
+   */
+  traceRound(ax: number, ay: number, az: number, dx: number, dy: number, dz: number, tMax: number, skipPed = -1, skipVehicle = -1, player = false, skipVehicle2 = -1): Simulation['round'] {
+    const r = this.round;
+    r.kind = 'none';
+    r.id = -1;
+    r.part = 'torso';
+    let best = tMax;
+    const ex = ax + dx * tMax;
+    const ez = az + dz * tMax;
+    this.city.grid.forEachIn(Math.min(ax, ex), Math.min(az, ez), Math.max(ax, ex), Math.max(az, ez), (b) => {
+      if (!b.collide || b.kind === 'doorway') return;
+      const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, best);
+      if (t >= 0 && t < best) {
+        best = t;
+        r.kind = 'wall';
+      }
+    });
+    const len = Math.hypot(dx, dy, dz) || 1e-6;
+    const dt = 1.5 / len;
+    for (let t = dt; t < best; t += dt) {
+      if (ay + dy * t < this.floorAt(ax + dx * t, az + dz * t)) {
+        best = Math.max(0, t - dt / 2);
+        r.kind = 'ground';
+        break;
+      }
+    }
+    const th = this.foliage.stopsRound(ax, ay, az, dx, dy, dz, best, this.groundAt);
+    if (th < best) {
+      best = th;
+      r.kind = 'hedge';
+    }
+    const tp = this.streetProps.rayBlock(ax, ay, az, dx, dy, dz, best);
+    if (tp < best) {
+      best = tp;
+      r.kind = 'prop';
+    }
+    const hl = Math.hypot(dx, dz) || 1e-6;
+    const hx = dx / hl;
+    const hz = dz / hl;
+    for (const v of this.vehicles) {
+      if (v.id === skipVehicle || v.id === skipVehicle2) continue;
+      // Quick reject: the vehicle's circle against the segment so far.
+      const reach = v.spec.length / 2 + 1;
+      const along = (v.x - ax) * hx + (v.z - az) * hz;
+      if (along < -reach || along > best * hl + reach) continue;
+      if (Math.abs((v.x - ax) * hz - (v.z - az) * hx) > reach) continue;
+      const t = this.rayVsVehicle(v, ax, ay, az, dx, dy, dz, best);
+      if (t >= 0 && t < best) {
+        best = t;
+        r.kind = 'vehicle';
+        r.id = v.id;
+      }
+    }
+    for (const p of this.peds) {
+      if (!p.alive || p.id === skipPed) continue;
+      const t2 = rayCircle(ax, az, hx, hz, p.x, p.z, 0.45);
+      if (t2 < 0 || t2 / hl >= best) continue;
+      const tc = ((p.x - ax) * hx + (p.z - az) * hz) / hl;
+      const side = Math.abs((p.x - ax) * hz - (p.z - az) * hx);
+      const y = ay + dy * tc - p.y;
+      const part = p.down ? (y >= 0 && y < 0.5 && side < 0.45 ? 'torso' : null) : bodyPart(y, side, p.mode === 'cower');
+      if (!part) continue;
+      best = t2 / hl;
+      r.kind = 'ped';
+      r.id = p.id;
+      r.part = part;
+    }
+    if (player && this.playerOnFoot && !this.death) {
+      const t2 = rayCircle(ax, az, hx, hz, this.px, this.pz, 0.4);
+      if (t2 >= 0 && t2 / hl < best) {
+        const tc = ((this.px - ax) * hx + (this.pz - az) * hz) / hl;
+        const y = ay + dy * tc - this.player.y;
+        const top = this.player.down > 0 ? 0.55 : 1.85;
+        if (y >= 0 && y <= top) {
+          best = t2 / hl;
+          r.kind = 'player';
+          r.part = playerPartAt(y, Math.abs((this.px - ax) * hz - (this.pz - az) * hx), this.player.down > 0);
+        }
+      }
+    }
+    r.t = best;
+    return r;
   }
 
-  private policeShot(x: number, y: number, z: number, chance: number): void {
+  private readonly groundAt = (x: number, z: number): number => this.city.groundHeight(x, z);
+
+  /** What a round meets going down: the water surface over a canal, the river, a lake or the bay, else the ground. */
+  private floorAt(x: number, z: number): number {
+    return this.city.waterLevelAt(x, z) ?? this.city.groundHeight(x, z);
+  }
+
+  /**
+   * A ray against a vehicle as it's drawn: the body box up to its roof (a motorbike with a rider
+   * up to the helmet), or, tipped on its side or roof, the box it lies in (rollover.ts rolledBody).
+   */
+  private rayVsVehicle(v: VehicleState, ax: number, ay: number, az: number, dx: number, dy: number, dz: number, tMax: number): number {
+    if (v.tip) {
+      const rb = rolledBody(v);
+      const lx = Math.cos(v.heading);
+      const lz = -Math.sin(v.heading);
+      return rayVsOrientedBox(ax, ay, az, dx, dy, dz, v.x + lx * rb.off, v.z + lz * rb.off, v.heading, rb.hw, v.spec.length / 2, v.y, v.y + rb.top, tMax);
+    }
+    // Crew standing on a boat's open deck show above the gunwale.
+    const top = v.spec.body === 'bike' && v.driver !== 'none' ? Math.max(bodyTop(v.spec), RIDER_TOP) : v.spec.body === 'boat' && v.driver !== 'none' ? v.spec.height + BOAT_CREW_ABOVE : bodyTop(v.spec);
+    return rayVsOrientedBox(ax, ay, az, dx, dy, dz, v.x, v.z, v.heading, v.spec.width / 2, v.spec.length / 2, v.y, v.y + top, tMax);
+  }
+
+  /**
+   * An NPC fires at you from (sx, sy, sz) with `gun`: `chance` is how likely it's on target. The
+   * round is a real ray (traceRound): cover between you takes it (a parked car, a counter, a wall,
+   * a tree trunk, a hedge), and a miss flies on past you. Whatever it meets first is hit: you, your
+   * car (bullets.ts), or a bystander, another car, a window (strayRound: never your crime). The
+   * tracer ends where it landed.
+   */
+  private npcFire(sx: number, sy: number, sz: number, gun: NpcGun, chance: number, skipPed: number, skipVehicle: number, police: boolean): void {
     if (this.death) return;
     this.counters.copShots++;
-    const ty = this.player.y + 1.1;
-    const hit = this.rng.next() < chance && !this.hedgeCover(x, y, z, ty);
-    const ox = hit ? 0 : this.rng.range(-2.5, 2.5);
-    const oz = hit ? 0 : this.rng.range(-2.5, 2.5);
-    this.tracers.push({ ax: x, ay: y, az: z, bx: this.px + ox, by: ty + (hit ? 0 : this.rng.range(-1, 1)), bz: this.pz + oz, ttl: 0.07, police: true });
+    const pv = this.playerVehicle;
+    const onTarget = this.rng.next() < chance;
+    let tx = this.px;
+    let tz = this.pz;
+    // Aim at the body: anywhere from the knees to the head (you lying down: low), in a car the cabin.
+    let ty = pv ? pv.y + (pv.spec.body === 'bike' || pv.spec.body === 'boat' ? 1.2 : glassLine(pv.spec) + 0.25) : this.player.y + (this.player.down > 0 ? 0.25 : 0.35 + this.rng.next() * 1.35);
+    if (!onTarget) {
+      tx += this.rng.range(-2.5, 2.5);
+      tz += this.rng.range(-2.5, 2.5);
+      ty += this.rng.range(-1, 1);
+    }
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const dz = tz - sz;
+    const range = Math.hypot(dx, dy, dz) || 1;
+    // A miss carries on past you (up to ~40 m further).
+    const tMax = onTarget ? 1.05 : 1 + 40 / range;
+    const hit = this.traceRound(sx, sy, sz, dx, dy, dz, tMax, skipPed, skipVehicle, onTarget && !pv, onTarget || !pv ? -1 : pv.id);
+    const dmg = npcRoundDamage(gun, range, this.rng.next());
+    const ex = sx + dx * hit.t;
+    const ey = sy + dy * hit.t;
+    const ez = sz + dz * hit.t;
+    const color = police ? undefined : 0xffd08a;
+    this.tracers.push({ ax: sx, ay: sy, az: sz, bx: ex, by: ey, bz: ez, ttl: 0.07, police, color });
+    if (onTarget && pv && (hit.kind === 'none' || (hit.kind === 'vehicle' && hit.id === pv.id))) {
+      this.roundIntoYourCar(pv, sx, sz, dmg);
+      return;
+    }
+    if (hit.kind === 'player') {
+      this.roundHitsPlayer(dmg, hit.part, sx, sz);
+      return;
+    }
+    if (onTarget && hit.kind === 'none') {
+      // Right at you and nothing in the way (the ray grazed the edge of the body): it hits.
+      this.roundHitsPlayer(dmg, 'torso', sx, sz);
+      return;
+    }
+    this.strayRound(hit.kind, hit.id, hit.part, sx, sz, ex, ey, ez, dmg);
+  }
+
+  /**
+   * An NPC's round that didn't reach you lands in whatever it met first: a bystander is hurt
+   * (scared, maybe killed), a car is holed (its glass, the engine, a tyre, whoever's behind the
+   * window), anything else throws sparks. None of it is your crime.
+   */
+  private strayRound(kind: RoundKind, id: number, part: 'head' | 'torso' | 'arm' | 'leg', sx: number, sz: number, x: number, y: number, z: number, dmg: number): void {
+    if (kind === 'ped') {
+      const p = this.peds.find((q) => q.id === id);
+      if (!p) return;
+      const amount = dmg * PART_DAMAGE[part];
+      p.maxHealth ??= p.health;
+      p.wounds = (p.wounds ?? 0) + 1;
+      const killed = hurtPed(p, amount);
+      this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x, y, z });
+      if (killed) this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
+      else if (p.role === 'civ' && p.mode !== 'fight' && !p.fixed) {
+        this.detection.interrupt(p.id);
+        scare(p, sx, sz, this.rng.next(), 12);
+      }
+      return;
+    }
+    if (kind === 'vehicle') {
+      const v = this.vehicleById(id);
+      if (v) this.strayIntoVehicle(v, sx, sz, x, y, z, dmg);
+      return;
+    }
+    if (kind !== 'none') this.sparks.push({ x, y, z, t: 0.12, big: false });
+  }
+
+  /** A stray round (not yours) into a vehicle: the full bullet model, and whoever's behind the glass. */
+  private strayIntoVehicle(v: VehicleState, sx: number, sz: number, x: number, y: number, z: number, dmg: number): void {
+    const side = sideFacing(v, sx, sz);
+    const f = forward(v.heading);
+    const rt = right(v.heading);
+    const lf = (x - v.x) * f.x + (z - v.z) * f.z;
+    const lr = (x - v.x) * rt.x + (z - v.z) * rt.z;
+    const along = side === 'front' || side === 'rear' ? lr / (v.spec.width / 2) : lf / (v.spec.length / 2);
+    const ly = y - v.y;
+    const part = carPartAt(v, side, ly, glassLine(v.spec), () => this.rng.next());
+    const hit = roundIntoCar(v, side, part, Math.max(-1, Math.min(1, along)), ly, dmg / 9.5, () => this.rng.next());
+    this.sparks.push({ x, y, z, t: 0.12, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 0, part: 'body', health: Math.max(0, v.health), maxHealth: v.spec.maxHealth, x, y, z });
+    if (v.driver === 'npc') {
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = Math.max(b.panic, 10);
+    }
+    if (!hit.throughToYou || !this.occupied(v) || v.deadDriver) return;
+    v.occupantHealth -= dmg;
+    this.occupantHitEvent(v, 0, dmg, 'torso', v.occupantHealth);
+    if (v.occupantHealth <= 0) this.occupantDiesUnblamed(v);
+  }
+
+  /** The driver dies in their seat from something that wasn't you (a stray round, the blast of someone else's car). */
+  private occupantDiesUnblamed(v: VehicleState): void {
+    const cop = v.driver === 'police';
+    this.bailing.delete(v.id);
+    v.deadDriver = cop ? 'cop' : 'civ';
+    this.keyed.add(v.id);
+    this.traffic.delete(v.id);
+    const u = this.police.get(v.id);
+    if (u) {
+      this.police.delete(v.id);
+      if (!u.crewOut && this.hasPassengerSeat(v)) {
+        const l = right(v.heading);
+        this.spawnPed(v.x + l.x * (v.spec.width / 2 + 1), v.z + l.z * (v.spec.width / 2 + 1), 'cop');
+      }
+    }
+    v.driver = 'none';
+    v.siren = false;
+  }
+
+  /** A police car's crew of two (the partner climbs out when the driver's hit). */
+  private hasPassengerSeat(v: VehicleState): boolean {
+    return v.spec.body !== 'bike' && !this.deadPassengers.has(v.id);
+  }
+
+  /** Police fire (a car crew, an officer on foot, the helicopter, the launch). */
+  private policeShot(x: number, y: number, z: number, chance: number, gun: NpcGun = 'pistol', skipPed = -1, skipVehicle = -1): void {
+    if (this.death) return;
+    const hp = this.player.health;
+    this.npcFire(x, y, z, gun, chance, skipPed, skipVehicle, true);
     this.alarm(x, z, GUNSHOT_SCARE);
     this.crewDefends(x, z);
-    if (!hit) return;
-    const hp = this.player.health;
-    const v = this.playerVehicle;
-    if (v) this.roundIntoYourCar(v, x, z);
-    else this.hurtPlayer(this.rng.range(7, 12), { x, z, cause: 'shot' });
     if (this.player.health < hp) this.policeHurtAt = this.time;
+  }
+
+  /** What an officer on foot carries: SWAT and soldiers rifles, one patrol officer in five a shotgun. */
+  private copGun(p: PedState): NpcGun {
+    return p.gun === 'rifle' ? 'rifle' : p.id % 5 === 0 ? 'shotgun' : 'pistol';
   }
 
   /** Last time police fire hurt you (for the news when you die). */
@@ -2461,14 +3134,19 @@ export class Simulation {
   /**
    * A round hits the car you're in. It holes the bodywork, bursts a tyre, holes the
    * engine or the tank, or comes through a window: only that last one can hurt you.
+   * A tank stops them all; armoured glass most.
    */
-  private roundIntoYourCar(v: VehicleState, fromX: number, fromZ: number): void {
+  private roundIntoYourCar(v: VehicleState, fromX: number, fromZ: number, dmg = 9.5): void {
     const hit = bulletHitsCar(v, fromX, fromZ, () => this.rng.next());
     const f = forward(v.heading);
     this.sparks.push({ x: v.x + f.x * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), y: v.y + 0.8, z: v.z + f.z * (hit.side === 'front' ? 1.5 : hit.side === 'rear' ? -1.5 : 0), t: 0.1, big: false });
     this.bus.emit('carHit', { part: hit.part, x: v.x, z: v.z });
     // Ducked under the dash while hot-wiring: a round through the glass usually misses you.
-    if (hit.throughToYou && (!this.hotwire || this.rng.chance(0.3))) this.hurtPlayer(this.rng.range(7, 12), { x: fromX, z: fromZ, cause: 'shot' });
+    if (hit.throughToYou && (!this.hotwire || this.rng.chance(0.3))) {
+      // Seated, the window frames your head and chest.
+      const part: PlayerPart = this.rng.chance(0.25) ? 'head' : this.rng.chance(0.2) ? 'arm' : 'torso';
+      this.roundHitsPlayer(dmg, part, fromX, fromZ);
+    }
   }
 
   private stepVehicles(dt: number): void {
@@ -2489,8 +3167,14 @@ export class Simulation {
       // Parked cars at rest sleep (there are a lot of them): anything that moves one wakes it.
       const parked = this.parked.has(v.id) && v.driver === 'none' && v.alive && v.burning === 0;
       if (parked && v.vx === 0 && v.vz === 0 && v.yawRate === 0 && !v.airborne) continue;
-      if (isBoat(v)) stepBoat(v, input, dt, this.city, this.time);
-      else {
+      if (isBoat(v)) {
+        stepBoat(v, input, dt, this.city, this.time);
+        // Smashed on a quay: it sinks (no fireball), and whoever's aboard is in the water.
+        if (wasAlive && !v.alive) {
+          this.boatSunk(v);
+          continue;
+        }
+      } else {
         stepVehicle(v, input, dt, this.city);
         this.knockProps(v);
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
@@ -2543,6 +3227,8 @@ export class Simulation {
     if (v.y > this.city.groundHeight(v.x, v.z) + 1.5) return; // airborne over them
     const hits = this.streetProps.collide(v, this.time);
     for (const h of hits) {
+      // Something knocked flying, or a pole coming down, can hit people (propStrike).
+      if (h.how === 'thrown' || h.how === 'bend' || h.how === 'snap') this.propStrike(h.index, v.id);
       // Leaning on a tree at walking pace isn't an event.
       if (h.how === 'blocked' && h.impact < 2) continue;
       const p = this.streetProps.items[h.index];
@@ -2600,6 +3286,7 @@ export class Simulation {
       }
     }
     // Vehicles vs pedestrians and the on-foot player.
+    if (this.pedRunOverAt.size > 64) for (const [id, t] of this.pedRunOverAt) if (this.time - t > 2) this.pedRunOverAt.delete(id);
     for (const v of vs) {
       const sp = speed(v);
       if (sp < 2.5) continue;
@@ -2608,7 +3295,17 @@ export class Simulation {
         if (dist2(p.x, p.z, v.x, v.z) > 16) continue;
         for (const c of collisionCircles(v)) {
           if (dist2(p.x, p.z, c.x, c.z) > (c.r + PED_RADIUS) ** 2) continue;
-          const killed = hurtPed(p, sp * 6, v.vx * 0.7, v.vz * 0.7);
+          // One hit per person per second (it used to land every step they overlapped): a slow
+          // nudge pushes them aside and hurts a little; a real hit sends them flying (down).
+          const last = this.pedRunOverAt.get(p.id);
+          if (last !== undefined && this.time - last < 1) {
+            p.vx += (v.vx - p.vx) * 0.2;
+            p.vz += (v.vz - p.vz) * 0.2;
+            break;
+          }
+          this.pedRunOverAt.set(p.id, this.time);
+          const killed = hurtPed(p, pedRunOverDamage(sp), v.vx * 0.7, v.vz * 0.7);
+          if (!killed && sp > PED_KNOCKDOWN_SPEED) knockDownPed(p, 1.5 + sp * 0.12);
           if (v === pv) {
             this.lastPlayerHit.set(v.id, this.time);
             this.angerCrew(p);
@@ -2618,8 +3315,9 @@ export class Simulation {
               // Already counted as a hit a moment ago? The death replaces it rather than stacking.
               if (p.role !== 'cop' && this.recentlyHit.get(p.id) !== undefined && this.time - this.recentlyHit.get(p.id)! < 6) this.wanted.heat = Math.max(0, this.wanted.heat - CRIME_HEAT.pedHit * this.wanted.heatMult);
               this.crime(p.role === 'cop' ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z, { byCar: true });
-            } else {
-              if (p.role !== 'cop') this.recentlyHit.set(p.id, this.time);
+            } else if (this.time - (this.recentlyHit.get(p.id) ?? -99) > 6) {
+              // One charge per person per incident (pushing someone along is one hit, not sixty).
+              this.recentlyHit.set(p.id, this.time);
               this.crime(p.role === 'cop' ? 'assaultPolice' : 'pedHit', p.x, p.z, { victims: [p.id] });
             }
           }
@@ -2936,7 +3634,8 @@ export class Simulation {
    */
   private stepCrashInjuries(): void {
     for (const v of this.vehicles) {
-      const bike = isBike(v.spec);
+      // A jet ski rider has no more around them than a motorbike rider (thrown into the water).
+      const bike = isBike(v.spec) || v.spec.kind === 'jetski';
       if (v.jolt < (bike ? RIDER_HURT_JOLT : 6)) continue;
       if (v === this.playerVehicle && !this.death) {
         // Seatbelts and airbags: a bad crash hurts a lot, but one hit only kills at truly huge speeds.
@@ -2954,11 +3653,33 @@ export class Simulation {
           // Knocks too small to throw them off still add up: on no health they come off, dead.
           if (v.occupantHealth <= 0) this.throwRider(v, true);
         }
-      } else if (this.occupied(v)) {
-        v.occupantHealth -= Math.max(0, v.jolt - 9) * 4;
-        if (v.occupantHealth <= 0) this.killDriverInCrash(v);
+      } else if (this.occupied(v) || this.hasPassenger(v)) {
+        const hurt = Math.max(0, v.jolt - 9) * 4;
+        // The passenger takes the same knock (deadPassengers: a body in the seat, yours if you caused it).
+        if (hurt > 0 && this.hasPassenger(v)) {
+          const hp = (this.passengerHealth.get(v.id) ?? 100) - hurt;
+          this.passengerHealth.set(v.id, hp);
+          if (hp <= 0) this.passengerDies(v, this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3, true);
+        }
+        if (this.occupied(v)) {
+          v.occupantHealth -= hurt;
+          if (v.occupantHealth <= 0) this.killDriverInCrash(v);
+        }
       }
     }
+  }
+
+  /**
+   * The front passenger dies in their seat (a crash, a fire, a blast that wasn't a bullet). Your
+   * killing if `blame` (`byCar`: a killing with a car, not a gunman).
+   */
+  private passengerDies(v: VehicleState, blame: boolean, byCar: boolean): void {
+    if (this.deadPassengers.has(v.id)) return;
+    const cop = v.driver === 'police';
+    this.deadPassengers.add(v.id);
+    if (!blame) return;
+    this.stats.kills++;
+    this.crime(cop ? 'policeKilled' : byCar ? 'vehicularManslaughter' : 'pedKilled', v.x, v.z, { seatVehicle: v.id, byCar });
   }
 
   /** Camera shake request for the renderer (crashes). */
@@ -3039,19 +3760,20 @@ export class Simulation {
     const p = this.player;
     v.driver = 'none';
     this.mode = initialModeState();
-    // Off a bike you fly the way it was going (a side hit sends you sideways).
+    // Off a bike (or a jet ski) you fly the way it was going (a side hit sends you sideways).
+    const rider = isBike(v.spec) || v.spec.kind === 'jetski';
     const sp = speed(v);
-    const f = isBike(v.spec) && sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
+    const f = rider && sp > 0.5 ? { x: v.vx / sp, z: v.vz / sp } : forward(v.heading);
     // A rider lands beside the bike; a driver goes out through the windscreen.
     const r = right(v.heading);
-    const off = isBike(v.spec) ? { x: r.x * 1.1, z: r.z * 1.1 } : { x: f.x * (v.spec.length / 2 + 0.6), z: f.z * (v.spec.length / 2 + 0.6) };
+    const off = rider ? { x: r.x * 1.1, z: r.z * 1.1 } : { x: f.x * (v.spec.length / 2 + 0.6), z: f.z * (v.spec.length / 2 + 0.6) };
     p.x = v.x + off.x;
     p.z = v.z + off.z;
     p.y = v.y + 1.2;
     // You keep going at the speed the car was doing before the hit.
     const before = Math.max(8, v.jolt * 0.8);
     knockDown(p, f.x * before, f.z * before, 5, 2.5);
-    this.notify(v.spec.body === 'bike' ? 'Thrown off the bike!' : 'Thrown through the windshield!');
+    this.notify(v.spec.body === 'bike' ? 'Thrown off the bike!' : v.spec.kind === 'jetski' ? 'Thrown into the water!' : 'Thrown through the windshield!');
   }
 
   private killDriverInCrash(v: VehicleState): void {
@@ -4221,7 +4943,7 @@ export class Simulation {
     this.patrolShootCd = Math.max(0, this.patrolShootCd - dt);
     if (chase && d < 45 && this.patrolShootCd === 0 && this.clearShot(boat.x, boat.y + 1.6, boat.z, this.px, this.player.y + 1.2, this.pz)) {
       this.patrolShootCd = this.rng.range(0.7, 1.3);
-      this.policeShot(boat.x, boat.y + 1.6, boat.z, 0.25);
+      this.policeShot(boat.x, boat.y + 1.6, boat.z, 0.25, 'pistol', -1, boat.id);
     }
     // Back at the marina with nothing to do: tie up.
     if (!chase && d < 10) {
@@ -4588,6 +5310,8 @@ export class Simulation {
   private recentlyHit = new Map<number, number>();
   /** When each car last knocked the player down (one hit per car per second). */
   private runOverAt = new Map<number, number>();
+  /** Last time each pedestrian was hit by a vehicle (one hit per second, like runOverAt). */
+  private pedRunOverAt = new Map<number, number>();
 
   // ------------------------------------------------------------ services
 
@@ -5578,7 +6302,7 @@ export class Simulation {
    */
   private stepFighters(dt: number): void {
     for (const p of this.peds) {
-      if (!p.alive || p.mode !== 'fight') continue;
+      if (!p.alive || p.mode !== 'fight' || p.down) continue;
       p.attackCd = Math.max(0, p.attackCd - dt);
       if (p.armed) npcGunTick(p, p.gun ?? 'pistol', dt);
       const foe = p.fightTarget >= 0 ? this.peds.find((q) => q.id === p.fightTarget) : null;
@@ -5604,7 +6328,9 @@ export class Simulation {
       if (p.armed) {
         // Hold position at range and fire.
         p.heading = Math.atan2(tx - p.x, tz - p.z);
-        if (p.attackCd === 0 && d < 35 && npcGunReady(p) && this.clearShot(p.x, p.y + 1.4, p.z, tx, this.city.groundHeight(tx, tz) + 1.2, tz)) {
+        // Line of sight to the body (you up on a roof or a car are aimed at there, not the ground below).
+        const ty = foe ? foe.y + 1.2 : this.player.y + 1.2;
+        if (p.attackCd === 0 && d < 35 && npcGunReady(p) && this.clearShot(p.x, p.y + 1.4, p.z, tx, ty, tz)) {
           p.attackCd = this.rng.range(0.7, 1.4);
           p.muzzle = 0.06;
           npcGunFired(p, p.gun ?? 'pistol');
@@ -5613,7 +6339,7 @@ export class Simulation {
           if (foe) this.npcShot(p, foe, chance);
           else {
             this.attackedYouAt.set(p.id, this.time);
-            this.npcShotAtPlayer(p.x, p.z, chance);
+            this.npcShotAtPlayer(p, chance);
           }
         }
         p.muzzle = Math.max(0, p.muzzle - dt);
@@ -5652,18 +6378,11 @@ export class Simulation {
     this.requestResponse(from.x, from.z);
   }
 
-  /** A civilian shoots at the player. */
-  private npcShotAtPlayer(x: number, z: number, chance: number): void {
+  /** A civilian shoots at the player (a real round: npcFire). */
+  private npcShotAtPlayer(p: PedState, chance: number): void {
     if (this.death) return;
-    this.counters.copShots++;
-    const hit = this.rng.next() < chance && !this.hedgeCover(x, this.city.groundHeight(x, z) + 1.4, z, this.player.y + 1.1);
-    const o = hit ? 0 : this.rng.range(-2, 2);
-    this.tracers.push({ ax: x, ay: this.city.groundHeight(x, z) + 1.4, az: z, bx: this.px + o, by: this.player.y + 1.1, bz: this.pz - o, ttl: 0.07, police: false, color: 0xffd08a });
-    this.alarm(x, z, GUNSHOT_SCARE);
-    if (!hit) return;
-    const v = this.playerVehicle;
-    if (v) this.roundIntoYourCar(v, x, z);
-    else this.hurtPlayer(this.rng.range(8, 14), { x, z, cause: 'shot' });
+    this.npcFire(p.x, p.y + 1.4, p.z, p.gun === 'rifle' ? 'rifle' : 'pistol', chance, p.id, -1, false);
+    this.alarm(p.x, p.z, GUNSHOT_SCARE);
   }
 
   /**

@@ -22,7 +22,7 @@ export interface GameEvents {
    * The player took damage (`amount` after the adrenaline buff, before armour). `x`/`z` is where it
    * came from when that's known (a shooter, a car, a blast), for the HUD's damage-direction arc.
    */
-  playerHurt: { amount: number; health: number; cause: 'shot' | 'car' | 'blast' | 'melee' | 'crash' | 'fire' | 'other'; x?: number; z?: number };
+  playerHurt: { amount: number; health: number; cause: 'shot' | 'car' | 'blast' | 'melee' | 'crash' | 'fire' | 'fall' | 'other'; x?: number; z?: number; part?: 'head' | 'torso' | 'arm' | 'leg' };
   playerWasted: Record<string, never>;
   playerBusted: Record<string, never>;
   notify: { text: string };

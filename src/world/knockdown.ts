@@ -69,6 +69,41 @@ export const AI_DRAG: Record<StreetKind, number> = {
   planter: 0.92, bikerack: 0.95, cafe: 0.97, stall: 0.92, cart: 0.94, signal: 1,
 };
 
+/**
+ * Height (m) of the solid part of rooted things and thin poles that stops a round: lamp and
+ * signal poles, tree trunks (palms: the trunk; the crown doesn't stop anything), a planter.
+ */
+export const PROP_SHOT_HEIGHT: Partial<Record<StreetKind, number>> = { lamp: 6, palm: 7, signal: 5.5, planter: 0.75 };
+
+/**
+ * Damage (health points) to someone struck by a thrown thing of `mass` kg at `speed` m/s:
+ * a bin barely bruises, a bench or a cart at speed hurts badly. Capped at 60.
+ */
+export function strikeDamage(mass: number, speed: number): number {
+  if (speed < 3) return 0;
+  return Math.min(60, (Math.min(mass, 300) * speed) / 45);
+}
+
+/** A thrown or falling thing this heavy (kg) and fast (m/s) knocks people off their feet. */
+export function strikeKnocksDown(mass: number, speed: number): boolean {
+  return mass >= 40 && speed >= 4;
+}
+
+/**
+ * The stretch of ground a downed item sweeps (people on it are struck): a thrown thing flies
+ * from its spot to where it comes to rest; a pole falls its own length along the fall direction.
+ * Null for things that only tip over in place (and a tank's flattening).
+ */
+export function strikePath(p: StreetItem, f: FallenProp): { ax: number; az: number; bx: number; bz: number; w: number; speed: number } | null {
+  if (f.how === 'thrown') return f.speed >= 3 ? { ax: p.x, az: p.z, bx: f.rx, bz: f.rz, w: p.r + 0.2, speed: f.speed } : null;
+  if (f.how === 'bend' || f.how === 'snap') {
+    const len = (PROP_SHOT_HEIGHT[p.kind] ?? 5) * 0.9;
+    // The top comes down fast (a falling pole's tip lands at ~sqrt(3 g L)).
+    return { ax: p.x + f.dx * 0.8, az: p.z + f.dz * 0.8, bx: p.x + f.dx * len, bz: p.z + f.dz * len, w: 0.45, speed: Math.sqrt(3 * 9.8 * len) };
+  }
+  return null;
+}
+
 /** Breakaway things heavy enough to dent the car. */
 const DENTS = 85;
 
@@ -199,6 +234,9 @@ export class StreetProps {
   /** item index → how it went down. */
   readonly fallen = new Map<number, FallenProp>();
   private grid = new Map<number, number[]>();
+  /** rayBlock's per-query visit marks (no Set per shot). */
+  private stamp: Int32Array = new Int32Array(0);
+  private query = 0;
 
   constructor(private readonly city: StreetCity) {
     this.items = city.props.map((p) => classify(city, p));
@@ -226,6 +264,66 @@ export class StreetProps {
         if (list) for (const i of list) if (!this.fallen.has(i)) fn(i, this.items[i]);
       }
     }
+  }
+
+  /**
+   * A round along (o + d t), t in [0, tMax]: the first standing tree trunk, lamp or signal pole
+   * (or planter) it really crosses, by the item's own radius and height. Returns that t, or tMax.
+   * Saplings and loose furniture don't stop rounds; fallen things don't either.
+   */
+  rayBlock(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, tMax: number): number {
+    const hl = Math.hypot(dx, dz);
+    if (hl < 1e-9 || tMax <= 0) return tMax;
+    if (this.stamp.length !== this.items.length) this.stamp = new Int32Array(this.items.length);
+    const q = ++this.query;
+    const len = hl * tMax;
+    const steps = Math.max(1, Math.ceil(len / 4));
+    let best = tMax;
+    for (let k = 0; k <= steps; k++) {
+      const t = (tMax * k) / steps;
+      if (t > best + 4 / hl) break; // past the nearest hit already
+      const x = ox + dx * t;
+      const z = oz + dz * t;
+      const cx0 = Math.floor((x - 3.5) / CELL);
+      const cx1 = Math.floor((x + 3.5) / CELL);
+      const cz0 = Math.floor((z - 3.5) / CELL);
+      const cz1 = Math.floor((z + 3.5) / CELL);
+      for (let gx = cx0; gx <= cx1; gx++) {
+        for (let gz = cz0; gz <= cz1; gz++) {
+          const list = this.grid.get(key(gx, gz));
+          if (!list) continue;
+          for (let n = 0; n < list.length; n++) {
+            const i = list[n];
+            if (this.stamp[i] === q) continue;
+            this.stamp[i] = q;
+            const p = this.items[i];
+            const h = PROP_SHOT_HEIGHT[p.kind];
+            if (h === undefined || p.cls === 'breakaway' || this.fallen.has(i)) continue;
+            // 2D: ray vs the item's circle.
+            const fx = ox - p.x;
+            const fz = oz - p.z;
+            const a = dx * dx + dz * dz;
+            const b = fx * dx + fz * dz;
+            const c = fx * fx + fz * fz - p.r * p.r;
+            const disc = b * b - a * c;
+            if (disc < 0) continue;
+            const sq = Math.sqrt(disc);
+            let te = (-b - sq) / a;
+            const tx = (-b + sq) / a;
+            if (tx < 0) continue;
+            if (te < 0) te = 0;
+            if (te >= best) continue;
+            const g = this.city.groundHeight ? this.city.groundHeight(p.x, p.z) : 0;
+            // Within the item's height somewhere between entering and leaving the circle.
+            const y0 = oy + dy * te;
+            const y1 = oy + dy * Math.min(tx, tMax);
+            if (Math.max(y0, y1) < g || Math.min(y0, y1) > g + h) continue;
+            best = te;
+          }
+        }
+      }
+    }
+    return best;
   }
 
   /** Standing items whose footprint overlaps the vehicle's box. */

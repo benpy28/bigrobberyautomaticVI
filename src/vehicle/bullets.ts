@@ -50,36 +50,72 @@ export function sideFacing(v: Pick<VehicleState, 'x' | 'z' | 'heading' | 'spec'>
   return across > 0 ? 'right' : 'left';
 }
 
+/** Armour plate: small arms do nothing to a tank's crew, tyres or glass (it has none to speak of). */
+export function smallArmsProof(spec: Pick<VehicleState['spec'], 'body'>): boolean {
+  return spec.body === 'tank';
+}
+
+/** Bullet-resistant glass (armored van, SWAT truck): a round through it rarely reaches anyone inside. */
+export function bulletResistant(spec: Pick<VehicleState['spec'], 'kind'>): boolean {
+  return spec.kind === 'armored' || spec.kind === 'swat';
+}
+
 /**
  * A round hits the car from a shooter at (sx, sz). Mutates the car (holes,
  * glass, tyres, engine, tank, health) and says whether it reached you.
  */
 export function bulletHitsCar(v: VehicleState, sx: number, sz: number, rand: () => number): CarHit {
   const side = sideFacing(v, sx, sz);
-  const L = v.spec.length / 2;
-  const W = v.spec.width / 2;
-  const H = v.spec.height;
   const r = rand();
   // How much of each side is glass (side windows are big, the back window smaller).
   const glassShare = side === 'front' ? 0.25 : side === 'rear' ? 0.2 : 0.32;
-  const open = v.spec.body === 'bike';
+  // Bikes, and boats' open decks: nothing between the shooter and the rider but air.
+  const open = v.spec.body === 'bike' || v.spec.body === 'boat';
   let part: CarPart;
-  if (r < 0.1) part = 'tyre';
+  if (smallArmsProof(v.spec)) part = 'body';
+  else if (r < 0.1) part = 'tyre';
   else if (open || r < 0.1 + glassShare) part = 'glass';
   else if (side === 'front' && rand() < 0.4) part = 'engine';
   else if (side === 'rear' && rand() < 0.15) part = 'tank';
   else part = 'body';
+  const along = (rand() * 2 - 1) * 0.8;
+  return roundIntoCar(v, side, part, along, -1, 1, rand);
+}
 
+/**
+ * Which part a round that strikes the car's `side` at `ly` metres above its base hits: glass above
+ * the window line `glassY`, the radiator and engine below it on the front, the fuel tank low at the
+ * back (now and then), otherwise bodywork. Tyres are judged by the caller (it knows the exact
+ * point). A tank is all armour.
+ */
+export function carPartAt(v: VehicleState, side: CarSide, ly: number, glassY: number, rand: () => number): CarPart {
+  if (smallArmsProof(v.spec)) return 'body';
+  if (v.spec.body === 'bike') return 'glass';
+  if (ly > glassY && v.spec.body !== 'boat' && v.spec.body !== 'cablecar') return 'glass';
+  if (side === 'front' && v.spec.body !== 'super' && v.spec.body !== 'boat' && v.spec.body !== 'cablecar') return 'engine';
+  if (side === 'rear' && ly < glassY * 0.8 && rand() < 0.3) return 'tank';
+  return 'body';
+}
+
+/**
+ * What a round that hit `part` on `side` does: holes, glass, the radiator and engine (less power),
+ * the tank (a leak), mirrors and lamps (parts.ts). `scale` is the round's weight against a pistol
+ * round (1). `ly` < 0 picks a height for the hole from the part. Never below the 16% floor.
+ */
+export function roundIntoCar(v: VehicleState, side: CarSide, part: CarPart, along: number, ly: number, scale: number, rand: () => number): CarHit {
+  const L = v.spec.length / 2;
+  const W = v.spec.width / 2;
+  const H = v.spec.height;
+  const open = v.spec.body === 'bike' || v.spec.body === 'boat';
   let through = false;
   const floor = v.spec.maxHealth * BULLET_FLOOR;
   const hurt = (amt: number) => {
-    if (v.health > floor) v.health = Math.max(floor, v.health - amt);
+    if (v.health > floor) v.health = Math.max(floor, v.health - amt * scale);
   };
   // Where on that side.
-  const along = (rand() * 2 - 1) * 0.8;
   const lx = side === 'left' ? W : side === 'right' ? -W : along * W;
   const lz = side === 'front' ? L : side === 'rear' ? -L : along * L;
-  const ly = part === 'glass' ? H * (0.62 + rand() * 0.25) : H * (0.25 + rand() * 0.3);
+  if (ly < 0) ly = part === 'glass' ? H * (0.62 + rand() * 0.25) : H * (0.25 + rand() * 0.3);
 
   switch (part) {
     case 'tyre': {
@@ -91,12 +127,13 @@ export function bulletHitsCar(v: VehicleState, sx: number, sz: number, rand: () 
     case 'glass':
       // Bikes have no glass: the round finds you or misses.
       if (!open) v.glass |= GLASS_BIT[side];
-      // Through the window: side windows and the windscreen put you right in line; the back seats soak some up.
-      through = open ? rand() < 0.6 : rand() < (side === 'rear' ? 0.5 : 0.75);
+      // Through the window: side windows and the windscreen put you right in line; the back seats
+      // soak some up. Bullet-resistant glass stops most of them.
+      through = open ? rand() < 0.6 : rand() < (side === 'rear' ? 0.5 : 0.75) * (bulletResistant(v.spec) ? 0.25 : 1);
       hurt(1);
       break;
     case 'engine':
-      v.damage.front = Math.min(1, v.damage.front + 0.06); // radiator and block: less power
+      v.damage.front = Math.min(1, v.damage.front + 0.06 * Math.min(2, scale)); // radiator and block: less power
       hurt(7);
       break;
     case 'tank':
@@ -104,6 +141,11 @@ export function bulletHitsCar(v: VehicleState, sx: number, sz: number, rand: () 
       hurt(3);
       break;
     default:
+      if (smallArmsProof(v.spec)) {
+        // Rounds spark off the plate.
+        hurt(0.3);
+        return { side, part, throughToYou: false };
+      }
       v.damage[side] = Math.min(1, v.damage[side] + 0.012);
       // A mirror or a lamp can be shot off; panels only dent (parts.ts).
       partsBullet(v, side, along);

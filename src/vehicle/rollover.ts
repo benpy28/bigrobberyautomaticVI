@@ -83,10 +83,10 @@ export function rollStep(v: VehicleState, dt: number): boolean {
     w += alpha * hdt;
     w *= Math.exp(-0.6 * hdt);
     const next = a + w * hdt;
-    if (a >= HALF_PI && next < HALF_PI) return settle(v, s * HALF_PI);
+    if (a >= HALF_PI && next < HALF_PI) return settle(v, s * HALF_PI, w);
     if (a < HALF_PI && next >= HALF_PI) {
       // Lands on its side: carries on over if it's spinning hard, otherwise stays there.
-      if (w <= ROLL_ON) return settle(v, s * HALF_PI);
+      if (w <= ROLL_ON) return settle(v, s * HALF_PI, w);
       w *= 0.45;
       a = HALF_PI + 1e-3;
       continue;
@@ -99,19 +99,33 @@ export function rollStep(v: VehicleState, dt: number): boolean {
       v.jolt = Math.max(v.jolt, Math.min(3, Math.abs(w) * 0.8));
       return false;
     }
-    if (a >= Math.PI) return settle(v, s * Math.PI);
+    if (a >= Math.PI) return settle(v, s * Math.PI, w);
   }
   v.tip = s * a;
   v.tipRate = s * w;
   return a > TIP_NO_GRIP;
 }
 
-function settle(v: VehicleState, tip: number): boolean {
+/**
+ * The jolt (m/s, the same scale as a crash: CRASH_HURT_JOLT) felt by whoever is inside when the car
+ * comes down on its side (or its roof, `roof`) rolling at `w` rad/s while sliding at `speed` m/s.
+ * Tipping over at a crawl is a fright (about 3); a rollover at motorway speed is a bad crash, worse
+ * onto the roof.
+ */
+export function rolloverJolt(speed: number, w: number, roof: boolean): number {
+  return Math.max(3, (Math.abs(w) * 1.2 + speed * 0.45) * (roof ? 1.4 : 1));
+}
+
+function settle(v: VehicleState, tip: number, w: number): boolean {
   v.tip = tip;
   v.tipRate = 0;
   v.overturned = true;
   v.overturnedFor = 0;
-  v.jolt = Math.max(v.jolt, 3);
+  const j = rolloverJolt(Math.hypot(v.vx, v.vz), w, Math.abs(tip) > 2);
+  if (j > v.jolt) {
+    v.jolt = j;
+    v.joltZone = tip > 0 ? 'right' : 'left';
+  }
   return true;
 }
 

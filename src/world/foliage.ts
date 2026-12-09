@@ -255,6 +255,40 @@ export class Foliage {
     return out;
   }
 
+  /**
+   * A blast at (x, z): hedges and bushes within `reach` are flattened away from it (blown over,
+   * like a car ploughing through: they stand back up later, `tidy`). Returns the indices.
+   */
+  blast(x: number, z: number, reach: number, time: number): number[] {
+    const out: number[] = [];
+    const q = this.newQuery();
+    for (let gx = Math.floor((x - reach) / CELL); gx <= Math.floor((x + reach) / CELL); gx++) {
+      for (let gz = Math.floor((z - reach) / CELL); gz <= Math.floor((z + reach) / CELL); gz++) {
+        const list = this.grid.get(key(gx, gz));
+        if (!list) continue;
+        for (const i of list) {
+          if (this.seen[i] === q || this.flat.has(i)) continue;
+          this.seen[i] = q;
+          const p = this.items[i];
+          // Nearest point of the item's box to the blast.
+          const dx = x - p.x;
+          const dz = z - p.z;
+          const a = Math.max(-p.hl, Math.min(p.hl, dx * p.ax + dz * p.az));
+          const b = Math.max(-p.hw, Math.min(p.hw, dx * p.az - dz * p.ax));
+          const nx = p.x + p.ax * a + p.az * b;
+          const nz = p.z + p.az * a - p.ax * b;
+          const d = Math.hypot(nx - x, nz - z);
+          if (d >= reach) continue;
+          const ux = d > 1e-3 ? (nx - x) / d : 1;
+          const uz = d > 1e-3 ? (nz - z) / d : 0;
+          this.flat.set(i, { t: time, touched: time, dx: ux, dz: uz, speed: 12 * (1 - d / reach) });
+          out.push(i);
+        }
+      }
+    }
+    return out;
+  }
+
   /** Standing items near a point (flattened ones can be stepped over). */
   private standing(x: number, z: number, r: number, fn: (i: number, p: FoliageItem) => void): void {
     const q = this.newQuery();
