@@ -4,6 +4,8 @@
  */
 import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
+import { drawnSeat } from '../ai/drivers';
+import { glassLine } from '../vehicle/bodyBox';
 import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { softGlow } from './vehicleTex';
@@ -283,7 +285,8 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     case 'coupe':
     case 'super':
     case 'suv': {
-      const low = spec.body === 'super' ? 0.42 : spec.body === 'coupe' ? 0.5 : spec.body === 'suv' ? 0.62 : 0.55;
+      // The beltline is where the sim's glass starts (bodyBox.ts glassLine).
+      const low = spec.body === 'super' ? 0.44 : spec.body === 'coupe' ? 0.52 : 0.55;
       const bh = H * low;
       const cabLen = spec.body === 'limo' ? L * 0.66 : spec.body === 'hatch' ? L * 0.55 : spec.body === 'super' ? L * 0.34 : spec.body === 'coupe' ? L * 0.42 : spec.body === 'suv' ? L * 0.62 : L * 0.5;
       const cabOff = spec.body === 'hatch' ? -L * 0.14 : spec.body === 'super' ? -L * 0.02 : spec.body === 'suv' ? -L * 0.1 : -L * 0.06;
@@ -405,23 +408,34 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     }
     case 'van': {
       seat = { x: W * 0.22, y: base + H * 0.42, z: L / 2 - 0.75, scale: 1 };
+      // The driver sits where the sim says (drivers.ts DRAWN_SEAT), the glass starts at its glassLine.
+      const sz = drawnSeat(spec.kind)?.z ?? seat.z;
+      const g0 = glassLine(spec);
+      const g1 = base + H * 0.93;
       P(0, base + H / 2, -0.1, W, H, L - 0.2);
-      box(body, GLASS, 0, base + H * 0.7, L / 2 - 0.12, W * 0.9, H * 0.35, 0.06);
-      const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), base + H * 0.7, L * 0.3, 0.02, H * 0.3, L * 0.25));
-      // Front doors under the cab's side windows (clear of the side stripes further back).
-      boxDoor = { z0: L * 0.425 + 0.04, z1: L * 0.27, yb: base + 0.1, belt: base + H * 0.55, x: W / 2, top: base + H * 0.85, winX: W / 2 - 0.01, panes };
-      box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
-      box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.35, -L * 0.1, 0.01, 0.3, L * 0.6, false);
+      box(body, GLASS, 0, (g0 + g1) / 2, L / 2 - 0.12, W * 0.9, g1 - g0, 0.06);
+      // Side windows from behind the seat to the front; the front doors cut from them over the seat.
+      const dz0 = Math.min(L / 2 - 0.3, sz + 0.85);
+      const dz1 = dz0 - 1.3;
+      const pz1 = dz1 - 0.8;
+      const pz0 = L / 2 - 0.25;
+      const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), (g0 + g1) / 2, (pz0 + pz1) / 2, 0.02, g1 - g0, pz0 - pz1));
+      boxDoor = { z0: dz0, z1: dz1, yb: base + 0.1, belt: g0, x: W / 2, top: g1, winX: W / 2 - 0.01, panes };
+      // Side stripes along the back, clear of the windows.
+      const sz0 = -L / 2 + 0.3;
+      const sz1 = Math.max(sz0 + 0.5, pz1 - 0.08);
+      box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
+      box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
       if (spec.kind === 'ambulance') {
-        box(body, mat(0xd62828), W / 2 + 0.02, base + H * 0.45, -L * 0.1, 0.01, 0.25, L * 0.7, false);
-        box(body, mat(0xd62828), -W / 2 - 0.02, base + H * 0.45, -L * 0.1, 0.01, 0.25, L * 0.7, false);
+        box(body, mat(0xd62828), W / 2 + 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
+        box(body, mat(0xd62828), -W / 2 - 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
         sirenRed.push(box(body, mat(0x550000), -0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
         sirenBlue.push(box(body, mat(0x000055), 0.4, base + H + 0.08, L / 2 - 0.5, 0.5, 0.14, 0.25, false));
       }
       if (spec.kind === 'icecream') {
         box(body, mat(0xf4a261), 0, base + H + 0.25, 0, 0.35, 0.5, 0.35); // cone
         box(body, mat(0xffc8dd), 0, base + H + 0.6, 0, 0.5, 0.35, 0.5); // scoop
-        box(body, mat(0xffc8dd), W / 2 + 0.02, base + H * 0.55, -L * 0.1, 0.01, 0.6, L * 0.45, false); // serving hatch
+        box(body, mat(0xffc8dd), W / 2 + 0.02, base + H * 0.55, (sz0 + sz1) / 2, 0.01, 0.6, Math.min(L * 0.45, sz1 - sz0), false); // serving hatch
       }
       lights(base + 0.6, L / 2 - 0.08, -L / 2 - 0.12, W);
       break;
@@ -429,8 +443,11 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     case 'bus': {
       seat = { x: W * 0.28, y: base + H * 0.32, z: L / 2 - 1.0, scale: 1 };
       P(0, base + H / 2, 0, W, H, L);
-      for (const s of [-1, 1]) box(body, GLASS, s * (W / 2 + 0.01), base + H * 0.62, 0, 0.02, H * 0.35, L * 0.85);
-      box(body, GLASS, 0, base + H * 0.6, L / 2 + 0.01, W * 0.9, H * 0.5, 0.02);
+      // Glazed from the driver's waist up (bodyBox.ts glassLine: 0.78 m above the floor line).
+      const g0 = glassLine(spec);
+      const g1 = base + H * 0.8;
+      for (const s of [-1, 1]) box(body, GLASS, s * (W / 2 + 0.01), (g0 + g1) / 2, 0, 0.02, g1 - g0, L * 0.85);
+      box(body, GLASS, 0, (g0 + base + H * 0.86) / 2, L / 2 + 0.01, W * 0.9, base + H * 0.86 - g0, 0.02);
       box(body, glow(0xfff04f), 0, base + H - 0.25, L / 2 + 0.02, W * 0.7, 0.3, 0.02, false);
       box(body, mat(0xffffff), 0, base + 0.45, 0, W + 0.03, 0.25, L, false);
       lights(base + 0.6, L / 2 + 0.02, -L / 2 - 0.02, W);
@@ -440,9 +457,14 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const cabL = spec.kind === 'armored' ? L * 0.3 : L * 0.25;
       seat = { x: W * 0.22, y: base + H * 0.4, z: L / 2 - cabL * 0.45, scale: 1 };
       P(0, base + H * 0.42, L / 2 - cabL / 2, W, H * 0.84, cabL);
-      box(body, GLASS, 0, base + H * 0.65, L / 2 + 0.01, W * 0.9, H * 0.25, 0.04);
-      // Cab doors above the front wheel (the cab has no side windows here: an all-steel door).
-      boxDoor = { z0: L / 2 - 0.3, z1: L / 2 - cabL + 0.15, yb: wheelR * 2 + 0.06, belt: base + H * 0.78, x: W / 2, top: base + H * 0.78, winX: W / 2 };
+      // Windscreen and cab side windows from the sim's glass line (bodyBox.ts glassLine: 0.4 H).
+      const g0 = glassLine(spec);
+      const g1 = base + H * 0.81;
+      box(body, GLASS, 0, (g0 + g1) / 2, L / 2 + 0.01, W * 0.9, g1 - g0, 0.04);
+      const dz0 = L / 2 - 0.3;
+      const dz1 = L / 2 - cabL + 0.15;
+      const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), (g0 + g1) / 2, (dz0 + dz1) / 2, 0.02, g1 - g0, dz0 - dz1 - 0.1));
+      boxDoor = { z0: dz0, z1: dz1, yb: wheelR * 2 + 0.06, belt: g0, x: W / 2, top: g1, winX: W / 2, panes };
       const cargoMat = spec.kind === 'armored' ? mat(0x8a96a3, { metal: 0.7, rough: 0.35 }) : mat(0xf2f2f2);
       box(body, cargoMat, 0, base + H / 2 + 0.05, -cabL / 2, W, H, L - cabL - 0.1);
       if (spec.kind === 'armored') {
@@ -585,6 +607,9 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     }
   }
 
+  // High / Low (and Ultra's box bodies): seat people where the sim has them (drivers.ts DRAWN_SEAT,
+  // measured from the Ultra model), so what you aim at is what the rounds hit.
+  if (seat && !(HD && hasBodyHD(spec))) seat = drawnSeat(spec.kind) ?? seat;
   // Seated people: torso, head and arms, in a shirt colour set by the renderer.
   const occupants: { group: THREE.Group; shirt: THREE.MeshStandardMaterial }[] = [];
   if (seat && spec.body !== 'bike' && spec.body !== 'cablecar') {
@@ -603,12 +628,13 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       }
       const g = new THREE.Group();
       const torso = new THREE.Mesh(BOX, shirt);
-      torso.scale.set(0.42 * k, 0.5 * k, 0.26 * k);
-      torso.position.set(0, 0.25 * k, 0);
+      // Chest 0.26 x scale above the seat, head 0.7 (drivers.ts SEATED_CHEST / SEATED_HEAD).
+      torso.scale.set(0.42 * k, 0.54 * k, 0.26 * k);
+      torso.position.set(0, 0.27 * k, 0);
       g.add(torso);
       const head = new THREE.Mesh(BOX, skin);
       head.scale.set(0.22 * k, 0.24 * k, 0.22 * k);
-      head.position.set(0, 0.64 * k, 0.02);
+      head.position.set(0, 0.7 * k, 0.02);
       g.add(head);
       for (const ax of [-1, 1]) {
         const arm = new THREE.Mesh(BOX, shirt);
