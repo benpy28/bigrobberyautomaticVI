@@ -7,6 +7,7 @@ import { chooseNextNode } from '../world/graph';
 import { footWaypoint } from './navigation';
 import type { City } from '../world/city';
 import type { AiContext } from './context';
+import { TORSO_HURT_DECAY } from './wounds';
 import { CLIMB_REACH, landingNear, nearestBank, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 
 /**
@@ -84,6 +85,13 @@ export interface PedState {
   wounds?: number;
   /** 0..0.6: leg wounds slow them down (they limp). */
   limp?: number;
+  /** Where they're hurt, for the renderer (wounds.ts): -1 left / 1 right / 0 none. */
+  hurtLeg?: number;
+  hurtArm?: number;
+  /** 0..1 body-wound severity (eases off slowly). */
+  hurtTorso?: number;
+  /** Survived a head wound (a graze from a light gun). */
+  hurtHead?: boolean;
   /** Crew member (index into GANGS) and the corner they hang out on. */
   gang?: number;
   post?: { x: number; z: number };
@@ -322,6 +330,7 @@ export const PED_ACCEL = 3.2;
 export const PED_DECEL = 7;
 
 export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
+  if (p.hurtTorso) p.hurtTorso = Math.max(0, p.hurtTorso - TORSO_HURT_DECAY * dt);
   if (p.limp) {
     tvx *= 1 - p.limp;
     tvz *= 1 - p.limp;

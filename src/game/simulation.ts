@@ -49,6 +49,7 @@ import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, vi
 import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
+import { headShotLethal, hitSide, torsoHurt } from '../ai/wounds';
 import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
 import { hurtPed, integrate, knockDownPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian, stepDownPed } from '../ai/peds';
 import {
@@ -670,7 +671,7 @@ export class Simulation {
       // Optional state, declared up front so every person has the same object shape (the per-step
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
-      coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, gang: undefined, post: undefined,
+      coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, gang: undefined, post: undefined,
       gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined,
     };
     this.peds.push(p);
@@ -1644,9 +1645,11 @@ export class Simulation {
   }
 
   /** A round through the glass hits the passenger. */
-  private hitPassenger(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso'): void {
+  private hitPassenger(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso', lethalHead = false): void {
     const cop = v.driver === 'police';
-    const hp = (this.passengerHealth.get(v.id) ?? 100) - amount;
+    const before = this.passengerHealth.get(v.id) ?? 100;
+    if (lethalHead && part === 'head' && !cop) amount = Math.max(amount, before); // see hitPed
+    const hp = before - amount;
     this.passengerHealth.set(v.id, hp);
     this.lastPlayerHit.set(v.id, this.time);
     this.occupantHitEvent(v, 1, amount, part, hp);
@@ -1846,7 +1849,10 @@ export class Simulation {
       const side = Math.abs((p.x - s.ox) * hz - (p.z - s.oz) * hx);
       const part = bodyPart(s.oy + s.dy * tc - p.y, side, p.mode === 'cower');
       if (!part) continue;
-      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], hx * s.weapon.knockback, hz * s.weapon.knockback, part));
+      // Which of their sides it hit (their own left / right), and whether it's a head shot nobody survives.
+      const lr = hitSide(p.x, p.z, p.heading, s.ox + s.dx * tc, s.oz + s.dz * tc, s.ox, s.oz);
+      const lethal = part === 'head' && headShotLethal(s.weapon.id, tc * h);
+      consider(t, () => this.hitPed(p, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], hx * s.weapon.knockback, hz * s.weapon.knockback, part, lr, lethal));
     }
     for (const v of this.vehicles) {
       if (v.driver === 'player') continue;
@@ -1872,7 +1878,8 @@ export class Simulation {
         // The helmet is the top 0.33 m of the rider (vehicleModel.ts): a head shot there, else the body.
         const headY = v.spec.body === 'boat' ? v.spec.height + BOAT_CREW_ABOVE - 0.3 : RIDER_TOP - 0.33;
         const part = y > v.y + headY ? 'head' : 'torso';
-        consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], part));
+        const lethal = part === 'head' && headShotLethal(s.weapon.id, t * Math.hypot(s.dx, s.dy, s.dz));
+        consider(t, () => this.hitOccupant(v, s.weapon.damage * this.damageMult() * PART_DAMAGE[part], part, lethal));
       }
       else if (window) {
         const dl = Math.hypot(s.dx, s.dy, s.dz) || 1;
@@ -1886,8 +1893,9 @@ export class Simulation {
           this.shatter(v, s.ox, s.oz, hx, y, hz);
           if (!who) return;
           const dmg = s.weapon.damage * this.damageMult() * PART_DAMAGE[who.part];
-          if (who.seat === 0) this.hitOccupant(v, dmg, who.part);
-          else this.hitPassenger(v, dmg, who.part);
+          const lethal = who.part === 'head' && headShotLethal(s.weapon.id, t * dl);
+          if (who.seat === 0) this.hitOccupant(v, dmg, who.part, lethal);
+          else this.hitPassenger(v, dmg, who.part, lethal);
         });
       }
       else {
@@ -2150,8 +2158,18 @@ export class Simulation {
     if (u && !u.crewOut && speed(v) < 12) this.dismountCrew(u, v);
   }
 
-  private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso'): void {
+  /**
+   * `side` is the side of them it hit (-1 their left, 1 their right; 0 unknown: worked out from where you
+   * stand). `lethalHead`: a head shot from a heavy gun (wounds.ts LETHAL_HEAD) drops an ordinary person
+   * outright; officers (helmets) and a contract target keep the plain damage maths.
+   */
+  private hitPed(p: PedState, amount: number, kx: number, kz: number, part: 'head' | 'torso' | 'arm' | 'leg' = 'torso', side = 0, lethalHead = false): void {
     const cop = p.role === 'cop';
+    if (side === 0) side = hitSide(p.x, p.z, p.heading, p.x, p.z, this.px, this.pz);
+    if (part === 'leg') p.hurtLeg = side;
+    else if (part === 'arm') p.hurtArm = side;
+    else if (part === 'torso') p.hurtTorso = torsoHurt(p.hurtTorso ?? 0, amount, p.maxHealth ?? p.health);
+    else if (lethalHead && !cop && !(this.activeJob?.kind === 'hit' && this.activeJob.pedId === p.id)) amount = Math.max(amount, p.health);
     // Someone attacking you right now: hitting back is self-defence, not a crime (police are never "attackers").
     const defending = this.selfDefence(p);
     this.angerCrew(p);
@@ -2170,6 +2188,7 @@ export class Simulation {
       }
     }
     const killed = hurtPed(p, amount, kx, kz);
+    if (!killed && part === 'head') p.hurtHead = true;
     // A heavy blow (a bat, a hand cannon round) sends them off their feet.
     if (!killed && Math.hypot(kx, kz) >= 6) knockDownPed(p, 1.2 + Math.hypot(kx, kz) * 0.15);
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
@@ -2234,10 +2253,11 @@ export class Simulation {
   }
 
   /** A bullet through the window. Killing the driver leaves the car coasting and the body to loot. */
-  private hitOccupant(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso'): void {
+  private hitOccupant(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso', lethalHead = false): void {
     if (!this.occupied(v)) return;
     this.lastPlayerHit.set(v.id, this.time);
     const cop = v.driver === 'police';
+    if (lethalHead && part === 'head' && !cop) amount = Math.max(amount, v.occupantHealth); // see hitPed
     v.occupantHealth -= amount;
     this.occupantHitEvent(v, 0, amount, part, v.occupantHealth);
     if (v.occupantHealth > 0) {
