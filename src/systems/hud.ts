@@ -69,6 +69,8 @@ export class Hud {
   private iconPool: HTMLElement[] = [];
   private objective: HTMLElement;
   private subtitle: HTMLElement;
+  /** Settings: conversation subtitles shown. */
+  subtitles = true;
   readonly minimap: Minimap;
   readonly fullMap: FullMap;
   private feedback: HitFeedback;
@@ -261,7 +263,7 @@ export class Hud {
     setText(this.objective, line);
     this.objective.style.display = line ? 'block' : 'none';
     // One subtitle line for conversations.
-    const sp = sim.speech;
+    const sp = this.subtitles ? sim.speech : null;
     this.subtitle.style.display = sp ? 'block' : 'none';
     if (sp) {
       setHtml(this.subtitle, `${sp.you ? `<div class="you">You: ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`);

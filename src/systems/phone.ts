@@ -18,7 +18,7 @@ import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings';
 
 interface Post {
   handle: string;
@@ -46,6 +46,7 @@ const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
   { id: 'stats', name: 'Stats', color: '#7dffa6', glyph: '★' },
   { id: 'loopr', name: 'Loopr', color: '#ff2fa8', glyph: '∞' },
   { id: 'rail', name: 'Rail Dash', color: '#ffb703', glyph: '⇶' },
+  { id: 'settings', name: 'Settings', color: '#5c6b7a', glyph: '⚙' },
 ];
 
 export class Phone {
@@ -59,6 +60,9 @@ export class Phone {
   private feedIdx = 0;
   private game: RailDash | null = null;
   private seed = 7;
+
+  /** The Settings app opens the game's settings menu (main.ts: it pauses the game). */
+  onSettings: (() => void) | null = null;
 
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly act: (a: PlayerAction) => void) {
     this.el = document.createElement('div');
@@ -180,6 +184,11 @@ export class Phone {
         this.app = APPS[this.sel].id;
         this.scroll = 0;
         if (this.app === 'rail') this.game = this.game ?? new RailDash();
+        if (this.app === 'settings') {
+          this.app = 'home';
+          this.toggle();
+          this.onSettings?.();
+        }
       }
       return;
     }

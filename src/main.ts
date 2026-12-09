@@ -12,7 +12,8 @@ import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
-import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_CRASH_NOTICE, ULTRA_PHONE_WARNING, detectTouch, loadPreset, nextPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_CRASH_NOTICE, ULTRA_PHONE_WARNING, detectTouch, loadPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import type { Preset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
@@ -20,6 +21,9 @@ import { shaderWatch } from './render/shaderWatch';
 import { ultraBudget } from './render/budget';
 import { crumb, PASS_LABEL, startBootTrail } from './render/bootTrail';
 import { gpuTally } from './render/gpuTally';
+import { parseSettings, sanitizeSettings, serializeSettings, SETTINGS_KEY } from './systems/settings';
+import type { Settings } from './systems/settings';
+import { SettingsMenu } from './systems/settingsMenu';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -38,6 +42,14 @@ const statsEl = document.getElementById('stats')!;
 
 const sim = new Simulation(seed);
 const touchDevice = detectTouch();
+// Player settings (systems/settings.ts): view, feel and sound only, never the simulation.
+let settings: Settings = (() => {
+  try {
+    return parseSettings(localStorage.getItem(SETTINGS_KEY));
+  } catch {
+    return parseSettings(null);
+  }
+})();
 // Crash guard (mobilePreset.ts `ultraBootGuard`): an Ultra start that never got going (iOS killed the
 // tab for memory, or the GPU died, while building, compiling or in the first seconds of play) would
 // otherwise crash again on every reload, with no way to reach the menu. The mark is set here, before
@@ -70,10 +82,13 @@ const crashLine = ultraFellBack ? trail.noteCrash().line : '';
 crumb('start', { detail: `${preset}${touchDevice ? ' touch' : ''} ${innerWidth}x${innerHeight}@${devicePixelRatio}` });
 const quality = presetQuality(preset);
 // Ultra on a phone / tablet gets the phone memory budget (render/budget.ts): same look, models streamed.
-const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice));
-// Matches the renderer's car draw distance: nothing ambient pops in or out in view closer than this.
-sim.drawDistance = quality === 'low' ? 180 : quality === 'ultra' ? view.budget.carDraw : 420;
+const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice), { antialias: settings.antialias, shadows: settings.shadows });
 const dynRes = preset === 'phone' ? applyPhonePreset(view) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
+view.dynamicRes = !!dynRes;
+view.applySettings(settings);
+// Matches the renderer's car draw distance (view distance setting included): nothing ambient pops in
+// or out in view closer than this.
+sim.drawDistance = view.drawDistance;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
@@ -86,6 +101,16 @@ const touch = new TouchControls({
   unlockAudio: () => audio.start(),
 });
 if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · ✕: close';
+// The settings that aren't the renderer's.
+const applySettings = (s: Settings) => {
+  view.applySettings(s);
+  sim.drawDistance = view.drawDistance;
+  audio.setVolumes(s);
+  hud.subtitles = s.subtitles;
+  document.body.style.setProperty('--mm', String(s.minimap));
+  touch.setStickScale(s.touchStick);
+  if (fpsEl) fpsEl.hidden = !(s.fpsCounter || params.has('fps'));
+};
 
 // ---- Saves: autosaved in this browser; only "New save" wipes the record.
 const SAVE_KEY = 'bra6-save-v1';
@@ -121,52 +146,86 @@ if (quality === 'ultra') {
     if (ui) ui.style.visibility = view.cinematic ? 'hidden' : '';
   });
 }
-const gfxBtn = document.getElementById('gfx');
-if (gfxBtn) {
-  gfxBtn.textContent = `Graphics: ${PRESET_LABEL[preset]}`;
-  // Touch devices: Ultra only past a warning (tap once to read it, again to switch), and the note stays while it's on.
-  const onTouch = touchDevice || touch.enabled;
-  const warn = document.createElement('p');
-  warn.className = 'gfx-warn';
-  warn.textContent = ULTRA_PHONE_WARNING;
-  if (ultraFellBack) {
-    // Said on the start screen too: the in-game notice can come and go behind the menu.
-    warn.textContent = ULTRA_CRASH_NOTICE;
-    warn.hidden = false;
+// The settings menu (start / pause screen, the phone's Settings app). The graphics preset needs a
+// reload (antialiasing is fixed when the renderer is made); its crash notices stay on the start panel.
+const mainPanel = overlay.querySelector('.panel') as HTMLElement;
+const settingsBtn = document.getElementById('settings-btn');
+const onTouch = touchDevice || touch.enabled;
+const warn = document.createElement('p');
+warn.className = 'gfx-warn';
+warn.textContent = ULTRA_PHONE_WARNING;
+if (ultraFellBack) {
+  // Said on the start screen too: the in-game notice can come and go behind the menu.
+  warn.textContent = ULTRA_CRASH_NOTICE;
+  warn.hidden = false;
+}
+// Ultra running without a pass the kill switch took out on this device: say which (one line).
+if (!ultraFellBack && preset === 'ultra' && trail.skips.length) {
+  warn.textContent = `${onTouch ? ULTRA_PHONE_WARNING + ' ' : ''}Left out on this device after a crash: ${trail.skips.map((p) => PASS_LABEL[p]).join(', ')}.`;
+}
+warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra') || (preset === 'ultra' && trail.skips.length > 0));
+settingsBtn?.parentElement?.after(warn);
+if (crashLine) {
+  // Where the crashed start stopped (the full trail: game.bootTrail.text(), F3).
+  const line = document.createElement('p');
+  line.className = 'gfx-warn boot-line';
+  line.textContent = crashLine;
+  warn.after(line);
+}
+const reloadClean = () => {
+  save();
+  const url = new URL(location.href);
+  for (const k of ['low', 'high', 'ultra', 'phone']) url.searchParams.delete(k);
+  requestAnimationFrame(() => requestAnimationFrame(() => location.replace(url.toString())));
+};
+function settingsMenuSet(s: Settings): void {
+  settings = sanitizeSettings(s);
+  applySettings(settings);
+  try {
+    localStorage.setItem(SETTINGS_KEY, serializeSettings(settings));
+  } catch {
+    /* storage blocked: this session only */
   }
-  // Ultra running without a pass the kill switch took out on this device: say which (one line).
-  if (!ultraFellBack && preset === 'ultra' && trail.skips.length) {
-    warn.textContent = `${onTouch ? ULTRA_PHONE_WARNING + ' ' : ''}Left out on this device after a crash: ${trail.skips.map((p) => PASS_LABEL[p]).join(', ')}.`;
-  }
-  warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra') || (preset === 'ultra' && trail.skips.length > 0));
-  gfxBtn.parentElement?.after(warn);
-  if (crashLine) {
-    // Where the crashed start stopped (the full trail: game.bootTrail.text(), F3).
-    const line = document.createElement('p');
-    line.className = 'gfx-warn boot-line';
-    line.textContent = crashLine;
-    warn.after(line);
-  }
-  let confirmUltra = false;
-  gfxBtn.addEventListener('click', () => {
-    const next = nextPreset(preset, onTouch);
+}
+let confirmUltra = false;
+const presetIds: Preset[] = onTouch ? ['phone', 'low', 'high', 'ultra'] : ['low', 'high', 'ultra'];
+const settingsMenu = new SettingsMenu(overlay, {
+  ctx: { ultra: quality === 'ultra', low: quality === 'low', touch: onTouch },
+  get: () => settings,
+  set: (s) => settingsMenuSet(s),
+  presets: presetIds.map((id) => ({ id, label: PRESET_LABEL[id] })),
+  preset,
+  autoScale: !!dynRes,
+  choosePreset: (id) => {
+    const next = id as Preset;
+    // Touch devices: Ultra only past a warning (tap once to read it, again to switch).
     if (onTouch && next === 'ultra' && !confirmUltra) {
       confirmUltra = true;
-      warn.hidden = false;
-      gfxBtn.textContent = 'Ultra: tap again to switch';
-      return;
+      return `${ULTRA_PHONE_WARNING} Tap Ultra again to switch.`;
     }
     savePreset(next);
     showLoading(`Switching to ${PRESET_LABEL[next]} graphics…`);
-    save();
-    const url = new URL(location.href);
-    url.searchParams.delete('low');
-    url.searchParams.delete('high');
-    url.searchParams.delete('ultra');
-    url.searchParams.delete('phone');
-    requestAnimationFrame(() => requestAnimationFrame(() => location.replace(url.toString())));
-  });
-}
+    reloadClean();
+    return undefined;
+  },
+  reload: () => {
+    showLoading('Applying settings…');
+    reloadClean();
+  },
+});
+settingsMenu.onClose = () => {
+  mainPanel.hidden = false;
+};
+const openSettings = () => {
+  mainPanel.hidden = true;
+  settingsMenu.show();
+};
+settingsBtn?.addEventListener('click', openSettings);
+phone.onSettings = () => {
+  showOverlay(true);
+  if (document.pointerLockElement) document.exitPointerLock();
+  openSettings();
+};
 const newSaveBtn = document.getElementById('newsave');
 let confirmNew = false;
 newSaveBtn?.addEventListener('click', () => {
@@ -249,11 +308,11 @@ sim.bus.on('slept', () => save());
 sim.bus.on('arcade', () => phone.openApp('rail'));
 
 // FPS counter: on by default on Ultra (?fps shows it on any setting). Small, top-centre, updated twice a second.
-const fpsEl = (quality === 'ultra' && !touchDevice) || params.has('fps') ? document.createElement('div') : null;
-if (fpsEl) {
-  fpsEl.id = 'fps';
-  ui.appendChild(fpsEl);
-}
+// (Settings: FPS counter; ?fps shows it too.)
+const fpsEl = document.createElement('div');
+fpsEl.id = 'fps';
+ui.appendChild(fpsEl);
+applySettings(settings);
 let fpsAcc = 0;
 let fpsFrames = 0;
 let fpsWorst = 0;
@@ -303,7 +362,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
       /* storage blocked */
     }
   }
-  if (fpsEl && frameDt > 0 && frameDt < 1) {
+  if (!fpsEl.hidden && frameDt > 0 && frameDt < 1) {
     fpsAcc += frameDt;
     fpsFrames++;
     fpsWorst = Math.max(fpsWorst, frameDt);
@@ -344,9 +403,13 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   audio.setListener(cam.x, cam.y, cam.z, view.yaw, frameDt);
   audio.update(Math.min(0.1, frameDt));
   debug.end(frameDt);
-}, reportError);
+}, reportError, () => (settings.fpsCap > 0 ? 1 / settings.fpsCap : 0));
 // Every shader is compiled behind the loading screen (see GameRenderer.precompile), then play starts.
-view.precompile(showLoading).catch((err) => console.warn(err)).finally(begin);
+view.precompile(showLoading).catch((err) => console.warn(err)).finally(() => {
+  // (the phone post chain is built pass by pass while loading: switch the chosen effects again now)
+  applySettings(settings);
+  begin();
+});
 (window as unknown as { perf?: Record<string, number | string> }).perf = debug.stats;
 
 // If the GPU drops the WebGL context, say so instead of showing a silent black screen.
@@ -359,4 +422,9 @@ canvas.addEventListener('webglcontextlost', (e) => {
 });
 
 // Exposed for debugging in the browser console.
-(window as unknown as { game: unknown }).game = { sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally };
+(window as unknown as { game: unknown }).game = {
+  sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally,
+  // settings: `game.settings()` reads them, `game.setSettings({ blood: 'off' })` changes (and saves) some
+  settings: () => settings,
+  setSettings: (patch: Partial<Settings>) => settingsMenuSet({ ...settings, ...patch }),
+};

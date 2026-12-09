@@ -47,7 +47,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .flamingos { margin-top: 6px; font: 700 14px var(--font); color: #ff9ad5; }
 
 .bottom-left { position: absolute; left: 22px; bottom: 20px; }
-.minimap { display: block; width: 220px; height: 220px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(10, 6, 24, 0.85), 0 6px 24px rgba(0, 0, 0, 0.5); }
+.minimap { display: block; width: calc(220px * var(--mm, 1)); height: calc(220px * var(--mm, 1)); border-radius: 50%; box-shadow: 0 0 0 3px rgba(10, 6, 24, 0.85), 0 6px 24px rgba(0, 0, 0, 0.5); }
 .bars { display: flex; gap: 6px; margin-top: 10px; width: 220px; }
 .bar { flex: 1; height: 9px; background: rgba(10, 6, 24, 0.75); border-radius: 5px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.2); }
 .bar .fill { height: 100%; transition: width 0.2s; }
@@ -115,6 +115,46 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .speedo .gear { display: inline-block; margin-left: 8px; font: 800 18px var(--font); opacity: 0.7; vertical-align: top; }
 
 #overlay button.small { margin-top: 12px; padding: 6px 16px; font: 700 12px var(--font); letter-spacing: 1px; background: rgba(255, 255, 255, 0.12); color: #fff; box-shadow: none; border: 1px solid rgba(255, 255, 255, 0.35); }
+
+/* ---------- Settings (systems/settingsMenu.ts): one section at a time, rows a thumb can hit ---------- */
+#overlay .settings { width: min(680px, 100%); min-height: min(560px, 100%); text-align: left; padding: 22px 28px; display: flex; flex-direction: column; }
+#overlay .settings .st-body { flex: 1; }
+#overlay .settings[hidden], #overlay .panel[hidden] { display: none; }
+.settings .st-head { display: flex; align-items: center; justify-content: space-between; }
+.settings h2 { margin: 0; font: italic 900 28px var(--font); letter-spacing: 2px; color: #fff; text-shadow: 0 0 10px var(--pink); }
+#overlay .settings button { margin: 0; padding: 8px 14px; font: 700 13px var(--font); letter-spacing: 0.5px; color: #fff; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 999px; box-shadow: none; min-height: 36px; }
+#overlay .settings button.on { color: #0b0618; background: linear-gradient(90deg, var(--pink), var(--cyan)); border-color: transparent; }
+#overlay .settings .st-x { width: 40px; padding: 0; font-size: 16px; }
+.settings .st-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 6px; }
+.settings .st-body { display: flex; flex-direction: column; }
+.settings .st-row { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+.settings .st-label { font: 600 15px var(--font); }
+.settings .st-label small { display: block; margin-top: 2px; font: 500 11px var(--font); opacity: 0.6; }
+.settings .st-ctl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.settings .st-seg { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+#overlay .settings .st-toggle { min-width: 64px; }
+.settings output { min-width: 52px; text-align: right; font: 700 13px var(--font); color: var(--gold); }
+.settings input[type='range'] { -webkit-appearance: none; appearance: none; width: 190px; height: 32px; background: transparent; touch-action: none; }
+.settings input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--cyan)); }
+.settings input[type='range']::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--cyan)); }
+.settings input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -9px; border-radius: 50%; background: #fff; box-shadow: 0 0 10px rgba(24, 240, 255, 0.8); }
+.settings input[type='range']::-moz-range-thumb { width: 24px; height: 24px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 10px rgba(24, 240, 255, 0.8); }
+.settings input[type='range']:disabled { opacity: 0.35; }
+.settings .st-note { min-height: 1em; margin: 8px 0 0; font-size: 12px; color: #ffcf6a; }
+.settings .st-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+#overlay .settings .st-reload { color: #0b0618; background: var(--gold); border-color: transparent; }
+/* Phones (landscape): rows stack tighter, sliders shorter, tabs scroll sideways. */
+body.touch #overlay .settings { padding: 10px 16px; height: 100%; max-height: 100%; overflow: hidden; }
+body.touch #overlay .settings .st-body { min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+body.touch .settings .st-foot { margin-top: 4px; }
+body.touch .settings .st-note:empty { display: none; }
+body.touch .settings h2 { font-size: 20px; }
+body.touch .settings .st-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 8px 0 2px; }
+body.touch #overlay .settings .st-tab { flex-shrink: 0; }
+body.touch .settings .st-row { padding: 5px 2px; }
+body.touch .settings .st-label { font-size: 13px; }
+body.touch .settings input[type='range'] { width: 150px; height: 40px; }
+@media (max-width: 560px) { .settings .st-row { flex-wrap: wrap; } .settings .st-ctl { width: 100%; justify-content: flex-end; } }
 
 /* ---------- Phone ---------- */
 .phone { position: absolute; right: 24px; bottom: -600px; width: 260px; height: 480px; padding: 34px 12px 12px; border-radius: 36px; background: #0d0d12; box-shadow: 0 0 0 3px #2a2a33, 0 20px 50px rgba(0, 0, 0, 0.6); transition: bottom 0.28s ease; z-index: 5; }

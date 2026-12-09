@@ -70,7 +70,7 @@ body.touch #game, #touch, body.touch .fullmap { touch-action: none; }
 
 /* ---- HUD on a small landscape screen: nothing under the thumbs, the notch or the home bar */
 body.touch .bottom-left { left: calc(var(--sl) + 10px); top: calc(var(--st) + 8px); bottom: auto; }
-body.touch .minimap { width: 100px; height: 100px; }
+body.touch .minimap { width: calc(100px * var(--mm, 1)); height: calc(100px * var(--mm, 1)); }
 body.touch .bars { width: 100px; margin-top: 6px; }
 body.touch .bar { height: 7px; }
 body.touch .buffs { font-size: 11px; max-width: 150px; }

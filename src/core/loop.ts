@@ -40,12 +40,18 @@ export class FixedStepper {
  * time. The callback advances the FixedStepper itself (so it can skip it
  * while paused) and renders.
  */
-export function startLoop(_stepper: FixedStepper, frameFn: (alpha: number, frameDt: number) => void, onError?: (err: unknown) => void): () => void {
+export function startLoop(_stepper: FixedStepper, frameFn: (alpha: number, frameDt: number) => void, onError?: (err: unknown) => void, minFrame?: () => number): () => void {
   let last = performance.now();
   let running = true;
   const frame = (now: number) => {
     if (!running) return;
     const elapsed = (now - last) / 1000;
+    // Frame-rate cap (settings): skip display refreshes until the frame is due (2 ms slack for vsync jitter).
+    const min = minFrame ? minFrame() : 0;
+    if (min > 0 && elapsed < min - 0.002) {
+      requestAnimationFrame(frame);
+      return;
+    }
     last = now;
     try {
       frameFn(0, Math.min(elapsed, 0.1));

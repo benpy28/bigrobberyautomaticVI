@@ -588,12 +588,15 @@ const CameraShader = {
     uBars: { value: 0 },
     uSpeed: { value: 0 },
     uSharp: { value: 0 },
+    /** Settings: film grain and lens fringing on (1) / off (0). */
+    uGrain: { value: 1 },
+    uLens: { value: 1 },
   },
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 uRes;
-    uniform float uTime, uNight, uBars, uSpeed, uSharp;
+    uniform float uTime, uNight, uBars, uSpeed, uSharp, uGrain, uLens;
     uniform vec3 uWB;
     varying vec2 vUv;
 
@@ -634,7 +637,7 @@ const CameraShader = {
       float aspect = uRes.x / uRes.y;
       float r = length(c * vec2(aspect, 1.0)) / length(vec2(aspect, 1.0) * 0.5);
       // Faint lateral colour fringing towards the corners, as real lenses have.
-      float ca = (0.0006 + uSpeed * 0.0012) * r * r;
+      float ca = (0.0006 + uSpeed * 0.0012) * r * r * uLens;
       vec3 col = vec3(texture2D(tDiffuse, uv - c * ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + c * ca).b);
       // Light sharpening to restore what the TAA softens, limited to the local range (no halos).
       if (uSharp > 0.0) {
@@ -667,7 +670,7 @@ const CameraShader = {
       float g = hash(uv * uRes + fract(uTime * 7.31) * 157.0) - 0.5;
       float lg = luma(col);
       col = srgb(clamp(col, 0.0, 1.0));
-      col += g * (0.012 + 0.014 * (1.0 - lg) * (0.4 + uNight * 0.6)) * smoothstep(0.0, 0.08, sqrt(lg) + 0.02);
+      col += g * uGrain * (0.012 + 0.014 * (1.0 - lg) * (0.4 + uNight * 0.6)) * smoothstep(0.0, 0.08, sqrt(lg) + 0.02);
       col += (hash(uv * uRes + 0.37) - 0.5) / 255.0;
 
       if (uBars > 0.0) {
@@ -835,8 +838,14 @@ export class UltraPipeline {
     }
   }
 
-  set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number }): void {
+  set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number; bloom?: boolean; grain?: boolean }): void {
     if (o.debug !== undefined) this.light.uniforms.uDebug.value = o.debug;
+    // Settings: bloom and the lens's colour fringing go together; grain on its own. (Skipped passes stay off.)
+    if (o.bloom !== undefined) {
+      this.bloom.enabled = o.bloom && !this.skipped.has('bloom');
+      this.cam.uniforms.uLens.value = o.bloom ? 1 : 0;
+    }
+    if (o.grain !== undefined) this.cam.uniforms.uGrain.value = o.grain ? 1 : 0;
     if (o.gi !== undefined) this.gi.enabled = o.gi && !this.skipped.has('gi');
     if (o.taa !== undefined) {
       this.taa.enabled = o.taa && !this.skipped.has('taa');

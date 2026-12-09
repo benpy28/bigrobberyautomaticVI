@@ -468,6 +468,10 @@ function legacyWeapon(size: number): HeldId {
 const WOUND_DRAW = 45;
 /** Blood soaked into clothes (a dark wine stain) and the hole itself. */
 const STAIN = new THREE.Color(0x3a0508);
+/** Blood set to Reduced (settings.ts): stains a dark brown-grey, not red (a uniform colour: no new shader). */
+export function setWoundDarkHD(k: number): void {
+  STAIN.setHex(0x3a0508).lerp(new THREE.Color(0x1c1a18), k * 0.85);
+}
 const HOLE = new THREE.Color(0x0e0102);
 /** How far (m) a body's drawn pelvis may stray from the sim's corpse before it's pulled along. */
 const TETHER = 0.35;

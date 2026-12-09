@@ -82,6 +82,11 @@ const PARTS = ['legL', 'legR', 'torso', 'armL', 'armR', 'head', 'hat', 'gun', 'p
 /** Wound marks drawn per person on the low-poly body (the latest ones). */
 const LOW_WOUNDS = 3;
 const WOUND_PARTS = ['wound0', 'wound1', 'wound2'] as const;
+/** Wound colour: dark red, or a dark brown-grey with blood set to Reduced (settings.ts). */
+let woundCol = 0x3d0609;
+export function setWoundDarkLow(k: number): void {
+  woundCol = new THREE.Color(0x3d0609).lerp(new THREE.Color(0x1c1a18), k * 0.85).getHex();
+}
 type Part = (typeof PARTS)[number];
 
 export class PeopleRenderer {
@@ -265,7 +270,7 @@ export class PeopleRenderer {
       }
       const wd = w.w[(n - 1 - j + WOUND_SLOTS * 4) % WOUND_SLOTS];
       const sa = Math.sin(wd.ang), ca = Math.cos(wd.ang);
-      const col = 0x3d0609;
+      const col = woundCol;
       if (wd.part === 'torso') {
         const y = hip + 0.12 + wd.u * 0.45;
         this.put(part, i, sa * 0.252, y, ca * 0.142, 0.13, 0.13, 0.03, p.pose === 'cower' ? 0.3 : 0, wd.ang, 0, y, col);

@@ -40,7 +40,6 @@ export interface TouchDeps {
 }
 
 const SENS_KEY = 'bra6-touch-look';
-const SENS_STEPS = [0.6, 0.8, 1, 1.3, 1.7, 2.2];
 
 /** Held keys for hold-buttons; taps are sent on release (or press, for instant ones). */
 const HOLD: Partial<Record<TouchButton, string>> = { fire: 'KeyJ', jump: 'Space', handbrake: 'Space', horn: 'KeyH', handsup: 'KeyH', E: 'KeyE' };
@@ -65,6 +64,8 @@ interface Grab {
 export class TouchControls {
   enabled = false;
   sensitivity = 1;
+  /** The stick's radius (px): STICK_RADIUS times the settings' stick size. */
+  private stickR = STICK_RADIUS;
   private root!: HTMLElement;
   private stickEl!: HTMLElement;
   private knobEl!: HTMLElement;
@@ -225,24 +226,9 @@ export class TouchControls {
       help.innerHTML =
         '<div><b>Left thumb</b> move · push to the edge to sprint · steer</div><div><b>Right thumb</b> drag to look · buttons appear when you can use them</div>';
       panel.querySelector('.controls')?.after(help);
-      const row = panel.querySelector('#gfx')?.parentElement;
+      // (Look speed lives in Settings now: Camera & controls.)
+      const row = panel.querySelector('#settings-btn')?.parentElement;
       if (row) {
-        const sens = document.createElement('button');
-        sens.className = 'small';
-        const label = () => (sens.textContent = `Look speed: ${this.sensitivity.toFixed(1)}x`);
-        label();
-        sens.addEventListener('click', () => {
-          const i = SENS_STEPS.findIndex((s) => s >= this.sensitivity - 1e-6);
-          this.sensitivity = SENS_STEPS[(i + 1) % SENS_STEPS.length];
-          try {
-            window.localStorage.setItem(SENS_KEY, String(this.sensitivity));
-          } catch {
-            /* storage blocked */
-          }
-          label();
-        });
-        row.appendChild(document.createTextNode(' '));
-        row.appendChild(sens);
         if (!isStandalone()) {
           const fs = document.createElement('button');
           fs.className = 'small';
@@ -335,8 +321,8 @@ export class TouchControls {
       } else if (t.clientX < window.innerWidth * 0.45 && ![...this.grabs.values()].some((q) => q.kind === 'stick')) {
         g.kind = 'stick';
         // Keep the whole ring on screen.
-        g.x0 = Math.max(STICK_RADIUS + 8, t.clientX);
-        g.y0 = Math.min(window.innerHeight - STICK_RADIUS - 8, Math.max(STICK_RADIUS + 8, t.clientY));
+        g.x0 = Math.max(this.stickR + 8, t.clientX);
+        g.y0 = Math.min(window.innerHeight - this.stickR - 8, Math.max(this.stickR + 8, t.clientY));
         this.pad.stickActive = true;
         this.stickEl.classList.remove('idle');
         this.stickEl.style.transform = `translate(${g.x0}px, ${g.y0}px)`;
@@ -383,8 +369,8 @@ export class TouchControls {
   private updateStick(g: Grab): void {
     const dx = g.x - g.x0;
     const dy = g.y - g.y0;
-    this.pad.stick = stickVector(dx, dy);
-    const k = clampKnob(dx, dy);
+    this.pad.stick = stickVector(dx, dy, this.stickR);
+    const k = clampKnob(dx, dy, this.stickR);
     this.knobEl.style.transform = `translate(${k.x}px, ${k.y}px)`;
     this.stickEl.classList.toggle('sprint', this.d.sim.mode.mode === 'onFoot' && this.pad.stick.mag >= 0.92);
   }
@@ -451,6 +437,15 @@ export class TouchControls {
   // ---------------------------------------------------------------- per frame
 
   /** After the HUD has updated: show the buttons that do something right now. */
+  /** Settings: stick size (1 = the default 116 px ring). */
+  setStickScale(k: number): void {
+    this.stickR = STICK_RADIUS * k;
+    if (!this.stickEl) return;
+    const d = this.stickR * 2;
+    this.stickEl.style.width = this.stickEl.style.height = `${d}px`;
+    this.stickEl.style.margin = `${-this.stickR}px 0 0 ${-this.stickR}px`;
+  }
+
   update(): void {
     if (!this.enabled) return;
     const sim = this.d.sim;

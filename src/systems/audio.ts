@@ -57,6 +57,12 @@ type Ground = 'hard' | 'soft' | 'sand' | 'floor';
 export class AudioFx {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
+  /** Effects heard close up (your engine, your shots and steps) -> master; the outdoor bus is effects too. */
+  private fx!: GainNode;
+  /** The ambience beds -> the muffle (indoors) -> master. */
+  private amb!: GainNode;
+  /** Volumes from the settings (systems/settings.ts), 0..1. */
+  private vol = { master: 1, effects: 1, music: 1, ambience: 1 };
   /** Everything out in the world goes through here; muffled indoors / underground. */
   private outdoor!: GainNode;
   private muffle!: BiquadFilterNode;
@@ -184,8 +190,11 @@ export class AudioFx {
     const ctx = new AC();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = 0.5;
+    this.master.gain.value = this.muted ? 0 : 0.5 * this.vol.master;
     this.master.connect(ctx.destination);
+    this.fx = ctx.createGain();
+    this.fx.gain.value = this.vol.effects;
+    this.fx.connect(this.master);
     this.noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -197,6 +206,8 @@ export class AudioFx {
     this.muffle.Q.value = 0.5;
     this.outdoor.connect(this.muffle);
     this.muffle.connect(this.master);
+    this.amb = ctx.createGain();
+    this.amb.connect(this.muffle);
     // Slap-back: a short single echo off the walls of tall streets.
     this.echoSend = ctx.createGain();
     this.echoSend.gain.value = 0;
@@ -214,7 +225,7 @@ export class AudioFx {
     echoLp.connect(this.outdoor);
 
     // The player's engine (slot 0, straight to master: you're sitting in it) and three nearby cars.
-    for (let i = 0; i < 4; i++) this.engines.push(this.makeEngine(i === 0 ? this.master : this.outdoor));
+    for (let i = 0; i < 4; i++) this.engines.push(this.makeEngine(i === 0 ? this.fx : this.outdoor));
     for (let i = 0; i < 4; i++) this.horns.push(this.makeHorn());
     this.squeal = this.makeSqueal();
     const so = ctx.createOscillator();
@@ -238,7 +249,7 @@ export class AudioFx {
       g.gain.value = 0;
       src.connect(f);
       f.connect(g);
-      g.connect(this.outdoor);
+      g.connect(this.amb);
       return { g, f };
     };
     const hum = bed('lowpass', 180, 0.7);
@@ -483,9 +494,17 @@ export class AudioFx {
     }
   }
 
+  /** Settings volumes (0..1 each): master, effects, radio / music, city ambience. */
+  setVolumes(v: { master: number; effects: number; music: number; ambience: number }): void {
+    this.vol = { master: v.master, effects: v.effects, music: v.music, ambience: v.ambience };
+    if (!this.ctx) return;
+    this.master.gain.value = this.muted ? 0 : 0.5 * v.master;
+    this.fx.gain.value = v.effects;
+  }
+
   toggleMute(): void {
     this.muted = !this.muted;
-    if (this.ctx) this.master.gain.value = this.muted ? 0 : 0.5;
+    if (this.ctx) this.master.gain.value = this.muted ? 0 : 0.5 * this.vol.master;
   }
 
   private burst(freq: number, q: number, dur: number, vol: number, type: BiquadFilterType = 'bandpass', delay = 0, dest?: AudioNode): void {
@@ -502,7 +521,7 @@ export class AudioFx {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     src.connect(f);
     f.connect(g);
-    g.connect(dest ?? this.master);
+    g.connect(dest ?? this.fx);
     src.start(t, Math.random() * 0.5);
     src.stop(t + dur + 0.05);
   }
@@ -518,7 +537,7 @@ export class AudioFx {
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g);
-    g.connect(dest ?? this.master);
+    g.connect(dest ?? this.fx);
     o.start(t);
     o.stop(t + dur + 0.05);
   }
@@ -682,7 +701,8 @@ export class AudioFx {
     const inside = !!sim.metro || (bi >= 0 && L.y < sim.city.groundHeight(L.x, L.z) + sim.city.buildings[bi].height - 0.3);
     this.indoor += ((inside ? 1 : 0) - this.indoor) * Math.min(1, dt * 5);
     this.muffle.frequency.setTargetAtTime(20000 * Math.pow(600 / 20000, this.indoor), t, 0.08);
-    this.outdoor.gain.setTargetAtTime(1 - this.indoor * 0.45, t, 0.1);
+    this.outdoor.gain.setTargetAtTime((1 - this.indoor * 0.45) * this.vol.effects, t, 0.1);
+    this.amb.gain.setTargetAtTime((1 - this.indoor * 0.45) * this.vol.ambience, t, 0.1);
     // Slap-back among tall buildings.
     const dist = sim.city.districtAt(L.x, L.z).id;
     const echo = (dist === 'downtown' ? 1 : dist === 'strip' || dist === 'heights' ? 0.45 : 0) * (1 - this.indoor);
@@ -756,7 +776,7 @@ export class AudioFx {
     const radioOn = !!v && v.alive && this.station >= 0 && !this.muted;
     const jukeOn = !radioOn && jbd < 25 && !this.muted;
     if (jukeOn && jb && this.station !== jb.track) this.station = jb.track;
-    this.radioGain.gain.setTargetAtTime(radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : jukeOn ? 0.5 * (1 - jbd / 25) : 0, t, 0.15);
+    this.radioGain.gain.setTargetAtTime((radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : jukeOn ? 0.5 * (1 - jbd / 25) : 0) * this.vol.music, t, 0.15);
     if (radioOn || jukeOn) this.scheduleRadio();
     let wail = 650 + Math.sin((performance.now() / 1000) * Math.PI * 1.4) * 250;
     let sirenG = 0;
@@ -951,7 +971,7 @@ export class AudioFx {
     const sp = Math.hypot(p.vx, p.vz);
     if (sim.mode.mode === 'onFoot' && p.onGround && !sim.metro && !sim.death && sp > 0.6 && footfall(this.playerPhase, p.walkPhase)) {
       const ground = this.groundAt(p.x, p.z);
-      this.footstep(ground, wet && ground !== 'floor', Math.min(1.2, 0.45 + sp / 7), this.master);
+      this.footstep(ground, wet && ground !== 'floor', Math.min(1.2, 0.45 + sp / 7), this.fx);
     }
     this.playerPhase = p.walkPhase;
     const L = this.listener;

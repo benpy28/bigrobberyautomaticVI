@@ -25,8 +25,9 @@ import { magCapacity, npcReloadTime } from '../player/magazine';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
-import { PeopleRenderer, Pose } from './people';
-import { PeopleRendererHD } from './peopleHD';
+import { PeopleRenderer, Pose, setWoundDarkLow } from './people';
+import { PeopleRendererHD, setWoundDarkHD } from './peopleHD';
+import { bloodLook, DEFAULT_SETTINGS, viewDistanceScale, type Settings, type ShadowSetting } from '../systems/settings';
 import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
 import { beamOrigin, HeadlightPool, LAMP_LOOKS, updateLamps } from './carLamps';
@@ -165,6 +166,16 @@ export class GameRenderer {
   private lastHeading = 0;
   /** Cars and interiors past these distances aren't drawn. */
   private carDraw: number;
+  /** The player's settings (systems/settings.ts): read here, never written to the sim. */
+  prefs: Settings = { ...DEFAULT_SETTINGS };
+  /** The preset's own pixel ratio, far plane, car draw distance and sky size (view distance / render scale scale these). */
+  private baseRatio = 1;
+  private baseFar = 1150;
+  private baseCarDraw = 420;
+  private baseDome = 1;
+  private viewK = 1;
+  /** A frame-rate governor owns the pixel ratio (phone presets): render scale is left to it. */
+  dynamicRes = false;
   private interiorDraw: number;
 
   /** Ultra's memory budget (budget.ts): desktop keeps everything resident, phones stream car models. */
@@ -174,7 +185,7 @@ export class GameRenderer {
   /** Detailed car models (vehicleHD.ts) with their merged far copies (vehicleLod.ts). */
   private readonly carsHD: boolean;
 
-  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA) {
+  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting } = {}) {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
     this.budget = budget;
@@ -187,13 +198,14 @@ export class GameRenderer {
     // (Ultra: past ~150 m a shop window is a few pixels tall; the rooms behind it are ~150 draw calls.)
     this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high', powerPreference: 'high-performance', stencil: false });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high' && opts.antialias !== false, powerPreference: 'high-performance', stencil: false });
     // Names every shader compile (F3 hitch log): see shaderWatch.ts.
     shaderWatch.install(this.renderer);
     // Boot breadcrumbs (bootTrail.ts): count what goes to the GPU while starting, and note the context's caps.
     gpuTally.install(this.renderer.getContext());
     crumb('gl', { detail: this.capsText() });
     this.renderer.setPixelRatio(this.low ? Math.min(window.devicePixelRatio, 1) * 0.8 : Math.min(window.devicePixelRatio, this.ultra ? 1.4 : 1.75));
+    this.baseRatio = this.renderer.getPixelRatio();
     this.renderer.shadowMap.enabled = !this.low;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -237,6 +249,9 @@ export class GameRenderer {
       sh.radius = 2.2;
       sh.bias = -0.00004;
       sh.normalBias = 0.05;
+      // Settings: Low halves the map, High is the full 4096 even on a smaller budget.
+      if (opts.shadows === 'low') sh.mapSize.set(Math.min(2048, size), Math.min(2048, size));
+      if (opts.shadows === 'high' && !soft) sh.mapSize.set(4096, 4096);
       // Shadows are drawn once per frame (not again for the AO pass's own render).
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
@@ -249,6 +264,19 @@ export class GameRenderer {
       this.scene.environmentIntensity = 1;
       boostGlows(3);
     }
+    if (!this.low && opts.shadows && opts.shadows !== 'auto') {
+      // Settings (applied at start: switching shadows off changes every lit shader). High's sun map is 2048.
+      if (opts.shadows === 'off') {
+        this.renderer.shadowMap.enabled = false;
+        this.sky.sun.castShadow = false;
+      } else if (!this.ultra) {
+        const n = opts.shadows === 'low' ? 1024 : 4096;
+        this.sky.sun.shadow.mapSize.set(n, n);
+      }
+    }
+    this.baseFar = this.camera.far;
+    this.baseCarDraw = this.carDraw;
+    this.baseDome = this.sky.dome.scale.x;
     crumb('world', { detail: 'people' });
     this.people = this.ultra && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
     if (this.people instanceof PeopleRendererHD) {
@@ -1032,6 +1060,38 @@ export class GameRenderer {
     return r;
   }
 
+  /**
+   * Apply the player's settings (systems/settings.ts) that can change while playing: render scale,
+   * view distance, Ultra's post effects, blood. Everything else is read from `prefs` each frame.
+   * Never compiles a shader: only uniforms, sizes, pass switches and material colours change.
+   */
+  applySettings(s: Settings): void {
+    const old = this.prefs;
+    this.prefs = { ...s };
+    if (!this.dynamicRes && (s.renderScale !== old.renderScale || this.renderer.getPixelRatio() !== this.baseRatio * s.renderScale)) {
+      this.renderer.setPixelRatio(this.baseRatio * s.renderScale);
+      this.resize();
+    }
+    const k = viewDistanceScale(s.viewDistance);
+    if (k !== this.viewK) {
+      this.viewK = k;
+      this.camera.far = this.baseFar * k;
+      this.camera.updateProjectionMatrix();
+      this.carDraw = this.baseCarDraw * k;
+      this.sky.dome.scale.setScalar(this.baseDome * k);
+    }
+    if (this.cine) this.cine.set({ bloom: s.bloom, grain: s.grain, ...(s.antialias !== old.antialias ? { taa: s.antialias } : null) });
+    const look = bloodLook(s.blood);
+    this.blood.setLook(look);
+    setWoundDarkLow(look.dark);
+    setWoundDarkHD(look.dark);
+  }
+
+  /** How far cars are drawn (m): the sim's no-pop-in distance must match it (main.ts). */
+  get drawDistance(): number {
+    return this.carDraw;
+  }
+
   resize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
@@ -1043,9 +1103,13 @@ export class GameRenderer {
 
   /** Mouse look input (pixels). */
   look(dx: number, dy: number): void {
-    const sens = 0.0023 / (this.aimBlend > 0.5 ? Math.max(1, this.zoom()) * 0.8 : 1);
-    this.yaw = wrapAngle(this.yaw - dx * sens);
-    this.pitch = clamp(this.pitch + dy * sens, -0.5, 1.25);
+    const aimed = this.aimBlend > 0.5;
+    const sens = 0.0023 / (aimed ? Math.max(1, this.zoom()) * 0.8 : 1);
+    // settings: sensitivity on foot / aiming / driving, invert Y
+    const pf = this.prefs;
+    const k = this.sim.playerVehicle ? pf.sensDrive : aimed ? pf.sensAim : pf.sensFoot;
+    this.yaw = wrapAngle(this.yaw - dx * sens * k);
+    this.pitch = clamp(this.pitch + dy * sens * k * (pf.invertY ? -1 : 1), -0.5, 1.25);
     if (dx !== 0 || dy !== 0) this.lastMouse = this.elapsed;
   }
 
@@ -1066,7 +1130,7 @@ export class GameRenderer {
 
   /** Camera collision probe radius: the near plane's corners at the widest the fov gets, plus a margin. */
   private probeRadius(): number {
-    const fov = Math.max(this.camera.fov, 70) + 20; // the fov eases towards higher values with speed
+    const fov = Math.max(this.camera.fov, this.prefs.fov) + 20; // the fov eases towards higher values with speed
     return nearPlaneRadius(this.camera.near, fov, Math.max(this.camera.aspect, 16 / 9));
   }
 
@@ -1116,7 +1180,9 @@ export class GameRenderer {
     this.aimBlend = damp(this.aimBlend, aiming && !v ? 1 : 0, 12, dt);
     let pivot: THREE.Vector3;
     let dist: number;
-    let fov = 70;
+    // settings: the base field of view (70 by default); speed and aiming work from it
+    const fov0 = this.prefs.fov;
+    let fov = fov0;
     if (v) {
       const sp = speed(v);
       // Chase cam: drift back behind the car when the mouse is idle.
@@ -1134,7 +1200,7 @@ export class GameRenderer {
       const vp = this.vPose(v);
       pivot = this.pivotV.set(vp[0], vp[1] + v.spec.height * 0.75 + 0.6, vp[2]);
       dist = v.spec.length * 0.9 + 4 + Math.min(4, sp * 0.06);
-      fov = 68 + Math.min(18, sp * 0.3) + (v.boosting ? 8 : 0);
+      fov = fov0 - 2 + Math.min(18, sp * 0.3) + (v.boosting ? 8 : 0);
     } else {
       const r = right(this.yaw);
       let shoulder = 0.45 + this.aimBlend * 0.25;
@@ -1144,7 +1210,7 @@ export class GameRenderer {
       shoulder = Math.min(shoulder, cameraClearDistance(this.sim.city.grid, head, { x: pp[0] + r.x * shoulder, y: head.y, z: pp[2] + r.z * shoulder }, this.probeRadius()));
       pivot = this.pivotV.set(pp[0] + r.x * shoulder, pp[1] + 1.6, pp[2] + r.z * shoulder);
       dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
-      fov = 70 / (1 + this.aimBlend * (this.zoom() - 1));
+      fov = fov0 / (1 + this.aimBlend * (this.zoom() - 1));
     }
     const cp = Math.cos(this.pitch);
     const dir = this.dirV.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
@@ -1170,7 +1236,7 @@ export class GameRenderer {
       }
     } else this.camPos.copy(desired);
     // Recoil & shake.
-    const shake = this.effects.shake;
+    const shake = this.effects.shake * this.prefs.shake;
     const sx = (Math.random() - 0.5) * shake * 0.5;
     const sy = (Math.random() - 0.5) * shake * 0.5;
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
@@ -1191,9 +1257,10 @@ export class GameRenderer {
     this.camera.rotation.z = this.roll;
     const hk = stepHurtKick(this.hurtKick, dt);
     if (hk.active) {
-      this.camera.rotation.x += hk.pitch;
-      this.camera.rotation.z += hk.roll;
-      this.camera.position.y -= hk.dip;
+      const k = Math.min(1, this.prefs.shake);
+      this.camera.rotation.x += hk.pitch * k;
+      this.camera.rotation.z += hk.roll * k;
+      this.camera.position.y -= hk.dip * k;
     }
     this.recoil = damp(this.recoil, 0, 10, dt);
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
@@ -1292,6 +1359,9 @@ export class GameRenderer {
       fog.near = Math.min(fog.near, 110);
       fog.far = Math.min(fog.far, 430);
     }
+    // settings: view distance pushes the fog (and the far plane) out or in
+    fog.near *= this.viewK;
+    fog.far *= this.viewK;
     fog.color.lerp(w.kind === 'rain' ? FOG_RAIN : FOG_GREY, thick * 0.7);
     if (this.ultra) {
       // Ultra: the haze is drawn in the post chain from the sky itself.
@@ -1378,8 +1448,8 @@ export class GameRenderer {
         night: this.sky.night,
         wet: w.kind === 'rain' ? w.intensity : 0,
         focus: this.focus.dist,
-        dof: this.cinematic ? 2.4 : 1,
-        motion: aiming && !pv ? 0 : pv ? 0.6 : 0.25,
+        dof: this.cinematic && this.prefs.dof ? 2.4 : 1,
+        motion: !this.prefs.motionBlur || (aiming && !pv) ? 0 : pv ? 0.6 : 0.25,
         bars: this.bars,
         atmos: this.psky!.atmos,
         indoor: this.indoor,
@@ -2195,7 +2265,7 @@ export class GameRenderer {
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
         ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
-        wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
+        wounds: this.prefs.blood === 'off' ? undefined : ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
         ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : !q.alive ? { slideX: q.vx, slideZ: q.vz } : null),
       });
     }

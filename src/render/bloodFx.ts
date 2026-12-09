@@ -5,12 +5,15 @@
  */
 import * as THREE from 'three';
 import { poolRadius, sprayVelocities } from './woundFx';
+import { bloodLook } from '../systems/settings';
 
 const DROPS = 160;
 const MIST = 24;
 const SPOTS = 240;
 const POOLS = 48;
 const DROPS_PER_HIT = 9;
+/** Reduced / Off: stains are a dark brown-grey, not red. */
+const STAIN_DARK = new THREE.Color(0x1c1a18);
 
 export type GroundFn = (x: number, z: number, y: number) => number;
 
@@ -68,6 +71,9 @@ export class BloodFx {
   private v = new THREE.Vector3();
   private s = new THREE.Vector3();
   private flat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  /** The player's blood setting (settings.ts): how much spray, how big, pools, stain colour. */
+  private look = bloodLook('full');
+  private mats: { m: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial; red: number }[] = [];
 
   constructor() {
     const dropMat = new THREE.MeshStandardMaterial({ color: 0x4a0508, roughness: 0.3 });
@@ -90,6 +96,22 @@ export class BloodFx {
     }
     this.pools.renderOrder = 1;
     this.spots.renderOrder = 2;
+    this.mats = [dropMat, mistMat, spotMat, poolMat].map((m) => ({ m, red: m.color.getHex() }));
+  }
+
+  /**
+   * Full / Reduced / Off (settings.ts bloodLook): fewer, smaller drops; reduced and off leave no pools
+   * and darker, brown-grey stains rather than red. Only colours change (no new shaders).
+   */
+  setLook(look: ReturnType<typeof bloodLook>): void {
+    this.look = look;
+    const c = new THREE.Color();
+    for (const { m, red } of this.mats) m.color.copy(c.setHex(red).lerp(STAIN_DARK, look.dark * 0.85));
+    if (look.spray <= 0) {
+      this.dl.fill(0);
+      this.ma.fill(9);
+      this.sa.fill(999);
+    }
   }
 
   /**
@@ -97,11 +119,14 @@ export class BloodFx {
    * for heavy weapons.
    */
   hit(x: number, y: number, z: number, dx: number, dz: number, strength = 1): void {
+    if (this.look.spray <= 0) return;
+    const drops = Math.max(1, Math.round(DROPS_PER_HIT * this.look.spray));
+    strength *= this.look.size;
     const l = Math.sqrt(dx * dx + dz * dz) || 1;
     dx /= l;
     dz /= l;
     sprayVelocities(DROPS_PER_HIT, dx, dz, strength, Math.random, this.vel);
-    for (let i = 0; i < DROPS_PER_HIT; i++) {
+    for (let i = 0; i < drops; i++) {
       const k = this.dNext;
       this.dNext = (this.dNext + 1) % DROPS;
       this.dp[k * 3] = x + dx * 0.08;
@@ -112,7 +137,8 @@ export class BloodFx {
       this.dv[k * 3 + 2] = this.vel[i * 3 + 2];
       this.dl[k] = 1.6;
     }
-    for (const back of [false, true]) {
+    for (let b = this.look.spray < 1 ? 1 : 0; b < 2; b++) {
+      const back = b === 0;
       const k = this.mNext;
       this.mNext = (this.mNext + 1) % MIST;
       const o = back ? -0.06 : 0.12;
@@ -146,6 +172,7 @@ export class BloodFx {
    * up (it used to take the oldest's slot, and two bodies swapped a slot back and forth: flicker).
    */
   pool(key: number, x: number, y: number, z: number, age: number): void {
+    if (!this.look.pools) return;
     let k = -1;
     for (let i = 0; i < POOLS; i++) if (this.pk[i] === key) k = i;
     if (k < 0) {
@@ -173,14 +200,14 @@ export class BloodFx {
       const px = this.dp[o] + this.dv[o] * dt, py = this.dp[o + 1] + this.dv[o + 1] * dt, pz = this.dp[o + 2] + this.dv[o + 2] * dt;
       const gy = ground(px, pz, py + 0.5);
       if (py <= gy || this.dl[k] <= 0) {
-        if (py <= gy + 0.05) this.spot(px, gy, pz, 0.035 + ((k * 7) % 5) * 0.01);
+        if (py <= gy + 0.05) this.spot(px, gy, pz, (0.035 + ((k * 7) % 5) * 0.01) * this.look.size);
         this.dl[k] = 0;
         continue;
       }
       this.dp[o] = px;
       this.dp[o + 1] = py;
       this.dp[o + 2] = pz;
-      const r = 0.008 + (k % 3) * 0.004;
+      const r = (0.008 + (k % 3) * 0.004) * (0.5 + 0.5 * this.look.size);
       m.makeScale(r, r * 1.6, r).setPosition(px, py, pz);
       this.drops.setMatrixAt(n++, m);
     }
@@ -193,7 +220,7 @@ export class BloodFx {
       this.ma[k] += dt;
       const a = this.ma[k];
       const o = k * 3;
-      const r = 0.04 + a * 0.55;
+      const r = (0.04 + a * 0.55) * this.look.size;
       const fade = Math.max(0, 1 - a / 0.32);
       this.v.set(this.mp[o] + this.md[k * 2] * a * 1.5, this.mp[o + 1] - a * 0.2, this.mp[o + 2] + this.md[k * 2 + 1] * a * 1.5);
       m.compose(this.v, this.q.identity(), this.s.set(r, r * 0.8, r).multiplyScalar(0.4 + 0.6 * fade));
