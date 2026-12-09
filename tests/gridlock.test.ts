@@ -184,6 +184,31 @@ describe('abandoned cars in awkward places', () => {
   });
 });
 
+describe('turned into the wrong street', () => {
+  it('a bus swerved into a side street, facing away from its avenue, takes the street it is in', () => {
+    // (Seed 1337 at 16:39: a near miss in junction 589 turned a bus bound east along the avenue into
+    // the 14 m side street south of it; trying to face the avenue behind it, it crawled back and forth
+    // there for 40 s. LOST_AFTER: after 4 s it takes the side street instead.)
+    const j = city.nodeAt[23][14];
+    const east = city.nodeAt[24][14];
+    const south = city.nodeAt[23][13];
+    const nj = city.traffic.nodes[j];
+    const bus = createVehicle(1, 'bus', nj.x + city.roadsX[23].lane, nj.z - 20, Math.PI);
+    bus.driver = 'npc';
+    const hp = bus.health;
+    const b = createTrafficBrain(1, j, east);
+    b.next = -1;
+    let left = -1;
+    for (let i = 0; i < 60 * 20 && left < 0; i++) {
+      stepVehicle(bus, stepTraffic(b, bus, ctxFor([bus], 1000 + i * DT), DT), DT, city);
+      if (b.from === j && b.to === south && speed(bus) > 3) left = i * DT;
+    }
+    expect(left).toBeGreaterThan(0);
+    expect(left).toBeLessThan(10);
+    expect(bus.health).toBe(hp);
+  });
+});
+
 /** The pavement on the corner of a junction (diagonally off it), so the player isn't standing in the road. */
 function corner(sim: Simulation, j: number): { x: number; z: number } {
   const n = sim.city.traffic.nodes[j];

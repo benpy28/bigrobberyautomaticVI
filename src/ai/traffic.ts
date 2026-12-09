@@ -4,7 +4,7 @@
  * U-turns), and panic (speed up, ignore lights) after nearby gunfire.
  */
 import { clamp, dist2, forward, right, wrapAngle } from '../core/math';
-import { cornerSpeed } from './navigation';
+import { cornerSpeed, nearestEdge } from './navigation';
 import { chooseNextNode } from '../world/graph';
 import type { City, RingArc, Roundabout, TravelAxis } from '../world/city';
 import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit, speed } from '../vehicle/vehicle';
@@ -46,6 +46,8 @@ export interface TrafficBrain {
   unsticks?: number;
   /** Seconds stopped against something while out of line with the lane. */
   wedged?: number;
+  /** Seconds crawling while pointing well away from its own edge (shoved or swerved into another street): see LOST_AFTER. */
+  lost?: number;
   /** Seconds left keeping right to edge past a car met head-on (dodgeId), which has to back off for us. */
   dodge?: number;
   dodgeId?: number;
@@ -90,7 +92,7 @@ export function createTrafficBrain(vehicleId: number, from: number, to: number):
   return {
     vehicleId, from, to, panic: 0, stuck: 0, reverse: 0, honk: 0, brakingFor: 'none', yielding: false, next: -1, turnSignal: 0,
     blockedT: undefined, fuming: undefined, honked: undefined, overtake: undefined,
-    blockerId: undefined, standoff: 0, giveWay: 0, unsticks: 0, passFail: 0, dodge: 0, dodgeId: -1, wedged: 0,
+    blockerId: undefined, standoff: 0, giveWay: 0, unsticks: 0, passFail: 0, dodge: 0, dodgeId: -1, wedged: 0, lost: 0,
     personT: 0, edge: null, prev: -1, personX: 0, personZ: 0, personStill: 0,
   };
 }
@@ -112,6 +114,12 @@ export const DODGE_SHIFT = 2.6;
 export const REALIGN_AFTER = 4;
 /** Stopped against a car while out of line with the lane this long: back off and re-align. */
 export const WEDGED_AFTER = 10;
+/**
+ * Crawling this long while pointing well away from its edge (a swerve or a shove turned it into the
+ * side street): it takes the street it is actually in. (A bus turned into a 14 m side street by a
+ * near miss crawled back and forth for 40 s trying to face the avenue behind it.)
+ */
+export const LOST_AFTER = 4;
 
 /**
  * Someone standing still in the lane (not crossing): after this long stopped for them (a honk
@@ -408,6 +416,18 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const roundabout = ring !== null || g.rb >= 0 || city.ringOf[brain.to] >= 0;
 
   const vf = forwardSpeed(v);
+  if (!roundabout && Math.abs(vf) < 1.5 && Math.abs(wrapAngle(v.heading - Math.atan2(g.dx, g.dz))) > 1.3) {
+    brain.lost = (brain.lost ?? 0) + dt;
+    if (brain.lost > LOST_AFTER) {
+      brain.lost = 0;
+      rehome(brain, v, city);
+      if (brain.next < 0) brain.next = chooseNextNode(city.traffic, brain.from, brain.to, ctx.rng.next());
+      g = laneGeometry(city, brain.from, brain.to);
+      edgeProgress(g, v.x, v.z, null);
+      along = prog.along;
+      toEnd = prog.toEnd;
+    }
+  } else brain.lost = 0;
   // (A long wheelbase needs a point further ahead: aiming just past a bus's bumper makes it
   // over-steer, swing across the street and wedge itself against the parked cars.)
   const look = 6 + Math.max(0, v.spec.wheelBase - 3) + Math.max(0, vf) * 0.45;
@@ -863,6 +883,29 @@ function aimThroughTurn(g1: LaneGeometry, g2: LaneGeometry, x: number, z: number
     turnAim.z = g2.z0 + g2.dz * u;
   }
   return true;
+}
+
+/**
+ * Take the street the car is really in, the way it is facing (rare: see LOST_AFTER). Leaves the brain
+ * as it is if that way is one-way against it or a roundabout's.
+ */
+function rehome(brain: TrafficBrain, v: VehicleState, city: City): void {
+  const e = nearestEdge(city, v.x, v.z, v.heading);
+  if (e.dist === Infinity) return;
+  const na = city.traffic.nodes[e.a];
+  const nb = city.traffic.nodes[e.b];
+  const fwd = (nb.x - na.x) * Math.sin(v.heading) + (nb.z - na.z) * Math.cos(v.heading) >= 0;
+  const from = fwd ? e.a : e.b;
+  const to = fwd ? e.b : e.a;
+  if (!city.traffic.hasEdge(from, to) || city.ringOf[from] >= 0 || city.ringOf[to] >= 0) return;
+  if (from === brain.from && to === brain.to) return;
+  brain.prev = -1;
+  brain.from = from;
+  brain.to = to;
+  brain.next = -1;
+  brain.reverse = 0;
+  brain.stuck = 0;
+  brain.unsticks = 0;
 }
 
 /** Out of line with the lane: well off to one side of it, or pointing across it. */
