@@ -54,6 +54,7 @@ export class Effects {
   private fireMat: THREE.SpriteMaterial;
   private waterMat: THREE.SpriteMaterial;
   private seenExplosions = new WeakSet<object>();
+  private seenSparks = new WeakSet<object>();
   shake = 0;
   /** Ultra: per-weapon muzzle flashes, ejected cases, impact sparks, dust and bullet holes. */
   ultra = false;
@@ -186,6 +187,16 @@ export class Effects {
         m.scale(new THREE.Vector3(0.08, 0.08, 0.08));
         this.sparks.setMatrixAt(sc++, m);
       }
+    }
+    // High / Low: each new impact (your rounds and NPC rounds alike: walls, ground, props, cars) also
+    // kicks up a little puff of dust and a few hot fragments (groundFx's pooled particles: no new objects).
+    if (!this.gunfx) for (const s of sim.sparks) {
+      if (this.seenSparks.has(s)) continue;
+      this.seenSparks.add(s);
+      if ((s.x - camPos.x) ** 2 + (s.z - camPos.z) ** 2 > 90 * 90) continue;
+      const g = this.ground;
+      g.spawn({ x: s.x, y: s.y, z: s.z, vx: (Math.random() - 0.5) * 0.6, vy: 0.5 + Math.random() * 0.5, vz: (Math.random() - 0.5) * 0.6, color: 0x7a746a, life: 0.7 + Math.random() * 0.4, size: s.big ? 0.55 : 0.3, grow: 2.4, a: 0.6, drag: 3 });
+      g.sparks(s.x, s.y, s.z, 0, 0, s.big ? 8 : 3);
     }
     this.sparks.count = sc;
     this.sparks.instanceMatrix.needsUpdate = true;
