@@ -86,6 +86,16 @@ describe('traffic going round a stationary obstacle', () => {
     expect(r.touched).toBe(false);
   });
 
+  it('goes round an ambulance or fire engine stopped at a job (someone at the wheel, standing)', () => {
+    const r = drive((o) => {
+      o.driver = 'npc';
+      o.standing = true;
+    }, 24);
+    expect(r.passedAt).toBeGreaterThan(0);
+    expect(r.passedAt).toBeLessThan(15);
+    expect(r.touched).toBe(false);
+  });
+
   it('nobody overtakes a car that is just waiting at a red light', () => {
     const t0 = lightFor('red');
     // A car (an NPC, or the player sat in theirs) at the stop line on red.

@@ -7597,6 +7597,8 @@ export class Simulation {
     for (const p of this.peds) {
       if (!p.alive || p.role !== 'civ' || (p.mode !== 'walk' && p.mode !== 'idle') || p.fixed || p.gang !== undefined) continue;
       if (Math.abs(p.x - v.x) > CAR_ALARM_HEARD || Math.abs(p.z - v.z) > CAR_ALARM_HEARD || dist(p.x, p.z, v.x, v.z) > CAR_ALARM_HEARD) continue;
+      // Someone crossing the road keeps going (stopping in a lane to look held the traffic up).
+      if (this.city.isOnRoad(p.x, p.z)) continue;
       // They stop and look over (a pause, not the witness's stare: they walk on after).
       p.mode = 'idle';
       p.heading = Math.atan2(v.x - p.x, v.z - p.z);

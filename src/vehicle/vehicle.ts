@@ -163,6 +163,9 @@ export interface VehicleState {
   /** On its side or roof: no drive, no steering (rollover.ts). Seconds since it came to rest there. */
   overturned: boolean;
   overturnedFor: number;
+  /** Stopped on the road at a job with someone at the wheel (a fire engine / ambulance at work): traffic
+   *  treats it like a parked car and goes round (traffic.ts stationaryObstacle). */
+  standing: boolean;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -175,7 +178,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
     glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
     kerbs: -1, kerbHit: 0, kerbSeq: 0, kerbPitch: 0, kerbPitchV: 0, kerbRoll: 0, kerbRollV: 0,
-    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0,
+    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0, standing: false,
   };
 }
 

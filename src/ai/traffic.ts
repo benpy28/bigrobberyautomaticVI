@@ -205,7 +205,7 @@ export function inStandoff(me: VehicleState, other: VehicleState): boolean {
 
 /** Something worth going round: parked or abandoned, a wreck, or the player's car sitting there (not a car in a queue). */
 function stationaryObstacle(o: VehicleState): boolean {
-  return speed(o) < 0.5 && (!o.alive || o.driver === 'none' || o.driver === 'player');
+  return speed(o) < 0.5 && (!o.alive || o.driver === 'none' || o.driver === 'player' || o.standing);
 }
 
 export interface LaneGeometry {

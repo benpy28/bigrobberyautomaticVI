@@ -19,6 +19,11 @@ import {
 } from '../systems/emergency';
 import type { Simulation } from './simulation';
 
+/** Half-size (m) of a junction box a service vehicle won't park in. */
+const JUNCTION_BOX = 12;
+/** How far (m) short of a junction box it pulls up when the job is in or past it. */
+const JUNCTION_SHORT = 14;
+
 export interface ServiceCall {
   kind: ServiceKind;
   /** The burning vehicle, or the person. */
@@ -169,7 +174,7 @@ export class ServiceRun {
       }
       if (!c.route || c.t % 10 < 1 / 60) c.route = planRoute(s.city, v, c.x, c.z, 2.5);
       const d = dist(v.x, v.z, c.x, c.z);
-      if (d < SERVICE_PARK) {
+      if (this.atJob(v, c)) {
         inputs.set(v.id, speed(v) > 0.5 ? BRAKE : HOLD);
         continue;
       }
@@ -215,10 +220,12 @@ export class ServiceRun {
         this.leave(c, v);
         return;
       }
-      if (dist(v.x, v.z, c.x, c.z) < SERVICE_PARK && speed(v) < 1.5) {
+      if (this.atJob(v, c) && speed(v) < 1.5) {
         c.phase = 'working';
         c.t = 0;
         v.siren = false;
+        // Stopped at the job with the beacons going: traffic goes round it like a parked car.
+        v.standing = true;
         // Two of them climb down on the kerb side.
         const r = { x: -Math.cos(v.heading), z: Math.sin(v.heading) };
         for (let k = 0; k < 2; k++) {
@@ -251,7 +258,8 @@ export class ServiceRun {
           this.back(c, v);
         }
       } else {
-        if (!person) {
+        // Gone, or up and about again before they got to them (needsMedic is for someone lying hurt).
+        if (!person || (person.alive && !needsMedic(person, true))) {
           this.back(c, v);
           return;
         }
@@ -320,6 +328,42 @@ export class ServiceRun {
     }
   }
 
+  /**
+   * Close enough to stop: within SERVICE_PARK of the job, or a little further off when the job is in or
+   * past a junction (it pulls up short of the junction, not across it: one parked in the box held the
+   * crossing traffic up for half a minute).
+   */
+  private atJob(v: VehicleState, c: ServiceCall): boolean {
+    const d = dist(v.x, v.z, c.x, c.z);
+    if (d < SERVICE_PARK) return !this.inJunction(v.x, v.z) || d < 5;
+    return d < SERVICE_PARK + JUNCTION_SHORT && this.junctionAhead(v);
+  }
+
+  private inJunction(x: number, z: number): boolean {
+    const g = this.sim.city.traffic;
+    for (let i = 0; i < g.nodes.length; i++) {
+      const n = g.nodes[i];
+      if (Math.abs(n.x - x) < JUNCTION_BOX && Math.abs(n.z - z) < JUNCTION_BOX && g.edges[i].length) return true;
+    }
+    return false;
+  }
+
+  /** A junction box starts within JUNCTION_SHORT ahead (and nearly in line). */
+  private junctionAhead(v: VehicleState): boolean {
+    const g = this.sim.city.traffic;
+    const fx = Math.sin(v.heading);
+    const fz = Math.cos(v.heading);
+    for (let i = 0; i < g.nodes.length; i++) {
+      const n = g.nodes[i];
+      const dx = n.x - v.x;
+      const dz = n.z - v.z;
+      const along = dx * fx + dz * fz;
+      if (along < 0 || along > JUNCTION_SHORT + JUNCTION_BOX || Math.abs(dx * fz - dz * fx) > 8 || !g.edges[i].length) continue;
+      return true;
+    }
+    return false;
+  }
+
   /** Off it goes: into the traffic round here (or gone, if nobody can see it). */
   private leave(c: ServiceCall, v: VehicleState): void {
     const s = this.sim;
@@ -344,6 +388,8 @@ export class ServiceRun {
   /** The crew walk off as ordinary people (their truck's gone). */
   private release(c: ServiceCall): void {
     const s = this.sim;
+    const v = s.vehicleById(c.vehicle);
+    if (v) v.standing = false;
     for (const id of c.crew) {
       const p = s.peds.find((q) => q.id === id);
       if (p && p.alive && p.mode === 'idle') {
