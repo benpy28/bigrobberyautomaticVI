@@ -149,6 +149,15 @@ export class PeopleRenderer {
       leanZ = -hx * g * k;
       if (w.lastPart === 'leg') sag = 0.12 * k;
     }
+    // a body on the ground hit again (a round, a blast: renderer.corpseHits): it jerks along the hit
+    let jx = 0, jz = 0, jy = 0;
+    if (w && p.hitAge !== undefined && p.hitAge < 0.5 && p.pose === 'dead' && !knocked && p.deadTime > 0.5) {
+      const t = p.hitAge;
+      const k = (t / 0.05) * Math.exp(1 - t / 0.05);
+      jx = w.lastDX * 0.07 * k;
+      jz = w.lastDZ * 0.07 * k;
+      jy = 0.04 * k;
+    }
     // a hurt leg: the body drops and leans over it each time it takes the weight (antalgic gait)
     const limp = p.pose === 'dead' || knocked ? 0 : p.limp ?? 0;
     if (limp > 0.01 && p.speed > 0.3) {
@@ -158,7 +167,7 @@ export class PeopleRenderer {
     }
     this.e.set(tip * fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
     this.q.setFromEuler(this.e);
-    this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15 - sag, p.z), this.q, this.s.set(1, 1, 1));
+    this.base.compose(this.v.set(p.x + jx, p.y + 0.06 + fall * 0.15 - sag + jy, p.z + jz), this.q, this.s.set(1, 1, 1));
 
     // Vaulting: legs swung up and through, body leaning over, hands planted on the top.
     const vault = p.act === 'vault' ? Math.sin(Math.PI * Math.min(1, Math.max(0, p.actT ?? 0))) : 0;

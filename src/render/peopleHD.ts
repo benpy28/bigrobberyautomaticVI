@@ -31,7 +31,7 @@ import type { AnimState } from './peopleAnim';
 import { stepGait, wrapAngle as wrap } from './peopleGait';
 import type { GaitBody, GaitInput, GaitOut } from './peopleGait';
 import { newLimb, solveLimb } from './peopleIK';
-import { collapse, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
+import { collapse, jolt, pushAll, RP, shiftRagdoll, startRagdoll, stepRagdoll } from './peopleRagdoll';
 import { Fidget, stepFidget } from './peopleMotion';
 import { stainRadius, WOUND_SLOTS, woundSpot } from './woundFx';
 import type { WoundSet } from './woundFx';
@@ -469,6 +469,9 @@ const WOUND_DRAW = 45;
 /** Blood soaked into clothes (a dark wine stain) and the hole itself. */
 const STAIN = new THREE.Color(0x3a0508);
 const HOLE = new THREE.Color(0x0e0102);
+/** How far (m) a body's drawn pelvis may stray from the sim's corpse before it's pulled along. */
+const TETHER = 0.35;
+
 /** How far a foot's ground may rise above / drop below the floor the body stands on (a step, a kerb). */
 const GROUND_UP = 0.4;
 const GROUND_DOWN = 0.6;
@@ -790,6 +793,16 @@ export class PeopleRendererHD {
   /** The sim's hit event: a round hit this person (part), travelling (dx, dz). */
   noteHit(face: number, part: string, dx: number, dz: number, sev = 0): void {
     this.anim.hit(face, part, dx, dz, sev);
+  }
+  /**
+   * Something hit a body that's already down (renderer-detected: a tracer through it, a blast near
+   * it; the sim doesn't report hits on the dead): it shifts and twitches where it was hit. Returns
+   * false if this body has no ragdoll yet (not drawn).
+   */
+  noteCorpseHit(face: number, x: number, y: number, z: number, dx: number, dy: number, dz: number, speed: number, reach: number): boolean {
+    const st = this.anim.peek(face);
+    if (!st || !st.rag) return false;
+    return jolt(st.rag, x, y, z, dx, dy, dz, speed, reach) > 0;
   }
   /** Someone spoke (T / G dialogue): gestures for the length of the line. */
   noteSpeech(face: number, provoke = false): void {
@@ -1785,9 +1798,9 @@ export class PeopleRendererHD {
       const sp = st.go.speed;
       const sl = p.knock !== undefined ? len2(p.slideX ?? 0, p.slideZ ?? 0) : 0;
       if (p.knock !== undefined && !recent) {
-        // knocked off their feet (alive): thrown along the shove, or toppled backwards by a weak one
+        // knocked off their feet (alive): swept along the shove, or toppled backwards by a weak one
         if (sl > 1.2) {
-          part = 'car';
+          part = 'shove';
           dx = (p.slideX ?? 0) / sl;
           dz = (p.slideZ ?? 0) / sl;
         } else {
@@ -1807,24 +1820,42 @@ export class PeopleRendererHD {
       // a little sideways variety per person
       const j = (tr.seed - 0.5) * 0.8;
       const rx = dx * Math.cos(j) - dz * Math.sin(j), rz = dx * Math.sin(j) + dz * Math.cos(j);
-      const power = p.knock !== undefined ? (part === 'car' ? clamp(sl * 0.35, 1, 3.5) : 0.8) : part === 'car' ? 4 : recent ? 1 : 0.6;
+      const power = p.knock !== undefined ? (part === 'shove' ? clamp(sl * 0.3, 0.8, 2.2) : 0.8) : part === 'car' ? (recent ? 1.5 + 2.5 * st.hitSev : 4) : recent ? 1 : 0.6;
       collapse(rag, fx, fz, rx, rz, part, power, tr.seed);
+      // momentum the sim gave the body (its slide: a shove, a round's knock, a car): part of it as the
+      // ragdoll's own, flat along the ground and capped (a pistol round doesn't throw anyone; the rest
+      // of a sim slide is carried by the tether below)
+      const vx = p.slideX ?? 0, vz = p.slideZ ?? 0;
+      const vl = len2(vx, vz);
+      if (fresh && vl > 0.3) {
+        const cap = part === 'car' || p.knock !== undefined ? 5 : 2.5;
+        const k = (Math.min(vl, cap) / vl) * 0.6;
+        pushAll(rag, vx * k, 0, vz * k);
+      }
       st.rag = rag;
       st.ragX = p.x;
       st.ragY = p.y;
       st.ragZ = p.z;
+      st.pelX = rag.p[0];
+      st.pelZ = rag.p[2];
       this.setFloor(p.x, p.y, p.z);
       if (!fresh && p.deadTime > 1 && p.knock === undefined) for (let i = 0; i < 60 && stepRagdoll(rag, 0.1, this.groundFn); i++);
     }
     const rag = st.rag;
-    // the sim moved the corpse (knocked along, dragged): the body comes with it
-    if (Math.abs(p.x - st.ragX) + Math.abs(p.z - st.ragZ) + Math.abs(p.y - st.ragY) > 1e-5) {
-      shiftRagdoll(rag, p.x - st.ragX, p.y - st.ragY, p.z - st.ragZ);
-      rag.asleep = false;
-      rag.still = 0;
-      st.ragX = p.x;
+    // The sim moves the corpse (its slide, a car pushing it, dragged out of a seat): the body is
+    // tethered to it. Its own tumble covers what it can; only what's left past TETHER is a shift (a
+    // rigid shift every frame made bodies glide along the road like a sled).
+    const ex = p.x - st.ragX - (rag.p[0] - st.pelX), ez = p.z - st.ragZ - (rag.p[2] - st.pelZ);
+    const el = len2(ex, ez);
+    const dy = p.y - st.ragY;
+    if (el > TETHER || Math.abs(dy) > 1e-5) {
+      const k = el > TETHER ? 1 - TETHER / el : 0;
+      shiftRagdoll(rag, ex * k, dy, ez * k);
       st.ragY = p.y;
-      st.ragZ = p.z;
+      if (k > 0 || Math.abs(dy) > 0.02) {
+        rag.asleep = false;
+        rag.still = 0;
+      }
     }
     this.setFloor(p.x, p.y, p.z);
     stepRagdoll(rag, this.dt, this.groundFn);

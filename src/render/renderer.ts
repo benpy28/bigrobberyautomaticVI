@@ -267,7 +267,9 @@ export class GameRenderer {
     });
     // every quality: each hit leaves a wound (marks + a flinch) and a puff of blood along the shot
     sim.bus.on('pedHit', (e) => {
-      const dx = e.x - sim.player.x, dz = e.z - sim.player.z;
+      // which way the hit travelled: the round's own tracer (NPC rounds too), a blast, a car, else from you
+      const src = this.hitSource(e.x, e.y, e.z);
+      const dx = src ? src[0] : e.x - sim.player.x, dz = src ? src[1] : e.z - sim.player.z;
       const wpn = WEAPONS[sim.player.weapon];
       // someone seated in a car (pedId -1): blood at the seat, no wound set (they aren't drawn as a person)
       if (e.pedId < 0) {
@@ -278,7 +280,14 @@ export class GameRenderer {
       if (!ws) this.woundSets.set(e.pedId, (ws = newWoundSet(e.pedId)));
       const q = sim.peds.find((pp) => pp.id === e.pedId);
       const hd = this.people instanceof PeopleRendererHD ? this.people : null;
-      if (wpn.melee && wpn.id !== 'knife') {
+      if (this.hitCar > 0) {
+        // run down: a stumble or, if it kills, thrown along by the car (harder the faster it was going)
+        ws.lastT = this.elapsed;
+        ws.lastPart = 'torso';
+        hd?.noteHit(e.pedId * 31 + 7, 'car', dx, dz, Math.min(1, this.hitCar / 20));
+        return;
+      }
+      if (!src && wpn.melee && wpn.id !== 'knife') {
         // a punch or a bat: a flinch, no wound
         ws.lastT = this.elapsed;
         ws.lastPart = e.part;
@@ -2023,6 +2032,105 @@ export class GameRenderer {
   private sinkP: SinkPose = { pitch: 0, roll: 0, depth: 0, churn: 0, gone: false };
   /** Who is knocked off their feet or getting up (pose blend per person). */
   private knocks = new KnockTracker();
+  /**
+   * Where a hit on someone came from (the sim's pedHit has no source): the newest tracer ending at the
+   * hit point (yours or an NPC's), a blast that just went off, or a car moving into them. Null: assume
+   * it was you. Returns the direction of travel (not normalised).
+   */
+  private hitSrc = [0, 0];
+  /** Set by hitSource: the speed (m/s) of the car that did it, 0 if it wasn't a car. */
+  private hitCar = 0;
+  private hitSource(x: number, y: number, z: number): number[] | null {
+    const sim = this.sim;
+    this.hitCar = 0;
+    const tr = sim.tracers;
+    for (let i = tr.length - 1; i >= 0; i--) {
+      const t = tr[i];
+      if (Math.abs(t.bx - x) + Math.abs(t.bz - z) < 1.2 && Math.abs(t.by - y) < 1.6) {
+        this.hitSrc[0] = t.bx - t.ax;
+        this.hitSrc[1] = t.bz - t.az;
+        return this.hitSrc;
+      }
+    }
+    for (const e of sim.explosions) {
+      if (e.t > 0.1) continue;
+      const d = Math.hypot(x - e.x, z - e.z);
+      if (d < 14) {
+        this.hitSrc[0] = d > 0.05 ? x - e.x : 1;
+        this.hitSrc[1] = d > 0.05 ? z - e.z : 0;
+        return this.hitSrc;
+      }
+    }
+    for (const v of sim.vehicles) {
+      if (Math.abs(v.x - x) > 6 || Math.abs(v.z - z) > 6) continue;
+      if (Math.hypot(v.vx, v.vz) > 3 && Math.hypot(v.x - x, v.z - z) < v.spec.length / 2 + 2) {
+        this.hitSrc[0] = v.vx;
+        this.hitSrc[1] = v.vz;
+        this.hitCar = Math.hypot(v.vx, v.vz);
+        return this.hitSrc;
+      }
+    }
+    return null;
+  }
+
+  private seenRounds = new WeakSet<object>();
+  private seenBlasts = new WeakSet<object>();
+  /**
+   * Rounds and blasts that reach a body already on the ground. The sim's rays and blasts skip the
+   * dead, so the renderer finds them itself: a tracer passing through where a body lies (a round shot
+   * into it) or a blast close by. Ultra shoves the ragdoll at the spot (a blast more), every quality
+   * gets the twitch (people.ts) and a round leaves a wound and a little blood.
+   */
+  private corpseHits(): void {
+    const sim = this.sim;
+    const cam = this.camera.position;
+    const hd = this.people instanceof PeopleRendererHD ? this.people : null;
+    let rounds = 0, blasts = 0;
+    for (const t of sim.tracers) if (!this.seenRounds.has(t)) {
+      this.seenRounds.add(t);
+      rounds++;
+    }
+    for (const e of sim.explosions) if (!this.seenBlasts.has(e)) {
+      this.seenBlasts.add(e);
+      blasts++;
+    }
+    if (!rounds && !blasts) return;
+    for (const q of sim.peds) {
+      if (q.alive || q.swimming) continue;
+      if ((q.x - cam.x) ** 2 + (q.z - cam.z) ** 2 > 80 * 80) continue;
+      const face = q.id * 31 + 7;
+      if (rounds) for (let i = sim.tracers.length - rounds; i < sim.tracers.length; i++) {
+        const t = sim.tracers[i];
+        // the point of the round's path nearest the body (lying: within ~0.9 m of its middle, low down)
+        const dx = t.bx - t.ax, dy = t.by - t.ay, dz = t.bz - t.az;
+        const L2 = dx * dx + dy * dy + dz * dz || 1;
+        const u = Math.max(0, Math.min(1, ((q.x - t.ax) * dx + (q.y + 0.2 - t.ay) * dy + (q.z - t.az) * dz) / L2));
+        const px = t.ax + dx * u, py = t.ay + dy * u, pz = t.az + dz * u;
+        if (py - q.y > 0.5 || Math.hypot(px - q.x, pz - q.z) > (hd ? 0.95 : 0.6)) continue;
+        if (hd && !hd.noteCorpseHit(face, px, py, pz, dx, dy, dz, 1.6, 0.4)) continue;
+        let ws = this.woundSets.get(q.id);
+        if (!ws) this.woundSets.set(q.id, (ws = newWoundSet(q.id)));
+        addWound(ws, 'torso', dx, dz, q.heading, 0, q.maxHealth ?? 100, this.elapsed);
+        this.blood.hit(px, py, pz, dx, dz, 0.5);
+      }
+      if (blasts) for (let i = sim.explosions.length - blasts; i < sim.explosions.length; i++) {
+        const e = sim.explosions[i];
+        const d = Math.hypot(q.x - e.x, q.y - e.y, q.z - e.z);
+        if (d > 9) continue;
+        const k = 1 - d / 9;
+        const ox = q.x - e.x, oz = q.z - e.z;
+        hd?.noteCorpseHit(face, q.x, q.y + 0.2, q.z, ox, Math.max(0.6, d) * 0.8, oz, 2 + 7 * k, 2.5);
+        let ws = this.woundSets.get(q.id);
+        if (!ws) this.woundSets.set(q.id, (ws = newWoundSet(q.id)));
+        ws.lastT = this.elapsed;
+        const l = Math.hypot(ox, oz) || 1;
+        ws.lastDX = ox / l;
+        ws.lastDZ = oz / l;
+        ws.lastPart = 'torso';
+      }
+    }
+  }
+
   /** The player's hands-up pose, 0..1 (eased). */
   private handsUpT = 0;
 
@@ -2058,6 +2166,7 @@ export class GameRenderer {
         ...(kn ? { knock: kn.lie * kn.dir, kneel: kn.kneel, slideX: kn.slideX, slideZ: kn.slideZ, deadTime: 0 } : null),
       });
     }
+    this.corpseHits();
     for (const q of sim.peds) {
       // A pool spreads slowly under a body that was shot: listed near or far (a pool dropped past the
       // draw box came back from nothing), its size from how long they've been dead.
@@ -2086,7 +2195,7 @@ export class GameRenderer {
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
         ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
         wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
-        ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : null),
+        ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : !q.alive ? { slideX: q.vx, slideZ: q.vz } : null),
       });
     }
     pr.end();

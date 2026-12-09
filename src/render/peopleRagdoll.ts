@@ -72,7 +72,7 @@ export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dt
     p[i] = pos[i];
     // velocity carried over, clamped (a teleport is not momentum)
     let v = (pos[i] - prev[i]) * k;
-    v = Math.max(-0.12, Math.min(0.12, v));
+    v = Math.max(-0.07, Math.min(0.07, v));
     q[i] = pos[i] - v;
   }
   const rest = new Float64Array(LINKS.length);
@@ -88,6 +88,36 @@ export function pushPoint(r: Ragdoll, i: number, vx: number, vy: number, vz: num
   r.q[i * 3] -= vx * RAG_DT;
   r.q[i * 3 + 1] -= vy * RAG_DT;
   r.q[i * 3 + 2] -= vz * RAG_DT;
+}
+
+/** Add a velocity (m/s) to the whole body (momentum it carries as it goes down). */
+export function pushAll(r: Ragdoll, vx: number, vy: number, vz: number): void {
+  for (let i = 0; i < NRP; i++) pushPoint(r, i, vx, vy, vz);
+}
+
+/**
+ * Something hits a body that's already down (a round, a blast): the points within `reach` m of
+ * (x, y, z) are shoved along (dx, dy, dz) by up to `speed` m/s (falling off with distance), and the
+ * body wakes up to move with it. Returns how many points were moved.
+ */
+export function jolt(r: Ragdoll, x: number, y: number, z: number, dx: number, dy: number, dz: number, speed: number, reach: number): number {
+  const l = len3(dx, dy, dz) || 1;
+  let n = 0;
+  for (let i = 0; i < NRP; i++) {
+    const o = i * 3;
+    const d = len3(r.p[o] - x, r.p[o + 1] - y, r.p[o + 2] - z);
+    if (d > reach) continue;
+    // heavy parts move less (the pelvis and chest barely; a hand or the head more)
+    const k = speed * (1 - d / reach) * Math.min(1.4, 4 / MASS[i]);
+    pushPoint(r, i, (dx / l) * k, (dy / l) * k, (dz / l) * k);
+    n++;
+  }
+  if (n) {
+    r.asleep = false;
+    r.still = 0;
+    r.t = Math.min(r.t, 10.5);
+  }
+  return n;
 }
 
 /** Shift the whole body (the sim moved the corpse). */
@@ -143,6 +173,12 @@ export function collapse(r: Ragdoll, fx: number, fz: number, hitX: number, hitZ:
     const sh = seed < 0.5 ? RP.shL : RP.shR;
     pushPoint(r, sh, hitX * 2.2 * s, 0, hitZ * 2.2 * s);
     pushPoint(r, sh + 1, hitX * 2 * s, 0.4, hitZ * 2 * s);
+  } else if (part === 'shove') {
+    // knocked off their feet, alive: the top goes along the shove, the feet are swept the other way
+    // a little; nothing flies up
+    for (const i of TOP) pushPoint(r, i, hitX * 1.5 * s, 0, hitZ * 1.5 * s);
+    pushPoint(r, RP.pelvis, hitX * 0.8 * s, 0, hitZ * 0.8 * s);
+    for (const i of [RP.ankL, RP.ankR, RP.toeL, RP.toeR]) pushPoint(r, i, -hitX * 0.35 * s, 0.25 * s, -hitZ * 0.35 * s);
   } else if (part === 'car') {
     // run down: legs taken out, the body thrown up and over
     for (let i = 0; i < NRP; i++) pushPoint(r, i, hitX * s * (i >= RP.hipL ? 1.2 : 0.8), s * (i >= RP.hipL ? 0.9 : 0.4), hitZ * s * (i >= RP.hipL ? 1.2 : 0.8));
