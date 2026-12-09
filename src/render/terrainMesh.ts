@@ -18,6 +18,7 @@ import { metroStations } from '../world/metro';
 import { HOLE_DEPTH, HOLE_X, HOLE_Z } from './metroStairs';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { shrinkCanvasOnUpload } from './canvasFree';
+import { paintPlanBase, paintPlanMarks, paintPlanMask } from './planPaint';
 import type { GroundGrid } from '../core/cameraGround';
 
 export interface TerrainView {
@@ -266,6 +267,8 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
       else rect(b.minX, cz - 1.4, b.maxX, cz + 1.4, DIRT);
     }
   }
+  // Roundabouts, the boulevard, cul-de-sacs, the landmark squares.
+  paintPlanMask({ g, X: (x) => (x - minX) * sx, Z: (z) => (z - minZ) * sz, s: sx }, city, { road: ROAD, paved: PAVED, grass: GRASS });
   const poly = (pts: { x: number; z: number }[], holes: { x: number; z: number }[][] = []) => {
     g.beginPath();
     for (const ring of [pts, ...holes]) {
@@ -396,6 +399,10 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
     }
   }
 
+  // Roundabouts, the boulevard, cul-de-sacs, the landmark squares.
+  const pc = { g, X, Z, s: sx };
+  paintPlanBase(pc, city, '#34343b', '#c4b9a4', '#5a9a4a');
+
   // Water beds (mud), grassy islands and the gravel shore paths round the lakes.
   const poly = (pts: { x: number; z: number }[], holes: { x: number; z: number }[][] = []) => {
     g.beginPath();
@@ -469,6 +476,7 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   paintRoads(city.roadsX, city.roadsZ, true);
   paintRoads(city.roadsZ, city.roadsX, false);
   void lastRoadEdge;
+  paintPlanMarks(pc, city, '#34343b');
 
   // Cable-car tracks up the hill avenue: two pairs of rails with the cable slot between.
   const cr = city.roadsX[CABLE_CAR_ROAD];

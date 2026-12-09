@@ -48,7 +48,12 @@ export function facadeInfo(b: Building, index: number): [number, number, number,
     case 'tower': cls = seed < 0.55 ? FACADE.curtain : FACADE.office; break;
     case 'mural': cls = FACADE.mural; break;
     case 'clocktower':
+    case 'cityhall':
+    case 'courthouse':
     case 'pyramid': cls = FACADE.stone; break;
+    case 'station': cls = FACADE.brick; break;
+    case 'mall':
+    case 'hospital': cls = FACADE.office; break;
     default: cls = FACADE.stucco;
   }
   const homeFront = b.interior === 'apartment' || b.interior === 'office';

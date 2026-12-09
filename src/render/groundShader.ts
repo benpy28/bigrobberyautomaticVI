@@ -139,6 +139,18 @@ uniform vec4 uGLampGrid; // minX, minZ, 1/cell, unused
 uniform vec2 uGLampN;    // cells along x, z
 uniform sampler2D uGText;  // road stencil atlas, 4 x 2 cells
 uniform sampler2D uGDist;  // per block: district id, age, random, park
+// The road plan (roadPlan.ts): roundabouts (x, z, island, outer), boulevard stretches (ax, az, bx, bz),
+// cul-de-sacs (turning circle x, z, r, street half-width) and where their stub starts (x, z), the
+// boulevard's junctions (x, z); uGPlanN = counts of each and the boulevard half-width.
+uniform vec4 uGPlanRb[8];
+uniform vec4 uGPlanSeg[4];
+uniform vec4 uGPlanCul[8];
+uniform vec4 uGPlanCulA[8];
+uniform vec4 uGPlanNode[8];
+uniform vec4 uGPlanN;
+uniform float uGPlanNodes;
+// Set per fragment in gGround: 1 near the plan (the grid's own paint stays off there).
+float gPlanMute = 0.0;
 
 float gHash(vec2 p) {
   uvec2 q = uvec2(ivec2(floor(p)) + ivec2(65536));
@@ -178,6 +190,70 @@ float gStripeI(float x, float P, float D) { float t = x / P; return (floor(t) * 
 float gStripes(float x, float P, float D, float fw) {
   fw = max(fw, 1e-4);
   return clamp((gStripeI(x + 0.5 * fw, P, D) - gStripeI(x - 0.5 * fw, P, D)) / fw, 0.0, 1.0);
+}
+float gSegD(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+  return length(p - a - ab * t);
+}
+// Signed distance to the plan's roads (negative on them): roundabout rings, the boulevard, cul-de-sacs.
+float gPlanRoad(vec2 p) {
+  float d = 1e5;
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uGPlanN.x) break;
+    d = min(d, length(p - uGPlanRb[i].xy) - uGPlanRb[i].w);
+  }
+  for (int i = 0; i < 4; i++) {
+    if (float(i) >= uGPlanN.y) break;
+    d = min(d, gSegD(p, uGPlanSeg[i].xy, uGPlanSeg[i].zw) - uGPlanN.w);
+  }
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uGPlanN.z) break;
+    vec4 cu = uGPlanCul[i];
+    d = min(d, min(length(p - cu.xy) - cu.z, gSegD(p, uGPlanCulA[i].xy, cu.xy) - cu.w));
+  }
+  return d;
+}
+// Signed distance into a roundabout's island (positive inside).
+float gPlanIsland(vec2 p) {
+  float d = -1e5;
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uGPlanN.x) break;
+    d = max(d, uGPlanRb[i].z - length(p - uGPlanRb[i].xy));
+  }
+  return d;
+}
+// The plan's own road paint: x white, y yellow (coverage).
+vec2 gPlanPaint(vec2 p, float fw) {
+  float w = 0.0;
+  float y = 0.0;
+  for (int i = 0; i < 4; i++) {
+    if (float(i) >= uGPlanN.y) break;
+    vec2 a = uGPlanSeg[i].xy;
+    vec2 ab = uGPlanSeg[i].zw - a;
+    float len = length(ab);
+    vec2 u = ab / len;
+    float t = dot(p - a, u);
+    float ac = dot(p - a, vec2(u.y, -u.x));
+    if (t < 28.0 || t > len - 28.0) continue;
+    float hw = uGPlanN.w;
+    float aa = abs(ac);
+    y = max(y, gBand(aa - 0.2, 0.075, fw));
+    w = max(w, gBand(aa - hw * 0.5, 0.075, fw) * gStripes(t, 6.0, 0.5, fw));
+    w = max(w, gBand(aa - (hw - 0.6), 0.06, fw));
+  }
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uGPlanN.x) break;
+    vec4 rb = uGPlanRb[i];
+    vec2 r = p - rb.xy;
+    float d = length(r);
+    w = max(w, gBand(d - (rb.z + 0.9), 0.075, fw));
+    // Give-way dashes across the incoming lane of each arm (just right of each arm's axis, going in).
+    float phi = atan(r.x, r.y);
+    float rel = mod(phi, 1.5707963);
+    if (rel < 0.75) w = max(w, gBand(d - (rb.w + 0.6), 0.2, fw) * gStripes(rel * d, 1.0, 0.6, fw));
+  }
+  return vec2(w, y);
 }
 // Joint lines of width w centred on multiples of P.
 float gJoints(float x, float P, float w, float fw) { return gStripes(x + 0.5 * w, P, w / P, fw); }
@@ -527,8 +603,8 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     }
   }
 
-  // Lane paint, worn where the tyres run.
-  if (seg && dEnd > 0.0) {
+  // Lane paint, worn where the tyres run (the plan paints its own: gPlanPaint).
+  if (seg && dEnd > 0.0 && gPlanMute < 0.5) {
     float lines = 1.0 - smoothstep(3.3, 3.45, dEnd);
     float dash = gStripes(along, 6.0, 0.5, fw);
     float pw = 0.0;
@@ -1025,8 +1101,22 @@ GSurf gGround(vec3 baseMap, float fw) {
   float kLen = length(kOff);
   if (kLen > KERB_SHIFT) { kOff *= KERB_SHIFT / kLen; hk *= KERB_SHIFT / kLen; }
   vec2 wpR = wp + kOff;
-  float sd0 = gSd(wp, RX, RZ);
-  float sdR = gSd(wpR, RX, RZ);
+  // The road plan: its roads are road (even across a closed stretch: a cul-de-sac's stub), its
+  // islands raised; the grid's paint stays off round it.
+  float pr = gPlanRoad(wp);
+  float pIs = gPlanIsland(wp);
+  bool gridOpen = open > 0.5;
+  gPlanMute = (pr < 3.0 || pIs > -12.0) ? 1.0 : 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (float(i) >= uGPlanNodes) break;
+    vec2 dn = abs(wp - uGPlanNode[i].xy);
+    if (max(dn.x, dn.y) < 22.0) gPlanMute = 1.0;
+  }
+  if (pr < 1.0 && inCity) open = 1.0;
+  float sd0 = gridOpen ? gSd(wp, RX, RZ) : 99.0;
+  float sdR = gridOpen ? gSd(wpR, RX, RZ) : 99.0;
+  sd0 = max(min(sd0, pr), pIs);
+  sdR = max(min(sdR, gPlanRoad(wpR)), gPlanIsland(wpR));
   float fwR = fw * (1.0 - hk);
   float wRaised = open > 0.5 ? smoothstep(-0.5 * fwR, 0.5 * fwR, sdR) : 1.0;
   float wRoad = open > 0.5 ? (1.0 - wRaised) * (1.0 - smoothstep(-0.5 * fw, 0.5 * fw, sd0)) : 0.0;
@@ -1037,6 +1127,14 @@ GSurf gGround(vec3 baseMap, float fw) {
   vec2 nIn = gSdDir(wp, RX, RZ);
 
   if (wRoad > 0.001) gAdd(s, gRoad(wp, RX, RZ, q, sd0, fw), wRoad);
+  if (wRoad > 0.001 && gPlanMute > 0.5) {
+    vec2 pp = gPlanPaint(wp, fw);
+    float keep = smoothstep(0.05, 0.32, gNoise(wp * vec2(0.7, 1.1)) * 0.65 + 0.35);
+    float cov = max(pp.x, pp.y) * wRoad * keep;
+    vec3 pcol = mix(vec3(0.56, 0.56, 0.54), vec3(0.58, 0.38, 0.035), pp.y / max(pp.x + pp.y, 1e-3));
+    s.col = mix(s.col, pcol * mix(1.0, 0.65, uWet), cov);
+    s.rough = mix(s.rough, 0.62, cov);
+  }
 
   if (wFace > 0.001) {
     // Kerb face, ray-traced: y is the height where the view ray crosses the kerb line.
@@ -1191,6 +1289,43 @@ GSurf gGround(vec3 baseMap, float fw) {
 /** Prepend globals that gGround writes (the face weight/normal) before the functions. */
 const GLSL_HEAD = 'float gFaceW = 0.0;\nvec3 gFaceN = vec3(0.0, 1.0, 0.0);\nvec2 gDpx = vec2(0.0);\nvec2 gDpy = vec2(0.0);\nvec4 gDI = vec4(0.0);\n';
 
+/** The road plan for the ground shader (fixed-size arrays: the program is the same for any city). */
+function planUniforms(city: City): Record<string, { value: unknown }> {
+  const v4 = (n: number) => Array.from({ length: n }, () => new THREE.Vector4(0, 0, 0, 0));
+  const rb = v4(8);
+  const seg = v4(4);
+  const cul = v4(8);
+  const culA = v4(8);
+  const node = v4(8);
+  city.roundabouts.slice(0, 8).forEach((r, i) => rb[i].set(r.x, r.z, r.island, r.outer));
+  let ns = 0;
+  let nn = 0;
+  let half = 0;
+  for (const bv of city.boulevards) {
+    half = bv.width / 2;
+    for (let k = 0; k + 1 < bv.pts.length && ns < 4; k++) seg[ns++].set(bv.pts[k].x, bv.pts[k].z, bv.pts[k + 1].x, bv.pts[k + 1].z);
+    for (const n of bv.nodes) if (nn < 8) node[nn++].set(city.traffic.nodes[n].x, city.traffic.nodes[n].z, 0, 0);
+  }
+  city.culdesacs.slice(0, 8).forEach((cd, i) => {
+    const R = cd.axis === 'x' ? city.roadsX[cd.road] : city.roadsZ[cd.road];
+    cul[i].set(cd.bulb.x, cd.bulb.z, cd.bulb.r, R.width / 2);
+    // The stub runs from the open end (the far side of the stub box from the bulb) to the bulb.
+    const s = cd.stub;
+    const ax = cd.axis === 'x' ? cd.bulb.x : Math.abs(s.minX - cd.bulb.x) > Math.abs(s.maxX - cd.bulb.x) ? s.minX : s.maxX;
+    const az = cd.axis === 'z' ? cd.bulb.z : Math.abs(s.minZ - cd.bulb.z) > Math.abs(s.maxZ - cd.bulb.z) ? s.minZ : s.maxZ;
+    culA[i].set(ax, az, 0, 0);
+  });
+  return {
+    uGPlanRb: { value: rb },
+    uGPlanSeg: { value: seg },
+    uGPlanCul: { value: cul },
+    uGPlanCulA: { value: culA },
+    uGPlanNode: { value: node },
+    uGPlanN: { value: new THREE.Vector4(Math.min(8, city.roundabouts.length), ns, Math.min(8, city.culdesacs.length), half) },
+    uGPlanNodes: { value: nn },
+  };
+}
+
 export function groundMaterialHD(
   city: City,
   map: THREE.Texture,
@@ -1300,6 +1435,7 @@ export function groundMaterialHD(
     uGLamps: { value: lampTex },
     uGLampGrid: { value: new THREE.Vector4(ext.minX, ext.minZ, 1 / LAMP_CELL, 0) },
     uGLampN: { value: new THREE.Vector2(GX, GZ) },
+    ...planUniforms(city),
   };
   const material = new THREE.MeshStandardMaterial({ map, roughness: 0.9, metalness: 0 });
   material.onBeforeCompile = (shader) => {

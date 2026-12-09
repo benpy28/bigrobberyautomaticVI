@@ -182,6 +182,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const faces = new Batch();
   const bays = new Batch();
   const cones = new Batch();
+  const cyls = new Batch();
+  const balls = new Batch();
   for (const [bi, b] of city.buildings.entries()) {
     const bcol = fx ? wallColor(b, bi) : b.color;
     const d = b.door;
@@ -305,13 +307,50 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         boxes.add(bx + 0.9, top + 5.4, bz, 1.6, 0.9, 0.05, 0x1d4e89);
         break;
       }
+      case 'cityhall':
+      case 'courthouse':
+      case 'station':
+      case 'arena':
+      case 'mall':
+      case 'hospital':
+        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs, boxes, glows, cones, cyls, balls, faces: fx ? faces : glows });
+        break;
       default:
         break;
+    }
+  }
+  // The roundabouts' monuments (their plinths are solids: City.planSolids).
+  for (const rb of city.roundabouts) {
+    const g = city.terrain(rb.x, rb.z);
+    const stone = 0xcfc6b4;
+    if (rb.monument === 'fountain') {
+      cyls.add(rb.x, g + 0.4, rb.z, 3.4, 0.8, 3.4, stone);
+      (fx ? pools : glows).add(rb.x, g + 0.72, rb.z, 4.6, 0.1, 4.6, 0x48cae4, Math.PI / 4);
+      cyls.add(rb.x, g + 1.4, rb.z, 0.5, 2.2, 0.5, stone);
+      cyls.add(rb.x, g + 2.5, rb.z, 1.8, 0.25, 1.8, stone);
+      cyls.add(rb.x, g + 3.2, rb.z, 0.3, 1.2, 0.3, stone);
+      balls.add(rb.x, g + 3.9, rb.z, 0.45, 0.45, 0.45, stone);
+    } else if (rb.monument === 'statue') {
+      boxes.add(rb.x, g + 1.3, rb.z, 3.2, 2.6, 3.2, stone);
+      boxes.add(rb.x, g + 2.75, rb.z, 3.5, 0.3, 3.5, 0xd8d0be);
+      // A bronze rider on a horse, looking north up the avenue.
+      const bronze = 0x4f5a45;
+      boxes.add(rb.x, g + 4.2, rb.z, 0.9, 1.1, 2.4, bronze);
+      for (const sx of [-0.3, 0.3]) for (const sz of [-0.9, 0.9]) boxes.add(rb.x + sx, g + 3.4, rb.z + sz, 0.22, 1.1, 0.22, bronze);
+      boxes.add(rb.x, g + 4.9, rb.z + 1.2, 0.5, 0.9, 0.9, bronze, 0, -0.5);
+      cyls.add(rb.x, g + 5.3, rb.z - 0.2, 0.32, 1.3, 0.32, bronze);
+      balls.add(rb.x, g + 6.15, rb.z - 0.2, 0.26, 0.3, 0.26, bronze);
+    } else {
+      boxes.add(rb.x, g + 1.5, rb.z, 2.6, 3, 2.6, stone);
+      boxes.add(rb.x, g + 9, rb.z, 1.5, 12, 1.5, 0xe3dccb);
+      cones.add(rb.x, g + 15.8, rb.z, 1.95, 1.6, 1.95, 0xd9b45a, Math.PI / 4);
     }
   }
   const std = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
   group.add(roofs.build(prismGeometry(), std));
   group.add(boxes.build(BOX, std));
+  group.add(cyls.build(CYL, std));
+  group.add(balls.build(SPHERE, std));
   group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
   group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
   // Ultra: villa pools are real (rippled, reflective) water.
@@ -319,6 +358,164 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   if (fx) group.add(faces.build(BOX, litFromInside(fx.uNight, 0.0, 1.5, 0.5), false));
   if (fx) group.add(pools.build(BOX, waterMaterial({ color: 0x0d4a55, bank: 0.8, chop: 0.35 }, fx.uTime, fx.uNight, null), false));
   return group;
+}
+
+type Batches = { roofs: Batch; boxes: Batch; glows: Batch; cones: Batch; cyls: Batch; balls: Batch; faces: Batch };
+interface CivicSite {
+  b: City['buildings'][number];
+  bcol: number;
+  /** Out of the door, and to its right. */
+  f: { x: number; z: number };
+  r: { x: number; z: number };
+  bx: number;
+  bz: number;
+  bw: number;
+  bd: number;
+  /** Facade width and depth. */
+  fw: number;
+  fd: number;
+  top: number;
+}
+
+/**
+ * The civic landmarks' silhouettes (roadPlan.ts LANDMARKS): City Hall's portico and dome, the law
+ * courts' colonnade, the station's vaulted shed and clock tower, the arena's crown and floodlights,
+ * the mall's glass atrium and the hospital's helipad. Original designs.
+ */
+function civic(kind: string, s: CivicSite, B: Batches): void {
+  const { b, bcol, f, r, bx, bz, fw, fd, top } = s;
+  const d = b.door;
+  const h = d.facing;
+  const at = (out: number, side: number) => ({ x: d.x + f.x * out + r.x * side, z: d.z + f.z * out + r.z * side });
+  const stone = 0xf1ead8;
+  const steps = (w: number, n: number, depth: number) => {
+    for (let k = 0; k < n; k++) {
+      const p = at((depth * (n - k)) / n / 2, 0);
+      B.boxes.add(p.x, b.base + 0.08 * (k + 1), p.z, w - k * 0.6, 0.16 * (k + 1), (depth * (n - k)) / n, 0xddd6c6, h);
+    }
+  };
+  switch (kind) {
+    case 'cityhall': {
+      // A portico of eight columns under a pediment, steps up to it, a drum and dome on the roof.
+      const ph = Math.min(13, b.height - 3);
+      const pw = Math.min(30, fw * 0.4);
+      steps(pw + 4, 4, 6);
+      for (let k = 0; k < 8; k++) {
+        const p = at(3.2, -pw / 2 + (k + 0.5) * (pw / 8));
+        B.cyls.add(p.x, b.base + 0.6 + ph / 2, p.z, 0.55, ph, 0.55, stone);
+      }
+      const e = at(3.2, 0);
+      B.boxes.add(e.x, b.base + 0.6 + ph + 0.5, e.z, pw + 1, 1, 4.6, stone, h);
+      B.roofs.add(e.x, b.base + 0.6 + ph + 1, e.z, pw + 1, 3.2, 4.6, stone, h + Math.PI / 2);
+      B.boxes.add(bx, top + 0.4, bz, fw + 0.6, 0.8, fd + 0.6, stone, h);
+      const dr = Math.min(fw, fd) * 0.22;
+      B.cyls.add(bx, top + 3.5, bz, dr, 6, dr, stone);
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        B.cyls.add(bx + Math.sin(a) * (dr + 0.4), top + 3.5, bz + Math.cos(a) * (dr + 0.4), 0.3, 5.6, 0.3, 0xffffff);
+      }
+      B.balls.add(bx, top + 6.5, bz, dr * 0.98, dr * 0.85, dr * 0.98, 0x6f8f86);
+      B.cyls.add(bx, top + 6.5 + dr * 0.85 + 1, bz, 0.9, 2, 0.9, stone);
+      B.boxes.add(bx, top + 6.5 + dr * 0.85 + 4, bz, 0.1, 4, 0.1, 0x222222);
+      B.boxes.add(bx + 0.7, top + 6.5 + dr * 0.85 + 5.4, bz, 1.4, 0.9, 0.04, 0x2a6f97);
+      break;
+    }
+    case 'courthouse': {
+      // A colonnade the length of the front, an entablature, a low pediment, steps the whole width.
+      const ph = Math.min(11, b.height - 3);
+      steps(fw - 2, 5, 7);
+      const n = Math.max(6, Math.floor(fw / 4.2));
+      for (let k = 0; k < n; k++) {
+        const p = at(3.4, -fw / 2 + 2 + (k + 0.5) * ((fw - 4) / n));
+        B.cyls.add(p.x, b.base + 0.8 + ph / 2, p.z, 0.6, ph, 0.6, stone);
+      }
+      const e = at(3.4, 0);
+      B.boxes.add(e.x, b.base + 0.8 + ph + 0.7, e.z, fw - 2, 1.4, 5, stone, h);
+      B.roofs.add(e.x, b.base + 0.8 + ph + 1.4, e.z, fw * 0.45, 3, 5, stone, h + Math.PI / 2);
+      B.boxes.add(bx, top + 0.45, bz, s.bw + 0.8, 0.9, s.bd + 0.8, stone);
+      // Scales of justice in gold on the pediment.
+      B.glows.add(e.x + f.x * 2.6, b.base + ph + 3.3, e.z + f.z * 2.6, 1.6, 0.25, 0.1, 0xd9b45a, h);
+      break;
+    }
+    case 'station': {
+      // A long vaulted train shed behind a brick front, a glazed lunette, a clock tower at one end.
+      const vr = Math.min(fw * 0.42, 22);
+      // The vault runs back from the street (along -f): a half-buried cylinder on its side.
+      B.cyls.add(bx, top - vr * 0.35, bz, vr, fd - 1, vr * 0.75, 0x8d9aa3, h, Math.PI / 2);
+      for (let k = 0; k < 7; k++) {
+        const t = -fd / 2 + 2 + (k * (fd - 4)) / 6;
+        B.cyls.add(bx - f.x * t, top - vr * 0.35, bz - f.z * t, vr + 0.25, 0.5, vr * 0.75 + 0.25, 0x3b4148, h, Math.PI / 2);
+      }
+      const g = at(0.06, 0);
+      B.faces.add(g.x, top - 3, g.z, vr * 1.2, 6, 0.1, 0xfff1cc, h);
+      // Clock tower at the right-hand end of the front.
+      const t = at(-3, fw / 2 - 4);
+      B.boxes.add(t.x, b.base + (b.height + 16) / 2, t.z, 6, b.height + 16, 6, bcol, h);
+      for (let k = 0; k < 4; k++) {
+        const a = h + (k * Math.PI) / 2;
+        B.faces.add(t.x + Math.sin(a) * 3.05, top + 11, t.z + Math.cos(a) * 3.05, 3.6, 3.6, 0.08, 0xfff4d6, a);
+      }
+      B.cones.add(t.x, top + 18.5, t.z, 6.2, 5, 6.2, 0x2f4f4f, h + Math.PI / 4);
+      // A canopy over the forecourt, where the taxis pull in.
+      for (let k = -3; k <= 3; k++) {
+        const p = at(5, k * (fw / 9));
+        B.boxes.add(p.x, b.base + 2.4, p.z, 0.2, 4.8, 0.2, 0x2b2f33);
+      }
+      const cp = at(5, 0);
+      B.boxes.add(cp.x, b.base + 4.9, cp.z, fw * 0.75, 0.25, 7, 0x4a5560, h);
+      break;
+    }
+    case 'arena': {
+      // The bowl's crown over the roof, a white canopy ring, the pitch showing through, four floodlight masts.
+      B.cyls.add(bx, top + 4, bz, s.bw / 2 - 1, 8, s.bd / 2 - 1, 0xd5d9de);
+      B.cyls.add(bx, top + 8.3, bz, s.bw / 2 + 1, 0.6, s.bd / 2 + 1, 0xffffff);
+      B.cyls.add(bx, top + 8.4, bz, s.bw / 2 - 9, 0.6, s.bd / 2 - 9, 0x2f7d3a);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const mx = bx + sx * (s.bw / 2 - 3);
+          const mz = bz + sz * (s.bd / 2 - 3);
+          B.boxes.add(mx, top + 14, mz, 0.6, 28, 0.6, 0x9aa1a8);
+          B.glows.add(mx, top + 28, mz, 3.2, 1.6, 0.4, 0xfffbe6, Math.atan2(bx - mx, bz - mz));
+        }
+      }
+      // The name board over the entrance.
+      const e = at(0.3, 0);
+      B.glows.add(e.x, b.base + 6, e.z, Math.min(30, fw * 0.4), 2.2, 0.12, 0xff6a3d, h);
+      break;
+    }
+    case 'mall': {
+      // Glass pyramids down the middle of the roof, a deep canopy over the doors, a sign.
+      for (let k = 0; k < 4; k++) {
+        const t = -fd / 2 + (fd * (k + 0.5)) / 4;
+        const w = Math.min(fw * 0.5, fd / 4) * 0.9;
+        B.cones.add(bx - f.x * t, top + 2.2, bz - f.z * t, w, 4.4, w, 0x9fd3e0, h + Math.PI / 4);
+      }
+      const c = at(3, 0);
+      B.boxes.add(c.x, b.base + 4.6, c.z, Math.min(24, fw * 0.5), 0.5, 6, 0xe9e4da, h);
+      for (const sd of [-1, 1]) {
+        const p = at(5.6, sd * Math.min(11, fw * 0.24));
+        B.boxes.add(p.x, b.base + 2.3, p.z, 0.4, 4.6, 0.4, 0xbfc5ca);
+      }
+      B.glows.add(c.x - f.x * 2.9, b.base + 7.2, c.z - f.z * 2.9, Math.min(20, fw * 0.4), 2, 0.12, 0x3fb7e6, h);
+      break;
+    }
+    case 'hospital': {
+      // A helipad on the roof, a red cross on the front, the ambulance bay's canopy.
+      B.cyls.add(bx, top + 0.15, bz, 9, 0.3, 9, 0x5d6166);
+      for (const sd of [-1, 1]) B.boxes.add(bx + r.x * sd * 2, top + 0.34, bz + r.z * sd * 2, 0.8, 0.05, 6, 0xffffff, h);
+      B.boxes.add(bx, top + 0.34, bz, 4, 0.05, 0.8, 0xffffff, h);
+      const x = at(0.12, fw / 2 - 8);
+      B.glows.add(x.x, top - 4, x.z, 4.5, 1.4, 0.1, 0xe63946, h);
+      B.glows.add(x.x, top - 4, x.z, 1.4, 4.5, 0.1, 0xe63946, h);
+      const c = at(4, -fw / 4);
+      B.boxes.add(c.x, b.base + 4, c.z, 14, 0.4, 8, 0xeef0ee, h);
+      for (const sd of [-1, 1]) {
+        const p = at(7.6, -fw / 4 + sd * 6.5);
+        B.boxes.add(p.x, b.base + 2, p.z, 0.35, 4, 0.35, 0xbfc5ca);
+      }
+      break;
+    }
+  }
 }
 
 /** Landmarks around the city. */
