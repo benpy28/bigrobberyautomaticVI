@@ -5,6 +5,7 @@
  * beach and an animated ocean.
  */
 import { metroStations } from '../world/metro';
+import { buildStairwell, metroStairMaterial, stairFade, StairKind } from './metroStairs';
 import { fireEscapes } from '../world/roofs';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
@@ -463,14 +464,31 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const metroHD = hd
     ? { stone: new THREE.MeshStandardMaterial({ color: 0x55575a, roughness: 0.7 }), steel: new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.35, metalness: 0.8 }) }
     : null;
+  // The stairwell below (metroStairs.ts; the terrain cuts the opening): one instanced batch for every
+  // entrance. Ultra: one material (tiles, steel, lamp, fade into the dark); High / Low: plain boxes
+  // with the fade baked in, the lamps in a second batch.
+  const stairs = new BoxBatch();
+  const stairLamps = new BoxBatch();
+  const aStair = hd ? stairs.attr('aStair', 4) : null;
+  for (const st of metroStations(city)) {
+    const gy = city.groundHeight(st.x, st.z);
+    buildStairwell((x, y, z, sx, sy, sz, color, kind, rx = 0) => {
+      if (!hd && kind === StairKind.Lamp) {
+        stairLamps.add(st.x + x, gy + y, st.z + z, sx, sy, sz, color, 0, rx);
+        return;
+      }
+      const f = hd ? 1 : stairFade(y, z, x);
+      const c = hd ? color : new THREE.Color(color).multiplyScalar(f).getHex();
+      stairs.add(st.x + x, gy + y, st.z + z, sx, sy, sz, c, 0, rx);
+      aStair?.push(kind, st.x, st.z, gy);
+    }, hd);
+  }
+  group.add(stairs.build(BOX, hd ? metroStairMaterial(uNight) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true }));
+  if (stairLamps.count) group.add(stairLamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
   for (const st of metroStations(city)) {
     const gy = city.groundHeight(st.x, st.z);
     const g = new THREE.Group();
     const rail = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.5, metalness: 0.6 });
-    const hole = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x05050a, roughness: 1 }));
-    hole.scale.set(1.8, 0.05, 3);
-    hole.position.y = 0.03;
-    g.add(hole);
     const put = (m: THREE.Material, w: number, h: number, d: number, x: number, y: number, z: number) => {
       const o = new THREE.Mesh(BOX, m);
       o.scale.set(w, h, d);

@@ -12,6 +12,8 @@ import type { WaterLampUniforms } from './water';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { WALL } from '../world/interiors';
 import { cutRooms } from './terrainCut';
+import { metroStations } from '../world/metro';
+import { HOLE_DEPTH, HOLE_X, HOLE_Z } from './metroStairs';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { shrinkCanvasOnUpload } from './canvasFree';
 import type { GroundGrid } from '../core/cameraGround';
@@ -82,7 +84,11 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
         uv: geo.attributes.uv.array as Float32Array,
         index: Uint32Array.from(geo.index!.array),
       },
-      city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
+      [
+        ...city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
+        // Metro entrances: the stairwell's opening (metroStairs.ts draws the stairs below it).
+        ...metroStations(city).map((st) => ({ minX: st.x - HOLE_X, maxX: st.x + HOLE_X, minZ: st.z - HOLE_Z, maxZ: st.z + HOLE_Z, below: city.groundHeight(st.x, st.z) - HOLE_DEPTH })),
+      ],
     );
     geo.setAttribute('position', new THREE.BufferAttribute(cut.position, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(cut.normal, 3));
