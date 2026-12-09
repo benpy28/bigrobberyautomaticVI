@@ -96,8 +96,9 @@ export function runAim(sim: Simulation, cases: AimCase[], mode: AimMode): AimRes
   const pl = sim.player;
   const x0 = pl.x, z0 = pl.z;
   let hitPart: string | null = null;
+  // Only hits on the person the crosshair is on count (ambient people spawned during the step don't).
   sim.bus.on('pedHit', (e) => {
-    hitPart = e.part;
+    if (ped && e.pedId === ped.id && !hitPart) hitPart = e.part;
   });
   let ped: PedState | null = null;
   for (const c of cases) {
@@ -119,6 +120,8 @@ export function runAim(sim: Simulation, cases: AimCase[], mode: AimMode): AimRes
     ped.vx = 0;
     ped.vz = 0;
     ped.mode = c.pose === 'cower' ? 'cower' : 'idle';
+    // Keep cowering through the step (a spent timer stands them up before the shot is judged).
+    ped.timer = 30;
     ped.heading = c.bearing + Math.PI;
     const tx = ped.x, ty = ped.y + c.y, tz = ped.z;
     const cam = cameraFor(pl.x, pl.y, pl.z, tx, ty, tz);
