@@ -361,7 +361,7 @@ function lampGLSL(): string {
       float hy = ly - vIW.y;
       if (hy < 0.6) {
         float hd2 = dot(L.xz, L.xz);
-        irradiance += lc * (LPD[lk] > 0.5 ? 0.9 : 0.55) * exp(-hd2 / (0.35 * spc * spc)) * smoothstep(0.6, 0.0, hy);
+        irradiance += lc * (LPD[lk] > 0.5 ? 0.45 : 0.28) * exp(-hd2 / (0.35 * spc * spc)) * smoothstep(0.6, 0.0, hy);
       }
     }
   }
