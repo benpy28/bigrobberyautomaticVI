@@ -176,7 +176,8 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     `coastOffset(z)`): Gull Head (a broad headland with a hill, in the north), Rook Point (a rocky point
     in the south), Shell Cove and Driftwood Cove, a long gentle wave; it stays put round the pier and
     marina. `coastGLSL` gives the ground and bay shaders the same line. The bay is water east of
-    `coastX(z) - 2.5`; cars are clamped at it (the map edge, `clampToBounds`, is invisible and soft for vehicles: `mapEdge` in `vehicle.ts` takes the velocity into it away and turns you along it, no damage or jolt below `EDGE_CRASH_SPEED` ~22 km/h, a wall hit above; `tests/mapedge.test.ts`); `bounds.maxX` is the furthest point of land. Woodland
+    `coastX(z) - 2.5`; cars are clamped at it (the map edge, `clampToBounds`, is invisible and soft for vehicles: `mapEdge` in `vehicle.ts` takes the velocity into it away and turns you along it, never any damage or jolt at any speed; `tests/mapedge.test.ts`; cars reach `CAR_SEA_REACH` into
+    the bay, where they sink: see "Cars in water"); `bounds.maxX` is the furthest point of land. Woodland
     clumps (tree props) grow outside the west, north and south edges and on the headland and the point.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
@@ -348,6 +349,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   after it goes up) ~20 hp/s, 1.5 s lingering burn; sitting in a burning car ~30 hp over the fuse. Civilians flee
   flames; a burn death is your killing only if the fire was your doing. Victims and close witnesses flee first and
   only phone once out of your sight (`detection.ts` 'fleeing'); being hit or shot at near them drops a call.
+  NPC drivers in a burning car pull up and everyone gets out (`stepFireBail`, `FIRE_BAIL` s, a police crew too, the car
+  left empty). Burning cars and blast sites (`BLAST_HAZARD_TIME` s) are `ctx.hazards`: traffic swings wide or stops
+  short of them (`hazardAhead`), people walk wide.
+- Emergency services (`src/game/serviceRun.ts`, rules `src/systems/emergency.ts`, `tests/emergency.test.ts`): at 0-2
+  stars within `SERVICE_RANGE` a fire engine (`firetruck`) comes from out of sight to a burning car and hoses it out
+  (`sim.putOut`, `sim.extinguished`), an ambulance to the badly hurt (tended back up) and to bodies the police know of.
+  One of each at a time, own Rng stream, never in a chase; they leave into traffic. Renderer: `sim.services.hoses()`.
 - Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:
   `lead` (closest unit with eyes on you: shadows / PITs), `cutoff` (junction ahead on your predicted route; it waits
   there, it never parks across: that's the roadblock rules), `flank` (parallel street, one each side), `trail` (back-up
@@ -506,6 +514,11 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   them out; `doorRig.ts` swings the cut panel (same paint, dents, holes, glass) with its inner card on a hinge
   leaning with the body side and shows the opening's jambs and cabin. High cuts a box door the same way. Nothing
   is built until a door first opens; shut cars draw exactly as before (LOD merges the full geometry).
+- **Repairs** (`src/vehicle/repair.ts`, `tests/repair.test.ts`): the body shop and the repair kit (`repairVehicle`) fix
+  everything: health, flats, glass, bullet holes, the fuel leak, the engine and every part. The kit only works standing
+  beside the car (`REPAIR_REACH` from its body). Side damage pulls the steering (`DAMAGE_PULL`), scaled with speed like
+  the lock and capped at `DAMAGE_PULL_YAW` rad/s, so a scraped car is easy to hold straight at speed
+  (`tests/damagepull.test.ts`; `BENCH=1 npx vitest run tests/veer.measure.test.ts`).
 - **Kerbs** (`src/vehicle/kerbs.ts`): pavements are flush in the geometry and walking height; `city.raisedAt` is the
   kerb-step query. A wheel crossing it kicks the body through a damped spring (sports cars bounce, trucks thud,
   off-roaders soak it up), and the player gets a jolt capped at `KERB_MAX_JOLT` (well below any injury), a little speed
@@ -599,11 +612,14 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 - `src/world/transit.ts`: bus stops (with shelters) mid-block on the avenues; buses pull in and wait.
   Board a stopped bus or the cable car with F (gun away, small fare), ride as a passenger
-  (`sim.riding`; not "on foot" for traffic/arrests), F to get off when it stops. Gun out, F hijacks.
+  (`sim.riding`; not "on foot" for traffic/arrests), F to get off when it stops. Gun out, F hijacks (the cable car too:
+  you drive it on its rails). The cable car stops for anyone waiting beside it (`CABLE_WAIT_SIDE`).
 - `src/world/metro.ts`: one station per district; F at an entrance rides to the next station. Underground
   nobody can see you; police who saw you go down search that entrance and send a car ahead.
 - `src/world/roofs.ts`: fire escapes on low/mid-rise buildings (hold E to climb, release between climbs);
-  roofs are walkable via `city.surfaceAt(x, z, y)`; falling off hurts.
+  roofs are walkable via `city.surfaceAt(x, z, y)`; falling off hurts. Roof props (`roofProps.ts`) are solid on foot,
+  stop rounds and hide you from police / witnesses / CCTV (`RoofProps.rayBlock`; thin masts and vents only stop rounds,
+  rails neither); a billboard poster is a box from `POSTER_LIFT` up (you walk under it).
 - `src/vehicle/boat.ts`: boats (jet ski, speedboat, fishing boat, police boat). Own water physics (thrust,
   rudder needs flow, sideways slide, swell) on any water via `city.waterLevelAt`: bow, stern and both sides
   must stay over water, so quays and the shore are hard edges; they pass under road bridges. Jet skis and
@@ -612,7 +628,24 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
   water police launch on the body of water you're on (the marina for the bay).
   Boats crash on the shore over `BOAT_CRASH_SPEED` (jolt, hull damage, jet ski riders thrown in); a holed
   hull sinks (`holeHull`, `sim.boatSunk`: no explosion, everyone aboard swims). Crews are shootable above the
-  gunwale; blasts push boats.
+  gunwale; blasts push boats. Boats burn fuel: fuel docks at the marina and on each moored stretch
+  (`sim.fuelDocks`, hold E within `FUEL_DOCK_REACH`); dry, a boat drifts. You can always go over the side (you
+  swim); getting off above 5 m/s hurts like a car bail (`BOAT_BAIL_HURT`). Taking a moored boat is theft if seen
+  (`boatsTaken`: once per boat).
+- Cars in water (`sim.sinkingCars`, `tests/sinking.test.ts`): a car that drives into the bay, a canal or a lake stalls
+  and sinks (`SINK_RATE`, nose down `SINK_PITCH`; drawn from `v.y` / pitch); you and any NPCs swim out; it can't be
+  entered.
+- Sirens (`stepSiren`, `tests/siren.test.ts`): hold H (`SIREN_HOLD`) in a police car, the ambulance or the fire engine
+  (`v.siren`): traffic pulls over. Not a crime; in a stolen car on the hot list it is heard: a radio fix when wanted
+  (`SIREN_HEARD`), a fresh theft report every 30 s at 0 stars.
+- Pushing (`pushCar`, `tests/pushcar.test.ts`): walk (not sprint) into an empty car up to `PUSH_MAX_MASS` and it rolls
+  along at up to `PUSH_SPEED`.
+- Roof riding (`sim.roofCar`, `tests/roofride.test.ts`): standing on a car's roof you go and turn with it; a change of
+  velocity over `ROOF_HOLD` m/s^2 (hard turns, braking, a crash) throws you off (`ROOF_FALL_HURT`).
+- Car alarms (`hasCarAlarm`: 60% of ordinary parked cars, `tests/caralarm.test.ts`): a bump over `CAR_ALARM_BUMP`, a
+  round, a bat or a break-in sets `v.alarm` for `CAR_ALARM_TIME` s; civilians within `CAR_ALARM_HEARD` stop and look
+  (which is how you get seen); nobody phones about the noise. Two-wheelers have no glass (`breakInHasGlass`) and
+  hot-wire in `HOTWIRE_TIME_BIKE` (`hotwireTime`: bikes, scooters, choppers).
 
 ## On foot: water, cars, crowds
 
@@ -638,6 +671,10 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 ## Traffic manners and spawning
 
+- Traffic stops with its front bumper at the stop line (`STOP_LINE`, nearer on the diagonal and at roundabouts), sees
+  a person about to step into its path from the side (`STEP_IN_LOOK`), and a car that has drifted `LOST_OFF_STREET`
+  off its street re-homes (`tests/trafficstop.test.ts`). A car stopped alongside one waiting for a person backs off
+  after `BESIDE_AFTER` s, or overtakes if it can't.
 - A car stopped 4 s behind a stationary obstacle (parked/abandoned car, wreck, the player's stopped car)
   honks once, then goes round it through the next lane when it's clear for a safe distance and gets back
   in (`traffic.ts`, `tests/overtake.test.ts`). Never past a car in a queue or waiting at a red light; hotheads
