@@ -352,10 +352,12 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   NPC drivers in a burning car pull up and everyone gets out (`stepFireBail`, `FIRE_BAIL` s, a police crew too, the car
   left empty). Burning cars and blast sites (`BLAST_HAZARD_TIME` s) are `ctx.hazards`: traffic swings wide or stops
   short of them (`hazardAhead`), people walk wide.
-- Emergency services (`src/game/serviceRun.ts`, rules `src/systems/emergency.ts`, `tests/emergency.test.ts`): at 0-2
-  stars within `SERVICE_RANGE` a fire engine (`firetruck`) comes from out of sight to a burning car and hoses it out
-  (`sim.putOut`, `sim.extinguished`), an ambulance to the badly hurt (tended back up) and to bodies the police know of.
-  One of each at a time, own Rng stream, never in a chase; they leave into traffic. Renderer: `sim.services.hoses()`.
+- Emergency services (`src/game/serviceRun.ts`, rules `src/systems/emergency.ts`, `tests/emergency.test.ts`): below
+  `SERVICE_MAX_STARS` (2) within `SERVICE_RANGE` a fire engine (`firetruck`) comes from out of sight to a burning car
+  and hoses it out (`sim.putOut`, `sim.extinguished`), an ambulance to the badly hurt lying down (tended back up; it
+  leaves if they get up first) and to bodies the police know of. One of each at a time, own Rng stream. They pull up
+  short of junction boxes, are `v.standing` at the job (traffic goes round them like a parked car) and leave into
+  traffic. Renderer: `sim.services.hoses()`.
 - Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:
   `lead` (closest unit with eyes on you: shadows / PITs), `cutoff` (junction ahead on your predicted route; it waits
   there, it never parks across: that's the roadblock rules), `flank` (parallel street, one each side), `trail` (back-up
