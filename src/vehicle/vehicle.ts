@@ -319,10 +319,11 @@ export function collisionCircles(v: VehicleState): { x: number; z: number; r: nu
  * speed on keyboard steering, an undamaged car swerved into the kerb. A real driver holds a
  * touch of steering against it without thinking; AI drivers do (`steerTowards`' slope hold), a
  * keyboard can't. So on paved ground the player's car is held straight; on loose ground (grass,
- * dirt, sand...) the hill still pushes it about.
+ * dirt, sand...) the hill still pushes it about. Police cars get the same rule, so a pursuer on the
+ * camber handles exactly like the getaway car it chases (their slope hold then has nothing to hold).
  */
 export function sideSlope(v: VehicleState): number {
-  return v.driver === 'player' && !SURFACES[v.surface].loose ? 0 : v.slopeR;
+  return (v.driver === 'player' || v.driver === 'police') && !SURFACES[v.surface].loose ? 0 : v.slopeR;
 }
 
 function yawInertia(s: VehicleSpec): number {
@@ -998,8 +999,10 @@ export function steerTowards(v: VehicleState, tx: number, tz: number, targetSpee
   const delta = Math.atan((s.wheelBase * yawWant) / sp);
   const effMax = s.steerMax / (1 + (sp * sp) / 700);
   const slideAngle = Math.atan2(-v.slip, sp); // velocity direction relative to the nose (left positive)
-  // Hold a little steering into a cross-slope (gravity pushes the car downhill sideways).
-  const slopeHold = (v.slopeR / Math.sqrt(1 + v.slopeR * v.slopeR)) / 3.5;
+  // Hold a little steering into a cross-slope (gravity pushes the car downhill sideways), as much as
+  // the slope really pushes this car (`sideSlope`: none for a police car on paved ground).
+  const sR = sideSlope(v);
+  const slopeHold = (sR / Math.sqrt(1 + sR * sR)) / 3.5;
   const steer = clamp(-(delta + slideAngle * 0.8) / effMax + slopeHold / effMax, -1, 1);
   const cornerSlow = 1 - Math.min(0.6, Math.abs(err) * 0.5);
   const want = targetSpeed * cornerSlow;

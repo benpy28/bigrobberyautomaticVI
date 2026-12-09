@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { City } from '../src/world/city';
-import { createVehicle, settleVehicle, sideSlope, stepVehicle, type VehicleState } from '../src/vehicle/vehicle';
+import { createVehicle, settleVehicle, sideSlope, steerTowards, stepVehicle, type VehicleState } from '../src/vehicle/vehicle';
 import { wrapAngle } from '../src/core/math';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
@@ -99,6 +99,41 @@ describe('hands-off at speed on a hillside road', () => {
     v.driver = 'npc';
     expect(sideSlope(v)).toBe(0.1);
   });
+
+  it('police cars handle the camber like the car they chase (no push on paved ground, so no slope hold)', () => {
+    const v = createVehicle(1, 'cruiser', 0, 0, 0);
+    v.driver = 'police';
+    v.slopeR = 0.1;
+    v.surface = 'asphalt';
+    expect(sideSlope(v)).toBe(0);
+    // Target dead ahead: nothing to steer against.
+    expect(Math.abs(steerTowards(v, 0, 100, 30).steer)).toBeLessThan(1e-9);
+    v.surface = 'grass';
+    expect(sideSlope(v)).toBe(0.1);
+    expect(Math.abs(steerTowards(v, 0, 100, 30).steer)).toBeGreaterThan(0.01);
+    // Ambient traffic keeps the slope and its hold.
+    v.driver = 'npc';
+    v.surface = 'asphalt';
+    expect(sideSlope(v)).toBe(0.1);
+    expect(Math.abs(steerTowards(v, 0, 100, 30).steer)).toBeGreaterThan(0.01);
+  });
+
+  for (const kind of ['cruiser', 'interceptor'] as const) {
+    it(`a ${kind} hands-off at 160 km/h goes straight across the hillsides`, () => {
+      let worstTurn = 0;
+      let worstDrift = 0;
+      for (const s of stretches) {
+        const v = createVehicle(1, kind, s.x, s.z, s.heading);
+        v.driver = 'police';
+        settleVehicle(v, city);
+        const r = handsOff(v, city, 45, 300 / 45);
+        worstTurn = Math.max(worstTurn, r.turn);
+        worstDrift = Math.max(worstDrift, r.drift);
+      }
+      expect(worstTurn).toBeLessThan(0.01);
+      expect(worstDrift).toBeLessThan(0.3);
+    }, 120000);
+  }
 
   it('the player in a full Simulation holds the lane at 250 km/h on the steepest stretch', () => {
     const sim = new Simulation(1337);

@@ -165,6 +165,9 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   vehicle–vehicle impulses (PIT spin), visual pitch/roll. A slide never stops dead: sliding tyres keep ~80% grip
   and the tyre model runs sideways/backwards too (kinematic model only below ~4 m/s total speed); bikes use a
   grip-capped lean model (`bikeLateral`): stable, no slides, tight low-speed turns.
+  A hillside's cross slope (`sideSlope`) pushes cars sideways only on loose ground for the player's car and police
+  cars (paved roads hold them straight, so a pursuer handles like the car it chases); ambient traffic feels it
+  everywhere and steers against it (`steerTowards`' slope hold, sized by `sideSlope`).
 - `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
   for sirens). No gridlock (`tests/gridlock.test.ts`, watch helper `tests/helpers/gridlock.ts`): a car waits at
   the line while its exit past the junction is queued (`exitBlocked`, brakingFor `'box'`; not for a car waiting on

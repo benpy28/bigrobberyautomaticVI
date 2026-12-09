@@ -40,13 +40,14 @@ describe('police chases (seeded bot getaways)', () => {
     const esc = (rs: ChaseResult[]) => rs.filter((r) => r.escapedAt >= 0).map((r) => r.seed);
     expect(esc(sports).length, `escaped: ${esc(sports)}`).toBeLessThanOrEqual(2);
     // At most two of three 2-star sedans (seed 5 can lose its tail when the bot is slow off the mark next to a
-    // parked unit; seed 7 escapes since the player's car stopped drifting downhill on cross slopes, which changed
-    // its line. Over seeds 5-27 about 1 in 5 two-star sedan getaways escape, before and after that fix).
+    // parked unit; seed 7 escapes since the player's car stopped drifting downhill on cross slopes, and still does
+    // with police cars handling the camber the same way. Over seeds 5-27 about 1 in 4 two-star sedan getaways
+    // escape: 6/23 with only the player's car held straight, 7/23 with police cars too).
     expect(esc(sedans).length, `2-star sedans away: ${esc(sedans)}`).toBeLessThanOrEqual(2);
-    // Eyes on you for a good part of the chase, even in a fast car at 1 star. (Seeds 1-4 gave 37 s once the
-    // player's car stopped drifting downhill on cross slopes; over 12 seeds it's ~47 s, with the same escapes.)
+    // Eyes on you for most of the chase, even in a fast car at 1 star. (Seeds 1-4: 37 s while only the player's
+    // car was held straight on cross slopes, 63 s with police cars too; over 12 seeds ~46 s either way.)
     const fix1 = sports.reduce((s, r) => s + r.fixTime, 0) / sports.length;
-    expect(fix1).toBeGreaterThan(35);
+    expect(fix1, `sports eyes-on ${sports.map((r) => r.fixTime.toFixed(0))}`).toBeGreaterThan(40);
   });
 
   it('pursuers never sit stuck, never hit walls, never appear in front of you', () => {
