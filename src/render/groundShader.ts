@@ -46,8 +46,8 @@ export interface GroundLamps {
 }
 
 const LAMP_CELL = 12;
-const LAMP_K = 8;
-const LAMP_R = 20;
+export const LAMP_K = 8;
+export const LAMP_R = 20;
 const LAMP_I = 420;
 
 const IDX_N = 2048;

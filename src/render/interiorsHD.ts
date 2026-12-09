@@ -28,20 +28,22 @@ import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
+/** Index of an interior kind in the lamp tables (the shaders' room kind). */
+export const interiorKindIndex = (k: InteriorKind): number => KIND_INDEX.get(k) ?? 0;
 const SIDE_INDEX = { 'x-': 0, 'x+': 1, 'z-': 2, 'z+': 3 } as const;
 
 /** Ceiling light spacing (m), relative brightness, colour, and whether the fitting is a pendant (also lights sideways). */
-const LAMP_SPACING = [3.0, 2.6, 3.0, 3.2, 3.0, 3.0, 2.4, 3.0, 3.0, 3.6, 5.0, 2.0];
-const LAMP_LEVEL = [1.15, 0.95, 0.9, 1.35, 1.15, 1.0, 0.95, 0.35, 1.05, 0.7, 0.95, 0.8];
-const LAMP_COLOR: [number, number, number][] = [
+export const LAMP_SPACING = [3.0, 2.6, 3.0, 3.2, 3.0, 3.0, 2.4, 3.0, 3.0, 3.6, 5.0, 2.0];
+export const LAMP_LEVEL = [1.15, 0.95, 0.9, 1.35, 1.15, 1.0, 0.95, 0.35, 1.05, 0.7, 0.95, 0.8];
+export const LAMP_COLOR: [number, number, number][] = [
   [1.0, 0.97, 0.93], [1.0, 0.88, 0.72], [1.0, 0.9, 0.8], [1.0, 0.98, 0.95], [0.97, 0.99, 1.0], [0.96, 0.98, 1.0],
   [1.0, 0.8, 0.58], [0.8, 0.4, 1.0], [1.0, 0.96, 0.9], [1.0, 0.78, 0.55], [1.0, 0.93, 0.82], [1.0, 0.86, 0.68],
 ];
-const LAMP_PENDANT = [0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0];
+export const LAMP_PENDANT = [0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0];
 /** Ceiling light intensity by day / by night (the exposure opens up at night, so lamps read brighter). */
-const LAMP_DAY = 3.6;
-const LAMP_NIGHT = 1.7;
-const LAMP_Y = CEILING - 0.08;
+export const LAMP_DAY = 3.6;
+export const LAMP_NIGHT = 1.7;
+export const LAMP_Y = CEILING - 0.08;
 
 /** Lamp grid of a room: the same formula as the shader. */
 function lampGrid(kind: number, minX: number, minZ: number, maxX: number, maxZ: number): { x: number; z: number }[] {
@@ -354,11 +356,19 @@ function lampGLSL(): string {
       il.direction = normalize((viewMatrix * vec4(ld, 0.0)).xyz);
       il.visible = true;
       RE_Direct(il, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+      // The fitting's own spill: diffusers and shades throw some light sideways across the ceiling round
+      // them, a soft halo (without it every panel sat in a dark grey void).
+      float hy = ly - vIW.y;
+      if (hy < 0.6) {
+        float hd2 = dot(L.xz, L.xz);
+        irradiance += lc * (LPD[lk] > 0.5 ? 0.9 : 0.55) * exp(-hd2 / (0.35 * spc * spc)) * smoothstep(0.6, 0.0, hy);
+      }
     }
   }
   // Bounce light off the floor and walls: brighter facing down/sideways than up at the ceiling... and vice versa.
+  // (The ceiling still gets a fair share: the lit floor and walls light it, as in any room.)
   vec3 wn = inverseTransformDirection(geometryNormal, viewMatrix);
-  irradiance += lc * (3.6 / (spc * spc)) * (0.5 + 0.3 * wn.y);
+  irradiance += lc * (3.6 / (spc * spc)) * (0.56 + 0.24 * wn.y);
 }
 #include <lights_fragment_end>`;
 }

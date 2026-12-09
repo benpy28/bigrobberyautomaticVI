@@ -16,6 +16,7 @@
  * badges and patches, tactical vests, camouflage; shoes with soles and laces.
  */
 import * as THREE from 'three';
+import { addRoomLight } from './roomLight';
 import { EYE_Y, FACE_K, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
 import { FACE_GLSL } from './anthropometry';
 import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN, NECK_GLSL } from './peopleCloth';
@@ -958,6 +959,7 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
         'reflectedLight.indirectDiffuse *= mix(vec3(vAO), pow(vec3(vAO), vec3(0.72, 1.04, 1.18)) * vec3(1.03, 0.99, 0.97), pSkin);\n' +
         // and skin never takes the sky's blue-grey ambient as it is: some of it comes back out warm
         'reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.55, 0.15))) * vec3(1.1, 0.97, 0.88), 0.4 * pSkin);\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
+    addRoomLight(s);
   };
   m.customProgramCacheKey = () => 'peopleBodyHD' + (double ? '2' : '1') + (far ? 'f' : '');
   return m;
@@ -1061,6 +1063,7 @@ vEdge = aEdge;
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = hRough;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vHairAO;\nreflectedLight.indirectSpecular *= vHairAO;');
+    addRoomLight(s);
   };
   m.customProgramCacheKey = () => 'peopleHairHD';
   return m;
@@ -1140,6 +1143,7 @@ export function makeGearMaterial(kind: number, roughness: number, metalness = 0)
       .replace('#include <common>', `#include <common>\n${FABRIC_FRAG}\nuniform float uGearKind;`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>\n${GEAR_GLSL}`)
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, fH, faceDirection);');
+    addRoomLight(s);
   };
   m.customProgramCacheKey = () => 'peopleGearHD' + (sheen ? 's' : 'h');
   return m;

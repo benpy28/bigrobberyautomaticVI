@@ -27,6 +27,7 @@ import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
 import { PeopleRenderer, Pose, setWoundDarkLow } from './people';
 import { PeopleRendererHD, setWoundDarkHD } from './peopleHD';
+import { bindStreetLamps, RoomPicker } from './roomLight';
 import { bloodLook, DEFAULT_SETTINGS, viewDistanceScale, type Settings, type ShadowSetting } from '../systems/settings';
 import { gunWallDisplay, npcWeapon } from './weaponsHD';
 import { BRAKE_OFF, BRAKE_ON, buildVehicle, VehicleModel } from './vehicleModel';
@@ -350,6 +351,8 @@ export class GameRenderer {
     crumb('world', { detail: 'city meshes' });
     // (High: the cheap procedural bark on the box-city trunks; Low keeps them plain)
     this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD);
+    if (this.people instanceof PeopleRendererHD && this.cityView.streamInteriors) this.roomPicker = new RoomPicker(sim.city);
+    if (this.people instanceof PeopleRendererHD && this.cityView.terrain.lampUniforms) bindStreetLamps(this.cityView.terrain.lampUniforms);
     crumb('world', { detail: 'lights, effects' });
     if (this.ultra) {
       this.setupLampLights();
@@ -1387,6 +1390,7 @@ export class GameRenderer {
       const bi = sim.city.buildingAt(cp.x, cp.z);
       const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
       this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
+      this.roomPicker?.update(cp.x, cp.z, this.sky.night);
       const gust = w.kind === 'rain' ? w.intensity : 0;
       const windX = (2.5 + Math.sin(this.elapsed * 0.05) * 2) * gust;
       const windZ = Math.cos(this.elapsed * 0.037) * 2.5 * gust;
@@ -1696,6 +1700,8 @@ export class GameRenderer {
   envBakes = 0;
 
   private headPool: HeadlightPool | null = null;
+  /** Ultra: the rooms whose ceiling lights reach people (roomLight.ts). */
+  private roomPicker: RoomPicker | null = null;
   private rainFx: RainFx;
 
   /** Props currently drawn knocked over (index → the fall it's showing). */
