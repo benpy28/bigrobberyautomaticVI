@@ -147,6 +147,16 @@ export function isPoliceVehicle(v: { spec: { kind: VehicleKind } }): boolean {
   return POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'policeboat';
 }
 
+/** Has a siren you can switch on (police cars and boat, the ambulance, the fire engine). */
+export function hasSiren(v: { spec: { kind: VehicleKind } }): boolean {
+  return isPoliceVehicle(v) || v.spec.kind === 'ambulance' || v.spec.kind === 'firetruck';
+}
+
+/** Hold H this long (s) in a vehicle with a siren to switch it on or off (a tap is the horn). */
+export const SIREN_HOLD = 0.6;
+/** A siren on a stolen car the police know about gives you away to units within this (m). */
+export const SIREN_HEARD = 180;
+
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
 }
@@ -1348,6 +1358,7 @@ export class Simulation {
 
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
+    this.stepSiren(input, dt);
     this.stepAi(ctx, dt);
     for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
@@ -1968,10 +1979,53 @@ export class Simulation {
   }
 
   /** Who is sounding a horn this step: the player while H is held in a vehicle, traffic when its honk timer is (re)set. */
+  /** Seconds H has been held this press in the driver's seat, and whether this press already switched the siren. */
+  private hornHeld = 0;
+  private sirenSwitched = false;
+  private sirenReportAt = -99;
+
+  /**
+   * Your siren: hold H (SIREN_HOLD) in a police car, the ambulance or the fire engine to switch it on
+   * or off; traffic pulls over for it as for any siren. Not a crime in itself, but on a stolen car
+   * the police already know about it tells every unit in earshot where you are (and, with nobody
+   * after you, gets it reported again).
+   */
+  private stepSiren(input: InputFrame, dt: number): void {
+    const pv = this.playerVehicle;
+    if (!pv || !pv.alive || this.mode.mode !== 'driving' || !input.horn) {
+      this.hornHeld = 0;
+      this.sirenSwitched = false;
+    } else {
+      this.hornHeld += dt;
+      if (!this.sirenSwitched && this.hornHeld >= SIREN_HOLD && hasSiren(pv)) {
+        this.sirenSwitched = true;
+        pv.siren = !pv.siren;
+        this.notify(pv.siren ? 'Siren on (hold H to switch it off)' : 'Siren off');
+      }
+    }
+    if (!pv || !pv.siren || !this.hotVehicles.has(pv.id) || this.time - this.sirenReportAt < 1) return;
+    this.sirenReportAt = this.time;
+    if (this.wanted.stars > 0) {
+      for (const [id] of this.police) {
+        const u = this.vehicleById(id);
+        if (u && dist(u.x, u.z, pv.x, pv.z) < SIREN_HEARD) {
+          this.knownX = pv.x;
+          this.knownZ = pv.z;
+          break;
+        }
+      }
+    } else if (this.time - this.sirenCrimeAt > 30) {
+      this.sirenCrimeAt = this.time;
+      this.crime('carTheft', pv.x, pv.z, { vehicleId: pv.id });
+    }
+  }
+  private sirenCrimeAt = -99;
+
   private collectHonks(input: InputFrame): void {
     this.honks.length = 0;
     const pv = this.playerVehicle;
-    if (input.horn && pv && pv.alive && this.mode.mode === 'driving') this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id });
+    // (Holding H on to switch a siren isn't a long honk.)
+    if (input.horn && pv && pv.alive && this.mode.mode === 'driving' && !(hasSiren(pv) && this.hornHeld >= SIREN_HOLD)) this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id });
     for (const [id, b] of this.traffic) {
       const was = this.honkPrev.get(id) ?? 0;
       if (b.honk > was + 1e-6) {
