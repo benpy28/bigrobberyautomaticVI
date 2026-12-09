@@ -50,6 +50,8 @@ export class Hud {
   private wantedText: HTMLElement;
   private escapeBar: HTMLElement;
   private cash: HTMLElement;
+  /** Hot money from a job (sim.hotCash): one small line under the cash, only while there is some. */
+  private hot: HTMLElement;
   private detect: HTMLElement;
   private health: HTMLElement;
   private armor: HTMLElement;
@@ -84,6 +86,7 @@ export class Hud {
     this.icons = el('div', 'icons', this.root);
     const tr = el('div', 'top-right', this.root);
     this.cash = el('div', 'cash', tr, '$0');
+    this.hot = el('div', 'hot-cash', tr);
     this.starRow = el('div', 'stars', tr);
     for (let i = 0; i < MAX_STARS; i++) this.stars.push(el('span', 'star', this.starRow, '★'));
     this.wantedText = el('div', 'wanted-text', tr);
@@ -162,6 +165,9 @@ export class Hud {
     this.displayedCash += (sim.cash - this.displayedCash) * Math.min(1, dt * 6);
     if (Math.abs(sim.cash - this.displayedCash) < 1) this.displayedCash = sim.cash;
     setText(this.cash, `$${Math.round(this.displayedCash).toLocaleString()}`);
+    const hot = sim.hotCash.amount;
+    this.hot.style.display = hot > 0 ? 'block' : 'none';
+    if (hot > 0) setText(this.hot, `+$${hot.toLocaleString()} hot`);
 
     // Stars.
     const w = sim.wanted;

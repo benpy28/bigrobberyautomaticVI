@@ -26,6 +26,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .hud { position: absolute; inset: 0; }
 .top-right { position: absolute; top: 18px; right: 22px; text-align: right; }
 .cash { font: 900 34px var(--font); color: #7dffa6; text-shadow: 0 2px 0 #062b14, 0 0 14px rgba(93, 255, 138, 0.55); }
+.hot-cash { display: none; font: 800 16px var(--font); color: #ffb35c; text-shadow: 0 1px 0 #2b1406; }
 .stars { margin-top: 2px; font-size: 30px; letter-spacing: 2px; }
 .stars.hidden { visibility: hidden; }
 .stars.bump { animation: bump 0.5s; }

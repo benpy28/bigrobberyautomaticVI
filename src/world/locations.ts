@@ -32,7 +32,7 @@ export interface GameLocation {
 
 export const ROB_TIME: Partial<Record<LocationKind, number>> = { store: 3.5, bank: 12 };
 export const ROB_COOLDOWN: Partial<Record<LocationKind, number>> = { store: 120, bank: 300 };
-export const ROB_PAYOUT: Partial<Record<LocationKind, [number, number]>> = { store: [350, 1200], bank: [9000, 20000] };
+export const ROB_PAYOUT: Partial<Record<LocationKind, [number, number]>> = { store: [350, 1200], bank: [7000, 9000] };
 
 const STORE_NAMES = ['Sunrise Mart', 'Palm Pantry', 'Night Owl Mart', 'Corner Stop', 'Coral Mart', 'Harbor Quickstop', 'Tidewater 24/7', 'Grachten Market', 'Brug Corner Shop', 'Westgate Grocer', 'The Off-Licence', 'Crest Provisions', 'Dockside Deli'];
 

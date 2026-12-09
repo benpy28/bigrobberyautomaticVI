@@ -89,7 +89,7 @@ export const STAR_THRESHOLDS = [0, 10, 40, 100, 200, 650, 1200];
 export const MAX_STARS = 6;
 /**
  * How it escalates (the design):
- *  - one or two killings: 1-2 stars; robbing a store: 2; the bank: 3
+ *  - one or two killings: 1-2 stars; robbing a store: 2; the bank: just under 3 (BANK_JOB_HEAT)
  *  - keep a chase going and it climbs, faster the longer it runs (`pursuitHeatRate`):
  *    from 1 star, 2 after ~35 s of live pursuit, 3 after ~80 s, 4 after ~2.5 minutes.
  *    A chase on its own never goes past 4.
@@ -113,6 +113,9 @@ export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
   'policeRammed', 'recklessCollision', 'evadingPolice', 'stolenVehicle', 'pedHit', 'carTheft', 'carjack',
   'brandishing', 'gunfire', 'trafficViolation', 'theft', 'mugging', 'assault', 'disorderly', 'trespass', 'vandalism',
 ]);
+
+/** A reported bank robbery takes the heat to here at once: a hair under three stars (~2.9). */
+export const BANK_JOB_HEAT = STAR_THRESHOLDS[3] - 1;
 
 /** Heat gained per second while police can see you, at the start of a pursuit. */
 export const SEEN_HEAT_RATE = 0.7;
@@ -187,6 +190,9 @@ export class WantedSystem {
 
   commit(crime: Crime): void {
     let amount = CRIME_HEAT[crime] * this.heatMult;
+    // A bank job puts you just short of three stars at once, whatever your record (BANK_JOB_HEAT):
+    // two stars now, the third as soon as anything else comes in or they get eyes on you.
+    if (crime === 'bankRobbery' && this.heat < BANK_JOB_HEAT) amount = BANK_JOB_HEAT - this.heat;
     if (CHASE_CRIMES.has(crime)) amount = Math.min(amount, Math.max(0, STAR_THRESHOLDS[CHASE_STAR_CAP + 1] - 1 - this.heat));
     this.addHeat(amount);
     this.crimeHeat = Math.max(this.crimeHeat, this.heat);
@@ -204,7 +210,7 @@ export class WantedSystem {
 
   /**
    * Raise the stars towards the heat. From nothing, a single crime can put you
-   * straight at its level (a bank job is 3 stars at once); after that, one level
+   * straight at its level (at most 3); after that, one level
    * at a time with a gap in between.
    */
   private raise(): void {

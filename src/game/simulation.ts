@@ -5,6 +5,7 @@
  */
 import { EventBus, type GameEvents } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
+import { addHot, loseHot, newHotCash, stepHotCash } from '../systems/hotCash';
 import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
@@ -673,6 +674,17 @@ export class Simulation {
   playerVelocity(): { vx: number; vz: number } {
     const v = this.playerVehicle;
     return v ? { vx: v.vx, vz: v.vz } : { vx: this.player.vx, vz: this.player.vz };
+  }
+
+  /**
+   * Hot money (hotCash.ts): the take from a job the police are after (the bank vault). Kept apart
+   * from `cash` until your stars are back to 0, lost if you're arrested or killed first.
+   */
+  readonly hotCash = newHotCash();
+
+  addHotCash(amount: number, reason: string): void {
+    addHot(this.hotCash, amount, this.wanted.stars);
+    this.bus.emit('cash', { amount: Math.round(amount), reason: `${reason} (hot until the heat is off)` });
   }
 
   addCash(amount: number, reason: string): void {
@@ -4154,6 +4166,8 @@ export class Simulation {
       const holedUp = !outside && !this.liveFix && this.wanted.stars >= RAID_STARS && !this.playerUpHigh()
         && this.search.inRaidReach(this.city.buildingAt(this.px, this.pz), this.searchState, this.wanted.stars, this.time);
       this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside, holedUp);
+      const clean = stepHotCash(this.hotCash, this.wanted.stars, dt);
+      if (clean > 0) this.addCash(clean, 'The heat is off: the money is yours');
     }
 
     const stars = this.wanted.stars;
@@ -4520,7 +4534,10 @@ export class Simulation {
     if (l.progress >= 1) {
       const [lo, hi] = ROB_PAYOUT[l.kind] ?? [100, 200];
       const take = Math.round(this.rng.range(lo, hi) / 10) * 10;
-      this.addCash(take, l.kind === 'bank' ? 'Vault cracked!' : `Robbed ${l.name}`);
+      // The bank's money is hot (hotCash.ts): yours once you've shaken the police off. A store's
+      // till goes straight in your pocket, as before.
+      if (l.kind === 'bank') this.addHotCash(take, 'Vault cracked!');
+      else this.addCash(take, `Robbed ${l.name}`);
       this.stats.robberies++;
       l.progress = 0;
       l.cooldown = ROB_COOLDOWN[l.kind] ?? 60;
@@ -7554,6 +7571,8 @@ export class Simulation {
     this.riding = null;
     let fee = Math.max(kind === 'flatlined' ? 100 : 250, Math.round(this.cash * (kind === 'flatlined' ? 0.1 : 0.15)));
     if (kind === 'cuffed' && this.surrendered) fee = Math.round(fee / 2);
+    const lost = loseHot(this.hotCash);
+    if (lost > 0) this.notify(`The $${lost.toLocaleString()} from the job is gone${kind === 'flatlined' ? '' : ': seized as evidence'}`);
     this.surrendered = false;
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),

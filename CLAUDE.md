@@ -354,7 +354,8 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   room (`roomPoints`), then the next building; cleared ones aren't redone for `RAID_RECHECK`. They don't know which
   building: they work down the list. Sitting tight in a building inside the raid ring, the escape clock runs at
   `HOLED_UP_RATE` (0.2x), so hiding isn't a safe wait; slipping out the back and away unseen still works.
-- Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A live pursuit
+- Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank just under 3 (`BANK_JOB_HEAT`:
+  heat 99, two stars at once whatever your record; the third as soon as anything else comes in). A live pursuit
   builds heat on its own, faster the longer it runs (`pursuitHeatRate`, `pursuitTime` winds down at half speed
   while unseen): from 1 star, 2 after ~30 s, 3 after ~75 s, 4 after ~2.3 min; never past 4. 5-6 only for
   tearing up the city (killing officers, wrecking police cars, a long spree). After the first jump, stars
@@ -390,6 +391,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 - No cash for evading the police. Money comes from robbing, mugging, looting, registers, safes,
   armored vans and jobs. No cash for stunts (drifts, airtime, near misses) or wrecking things, no
   collectibles, no stunt ramps: keep the world believable.
+- Hot money (`src/systems/hotCash.ts`, `sim.hotCash`, `addHotCash`): the bank vault (~$7-9k, `ROB_PAYOUT`) isn't
+  yours yet. It shows as one small "+$N hot" line under your cash, becomes cash the moment your stars drop to 0
+  (or after `HOT_CASH_SETTLE` quiet seconds if you were never wanted), and is lost if you're arrested or killed
+  first. Store tills still go straight into your cash. Not saved (you can't sleep while wanted).
 - Mugging needs no button: point a gun at a civilian within 6 m for ~1.2 s and they hand over their
   wallet, then run for the nearest building and hide for ~30 s (and usually phone the police).
 - Street furniture (`src/world/knockdown.ts`, `StreetProps.items` = city props, then the traffic-signal poles):
