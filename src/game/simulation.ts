@@ -70,6 +70,8 @@ import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { ContractRun, type ContractSave } from './contractRun';
+import { ChopRun, type ChopSave } from './chopRun';
+import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
@@ -219,6 +221,8 @@ export interface SaveData {
   home?: { guns: number[]; items: { id: string; n: number }[] };
   /** Activities: the active hit contract and how many you've finished. */
   contracts?: ContractSave;
+  /** The car order in hand and the chop shops' cooldowns. */
+  chop?: ChopSave;
 }
 
 /** What each machine does (HUD prompt). */
@@ -578,6 +582,30 @@ export class Simulation {
     // second of play (it was a 30-50 ms step).
     this.curb = this.kerbSpots();
     this.contracts = new ContractRun(this);
+    this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
+  }
+
+  /** Car theft orders and the chop shops (chopRun.ts). */
+  readonly chop: ChopRun;
+
+  /** The kerbside parking spots (worked out once in the constructor). */
+  curbSpotList(): readonly CurbSpot[] {
+    return this.curb ?? [];
+  }
+
+  /** You hand a car over (a chop shop takes it in): out on foot beside it, and it's gone. */
+  handOverVehicle(v: VehicleState): void {
+    const at = this.exitSpot(v);
+    v.driver = 'none';
+    this.mode = initialModeState();
+    this.player.x = at.x;
+    this.player.z = at.z;
+    this.player.y = this.city.groundHeight(at.x, at.z);
+    this.player.vx = 0;
+    this.player.vz = 0;
+    if (this.lastVehicleId === v.id) this.lastVehicleId = null;
+    this.hotVehicles.delete(v.id);
+    this.removeVehicle(v.id);
   }
 
   /** Hit contracts: the three dens, the active contract and its people (contractRun.ts). */
@@ -1285,6 +1313,7 @@ export class Simulation {
     this.stepJobs(input, dt);
     if (input.action?.type === 'service' && input.action.id.startsWith('act:')) this.activityAction(input.action.id.slice(4));
     this.contracts.step(dt);
+    this.chop.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
@@ -6718,6 +6747,7 @@ export class Simulation {
       lockerItems: this.player.lockerItems.map((x) => ({ ...x })),
       home: { guns: [...this.player.home.guns], items: this.player.home.items.map((x) => ({ ...x })) },
       contracts: this.contracts.save(),
+      chop: this.chop.save(),
     };
   }
 
@@ -6777,6 +6807,7 @@ export class Simulation {
       p.keyItems = new Array<string | null>(SLOT_COUNT).fill(null);
     }
     this.contracts.load(d.contracts);
+    this.chop.load(d.chop);
     this.ensureSidearm();
   }
 
@@ -7136,7 +7167,7 @@ export class Simulation {
 
   /** The active activity's objective (contracts first), else a place you marked in the phone. */
   activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective();
+    const c = this.contracts.objective() ?? this.chop.objective();
     if (c) return c;
     const w = this.waypoint;
     if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
@@ -7163,6 +7194,12 @@ export class Simulation {
         action: c.done ? `mark:den:${c.den}` : 'drop:contract', shady: true,
       });
     }
+    const o = this.chop.order;
+    if (o) rows.push({ tag: 'ORDER', title: `A ${orderText(o)}`, detail: `One's parked in ${o.district}. Any ${orderText(o)} will do: bring it in clean. Hot plates pay half.`, action: 'drop:order', shady: true });
+    this.chop.shops.forEach((sh, i) => {
+      const busy = this.chop.strip[i] > 0;
+      rows.push({ tag: 'CHOP SHOP', title: sh.name, detail: `${this.city.districtAt(sh.x, sh.z).name}. Orders by text; strips any car for parts${busy ? ` (full for ${Math.ceil(this.chop.strip[i] / 60)} min)` : ''}. Not while you're wanted.`, action: `mark:chop:${i}`, shady: true });
+    });
     this.contracts.dens.forEach((den, i) => {
       const open = tierUnlocked(den.tier, this.contracts.finished);
       rows.push({
@@ -7183,7 +7220,14 @@ export class Simulation {
         this.waypoint = { x: den.x, z: den.z, label: `${den.name}, ${den.handler}` };
         this.notify(`${den.name} marked`);
       }
+    } else if (verb === 'mark' && what === 'chop') {
+      const sh = this.chop.shops[Number(n)];
+      if (sh) {
+        this.waypoint = { x: sh.x, z: sh.z, label: sh.name };
+        this.notify(`${sh.name} marked`);
+      }
     } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
+    else if (verb === 'drop' && what === 'order') this.chop.drop();
   }
 
   /**
@@ -7191,7 +7235,9 @@ export class Simulation {
    * brackets (the HUD draws them as keys). Null: nothing to say.
    */
   activityPrompt(): string | null {
-    if (this.mode.mode !== 'onFoot' || this.death) return null;
+    if (this.death) return null;
+    if (this.mode.mode === 'driving') return this.chop.prompt();
+    if (this.mode.mode !== 'onFoot') return null;
     return this.contracts.prompt();
   }
 
@@ -8070,7 +8116,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;

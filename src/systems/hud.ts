@@ -350,6 +350,9 @@ export class Hud {
     if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;
     if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;
     if (sim.nearPump) return `Hold ${key('E')} to fill up · ${key('F')} Exit`;
+    // An activity's prompt (a handler, a garage door...): keys in [brackets].
+    const ap = sim.activityPrompt();
+    if (ap) return ap.replace(/\[([^\]]+)\]/g, (_m, k: string) => key(k));
     if (sim.mode.mode === 'driving' && sim.playerVehicle?.spec.kind === 'tank') return `${key('Click')} Fire the main gun · ${key('F')} Exit`;
     if (sim.mode.mode === 'driving') return speed(sim.playerVehicle!) < 18 ? `${key('F')} Exit` : '';
     if (sim.mode.mode !== 'onFoot') return '';
@@ -365,9 +368,6 @@ export class Hud {
     const fsh = sim.fishing;
     if (fsh) return fsh.phase === 'bite' ? `Bite! ${key('E')} strike` : fsh.phase === 'wait' ? `Waiting for a bite… ${key('E')} reel in` : 'Casting…';
     if (hasItem(sim.player, 'rod') && !armed && !l && !sim.nearLoot && sim.fishableWater()) return `Hold ${key('E')} to cast${countOf(sim.player.pack, 'worms') + countOf(sim.player.pack, 'lures') === 0 ? ' (no bait)' : ''}`;
-    // An activity's prompt (a handler, a garage...): keys in [brackets].
-    const ap = sim.activityPrompt();
-    if (ap) return ap.replace(/\[([^\]]+)\]/g, (_m, k: string) => key(k));
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;
