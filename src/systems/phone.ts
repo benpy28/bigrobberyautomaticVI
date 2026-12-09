@@ -9,6 +9,8 @@
  *  - Stats
  *  - Loopr:     short-video feed. ↑/↓ scroll, L like. Witnesses post your crimes.
  *  - Rail Dash: endless runner. ←/→ lanes, ↑ jump, ↓ slide, Enter restart.
+ *  - Contacts:  the people you do business with (contracts, orders, the fence...): Enter marks the place
+ *               or does the row's thing (drop a contract).
  *
  * Purely UI: it reads the simulation and never changes gameplay state.
  */
@@ -18,7 +20,7 @@ import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts';
 
 interface Post {
   handle: string;
@@ -40,6 +42,7 @@ const CAPTIONS = [
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
   { id: 'news', name: 'News', color: '#e63946', glyph: '◉' },
   { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
+  { id: 'contacts', name: 'Contacts', color: '#3d405b', glyph: '☏' },
   { id: 'bank', name: 'Bank', color: '#2a9d8f', glyph: '¤' },
   { id: 'homes', name: 'Homes', color: '#e76f51', glyph: '⌂' },
   { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
@@ -234,6 +237,14 @@ export class Phone {
       if (k === 'KeyX' && this.sim.activeJob) this.act({ type: 'cancelJob' });
       return;
     }
+    if (this.app === 'contacts') {
+      const rows = this.sim.contactRows();
+      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, rows.length - 1), this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      const r = rows[this.scroll];
+      if (k === 'Enter' && r?.action) this.act({ type: 'service', id: `act:${r.action}` });
+      return;
+    }
     if (this.app === 'loopr') {
       if (k === 'ArrowDown') {
         this.feedIdx++;
@@ -296,6 +307,15 @@ export class Phone {
         this.screen.innerHTML = this.jobsHtml();
         hint.textContent = this.sim.activeJob ? 'X cancel job · ⌫ back' : '↑↓ choose · Enter accept · ⌫ back';
         break;
+      case 'contacts': {
+        const rows = this.sim.contactRows();
+        const verb = (a: string | null) => (!a ? '' : a.startsWith('mark') ? 'Enter: mark it' : a.startsWith('drop') ? 'Enter: give it up' : 'Enter');
+        this.screen.innerHTML = `<div class="ph-title">Contacts</div><div class="jobs">${rows
+          .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''}" data-i="${i}"><em>${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
+          .join('') || '<div class="ph-empty">Nobody to call.</div>'}</div>`;
+        hint.textContent = '↑↓ choose · Enter · ⌫ back';
+        break;
+      }
       case 'record':
         this.screen.innerHTML = this.recordHtml();
         hint.textContent = '↑↓ scroll · ⌫ back';
@@ -329,10 +349,10 @@ export class Phone {
 
   private jobsHtml(): string {
     const j = this.sim.activeJob;
-    const tag = (k: string) => ({ rideshare: 'RIDE', courier: 'COURIER', hit: 'CONTRACT', smuggle: 'RUN' } as Record<string, string>)[k];
+    const tag = (k: string) => ({ rideshare: 'RIDE', courier: 'COURIER', smuggle: 'RUN' } as Record<string, string>)[k];
     const active = j ? `<div class="job active"><em>${tag(j.kind)} · in progress</em><b>${j.title}</b><span>${this.sim.jobMarker()?.label ?? ''}</span><span class="ph-touch" data-k="KeyX">Tap to cancel</span></div>` : '';
     const list = this.sim.jobOffers
-      .map((o, i) => `<div class="job ${!j && i === this.scroll ? 'sel' : ''} ${o.kind === 'hit' || o.kind === 'smuggle' ? 'shady' : ''}" data-i="${i}"><em>${tag(o.kind)}</em><b>${o.title}</b><span>${o.desc}</span><i>$${o.pay.toLocaleString()}</i></div>`)
+      .map((o, i) => `<div class="job ${!j && i === this.scroll ? 'sel' : ''} ${o.kind === 'smuggle' ? 'shady' : ''}" data-i="${i}"><em>${tag(o.kind)}</em><b>${o.title}</b><span>${o.desc}</span><i>$${o.pay.toLocaleString()}</i></div>`)
       .join('');
     return `<div class="ph-title">Jobs</div>${active}<div class="jobs">${list || '<div class="ph-empty">No offers right now.</div>'}</div>`;
   }

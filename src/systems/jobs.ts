@@ -5,17 +5,16 @@
  *              Pay by distance; the tip drops with every bump and crash.
  *  courier   - collect a package from one business, deliver it to another
  *              before the timer runs out. On foot or by car.
- *  hit       - a named target with a description and rough area. Pays big;
- *              more if it looks like a traffic accident.
  *  smuggle   - collect a bag at the docks, drop it across town. Getting
  *              stopped or arrested with it means a trafficking charge.
  *
+ * Hit contracts are their own thing now (contracts.ts: handlers at three dens).
  * Pure data and generation; the simulation runs the stages.
  */
 import type { Rng } from '../core/rng';
 import type { City } from '../world/city';
 
-export type JobKind = 'rideshare' | 'courier' | 'hit' | 'smuggle';
+export type JobKind = 'rideshare' | 'courier' | 'smuggle';
 
 export interface Point {
   x: number;
@@ -32,8 +31,6 @@ export interface JobOffer {
   dropoff: Point;
   /** Seconds allowed (0 = no limit). */
   timeLimit: number;
-  /** Hit target's look. */
-  target?: { name: string; shirt: number; pants: number; hat: number | null; armed: boolean };
 }
 
 export type JobStage = 'pickup' | 'deliver';
@@ -41,7 +38,7 @@ export type JobStage = 'pickup' | 'deliver';
 export interface ActiveJob extends JobOffer {
   stage: JobStage;
   t: number;
-  /** Ped id of the passenger / hit target. */
+  /** Ped id of the passenger. */
   pedId: number;
   /** Rideshare: ride quality 0..1 (drops with crashes). */
   rating: number;
@@ -49,7 +46,6 @@ export interface ActiveJob extends JobOffer {
 
 const FIRST = ['Dana', 'Marco', 'Priya', 'Jules', 'Wen', 'Tasha', 'Diego', 'Noor', 'Kai', 'Rosa', 'Omar', 'Lena'];
 const LAST = ['Okafor', 'Lindqvist', 'Mendez', 'Huang', 'Kowalski', 'Reyes', 'Nakamura', 'Duarte', 'Haddad', 'Moreau'];
-const CLOTHES: [string, number][] = [['gold jacket', 0xd4a017], ['red tracksuit', 0xc1121f], ['white suit', 0xf4f4f4], ['green hoodie', 0x2a9d8f], ['purple coat', 0x7b2cbf]];
 
 export function generateOffer(id: number, kind: JobKind, city: City, rng: Rng, near: Point): JobOffer {
   const doors = city.buildings.map((b) => b.door);
@@ -85,16 +81,6 @@ export function generateOffer(id: number, kind: JobKind, city: City, rng: Rng, n
         pay: Math.round(60 + dist * 0.35), pickup, dropoff, timeLimit: Math.round(40 + dist / 7),
       };
     }
-    case 'hit': {
-      const [what, shirt] = rng.pick(CLOTHES);
-      const area = pickDoor(150, 500, near);
-      const armed = rng.chance(0.4);
-      return {
-        id, kind, title: `Contract: ${name}`, desc: `Wears a ${what}. Last seen around ${city.districtAt(area.x, area.z).name}.${armed ? ' Carries a gun.' : ''} Bonus if it looks like an accident.`,
-        pay: Math.round(rng.range(3000, 8000) / 100) * 100, pickup: area, dropoff: area, timeLimit: 0,
-        target: { name, shirt, pants: 0x111827, hat: rng.chance(0.5) ? 0x111111 : null, armed },
-      };
-    }
     case 'smuggle': {
       const docks = city.blocks.filter((b) => b.district === 'harbor' || b.district === 'strip');
       const k = rng.pick(docks);
@@ -108,4 +94,4 @@ export function generateOffer(id: number, kind: JobKind, city: City, rng: Rng, n
   }
 }
 
-export const JOB_KINDS: JobKind[] = ['rideshare', 'courier', 'hit', 'smuggle'];
+export const JOB_KINDS: JobKind[] = ['rideshare', 'courier', 'smuggle'];

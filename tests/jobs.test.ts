@@ -3,7 +3,6 @@ import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { generateOffer } from '../src/systems/jobs';
 import { Rng } from '../src/core/rng';
-import { weaponIndex } from '../src/player/player';
 
 const DT = 1 / 60;
 const step = (sim: Simulation, f: Partial<InputFrame> = {}) => sim.step({ ...emptyInput(), ...f }, DT);
@@ -16,7 +15,7 @@ function freshSim() {
   return sim;
 }
 
-function accept(sim: Simulation, kind: 'rideshare' | 'courier' | 'hit' | 'smuggle') {
+function accept(sim: Simulation, kind: 'rideshare' | 'courier' | 'smuggle') {
   sim.jobOffers = [generateOffer(99, kind, sim.city, new Rng(5), { x: sim.player.x, z: sim.player.z })];
   step(sim, { action: { type: 'acceptJob', index: 0 } });
   expect(sim.activeJob?.kind).toBe(kind);
@@ -72,24 +71,6 @@ describe('jobs', () => {
     for (let i = 0; i < 60 * (j2.timeLimit + 2); i++) step(slow);
     expect(slow.activeJob).toBeNull();
   }, 30000);
-
-  it('hit: the described target appears in the area; killing them pays the contract', () => {
-    const sim = freshSim();
-    const job = accept(sim, 'hit');
-    arrive(sim, job.pickup, 5);
-    const target = sim.peds.find((p) => p.id === sim.activeJob!.pedId)!;
-    expect(target).toBeDefined();
-    expect(target.shirt).toBe(job.target!.shirt);
-    sim.player.weapon = weaponIndex('pistol');
-    const cash = sim.cash;
-    target.health = 1;
-    target.x = sim.player.x;
-    target.z = sim.player.z + 4;
-    target.armed = false;
-    for (let i = 0; i < 60 && target.alive; i++) step(sim, { cameraYaw: Math.atan2(target.x - sim.player.x, target.z - sim.player.z), aimYaw: Math.atan2(target.x - sim.player.x, target.z - sim.player.z), aimPitch: -0.05, fire: true, firePressed: i % 15 === 0 });
-    expect(target.alive).toBe(false);
-    expect(sim.cash).toBeGreaterThanOrEqual(cash + job.pay);
-  });
 
   it('smuggling: being pulled over with the bag is a trafficking charge', () => {
     const sim = freshSim();

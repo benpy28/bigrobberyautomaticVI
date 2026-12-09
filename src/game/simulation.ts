@@ -69,6 +69,8 @@ import { HELI_CRUISE_Y, heliRayHit, heliRoundDamage, stepHeliFall } from '../ai/
 import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
+import { ContractRun, type ContractSave } from './contractRun';
+import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
@@ -215,6 +217,8 @@ export interface SaveData {
   keyItems?: (string | null)[];
   lockerItems?: { id: string; n: number }[];
   home?: { guns: number[]; items: { id: string; n: number }[] };
+  /** Activities: the active hit contract and how many you've finished. */
+  contracts?: ContractSave;
 }
 
 /** What each machine does (HUD prompt). */
@@ -347,6 +351,8 @@ export function bodyPart(y: number, side: number, crouched = false): keyof typeo
 
 /** Ids of the clerks of the shops added by the coverage pass (their own range and Rng stream). */
 const EXTRA_CLERK_ID = 2_000_000;
+/** People and vehicles the activities put in the world (contracts, street events...): their own id range. */
+const ACTIVITY_ID = 3_000_000;
 /** The added shops' clerks are in the world within this distance of you (m), and gone past EXTRA_CLERK_FAR. */
 const EXTRA_CLERK_NEAR = 200;
 const EXTRA_CLERK_FAR = 260;
@@ -571,6 +577,63 @@ export class Simulation {
     // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
     // second of play (it was a 30-50 ms step).
     this.curb = this.kerbSpots();
+    this.contracts = new ContractRun(this);
+  }
+
+  /** Hit contracts: the three dens, the active contract and its people (contractRun.ts). */
+  readonly contracts: ContractRun;
+  private nextActivityPed = ACTIVITY_ID;
+  private nextActivityVehicle = ACTIVITY_ID;
+
+  /**
+   * Someone put in the world by an activity: drawn from that activity's own Rng stream and id range, so
+   * the main stream (and every other id) is exactly as it was.
+   */
+  spawnPedFrom(rng: Rng, x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
+    const main = this.rng;
+    const id = this.nextPedId;
+    this.rng = rng;
+    this.nextPedId = this.nextActivityPed++;
+    try {
+      return this.spawnPed(x, z, role);
+    } finally {
+      this.rng = main;
+      this.nextPedId = id;
+    }
+  }
+
+  /** A vehicle for an activity (colour given: no Rng draw). `seat`: an id divisible by 3 (a front passenger, as drawn). */
+  spawnVehicleFrom(kind: VehicleKind, x: number, z: number, heading: number, color: number, seat = false): VehicleState {
+    const id = this.nextVehicleId;
+    if (seat) while (this.nextActivityVehicle % 3 !== 0) this.nextActivityVehicle++;
+    else if (this.nextActivityVehicle % 3 === 0) this.nextActivityVehicle++;
+    this.nextVehicleId = this.nextActivityVehicle++;
+    try {
+      return this.spawnVehicle(kind, x, z, heading, color);
+    } finally {
+      this.nextVehicleId = id;
+    }
+  }
+
+  /** Take someone out of the world (an activity's own people). */
+  removePed(p: PedState): void {
+    const i = this.peds.indexOf(p);
+    if (i >= 0) this.peds.splice(i, 1);
+  }
+
+  /** The front passenger of this car is dead. */
+  passengerDead(vehicleId: number): boolean {
+    return this.deadPassengers.has(vehicleId);
+  }
+
+  /** When you last hit this vehicle (or its occupants), -99 never. */
+  hitByPlayerAt(vehicleId: number): number {
+    return this.lastPlayerHit.get(vehicleId) ?? -99;
+  }
+
+  /** Does this civilian see you (view cone, range, line of sight; the usual witness test)? */
+  seenBy(p: PedState): boolean {
+    return this.civSees(p, false) >= 0;
   }
 
   /** Kerbside parking spots, clear of shop doors, fuel pumps and the street in front of each police station. */
@@ -764,7 +827,7 @@ export class Simulation {
     return v;
   }
 
-  private removeVehicle(id: number): void {
+  removeVehicle(id: number): void {
     this.vehicles = this.vehicles.filter((v) => v.id !== id);
     this.traffic.delete(id);
     this.police.delete(id);
@@ -1220,6 +1283,9 @@ export class Simulation {
     this.stepFuel(input, dt);
     this.stepParking(dt);
     this.stepJobs(input, dt);
+    if (input.action?.type === 'service' && input.action.id.startsWith('act:')) this.activityAction(input.action.id.slice(4));
+    this.contracts.step(dt);
+    this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
     this.lap('other');
@@ -1785,7 +1851,7 @@ export class Simulation {
   private hitPassenger(v: VehicleState, amount: number, part: 'head' | 'torso' = 'torso', lethalHead = false): void {
     const cop = v.driver === 'police';
     const before = this.passengerHealth.get(v.id) ?? 100;
-    if (lethalHead && part === 'head' && !cop) amount = Math.max(amount, before); // see hitPed
+    if (lethalHead && part === 'head' && !cop && !this.contracts.isTargetSeat(v.id)) amount = Math.max(amount, before); // see hitPed
     const hp = before - amount;
     this.passengerHealth.set(v.id, hp);
     this.lastPlayerHit.set(v.id, this.time);
@@ -2371,7 +2437,7 @@ export class Simulation {
     if (part === 'leg') p.hurtLeg = side;
     else if (part === 'arm') p.hurtArm = side;
     else if (part === 'torso') p.hurtTorso = torsoHurt(p.hurtTorso ?? 0, amount, p.maxHealth ?? p.health);
-    else if (lethalHead && !cop && !(this.activeJob?.kind === 'hit' && this.activeJob.pedId === p.id)) amount = Math.max(amount, p.health);
+    else if (lethalHead && !cop && !this.contracts.isTarget(p.id)) amount = Math.max(amount, p.health);
     // Someone attacking you right now: hitting back is self-defence, not a crime (police are never "attackers").
     const defending = this.selfDefence(p);
     this.angerCrew(p);
@@ -4370,7 +4436,7 @@ export class Simulation {
       // the moment it pulled out, so roadblocks, which are only ordered with a live fix, never formed).
       if (stars > 0 && u.mode === 'respond' && u.roadblockAt) continue;
       if (stars === 0) {
-        if (u.mode !== 'patrol' && u.mode !== 'respond' && u.mode !== 'stop') u.mode = 'leave';
+        if (u.mode !== 'patrol' && u.mode !== 'respond' && u.mode !== 'stop' && u.mode !== 'escort') u.mode = 'leave';
         continue;
       }
       if (this.liveFix) u.mode = 'pursue';
@@ -6394,6 +6460,7 @@ export class Simulation {
     }
     const p = this.talkTarget;
     if (!p || (!input.talk && !input.provoke)) return;
+    if (input.talk && this.activityTalk(p)) return;
     const c = this.convo.get(p.id) ?? { talks: 0, provokes: 0, last: -99 };
     if (this.time - c.last > 90) {
       c.talks = 0;
@@ -6650,6 +6717,7 @@ export class Simulation {
       keyItems: [...this.player.keyItems],
       lockerItems: this.player.lockerItems.map((x) => ({ ...x })),
       home: { guns: [...this.player.home.guns], items: this.player.home.items.map((x) => ({ ...x })) },
+      contracts: this.contracts.save(),
     };
   }
 
@@ -6708,6 +6776,7 @@ export class Simulation {
       p.home = { guns: [], items: [] };
       p.keyItems = new Array<string | null>(SLOT_COUNT).fill(null);
     }
+    this.contracts.load(d.contracts);
     this.ensureSidearm();
   }
 
@@ -7035,12 +7104,19 @@ export class Simulation {
   contraband = false;
   private jobOfferTimer = 0;
   private nextJobId = 1;
-  private lastVehicularKill = -1;
+  /** The last person you ran down (a contract target hit by a car looks like an accident). */
+  lastVehicularKill = -1;
 
-  /** Where the current job wants you to go (HUD line, minimap, world beam). */
-  jobMarker(): { x: number; z: number; label: string } | null {
+  /**
+   * Where the current job or activity wants you to go (HUD line, minimap, world beam). `subtle`: a small
+   * marker only (a contract target you've seen), no beam. None at all while it isn't known where to go.
+   */
+  jobMarker(): { x: number; z: number; label: string; subtle?: boolean } | null {
     const j = this.activeJob;
-    if (!j) return null;
+    if (!j) {
+      const o = this.activityObjective();
+      return o && o.marker ? { x: o.x, z: o.z, label: o.label, subtle: o.subtle } : null;
+    }
     const p = j.stage === 'pickup' ? j.pickup : j.dropoff;
     const d = Math.round(dist(p.x, p.z, this.px, this.pz));
     const time = j.timeLimit ? ` · ${Math.max(0, Math.ceil(j.timeLimit - j.t))}s` : '';
@@ -7048,8 +7124,80 @@ export class Simulation {
       j.kind === 'rideshare' ? (j.stage === 'pickup' ? `Pick up your passenger (${d} m)` : `Drive your passenger to their stop (${d} m)`)
       : j.kind === 'courier' ? (j.stage === 'pickup' ? `Collect the package (${d} m)${time}` : `Deliver the package on foot (${d} m)${time}`)
       : j.kind === 'smuggle' ? (j.stage === 'pickup' ? `Collect the bag at the docks (${d} m)` : `Drop the bag on foot (${d} m) - avoid the police`)
-      : `Find ${j.target?.name} (${d} m)`;
+      : '';
     return { x: p.x, z: p.z, label };
+  }
+
+  /** The one objective line: the job in progress, else an activity (a contract, an order...), else nothing. */
+  objectiveLine(): string {
+    if (this.activeJob) return this.jobMarker()?.label ?? '';
+    return this.activityObjective()?.label ?? '';
+  }
+
+  /** The active activity's objective (contracts first), else a place you marked in the phone. */
+  activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
+    const c = this.contracts.objective();
+    if (c) return c;
+    const w = this.waypoint;
+    if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
+    return null;
+  }
+
+  /** A place picked in the phone's Contacts app (a den, a garage...): cleared when you get there. */
+  waypoint: { x: number; z: number; label: string } | null = null;
+
+  private stepWaypoint(): void {
+    const w = this.waypoint;
+    if (w && dist(w.x, w.z, this.px, this.pz) < 10) this.waypoint = null;
+  }
+
+  /** The phone's Contacts app: one row per contact / place (activities add theirs). */
+  contactRows(): { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] {
+    const rows: { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] = [];
+    const c = this.contracts.contract;
+    if (c) {
+      const den = this.contracts.dens[c.den];
+      rows.push({
+        tag: c.done ? 'CONTRACT · DONE' : `CONTRACT · TIER ${c.tier}`, title: c.name,
+        detail: c.done ? `Collect from ${den.handler} at ${den.name} (${den.district}) with no stars` : describeContract(c),
+        action: c.done ? `mark:den:${c.den}` : 'drop:contract', shady: true,
+      });
+    }
+    this.contracts.dens.forEach((den, i) => {
+      const open = tierUnlocked(den.tier, this.contracts.finished);
+      rows.push({
+        tag: `CONTRACTS · TIER ${den.tier}`, title: `${den.handler} · ${den.name}`,
+        detail: `${this.city.districtAt(den.x, den.z).name}. ${open ? 'Ask in the back (T).' : `Wants ${TIER_UNLOCK[den.tier]} contract${TIER_UNLOCK[den.tier] > 1 ? 's' : ''} done first.`}`,
+        action: `mark:den:${i}`, shady: true,
+      });
+    });
+    return rows;
+  }
+
+  /** A Contacts row was picked (phone): `mark:den:N` marks a place, `drop:contract` gives the contract up. */
+  private activityAction(id: string): void {
+    const [verb, what, n] = id.split(':');
+    if (verb === 'mark' && what === 'den') {
+      const den = this.contracts.dens[Number(n)];
+      if (den) {
+        this.waypoint = { x: den.x, z: den.z, label: `${den.name}, ${den.handler}` };
+        this.notify(`${den.name} marked`);
+      }
+    } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
+  }
+
+  /**
+   * The context prompt an activity wants shown right now ("[T] Talk to Vic about work"): keys in
+   * brackets (the HUD draws them as keys). Null: nothing to say.
+   */
+  activityPrompt(): string | null {
+    if (this.mode.mode !== 'onFoot' || this.death) return null;
+    return this.contracts.prompt();
+  }
+
+  /** T at someone an activity owns (a handler...): true if it was handled. */
+  private activityTalk(p: PedState): boolean {
+    return this.contracts.talk(p);
   }
 
   private failJob(why: string): void {
@@ -7127,24 +7275,6 @@ export class Simulation {
             this.notify(j.kind === 'smuggle' ? 'Got the bag. Keep it away from the police.' : 'Package collected.');
           }
         } else if (onFoot && at(j.dropoff, 3)) pay(j.pay, j.kind === 'smuggle' ? 'Delivery complete. No questions.' : 'Package delivered');
-        break;
-      }
-      case 'hit': {
-        let ped = this.peds.find((p) => p.id === j.pedId);
-        if (!ped && j.pedId < 0 && at(j.pickup, 220) && j.target) {
-          ped = this.spawnPed(j.pickup.x, j.pickup.z);
-          ped.shirt = j.target.shirt;
-          ped.pants = j.target.pants;
-          ped.armed = j.target.armed;
-          ped.brave = j.target.armed;
-          ped.health = 110;
-          ped.wallet = this.rng.int(200, 900);
-          j.pedId = ped.id;
-        }
-        if (ped && !ped.alive) {
-          const accident = this.lastVehicularKill === ped.id;
-          pay(Math.round(j.pay * (accident ? 1.5 : 1)), accident ? 'Contract complete - a tragic accident (+50%)' : 'Contract complete');
-        }
         break;
       }
     }
@@ -7940,7 +8070,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
@@ -7966,6 +8096,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
+      if (p.id >= ACTIVITY_ID && this.contracts.keepsPed(p.id)) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.

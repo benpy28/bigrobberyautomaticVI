@@ -33,7 +33,7 @@ import { createTrafficBrain, stepTraffic, TrafficBrain } from './traffic';
 export { createHelicopter, HELI_LIGHT_RADIUS, heliCanSee, stepHelicopter } from './heli';
 export type { Helicopter } from './heli';
 
-export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond' | 'stop';
+export type PoliceMode = 'patrol' | 'pursue' | 'search' | 'roadblock' | 'leave' | 'respond' | 'stop' | 'escort';
 
 export const CAR_FOV = (140 * Math.PI) / 180;
 export const CAR_SIGHT = 75;
@@ -111,6 +111,9 @@ export interface PoliceUnit {
   uTurn?: number;
   uTurnT?: number;
   backBlocked?: number;
+  /** Escorting a car (a politician's motorcade, contractRun.ts): its id and how far behind to keep. */
+  escortOf?: number;
+  escortGap?: number;
 }
 
 /**
@@ -563,6 +566,28 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       act.input = steerTowards(v, tx, tz, Math.min(intel.playerSpeed + d * 0.6, v.spec.maxSpeed * 0.8, Math.sqrt(2 * brakeDecel(v.spec) * 0.6 * Math.max(0, d - 1)) + intel.playerSpeed));
       avoidWalls(city, v, act.input);
     } else act.input = navigateTo(u, v, ctx, tx, tz, v.spec.maxSpeed * 0.75, dt, true);
+    driveSafely(v, ctx, act.input, 0.2, null);
+    return act;
+  }
+  if (u.mode === 'escort') {
+    // Keep station behind the escorted car at its pace (no siren, no hurry); lose it and go home.
+    let lead: VehicleState | null = null;
+    for (const o of ctx.vehicles) if (o.id === u.escortOf) lead = o;
+    if (!lead || !lead.alive) {
+      u.mode = 'leave';
+      return act;
+    }
+    const lf = forward(lead.heading);
+    const gap = u.escortGap ?? 10;
+    const tx = lead.x - lf.x * gap;
+    const tz = lead.z - lf.z * gap;
+    const d = dist(v.x, v.z, tx, tz);
+    const ls = speed(lead);
+    if (ls < 1 && d < 6) act.input = { throttle: 0, steer: 0, handbrake: true, boost: false };
+    else if (d < 40 && corridorClear(city, v.x, v.z, tx, tz, v.spec.width / 2 + 0.3)) {
+      act.input = steerTowards(v, tx, tz, Math.min(ls + d * 0.5, v.spec.maxSpeed * 0.8, Math.sqrt(2 * brakeDecel(v.spec) * 0.6 * Math.max(0, d - 1)) + ls));
+      avoidWalls(city, v, act.input);
+    } else act.input = navigateTo(u, v, ctx, tx, tz, v.spec.maxSpeed * 0.7, dt, true);
     driveSafely(v, ctx, act.input, 0.2, null);
     return act;
   }

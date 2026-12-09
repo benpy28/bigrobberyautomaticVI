@@ -1442,7 +1442,7 @@ export class GameRenderer {
 
     // Job beam: a soft column of light where the job wants you.
     const jm = sim.jobMarker();
-    this.jobBeam.visible = !!jm;
+    this.jobBeam.visible = !!jm && !jm.subtle; // (a subtle marker: the minimap only)
     if (jm) {
       this.jobBeam.position.set(jm.x, sim.city.groundHeight(jm.x, jm.z) + 15, jm.z);
       (this.jobBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + Math.sin(this.elapsed * 3) * 0.06;

@@ -260,8 +260,7 @@ export class Hud {
     }
 
     this.armedTime = sim.gunDrawn() ? this.armedTime + dt : 0;
-    // One line for the current job, nothing more.
-    const jm = sim.jobMarker();
+    // One line for the current job (or activity: a contract, an order...), nothing more.
     // With no job on: one line on how the police hunt stands, when it matters.
     const st = sim.wanted.stars;
     const hunt = st >= 5 && !sim.liveFix ? 'The whole city is looking for you. Lie low.'
@@ -270,7 +269,7 @@ export class Hud {
     // Early on: how to get your gun out (you start holstered).
     const gunKey = p.slots.findIndex((g) => g >= 0 && !WEAPONS[g].melee);
     const drawHint = !v && sim.time < 40 && wpn.melee && gunKey >= 0 && !sim.death ? `Your ${WEAPONS[p.slots[gunKey]].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunKey + 1} or Q`} to draw it` : '';
-    const line = jm ? jm.label : hunt || drawHint;
+    const line = sim.objectiveLine() || hunt || drawHint;
     setText(this.objective, line);
     this.objective.style.display = line ? 'block' : 'none';
     // One subtitle line for conversations.
@@ -366,6 +365,9 @@ export class Hud {
     const fsh = sim.fishing;
     if (fsh) return fsh.phase === 'bite' ? `Bite! ${key('E')} strike` : fsh.phase === 'wait' ? `Waiting for a bite… ${key('E')} reel in` : 'Casting…';
     if (hasItem(sim.player, 'rod') && !armed && !l && !sim.nearLoot && sim.fishableWater()) return `Hold ${key('E')} to cast${countOf(sim.player.pack, 'worms') + countOf(sim.player.pack, 'lures') === 0 ? ' (no bait)' : ''}`;
+    // An activity's prompt (a handler, a garage...): keys in [brackets].
+    const ap = sim.activityPrompt();
+    if (ap) return ap.replace(/\[([^\]]+)\]/g, (_m, k: string) => key(k));
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;
