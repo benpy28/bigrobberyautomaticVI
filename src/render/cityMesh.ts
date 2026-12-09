@@ -189,7 +189,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
 
   section = 'terrain';
   // ---- Ground: sculpted hills with the street plan painted on.
-  const terrain = buildTerrain(city, hd, budget);
+  const terrain = buildTerrain(city, hd, budget, barkLite);
   group.add(terrain.mesh);
 
   section = 'facade';

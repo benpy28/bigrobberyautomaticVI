@@ -14,7 +14,7 @@
  *  - pavements by district: concrete slabs, clinker bricks, flagstones,
  *    lawn parkways, dock panels, plaza pavers, each with per-slab tint/tilt,
  *    joints, stains and chewing gum;
- *  - grass, dry hillsides, gravel paths and rippled beach sand;
+ *  - grass, dry hillsides, gravel paths and beach sand (sandGLSL.ts);
  *  - rain: darker porous surfaces, lower roughness, puddles in dips, gutters
  *    and wheel ruts, with ripples.
  *
@@ -25,6 +25,7 @@
  */
 import * as THREE from 'three';
 import { coastGLSL } from '../world/coast';
+import { SAND_GLSL, SAND_WATERLINE } from './sandGLSL';
 import { lampHeads } from './streetHD';
 import { BLOCKS, City, CORE, CORE_Z, DISTRICTS, DistrictId } from '../world/city';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
@@ -901,34 +902,23 @@ GSurf gGrass(vec2 p, float fw, float dry) {
 }
 
 ${coastGLSL('uGBeach.y')}
+${SAND_GLSL}
 GSurf gSand(vec2 p, vec3 baseMap, float fw) {
   GSurf s;
   s.metal = 0.0; s.tilt = vec2(0.0); s.pud = 0.0;
   bool beach = p.x > uGBeach.x - 1.0;
-  float n1 = gFbm(p * 0.15, fw * 0.15);
-  float n4 = gNoiseAA(p * 40.0, fw * 40.0);
   vec3 c;
   if (beach) {
-    float cx = coastX(p.y);
-    float shore = smoothstep(cx - 14.0, cx - 4.0, p.x);
-    c = mix(vec3(0.46, 0.38, 0.24), vec3(0.24, 0.2, 0.13), shore) * (0.88 + 0.24 * n1);
-    float warp = gFbm(p * 0.07, fw * 0.07);
-    float ph = dot(p, vec2(0.92, 0.39)) * 4.5 + warp * 14.0;
-    float rip = mix(sin(ph) * 0.5 + 0.5, 0.5, smoothstep(0.05, 0.15, fw));
-    rip = pow(rip, 1.7);
-    // Trampled dry sand above the tide line: ripples only survive near the water.
-    float trampled = gFbm(p * 0.6 + 2.0, fw * 0.6);
-    rip = mix(rip, trampled, 0.55 * (1.0 - shore));
-    c *= 0.92 + 0.12 * rip;
-    c *= 0.85 + 0.3 * n4;
-    // Shells and pebbles.
-    vec2 sp = p * 6.0;
-    float sh = step(gHash(floor(sp)), 0.03) * (1.0 - smoothstep(0.04, 0.09, length(fract(sp) - 0.5))) * (1.0 - smoothstep(0.01, 0.03, fw));
-    c = mix(c, vec3(0.7, 0.66, 0.6), sh);
-    s.h = rip * 0.012 * (1.0 - shore) + (n4 - 0.5) * 0.002;
-    s.rough = mix(0.95, 0.5, shore);
+    // sandGLSL.ts: grain, sparkle, ripples, footprints, damp sand and the wet strip, shells and wrack
+    SandOut so = sandSurface(p, coastX(p.y) - p.x - ${SAND_WATERLINE.toFixed(2)}, fw, uWet);
+    s.col = so.col;
+    s.rough = so.rough;
+    s.h = so.h;
+    s.tilt = so.tilt;
+    return s;
   } else {
     // Gravel paths and dirt.
+    float n1 = gFbm(p * 0.15, fw * 0.15);
     c = baseMap * 0.55 * (0.8 + 0.4 * n1);
     vec2 gp = p * 18.0;
     vec2 cl = gCell(gp);

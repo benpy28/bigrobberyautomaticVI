@@ -7,6 +7,8 @@
 import * as THREE from 'three';
 import { City, CORE, CORE_Z, DISTRICTS, DistrictId, SIDEWALK } from '../world/city';
 import { GroundLamps, groundMaterialHD, GroundUniforms } from './groundShader';
+import { SAND_GLSL, SAND_WATERLINE } from './sandGLSL';
+import { coastGLSL } from '../world/coast';
 import type { WaterLampUniforms } from './water';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
@@ -41,7 +43,11 @@ export interface TerrainView {
   update(wet: number, time: number, night?: number, fallen?: ReadonlyMap<number, unknown>): void;
 }
 
-export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA): TerrainView {
+/**
+ * `hd`: the Ultra ground shader (groundShader.ts). `sand` (High): the painted map with procedural beach
+ * sand on top (sandGLSL.ts); Low keeps the plain painted map.
+ */
+export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, sand = false): TerrainView {
   const b = city.bounds;
   const margin = 170;
   const minX = b.minX - margin;
@@ -117,9 +123,78 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
     };
   }
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0 });
+  const wetU = { value: 0 };
+  if (sand) sandLite(mat, city, wetU);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
-  return { mesh, minX, maxX, minZ, maxZ, grid, update() {} };
+  return {
+    mesh, minX, maxX, minZ, maxZ, grid,
+    update(wet: number) {
+      wetU.value = wet;
+    },
+  };
+}
+
+/**
+ * High: the beach drawn by the procedural sand (sandGLSL.ts) over the painted map, wherever the map
+ * shows sand (by its colour: the warm, desaturated beiges of the dry and wet sand, not the asphalt,
+ * paving, scrub or grass painted on the beach). Everything else keeps the painted map untouched, and
+ * the city's fragments skip it on one uniform compare.
+ */
+function sandLite(mat: THREE.MeshStandardMaterial, city: City, wet: { value: number }): void {
+  const uSBeach = { value: city.beach.minX - 2 };
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSBeach = uSBeach;
+    shader.uniforms.uSWet = wet;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vSPos;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvSPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vSPos;
+        uniform float uSBeach;
+        uniform float uSWet;
+        ${coastGLSL(city.beach.maxX)}
+        ${SAND_GLSL}`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float sFw = max(max(fwidth(vSPos.x), fwidth(vSPos.z)), 1e-4);
+        SandOut sS;
+        sS.col = vec3(0.0); sS.rough = 0.0; sS.h = 0.0; sS.tilt = vec2(0.0);
+        float sW = 0.0;
+        if (vSPos.x > uSBeach) {
+          vec3 m = diffuseColor.rgb;
+          float lum = dot(m, vec3(0.3, 0.55, 0.15));
+          // sand: r > g > b, warm but not green, and light enough (asphalt and paving are grey)
+          sW = (1.0 - smoothstep(0.5, 0.62, m.b / max(m.r, 1e-3))) * (1.0 - smoothstep(0.94, 1.02, m.g / max(m.r, 1e-3))) * smoothstep(0.12, 0.2, lum);
+          if (sW > 0.001) {
+            sS = sandSurface(vSPos.xz, coastX(vSPos.z) - vSPos.x - ${SAND_WATERLINE.toFixed(2)}, sFw, uSWet);
+            diffuseColor.rgb = mix(diffuseColor.rgb, sS.col, sW);
+          }
+        }`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, sS.rough, sW);')
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // (derivatives out here, in uniform control flow)
+          vec2 sdH = vec2(dFdx(sS.h), dFdy(sS.h)) * sW;
+          vec3 sTv = (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+          vec3 sBv = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
+          normal = normalize(normal - (sS.tilt.x * sTv + sS.tilt.y * sBv) * sW);
+          vec3 sX = dFdx(-vViewPosition), sY = dFdy(-vViewPosition);
+          vec3 sR1 = cross(sY, normal), sR2 = cross(normal, sX);
+          float sDet = dot(sX, sR1) * faceDirection;
+          if (abs(sDet) > 1e-14) normal = normalize(abs(sDet) * normal - sign(sDet) * (sdH.x * sR1 + sdH.y * sR2));
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'groundSand';
 }
 
 /**
