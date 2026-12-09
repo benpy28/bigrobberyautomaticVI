@@ -369,6 +369,17 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   360 deg within `TANK_SENSE`), and officers within `TANK_GUN_HEARD` (220 m) of its main gun get a radio fix on the
   spot (not a live fix). Measured with `tests/helpers/tankBot.ts` (`TANK=1 npx vitest run tests/tank.measure.test.ts`;
   heat by crime, how each was reported, chase-cap clipping, police distance, roadblocks met, helicopters up).
+- Police against a tank (4+ stars, `intel.tank`, `tests/tankpolice.test.ts`): the whole response is sent at once; no
+  PIT and no ramming: pursuers hold `TANK_STANDOFF` (30 m; others 40 m) and match its speed. Roadblocks after
+  `TANK_ROADBLOCK_DELAY` (8 s), every 20 s, on the street it is heading down 60-320 m ahead (`tankRoadblock`): pursuing
+  units that can beat it there are re-tasked first, else two cars from the station if they can; a `cutoff` unit
+  waiting at its junction with the tank coming parks across. Roadblocks it has passed rejoin the chase. Barricades
+  after 15 s (up to 6, only ahead). At 5+ stars SWAT / Guard crews that see it within 75 m get out and one of each
+  crew carries a launcher (`p.launcher`, `fireLauncher`): a traced rocket (6 s reload, 15-110 m, error grows with
+  range and the tank's speed) that goes off through `explode()`; on foot they keep `TANK_FOOT_KEEP` (28 m) and back
+  off. Crews are only recalled once it is 90 m off and moving. Units on their way to a wanted job despawn only past
+  `DISPATCHED_DESPAWN` (2.5 km; the far stations used to lose their cars at 500 m before they arrived), and a unit
+  on its way to a roadblock is not turned into a pursuer by a live fix.
 - Roadblocks ahead of you only after 45 s at 3 stars (then every 40 s, and only if a car from the
   station can really beat you there); barricades only after 40 s at 4 stars (every 30 s, at most 4). Repeated hits on one officer count as one assault (6 s window);
   police ramming you is never your crime; crash injuries are capped so one hit rarely kills.

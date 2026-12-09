@@ -119,11 +119,11 @@ export function runTankRampage(seed: number, seconds: number, opts: { trace?: (s
   });
   sim.bus.on('pedKilled', () => r.kills++);
   sim.bus.on('playerWasted', () => (r.died = true));
-  // Launcher rounds at the tank (counted by the sim's own event, if it has one).
-  sim.bus.on('policeLauncher' as never, ((e: { hit: boolean }) => {
+  // Launcher rounds at the tank.
+  sim.bus.on('policeLauncher', (e) => {
     r.launcherShots++;
     if (e.hit) r.launcherHits++;
-  }) as never);
+  });
 
   // Get in: the garrison's alarm is three stars, the tank four.
   sim.player.x = tank.x + 3;
@@ -257,6 +257,16 @@ export function runTankRampage(seed: number, seconds: number, opts: { trace?: (s
     if (i % 600 === 0) {
       r.starTrace.push(w.stars);
       r.heatTrace.push(Math.round(w.heat));
+      if (opts.trace) {
+        const modes: Record<string, number> = {};
+        for (const [id, u] of sim.police) {
+          const pv = sim.vehicleById(id);
+          if (!pv || !pv.alive) continue;
+          const k = `${u.mode}${u.role ? '/' + u.role : ''}${u.crewOut ? '/out' : ''}`;
+          modes[k] = (modes[k] ?? 0) + 1;
+        }
+        opts.trace(`   units ${JSON.stringify(modes)} cops on foot ${sim.peds.filter((p) => p.alive && p.role === 'cop').length}`);
+      }
       opts.trace?.(`${t.toFixed(0)}s ★${w.stars} heat ${w.heat.toFixed(0)} (5★ at ${STAR_THRESHOLDS[5]}) fix=${sim.liveFix} anon=${sim.anonymous} units=${sim.police.size} near=${nearest.toFixed(0)}m v=${Math.hypot(v.vx, v.vz).toFixed(1)}m/s at ${v.x.toFixed(0)},${v.z.toFixed(0)}`);
     }
     r.seconds = t;

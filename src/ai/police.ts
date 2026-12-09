@@ -450,7 +450,17 @@ export interface PoliceIntel {
   ladderZ?: number;
   /** Hands up, no gun: officers walk up and cuff you instead of shooting. */
   surrendered?: boolean;
+  /** The suspect is at the wheel of a tank: box it in from a distance, never ram it (TANK_STANDOFF). */
+  tank?: boolean;
 }
+
+/** Against a tank the lead holds this far off (m): close enough to keep it in sight, too far to be run over. */
+export const TANK_STANDOFF = 30;
+/** Officers on foot keep at least this far from a tank (they fire launchers from here, never walk up to it). */
+export const TANK_FOOT_KEEP = 28;
+/** From this many stars SWAT and Guard crews get out within this range of a tank they can see and use launchers. */
+export const TANK_LAUNCHER_STARS = 5;
+export const TANK_DISMOUNT_RANGE = 75;
 
 /** An officer cuffs you only right beside you: this close on the ground... */
 export const ARREST_REACH = 1.8;
@@ -617,15 +627,19 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
     }
     const direct = closeIn && intel.liveFix && d < 45 && corridorClear(city, v.x, v.z, tx, tz, v.spec.width / 2 + 0.4);
     if (direct) {
-      // PIT manoeuvre at 3+ stars: aim for the rear quarter of a moving car (the lead only).
-      if (isLead && intel.stars >= 3 && !player.onFoot && d < 22 && intel.playerSpeed > 8) {
+      // PIT manoeuvre at 3+ stars: aim for the rear quarter of a moving car (the lead only). Never a tank.
+      if (isLead && intel.stars >= 3 && !player.onFoot && d < 22 && intel.playerSpeed > 8 && !intel.tank) {
         const pf = forward(intel.playerHeading);
         const pr = right(intel.playerHeading);
         tx = player.x - pf.x * 1.6 + pr.x * 1.3 * u.side;
         tz = player.z - pf.z * 1.6 + pr.z * 1.3 * u.side;
       }
       let spd = top;
-      if (intel.playerSpeed < 4) {
+      if (intel.tank) {
+        // A tank: stay on it at a stand-off (lead) or a little further (back-up), never into it.
+        const gap = isLead ? TANK_STANDOFF : TANK_STANDOFF + 10;
+        spd = clamp(intel.playerSpeed + (d - gap) * 0.7, 0, top);
+      } else if (intel.playerSpeed < 4) {
         // Stop short and get out; only a 5+ star manhunt drives at people on foot.
         spd = intel.stars >= 5 ? 14 : Math.sqrt(2 * 9 * Math.max(0, d - 8));
       } else if (isLead && intel.stars >= 3 && d < 25) spd = Math.max(top, intel.playerSpeed * 1.2);
@@ -664,9 +678,15 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       act.input = { throttle: 0.6, steer: u.uTurn, handbrake: false, boost: false };
     }
     act.input.boost = false; // real cars: no nitro, police included
+    // A tank at 5+ stars: SWAT and Guard crews pull up where they can see it (not in its path) and get
+    // out with launchers; the rest keep boxing it in from their cars.
+    if (intel.tank && intel.stars >= TANK_LAUNCHER_STARS && (v.spec.kind === 'swat' || v.spec.kind === 'guard') && u.seesPlayer && !u.crewOut && d < TANK_DISMOUNT_RANGE && d > 18) {
+      act.input = { throttle: forwardSpeed(v) > 0.5 ? -1 : 0, steer: 0, handbrake: speed(v) < 3, boost: false };
+      if (speed(v) < 2) act.dismount = true;
+    }
     // Only get out once the suspect has really stopped (not a car pulling away), so
     // officers don't step out in front of a car that's about to floor it.
-    if (intel.liveFix && intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
+    if (intel.liveFix && !intel.tank && intel.playerSpeed < 4 && (intel.stoppedFor ?? 99) > (player.onFoot ? 0 : 2) && d < 22 && speed(v) < 3 && !u.crewOut) act.dismount = true;
     // Drive-by fire from the passenger seat at 3+ stars.
     // Below 3 stars only at a dangerous suspect (armed, shooting, a killing), whatever their record.
     const armedThreat = !intel.surrendered && (intel.stars >= 3 || (intel.dangerous ?? true));
@@ -753,8 +773,8 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
   const d = dist(p.x, p.z, tx, tz);
   const dp = dist(p.x, p.z, player.x, player.z);
   const lethal = intel.stars >= (intel.lethalFrom ?? 2) && (intel.dangerous ?? true) && !intel.surrendered;
-  // Keep a firing distance when shooting; close in to cuff otherwise.
-  const keep = lethal && sees ? 8 : searching ? 0.5 : 0.9;
+  // Keep a firing distance when shooting; close in to cuff otherwise. A tank: well back.
+  const keep = intel.tank && (sees || intel.liveFix) ? TANK_FOOT_KEEP : lethal && sees ? 8 : searching ? 0.5 : 0.9;
   let tvx = 0;
   let tvz = 0;
   if (d > keep) {
@@ -779,6 +799,12 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     tvx = ((wp.x - p.x) / wd) * s;
     tvz = ((wp.z - p.z) / wd) * s;
   }
+  // Too close to a tank: back away from it (it can turn its gun, and it flattens what it drives over).
+  if (intel.tank && dp < TANK_FOOT_KEEP - 6) {
+    const s = 5.5 / (dp || 1);
+    tvx = (p.x - player.x) * s;
+    tvz = (p.z - player.z) * s;
+  }
   // The suspect's car pulls away or comes at them: get out of its path, sideways.
   if (intel.driving && intel.playerSpeed > 1.5) {
     const sp = intel.playerSpeed;
@@ -786,7 +812,7 @@ export function stepCopOnFoot(p: PedState, ctx: AiContext, intel: PoliceIntel, s
     const rz = p.z - player.z;
     const along = (rx * intel.playerVx + rz * intel.playerVz) / sp;
     const across = (rx * intel.playerVz - rz * intel.playerVx) / sp;
-    if (along > -1 && along < 3 + sp * 0.8 && Math.abs(across) < 2.8) {
+    if (along > -1 && along < 3 + sp * 0.8 && Math.abs(across) < (intel.tank ? 3.8 : 2.8)) {
       const sgn = across >= 0 ? 1 : -1;
       tvx = (intel.playerVz / sp) * sgn * 6.5;
       tvz = (-intel.playerVx / sp) * sgn * 6.5;

@@ -57,7 +57,7 @@ import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JO
 import { hurtPed, integrate, knockDownPed, PANTS, PED_RADIUS, PedState, scare, SHIRTS, SKINS, stepCivilian, stepDownPed } from '../ai/peds';
 import {
   CAR_FOV, CAR_SIGHT, CLOSE_SENSE, createHelicopter, createPoliceUnit, FOOT_FOV, FOOT_SIGHT, Helicopter, PoliceIntel,
-  PoliceUnit, ARREST_HEIGHT, ARREST_REACH, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
+  PoliceUnit, ARREST_HEIGHT, ARREST_REACH, TANK_LAUNCHER_STARS, roleTarget, stepCopOnFoot, stepHelicopter, stepPoliceUnit, UNITS_FOR_STARS, HELI_FROM_STARS, ROADBLOCKS_FROM_STARS, assignPursuitRoles,
 } from '../ai/police';
 import { HELI_CRUISE_Y, heliRayHit, heliRoundDamage, stepHeliFall } from '../ai/heli';
 import { footWaypoint } from '../ai/navigation';
@@ -238,6 +238,24 @@ export const TANK_SIGHT_SCALE = 1.5;
 export const TANK_SENSE = 40;
 /** Officers this close hear the tank's main gun and know where it fired from (m). */
 export const TANK_GUN_HEARD = 220;
+/** A stolen tank: roadblocks from this long into the hunt, then every TANK_ROADBLOCK_EVERY s, TANK_ROADBLOCK_MIN-MAX m ahead. */
+export const TANK_ROADBLOCK_DELAY = 8;
+export const TANK_ROADBLOCK_EVERY = 20;
+export const TANK_ROADBLOCK_MIN = 60;
+export const TANK_ROADBLOCK_MAX = 320;
+/** Officers' launchers against a tank: range (m) and seconds between rounds (each officer). */
+export const LAUNCHER_RANGE = 110;
+export const LAUNCHER_MIN_RANGE = 15;
+export const LAUNCHER_RELOAD = 6;
+/** The launcher round's blast (radius m, power at the centre): about a dozen hits wreck a tank. */
+export const LAUNCHER_BLAST = 5;
+export const LAUNCHER_POWER = 160;
+/** A police unit dispatched while you're wanted is only cleared away this far off (m). */
+export const DISPATCHED_DESPAWN = 2500;
+/** Crews out against a tank run back to their car only once it's this far off (m). */
+export const TANK_RECALL = 90;
+/** Barricades against a tank from this long at 4 stars (a car: BARRICADE_DELAY). */
+export const TANK_BARRICADE_DELAY = 15;
 
 /** Damage multiplier by where a round lands. A head shot from the pistol (34 x 4 = 136) drops a civilian or a patrol officer. */
 /**
@@ -749,7 +767,7 @@ export class Simulation {
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
       coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, restX: NaN, restZ: NaN, gang: undefined, post: undefined,
-      gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined, soldier: undefined,
+      gun: undefined, launcher: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined, soldier: undefined,
     };
     this.peds.push(p);
     return p;
@@ -791,6 +809,7 @@ export class Simulation {
       ladderX: this.roofSeen?.x,
       ladderZ: this.roofSeen?.z,
       surrendered: this.handsUp,
+      tank: this.inTank(),
     };
   }
 
@@ -3174,7 +3193,8 @@ export class Simulation {
           continue;
         }
         const act = stepCopOnFoot(p, ctx, intel, this.copsSeeing.has(p.id), dt);
-        if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot, this.copGun(p), p.id);
+        if (p.launcher && intel.tank) this.fireLauncher(p, dt);
+        else if (act.shoot > 0) this.policeShot(p.x, p.y + 1.4, p.z, act.shoot, this.copGun(p), p.id);
         if ((act.arresting || this.riding) && this.cuffReach(p)) this.arrestTimer += dt;
       } else stepCivilian(p, ctx, dt);
     }
@@ -4019,7 +4039,9 @@ export class Simulation {
   private stepRecall(u: PoliceUnit, v: VehicleState): void {
     const crew = this.peds.filter((p) => p.alive && this.copCar.get(p.id) === v.id);
     if (!u.recall) {
-      const fled = this.wanted.stars > 0 && !this.playerOnFoot && this.playerSpeed() > 6 && dist(v.x, v.z, this.px, this.pz) > 15;
+      // (Out against a tank with launchers: only once it's well off.)
+      const tank = this.inTank();
+      const fled = this.wanted.stars > 0 && !this.playerOnFoot && this.playerSpeed() > (tank ? 2 : 6) && dist(v.x, v.z, this.px, this.pz) > (tank ? TANK_RECALL : 15);
       if (!fled && crew.length > 0) return;
       u.recall = true;
     }
@@ -4073,6 +4095,8 @@ export class Simulation {
         cop.health = 140;
         cop.gun = 'rifle';
       }
+      // Against a tank at 5+ stars one of each SWAT / Guard crew carries an anti-tank launcher.
+      if (side === -1 && (v.spec.kind === 'swat' || v.spec.kind === 'guard') && this.wanted.stars >= TANK_LAUNCHER_STARS && this.inTank()) cop.launcher = true;
     }
   }
 
@@ -4298,6 +4322,9 @@ export class Simulation {
     const stars = this.wanted.stars;
     for (const u of this.police.values()) {
       if (u.mode === 'leave' || u.mode === 'roadblock') continue;
+      // On its way to set up a roadblock: a live fix doesn't call it back into the chase (it used to,
+      // the moment it pulled out, so roadblocks, which are only ordered with a live fix, never formed).
+      if (stars > 0 && u.mode === 'respond' && u.roadblockAt) continue;
       if (stars === 0) {
         if (u.mode !== 'patrol' && u.mode !== 'respond' && u.mode !== 'stop') u.mode = 'leave';
         continue;
@@ -4312,6 +4339,16 @@ export class Simulation {
     this.stepRoofWatch();
     this.stepPulledOver();
     this.stepSearch(dt);
+    // A tank isn't hiding in an alley: every car out looking for one heads for the last place it was
+    // reported (or heard firing), not a search pattern.
+    if (stars >= 4 && !this.liveFix && this.inTank()) {
+      for (const u of this.police.values()) {
+        if (u.mode !== 'search' || u.crewOut) continue;
+        u.searchX = this.knownX;
+        u.searchZ = this.knownZ;
+        u.taskKind = null;
+      }
+    }
 
     // Witnesses and CCTV.
     const reports = this.detection.update(dt, {
@@ -5516,23 +5553,64 @@ export class Simulation {
     this.barricadeT -= dt;
     if (stars < 4) this.fourStarSince = -1;
     else if (this.fourStarSince < 0) this.fourStarSince = this.time;
-    if (stars >= 4 && this.barricadeT <= 0 && this.time - this.fourStarSince >= BARRICADE_DELAY) {
-      // Every 30 s; sooner again if no car could get out to set one up.
+    // A stolen tank: sooner, more often, more of them, and only on the side it's heading for.
+    const tank = this.inTank();
+    if (stars >= 4 && this.barricadeT <= 0 && this.time - this.fourStarSince >= (tank ? TANK_BARRICADE_DELAY : BARRICADE_DELAY)) {
+      // Every 30 s (a tank: 20 s); sooner again if no car could get out to set one up.
       this.barricadeT = 2;
       const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
-      if (blocking < 4) {
+      if (blocking < (tank ? 6 : 4)) {
         const nodes = this.city.traffic.nodes;
         const ring = this.nodesNear('traffic', this.px, this.pz, 110, 230);
+        const tv = this.playerVehicle;
+        const tsp = tv ? Math.hypot(tv.vx, tv.vz) : 0;
+        const fx = tv ? (tsp > 2 ? tv.vx / tsp : Math.sin(tv.heading)) : 0;
+        const fz = tv ? (tsp > 2 ? tv.vz / tsp : Math.cos(tv.heading)) : 0;
         for (let n = 0; n < 30 && ring.length; n++) {
           const node = nodes[ring[this.rng.int(0, ring.length - 1)]];
           const d = dist(node.x, node.z, this.px, this.pz);
           if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
+          if (tank && ((node.x - this.px) * fx + (node.z - this.pz) * fz) / d < 0.4) continue;
           if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
-          if (this.spawnPoliceUnit(undefined, { x: node.x, z: node.z })) this.barricadeT = 30;
+          if (this.spawnPoliceUnit(undefined, { x: node.x, z: node.z })) this.barricadeT = tank ? 20 : 30;
           break;
         }
       }
     }
+  }
+
+  /** Seconds till each launcher officer (ped id) can fire again. */
+  private launcherCds = new Map<number, number>();
+
+  /**
+   * An officer with a launcher and your tank in sight (LAUNCHER_MIN_RANGE..LAUNCHER_RANGE, a clear
+   * line): a traced explosive round, aimed at the hull (leading it a little), missing by more at range
+   * and when the tank's moving; it goes off where it lands (explode(): the tank takes the blast, and
+   * so does anyone near it; not your crime). They keep back from it (police.ts TANK_FOOT_KEEP).
+   */
+  private fireLauncher(p: PedState, dt: number): void {
+    const cd = Math.max(0, (this.launcherCds.get(p.id) ?? this.armyRng.range(1, 3)) - dt);
+    this.launcherCds.set(p.id, cd);
+    const v = this.playerVehicle;
+    if (cd > 0 || !p.alive || p.down || !v || this.death || !this.copsSeeing.has(p.id)) return;
+    const d = dist(p.x, p.z, v.x, v.z);
+    if (d < LAUNCHER_MIN_RANGE || d > LAUNCHER_RANGE) return;
+    const oy = p.y + 1.5;
+    const err = 0.6 + d / 40 + speed(v) * 0.18;
+    const a = this.armyRng.range(0, Math.PI * 2);
+    const m = this.armyRng.range(0, err);
+    const tx = v.x + v.vx * (d / 60) + Math.cos(a) * m;
+    const tz = v.z + v.vz * (d / 60) + Math.sin(a) * m;
+    // At the hull, or the ground where it lands short.
+    const ty = Math.max(this.city.groundHeight(tx, tz) + 0.4, v.y + 1.2);
+    if (!this.clearShot(p.x, oy, p.z, tx, ty, tz)) return;
+    this.launcherCds.set(p.id, LAUNCHER_RELOAD + this.armyRng.range(0, 1.5));
+    p.heading = Math.atan2(v.x - p.x, v.z - p.z);
+    p.muzzle = 0.12;
+    this.tracers.push({ ax: p.x, ay: oy, az: p.z, bx: tx, by: ty, bz: tz, ttl: 0.25, police: true, color: 0xff6b35 });
+    const hp = v.health;
+    this.explode(tx, ty, tz, LAUNCHER_BLAST, LAUNCHER_POWER, false);
+    this.bus.emit('policeLauncher', { x: tx, y: ty, z: tz, fromX: p.x, fromZ: p.z, hit: v.health < hp });
   }
 
   /** Tank crews fire their main gun at you when they can see you. */
@@ -7514,7 +7592,9 @@ export class Simulation {
     // (1 star keeps the slow build-up: a fast car that gets out of sight early can still slip one patrol.)
     const lowChase = stars === 2 && !!this.playerVehicle && this.time - this.lastFixAt < HOT_PURSUIT;
     const full = UNITS_FOR_STARS[stars] + (stars > 0 ? this.threat().extraUnits : 0) + (lowChase && this.time - this.wantedSince > 30 ? 1 : 0);
-    const want = stars === 0 ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / (lowChase ? 4 : 7)));
+    // A stolen tank: the whole city comes at once (no build-up).
+    const tankHunt = stars >= 4 && this.inTank();
+    const want = stars === 0 || tankHunt ? full : Math.min(full, 1 + Math.floor((this.time - this.wantedSince) / (lowChase ? 4 : 7)));
     if (this.policeSpawnTimer <= 0 && active.length < want) {
       // Don't pull a car out of a station right in front of the suspect: wait till they've gone by.
       const st = stars > 0 ? this.nearestStation(this.knownX, this.knownZ) : null;
@@ -7528,9 +7608,11 @@ export class Simulation {
     this.stepRoadblockSetup();
     if (stars < ROADBLOCKS_FROM_STARS) this.threeStarSince = -1;
     else if (this.threeStarSince < 0) this.threeStarSince = this.time;
-    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle && this.time - this.threeStarSince >= ROADBLOCK_DELAY) {
-      this.roadblockTimer = 40;
-      this.spawnRoadblock();
+    // A tank: roadblocks go up sooner and more often, further ahead (it's slow: a car can beat it there).
+    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle && this.time - this.threeStarSince >= (tankHunt ? TANK_ROADBLOCK_DELAY : ROADBLOCK_DELAY)) {
+      this.roadblockTimer = tankHunt ? TANK_ROADBLOCK_EVERY : 40;
+      // (None could be set up: try again soon.)
+      if (!this.spawnRoadblock() && tankHunt) this.roadblockTimer = 3;
     }
     // Helicopter.
     const roofCall = stars >= 2 && this.roofSeen !== null;
@@ -7571,7 +7653,11 @@ export class Simulation {
         this.removeVehicle(v.id); // back in the station garage
         continue;
       }
-      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      // A unit sent after you from a station across the city is on its way, not gone: it stays until it's
+      // stood down (it used to vanish at 500 m, so nobody ever came from a station further off than that:
+      // a tank taken from the fort in the far corner went a minute and more without a police car).
+      const enRoute = !!u && this.wanted.stars > 0 && u.mode !== 'leave' && u.mode !== 'patrol';
+      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : enRoute ? DISPATCHED_DESPAWN : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
       // Ambient cars in plain view stay until they're past the draw distance (no popping out).
       if (d > limit && (u || d > Math.max(limit, this.drawDistance) || !this.stillInView(this.keptCars, v.id, v.x, v.z, v.y + 1))) {
         this.keptCars.delete(v.id);
@@ -7771,7 +7857,43 @@ export class Simulation {
 
   /** Roadblock units park across the road once they reach their junction. */
   private stepRoadblockSetup(): void {
+    const tank = this.inTank() && this.wanted.stars > 0;
+    const vel = tank ? this.playerVelocity() : null;
+    const sp = vel ? Math.hypot(vel.vx, vel.vz) : 0;
+    const intel = vel ? this.intel() : null;
     for (const u of this.police.values()) {
+      if (intel && vel && u.mode === 'pursue' && u.role === 'cutoff' && !u.crewOut && sp > 3 && this.liveFix) {
+        // The cutoff got to the junction ahead of a tank first: it parks across it (a roadblock the
+        // tank is driving straight at), rather than waiting to turn in after it.
+        const v = this.vehicleById(u.vehicleId);
+        if (v && v.alive && speed(v) < 5) {
+          const t = roleTarget('cutoff', 1, this.city, intel, this.px, this.pz, v.x, v.z);
+          const rx = t.x - this.px;
+          const rz = t.z - this.pz;
+          const dt = Math.hypot(rx, rz);
+          if (dist(v.x, v.z, t.x, t.z) < 22 && dt > 35 && (rx * vel.vx + rz * vel.vz) / (dt * sp) > 0.85) {
+            this.parkAcross(v, t.x, t.z);
+            u.mode = 'roadblock';
+            u.role = undefined;
+            continue;
+          }
+        }
+      }
+      if (vel && (u.mode === 'roadblock' || (u.mode === 'respond' && u.roadblockAt)) && !u.crewOut) {
+        // Against a tank a roadblock it has gone past (or turned away from) is back on the hunt.
+        const v = this.vehicleById(u.vehicleId);
+        const at = u.roadblockAt ?? v;
+        if (v && at) {
+          const d = dist(at.x, at.z, this.px, this.pz);
+          const behind = (at.x - this.px) * vel.vx + (at.z - this.pz) * vel.vz < 0 && Math.hypot(vel.vx, vel.vz) > 3;
+          if ((behind && d > 40) || d > TANK_ROADBLOCK_MAX + 40) {
+            u.mode = 'pursue';
+            u.roadblockAt = undefined;
+            u.route = null;
+            continue;
+          }
+        }
+      }
       if (!u.roadblockAt || u.mode !== 'respond') continue;
       const v = this.vehicleById(u.vehicleId);
       if (!v) continue;
@@ -7781,34 +7903,111 @@ export class Simulation {
         continue;
       }
       if (dist(v.x, v.z, u.roadblockAt.x, u.roadblockAt.z) < 14) {
-        // Park across the road (only swing round where you can't see it happen).
-        if (!this.city.lineOfSight(v.x, v.z, this.px, this.pz)) {
-          const onNS = Math.abs(v.x - u.roadblockAt.x) < Math.abs(v.z - u.roadblockAt.z);
-          v.heading = onNS ? Math.PI / 2 : 0;
-          v.vx = v.vz = 0;
-        }
+        this.parkAcross(v, u.roadblockAt.x, u.roadblockAt.z);
         u.mode = 'roadblock';
         u.roadblockAt = undefined;
       }
     }
   }
 
-  private spawnRoadblock(): void {
+  /** A roadblock car at the junction (x, z) parks across the road (only swung round where you can't see it happen). */
+  private parkAcross(v: VehicleState, x: number, z: number): void {
+    if (this.city.lineOfSight(v.x, v.z, this.px, this.pz)) return;
+    const onNS = Math.abs(v.x - x) < Math.abs(v.z - z);
+    v.heading = onNS ? Math.PI / 2 : 0;
+    v.vx = v.vz = 0;
+  }
+
+  private spawnRoadblock(): boolean {
     const vel = this.playerVelocity();
     const sp = Math.hypot(vel.vx, vel.vz);
-    if (sp < 12) return;
+    if (this.inTank()) return this.tankRoadblock(vel.vx, vel.vz, sp);
+    if (sp < 12) return false;
     const ax = this.px + (vel.vx / sp) * 130;
     const az = this.pz + (vel.vz / sp) * 130;
     const id = this.city.traffic.nearest(ax, az);
     const n = this.city.traffic.nodes[id];
     const d = dist(n.x, n.z, this.px, this.pz);
-    if (d < 70 || d > 190) return;
-    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return;
+    if (d < 70 || d > 190) return false;
+    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return false;
     // Only if a car from a station can get there before the suspect does.
     const st = this.nearestStation(n.x, n.z);
     // City driving with sirens averages ~18 m/s; they need a few seconds to park across it too.
-    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) return;
+    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) return false;
     for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
+    return true;
+  }
+
+  /**
+   * A roadblock in a tank's path: a junction straight ahead along the street it's on (it can turn
+   * off before, but that's the bet), the nearest one police can get to and park across first. A
+   * tank is slow, so that can be a few blocks ahead. Two units already out on the hunt (not the one
+   * on its tail) are sent if they can make it; failing that, two cars from the nearest station.
+   */
+  private tankRoadblock(vx: number, vz: number, sp: number): boolean {
+    const v = this.playerVehicle;
+    if (!v) return false;
+    // Which way it's going (its nose, if it's barely moving).
+    const fx = sp > 2 ? vx / sp : Math.sin(v.heading);
+    const fz = sp > 2 ? vz / sp : Math.cos(v.heading);
+    // It'll be going flat out soon if it isn't now; roads aren't straight lines (x1.3), and a car
+    // needs a few seconds to get there and park across.
+    const speedEst = Math.max(sp, v.spec.maxSpeed * 0.8);
+    const nodes = this.city.traffic.nodes;
+    const ahead: { i: number; d: number }[] = [];
+    for (const i of this.nodesNear('traffic', this.px, this.pz, TANK_ROADBLOCK_MIN, TANK_ROADBLOCK_MAX)) {
+      const n = nodes[i];
+      const rx = n.x - this.px;
+      const rz = n.z - this.pz;
+      // On the line ahead: within a lane or two of it.
+      if (rx * fx + rz * fz <= 0 || Math.abs(rx * fz - rz * fx) > 12 || this.roadblockNear(n.x, n.z)) continue;
+      ahead.push({ i, d: Math.hypot(rx, rz) });
+    }
+    ahead.sort((a, b) => a.d - b.d);
+    for (const { i, d } of ahead) {
+      const n = nodes[i];
+      const tankT = d / speedEst;
+      // Units on the hunt that can beat it there (sirens ~18 m/s on city streets, a few seconds to park).
+      const picks: PoliceUnit[] = [];
+      for (const [id, u] of this.police) {
+        if (picks.length >= 2 || u.crewOut || u.role === 'lead' || u.roadblockAt || (u.mode !== 'pursue' && u.mode !== 'search')) continue;
+        const pv = this.vehicleById(id);
+        if (!pv || !pv.alive || pv.driver !== 'police' || isBoat(pv) || pv.spec.kind === 'tank') continue;
+        if ((dist(pv.x, pv.z, n.x, n.z) * 1.3) / 18 + 4 > tankT) continue;
+        // Not one that's behind the tank on the same street: it would have to get past it.
+        if ((pv.x - this.px) * fx + (pv.z - this.pz) * fz < 0 && Math.abs((pv.x - this.px) * fz - (pv.z - this.pz) * fx) < 12) continue;
+        picks.push(u);
+      }
+      if (picks.length) {
+        for (const u of picks) {
+          u.mode = 'respond';
+          u.roadblockAt = { x: n.x, z: n.z };
+          u.searchX = n.x;
+          u.searchZ = n.z;
+          u.onScene = 0;
+          u.holdT = 0;
+          u.role = undefined;
+          u.route = null;
+        }
+        return true;
+      }
+      const st = this.nearestStation(n.x, n.z);
+      if (!st || (dist(st.x, st.z, n.x, n.z) * 1.3) / 18 + 8 > tankT) continue;
+      for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
+      return true;
+    }
+    return false;
+  }
+
+  /** A roadblock (set up, or on its way) within 20 m of (x, z)? */
+  private roadblockNear(x: number, z: number): boolean {
+    for (const u of this.police.values()) {
+      if (u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, x, z) < 20) return true;
+      if (u.mode !== 'roadblock') continue;
+      const v = this.vehicleById(u.vehicleId);
+      if (v && dist(v.x, v.z, x, z) < 20) return true;
+    }
+    return false;
   }
 
   private stepEffects(dt: number): void {

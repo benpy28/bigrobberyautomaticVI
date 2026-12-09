@@ -36,6 +36,8 @@ export interface GameEvents {
    * came from when that's known (a shooter, a car, a blast), for the HUD's damage-direction arc.
    */
   playerHurt: { amount: number; health: number; cause: 'shot' | 'car' | 'blast' | 'melee' | 'crash' | 'fire' | 'fall' | 'other'; x?: number; z?: number; part?: 'head' | 'torso' | 'arm' | 'leg' };
+  /** An officer fired a launcher at your tank (a traced explosive round): where it went off, and whether it hit the tank. */
+  policeLauncher: { x: number; y: number; z: number; fromX: number; fromZ: number; hit: boolean };
   playerWasted: Record<string, never>;
   playerBusted: Record<string, never>;
   notify: { text: string };

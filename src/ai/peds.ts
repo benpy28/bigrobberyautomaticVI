@@ -105,6 +105,8 @@ export interface PedState {
   soldier?: SoldierState;
   /** Long gun carried (SWAT, soldiers): what they drop when killed instead of a pistol. */
   gun?: 'rifle';
+  /** A SWAT / Guard officer sent against a tank with an anti-tank launcher (sim.fireLauncher). */
+  launcher?: boolean;
   /** Their gun has already hit the ground (dropped or killed). */
   gunDropped?: boolean;
   /** In the water (knocked off a quay): swimming for the nearest bank. */
