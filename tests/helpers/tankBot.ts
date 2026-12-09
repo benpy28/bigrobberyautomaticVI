@@ -142,6 +142,7 @@ export function runTankRampage(seed: number, seconds: number, opts: { trace?: (s
   let wp = 0;
   let goal = { x: 0, z: 0 };
   let leftBase = false;
+  let atSpine = false;
   let gunCd = 0;
   let gapSum = 0;
   let gapN = 0;
@@ -165,10 +166,16 @@ export function runTankRampage(seed: number, seconds: number, opts: { trace?: (s
     let f: InputFrame = { ...emptyInput(), cameraYaw: v.heading };
     // Out of the gate first, then from junction to junction across the city.
     if (!leftBase) {
+      // Onto the yard's spine road inside the gate first (the motor pool's sandbags sit between the
+      // tanks and a straight line to the gate), then out.
       const gx = base.gate.x;
-      const gz = base.gate.z - 14;
-      f = { ...f, ...steerTo(sim, gx, gz) };
-      if (Math.hypot(v.x - gx, v.z - gz) < 6) leftBase = true;
+      const inside = Math.abs(v.x - gx) < 3 || atSpine;
+      if (!inside) f = { ...f, ...steerTo(sim, gx, base.gate.z + 12) };
+      else {
+        atSpine = true;
+        f = { ...f, ...steerTo(sim, gx, base.gate.z - 14) };
+      }
+      if (Math.hypot(v.x - gx, v.z - (base.gate.z - 14)) < 6) leftBase = true;
     } else {
       if (!route || Math.hypot(v.x - goal.x, v.z - goal.z) < 25) {
         const nodes = sim.city.traffic.nodes;

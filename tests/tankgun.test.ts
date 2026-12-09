@@ -79,7 +79,19 @@ describe('the reticle in the game', () => {
   });
 
   it('aimed at a wall: the point is on the wall (the shell stops there), not beyond it', () => {
+    // Out in the city (the start street): the tanks' motor pool is in the middle of the army base's
+    // yard, ~120 m and more from the nearest tall wall since the base grew to four by two blocks.
+    const sim0 = new Simulation(41);
+    const sx = sim0.player.x;
+    const sz = sim0.player.z;
     const { sim, tank } = inTank();
+    tank.x = sx;
+    tank.z = sz;
+    tank.y = sim.city.groundHeight(sx, sz);
+    tank.vx = 0;
+    tank.vz = 0;
+    sim.player.x = sx;
+    sim.player.z = sz;
     // The nearest tall building wall straight along some heading: march rays round the tank.
     let best: { yaw: number; t: number } | null = null;
     for (let k = 0; k < 72; k++) {
