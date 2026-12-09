@@ -149,6 +149,13 @@ export class PeopleRenderer {
       leanZ = -hx * g * k;
       if (w.lastPart === 'leg') sag = 0.12 * k;
     }
+    // a hurt leg: the body drops and leans over it each time it takes the weight (antalgic gait)
+    const limp = p.pose === 'dead' || knocked ? 0 : p.limp ?? 0;
+    if (limp > 0.01 && p.speed > 0.3) {
+      const on = Math.max(0, Math.sin(p.phase * 2.2));
+      sag += limp * 0.1 * on;
+      leanZ += limp * 0.16 * on * ((p.face ?? 7) % 2 ? 1 : -1);
+    }
     this.e.set(tip * fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
     this.q.setFromEuler(this.e);
     this.base.compose(this.v.set(p.x, p.y + 0.06 + fall * 0.15 - sag, p.z), this.q, this.s.set(1, 1, 1));

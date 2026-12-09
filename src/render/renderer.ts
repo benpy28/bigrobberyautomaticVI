@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { KnockTracker } from './knockPose';
+import { kickHurt, newHurtKick, stepHurtKick } from './hurtKick';
 import { sinkPose } from './boatSink';
 import type { SinkPose } from './boatSink';
 import { SHIRTS } from '../ai/peds';
@@ -120,6 +121,8 @@ export class GameRenderer {
   private camPos = new THREE.Vector3();
   private lastMouse = 0;
   private recoil = 0;
+  /** Taking a hit (sim playerHurt, by part and cause): a short camera nudge, view-only (hurtKick.ts). */
+  private hurtKick = newHurtKick();
   private aimBlend = 0;
   aimYaw = 0;
   aimPitch = 0;
@@ -254,6 +257,13 @@ export class GameRenderer {
       sim.bus.on('speech', (e) => hd.noteSpeech(e.pedId * 31 + 7));
       sim.bus.on('driverEjected', (e) => hd.noteEjected(e.x, e.z));
     }
+    // you're hit: the view jolts (by where it landed, which side it came from; a fall bumps it down)
+    sim.bus.on('playerHurt', (e) => {
+      const p = sim.player;
+      const r = right(this.yaw);
+      const side = e.x === undefined || e.z === undefined ? 0 : Math.sign((e.x - p.x) * r.x + (e.z - p.z) * r.z);
+      kickHurt(this.hurtKick, e.cause, e.part, e.amount, side);
+    });
     // every quality: each hit leaves a wound (marks + a flinch) and a puff of blood along the shot
     sim.bus.on('pedHit', (e) => {
       const dx = e.x - sim.player.x, dz = e.z - sim.player.z;
@@ -1162,6 +1172,12 @@ export class GameRenderer {
       if (v) this.lastHeading = this.vPose(v)[3];
     }
     this.camera.rotation.z = this.roll;
+    const hk = stepHurtKick(this.hurtKick, dt);
+    if (hk.active) {
+      this.camera.rotation.x += hk.pitch;
+      this.camera.rotation.z += hk.roll;
+      this.camera.position.y -= hk.dip;
+    }
     this.recoil = damp(this.recoil, 0, 10, dt);
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();
@@ -2027,7 +2043,7 @@ export class GameRenderer {
         shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
-        health: p.health, mugged: up, handsUp: this.handsUpT,
+        health: p.health, mugged: up, handsUp: this.handsUpT, limp: Math.min(0.6, (p.limp ?? 0) * 1.5),
         reload: p.reload && p.down <= 0 ? Math.min(1, p.reload.t / p.reload.time) : undefined,
         reloadKind: p.reload ? (p.reload.tube ? 'shell' : p.reload.id === 'revolver' ? 'cyl' : 'mag') : undefined,
         act: sim.mode.mode === 'entering' ? (sim.mode.jacking ? 'jack' : 'enter') : p.vault ? 'vault' : undefined,

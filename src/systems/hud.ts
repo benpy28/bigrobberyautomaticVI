@@ -62,6 +62,8 @@ export class Hud {
   private big: HTMLElement;
   private district: HTMLElement;
   private crosshair: HTMLElement;
+  private swayT = 0;
+  private swayCss = '';
   private buffs: HTMLElement;
   private icons: HTMLElement;
   private iconPool: HTMLElement[] = [];
@@ -227,6 +229,22 @@ export class Hud {
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);
+    // A wounded arm (player.armHurt) can't hold the sights still: the crosshair wavers (the sim's own
+    // spread does the rest). Smooth layered sines, more while aiming; whole pixels, only on change.
+    const arm = v || sim.death ? 0 : p.armHurt ?? 0;
+    this.swayT += dt;
+    let sway = '';
+    if (arm > 0.02) {
+      const a = arm * (p.aimTimer > 0 ? 7 : 4);
+      const t = this.swayT;
+      const sx = Math.round((Math.sin(t * 2.3) * 0.6 + Math.sin(t * 5.7 + 1.3) * 0.3 + Math.sin(t * 11.1) * 0.1) * a);
+      const sy = Math.round((Math.sin(t * 1.9 + 0.7) * 0.6 + Math.sin(t * 6.3) * 0.3 + Math.sin(t * 12.7 + 2) * 0.1) * a);
+      if (sx || sy) sway = `translate(${sx}px, ${sy}px)`;
+    }
+    if (sway !== this.swayCss) {
+      this.swayCss = sway;
+      this.crosshair.style.transform = sway;
+    }
 
     this.armedTime = sim.gunDrawn() ? this.armedTime + dt : 0;
     // One line for the current job, nothing more.
