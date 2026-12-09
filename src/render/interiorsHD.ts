@@ -974,14 +974,14 @@ class Parts {
     this.col.setHex(color);
     l.push(m.elements, this.col.r, this.col.g, this.col.b, this.roomA, this.roomB);
   }
-  /** The collected parts, trimmed to size (kept so a dropped chunk can come back cheaply). */
-  bake(): Baked[] {
-    const out: Baked[] = [];
-    for (const l of this.lists.values()) {
-      out.push({ mk: l.mk, gk: l.gk, m: l.m.slice(0, l.n * 16), c: l.c.slice(0, l.n * 3), a: l.a.slice(0, l.n * 4), b: l.b.slice(0, l.n * 4) });
-    }
-    this.lists.clear();
-    return out;
+  /** The next list of collected parts, trimmed to size (kept so a dropped chunk can come back cheaply); null when
+   * all are done. One at a time, so the chunk builder can stop between them. */
+  bakeNext(): Baked | null {
+    const it = this.lists.entries().next();
+    if (it.done) return null;
+    const [key, l] = it.value;
+    this.lists.delete(key);
+    return { mk: l.mk, gk: l.gk, m: l.m.slice(0, l.n * 16), c: l.c.slice(0, l.n * 3), a: l.a.slice(0, l.n * 4), b: l.b.slice(0, l.n * 4) };
   }
 }
 
@@ -1011,11 +1011,57 @@ function bakedMesh(l: Baked, geos: Record<GK, THREE.BufferGeometry>, mats: Recor
   mesh.instanceColor = new THREE.InstancedBufferAttribute(l.c, 3);
   mesh.castShadow = false;
   mesh.receiveShadow = !(mats[l.mk] instanceof THREE.MeshBasicMaterial);
-  mesh.computeBoundingSphere();
-  mesh.computeBoundingBox();
+  instanceBounds(mesh, base, l.m);
   if ((mats[l.mk] as THREE.Material).transparent) mesh.renderOrder = 2;
   mesh.userData.small = SMALL.has(l.mk) || l.gk === 'garment';
   return mesh;
+}
+
+/**
+ * The mesh's bounds from its instances (the base shape's bounding sphere moved by each instance and scaled by
+ * its largest axis): linear and allocation-free. three's own computeBoundingBox / Sphere transform the shape's
+ * box per instance (8 corners each, both): ~25 ms in one frame for a 12,000-part chunk list.
+ */
+function instanceBounds(mesh: THREE.InstancedMesh, base: THREE.BufferGeometry, m: Float32Array): void {
+  if (!base.boundingSphere) base.computeBoundingSphere();
+  const { center: c0, radius: r0 } = base.boundingSphere!;
+  const box = (mesh.boundingBox ??= new THREE.Box3());
+  const sphere = (mesh.boundingSphere ??= new THREE.Sphere());
+  box.makeEmpty();
+  sphere.makeEmpty();
+  if (!m.length) return;
+  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  // Pass 1: the box. Pass 2: the sphere about its centre.
+  for (let pass = 0; pass < 2; pass++) {
+    const mx = (minX + maxX) / 2, my = (minY + maxY) / 2, mz = (minZ + maxZ) / 2;
+    let rr = 0;
+    for (let o = 0; o < m.length; o += 16) {
+      const sx = m[o] * m[o] + m[o + 1] * m[o + 1] + m[o + 2] * m[o + 2];
+      const sy = m[o + 4] * m[o + 4] + m[o + 5] * m[o + 5] + m[o + 6] * m[o + 6];
+      const sz = m[o + 8] * m[o + 8] + m[o + 9] * m[o + 9] + m[o + 10] * m[o + 10];
+      const r = r0 * Math.sqrt(Math.max(sx, sy, sz));
+      const cx = m[o] * c0.x + m[o + 4] * c0.y + m[o + 8] * c0.z + m[o + 12];
+      const cy = m[o + 1] * c0.x + m[o + 5] * c0.y + m[o + 9] * c0.z + m[o + 13];
+      const cz = m[o + 2] * c0.x + m[o + 6] * c0.y + m[o + 10] * c0.z + m[o + 14];
+      if (pass === 0) {
+        if (cx - r < minX) minX = cx - r;
+        if (cy - r < minY) minY = cy - r;
+        if (cz - r < minZ) minZ = cz - r;
+        if (cx + r > maxX) maxX = cx + r;
+        if (cy + r > maxY) maxY = cy + r;
+        if (cz + r > maxZ) maxZ = cz + r;
+      } else {
+        const d = Math.sqrt((cx - mx) ** 2 + (cy - my) ** 2 + (cz - mz) ** 2) + r;
+        if (d > rr) rr = d;
+      }
+    }
+    if (pass === 1) {
+      sphere.center.set(mx, my, mz);
+      sphere.radius = rr;
+    }
+  }
+  box.min.set(minX, minY, minZ);
+  box.max.set(maxX, maxY, maxZ);
 }
 
 /**
@@ -1321,7 +1367,8 @@ type Prod = 'can' | 'bottle' | 'pet' | 'cereal' | 'packet' | 'pouch' | 'jar' | '
  * a few gaps and pulled-forward items, the odd one fallen over. zFront: the shelf's front edge;
  * flip: the shelf faces -z.
  */
-function stock(o: Obj, x0: number, x1: number, y: number, zFront: number, depth: number, maxH: number, rnd: () => number, flip = false, mix: 'grocery' | 'drinks' | 'ammo' | 'boxes' = 'grocery'): void {
+/** A shelf row of goods. A generator: it yields after each product's facings (a long cooler row is ~2,500 parts). */
+function* stock(o: Obj, x0: number, x1: number, y: number, zFront: number, depth: number, maxH: number, rnd: () => number, flip = false, mix: 'grocery' | 'drinks' | 'ammo' | 'boxes' = 'grocery'): Generator<void> {
   const back = flip ? 1 : -1; // into the shelf
   const ry0 = flip ? Math.PI : 0;
   const choose = (): Prod => {
@@ -1348,6 +1395,7 @@ function stock(o: Obj, x0: number, x1: number, y: number, zFront: number, depth:
   };
   let x = x0 + 0.015;
   while (x < x1 - 0.05) {
+    yield;
     if (rnd() < 0.05) { x += 0.05 + rnd() * 0.12; continue; } // a sold-out gap
     let p = choose();
     let [w, h, d] = size(p);
@@ -1407,7 +1455,7 @@ function item(o: Obj, p: Prod, x: number, y: number, z: number, w: number, h: nu
 }
 
 /** Store gondola (double-sided shelving) running along x. */
-function gondola(o: Obj, rnd: () => number): void {
+function* gondola(o: Obj, rnd: () => number): Generator<void> {
   const { W, D, H } = o;
   const metal = 0xe4e4e0;
   o.bx('satin', -W / 2, 0, -D / 2 + 0.03, W / 2, 0.12, D / 2 - 0.03, 0x34373c);
@@ -1427,13 +1475,13 @@ function gondola(o: Obj, rnd: () => number): void {
       // A hanging promo wobbler now and then.
       if (i > 0 && rnd() < 0.25) o.p('card', 'box', -W / 2 + 0.3 + rnd() * (W - 0.6), y - 0.07, side * (D / 2 + 0.03), 0.1, 0.1, 0.004, pick(rnd, [0xffd21f, 0xe63946]), 0.2, side < 0 ? Math.PI : 0);
       const top = i + 1 < levels.length ? levels[i + 1] - 0.04 : H - 0.03;
-      stock(o, -W / 2 + 0.04, W / 2 - 0.04, y + 0.002, side * (D / 2 - 0.02), sd - 0.02, top - y - 0.02, rnd, side < 0);
+      yield* stock(o, -W / 2 + 0.04, W / 2 - 0.04, y + 0.002, side * (D / 2 - 0.02), sd - 0.02, top - y - 0.02, rnd, side < 0);
     }
   }
 }
 
 /** Multi-door drinks cooler against a wall. */
-function cooler(o: Obj, rnd: () => number): void {
+function* cooler(o: Obj, rnd: () => number): Generator<void> {
   const { W, D, H } = o;
   const z0 = -D / 2;
   const z1 = D / 2;
@@ -1447,7 +1495,7 @@ function cooler(o: Obj, rnd: () => number): void {
   for (const y of levels) {
     o.p('metal', 'box', 0, y - 0.01, (z0 + z1) / 2 - 0.02, W - 0.1, 0.015, D - 0.16, 0xb8bcc0);
     o.p('tag', 'box', 0, y - 0.005, z1 - 0.09, W - 0.12, 0.03, 0.006, 0xdadcdc);
-    stock(o, -W / 2 + 0.06, W / 2 - 0.06, y, z1 - 0.1, D - 0.2, 0.31, rnd, false, 'drinks');
+    yield* stock(o, -W / 2 + 0.06, W / 2 - 0.06, y, z1 - 0.1, D - 0.2, 0.31, rnd, false, 'drinks');
   }
   const doors = Math.max(1, Math.round(W / 0.78));
   const dw = W / doors;
@@ -1730,14 +1778,14 @@ function wallCabinets(o: Obj, rnd: () => number): void {
   o.p('emit', 'box', 0, o.y0 - 0.006, 0, W - 0.1, 0.008, 0.04, 0xfff0d0); // under-cabinet light
 }
 
-function shelfUnitMetal(o: Obj, rnd: () => number, mix: 'ammo' | 'boxes'): void {
+function* shelfUnitMetal(o: Obj, rnd: () => number, mix: 'ammo' | 'boxes'): Generator<void> {
   const { W, D, H } = o;
   for (const ex of [-1, 1]) for (const ez of [-1, 1]) o.p('metal', 'box', ex * (W / 2 - 0.02), H / 2, ez * (D / 2 - 0.02), 0.035, H, 0.035, 0x3a3d40);
   const n = Math.max(2, Math.round(H / 0.45));
   for (let i = 0; i < n; i++) {
     const y = 0.08 + (i * (H - 0.12)) / (n - 1);
     o.p('metal', 'box', 0, y, 0, W - 0.02, 0.025, D - 0.02, 0x5a5e62);
-    if (i < n - 1) stock(o, -W / 2 + 0.03, W / 2 - 0.03, y + 0.013, D / 2 - 0.02, D - 0.06, (H - 0.12) / (n - 1) - 0.06, rnd, false, mix);
+    if (i < n - 1) yield* stock(o, -W / 2 + 0.03, W / 2 - 0.03, y + 0.013, D / 2 - 0.02, D - 0.06, (H - 0.12) / (n - 1) - 0.06, rnd, false, mix);
   }
 }
 
@@ -2266,7 +2314,16 @@ function machine(r: Room, P: Parts, m: Interactable): void {
 
 const PLANT = new Set([0x2d6a4f, 0x40916c, 0x52b788, 0x2e8b57]);
 
-function furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Parts, group: THREE.Group, cars: Map<string, THREE.Object3D>): void {
+/** What the piece being furnished is (the frame profiler's notes on slow pieces). */
+const piece = { kind: 0, color: 0 };
+
+/**
+ * Furnish a room, a piece at a time: the chunk builder resumes it until the frame budget is spent (a whole room
+ * in one go cost up to ~30 ms in one frame; a long drinks cooler alone ~20). Yields between pieces and between
+ * the shelf rows of coolers and gondolas. The random draws come in the same order, so the room is the same
+ * however it's split.
+ */
+function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Parts, group: THREE.Group, cars: Map<string, THREE.Object3D>): Generator<void> {
   const kind = KINDS[r.kind];
   const rnd = r.rnd;
   // Footprints of the machines (drawn from city.machines, not from their boxes).
@@ -2276,6 +2333,9 @@ function furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Part
   });
   let podium = 0;
   for (const s of solids) {
+    yield;
+    piece.kind = r.kind;
+    piece.color = s.color;
     const ls = toLocal(r, s);
     const h = ls.y1 - ls.y0;
     const c = s.color;
@@ -2320,8 +2380,8 @@ function furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Part
     switch (kind) {
       case 'store':
         if (c === 0xd9d4c7) counter(place(r, ls, 'door', P), 'store', rnd);
-        else if (c === 0xdff7ff) cooler(place(r, ls, 'auto', P), rnd);
-        else if (c === 0xd6d0c4) gondola(place(r, ls, 'right', P), rnd);
+        else if (c === 0xdff7ff) yield* cooler(place(r, ls, 'auto', P), rnd);
+        else if (c === 0xd6d0c4) yield* gondola(place(r, ls, 'right', P), rnd);
         else if (c === 0xffbe0b) magazineRack(place(r, ls, 'auto', P), rnd);
         else generic(place(r, ls, 'auto', P), c);
         break;
@@ -2336,7 +2396,7 @@ function furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Part
       case 'gunstore':
         if (c === 0x3a3a3a) counter(place(r, ls, 'door', P), 'gun', rnd);
         else if (c === 0x5b4636) gunWall(place(r, ls, 'door', P), rnd);
-        else if (c === 0x6b7f3a && s.collide) shelfUnitMetal(place(r, ls, 'right', P), rnd, 'ammo');
+        else if (c === 0x6b7f3a && s.collide) yield* shelfUnitMetal(place(r, ls, 'right', P), rnd, 'ammo');
         else if (c === 0x24496b) gunSafe(place(r, ls, 'left', P), true);
         else if (c === 0x18f0ff || c === 0x9fe8ff) { /* locker glass, showcase: part of the locker / counter */ }
         else generic(place(r, ls, 'auto', P), c);
@@ -2398,6 +2458,11 @@ function furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Part
         break;
     }
   }
+  for (const m of machines) {
+    yield;
+    piece.color = -1;
+    machine(r, P, m);
+  }
 }
 
 /** Muted, believable upholstery instead of the bright design colours. */
@@ -2422,9 +2487,11 @@ const CELL = 96;
 /** Seconds of camera travel to build ahead for (capped at LOOKAHEAD_MAX m). */
 const LOOKAHEAD = 3;
 const LOOKAHEAD_MAX = 150;
-/** Streaming time per frame (ms); a little more while a chunk close by is still missing. */
+/** Streaming time per frame (ms), freeing dropped chunks included; a little more while a chunk close by is
+ * still missing. The work is split into pieces of well under a millisecond or two (a room's shell, one piece
+ * of furniture, a shelf's next product, one parts list), so a frame stays within ~2 ms of this. */
 const BUDGET = 3;
-const BUDGET_URGENT = 8;
+const BUDGET_URGENT = 6;
 /** A chunk this close to the camera that isn't built is urgent (and the respawn cover waits for it). */
 const NEAR_R = 70;
 /** Time per frame for freeing the GPU buffers of dropped chunks (ms). */
@@ -2439,6 +2506,10 @@ interface Chunk {
   /** A build in progress (spread over frames): parts so far and the next building. */
   parts: Parts | null;
   next: number;
+  /** Parts lists baked so far (the last step of laying out, also split over frames). */
+  bakedSoFar: Baked[] | null;
+  /** The room being furnished (resumed piece by piece: a room is split over frames too). */
+  room: Generator<void> | null;
   /** The finished parts (kept after a drop while the cache has room). */
   baked: Baked[] | null;
   /** Non-instanced objects the rooms added (dealership cars), re-added on a rebuild. */
@@ -2497,7 +2568,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
     const key = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
     let c = cells.get(key);
     if (!c) {
-      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false, parts: null, next: 0, baked: null, extras: [], mi: 0, used: 0 };
+      c = { group: new THREE.Group(), buildings: [], cx: 0, cz: 0, built: false, parts: null, next: 0, room: null, bakedSoFar: null, baked: null, extras: [], mi: 0, used: 0 };
       cells.set(key, c);
     }
     c.buildings.push(i);
@@ -2527,8 +2598,17 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
   const buildChunk = (c: Chunk, budget: FrameBudget): boolean => {
     if (!c.baked) {
       const P = (c.parts ??= new Parts());
-      while (c.next < c.buildings.length) {
+      for (;;) {
         if (budget.spent()) return false;
+        if (c.room) {
+          // The room under way: its next piece (P.roomA / roomB still hold this room's).
+          const tp = performance.now();
+          if (c.room.next().done) c.room = null;
+          const tpp = performance.now() - tp;
+          if (tpp > 2.5) prof.note(`interior piece ${KINDS[piece.kind]} ${piece.color.toString(16)} ${tpp.toFixed(1)} ms`);
+          continue;
+        }
+        if (c.next >= c.buildings.length) break;
         const bi = c.buildings[c.next++];
         const b = city.buildings[bi];
         if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
@@ -2537,12 +2617,19 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
         P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
         P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
         shell(r, P);
-        furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
-        for (const m of mach.get(bi) ?? []) machine(r, P, m);
+        c.room = furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
         const tr = performance.now() - tb;
-        if (tr > 4) prof.note(`room ${r.kind} ${tr.toFixed(0)} ms`);
+        if (tr > 2.5) prof.note(`interior shell ${KINDS[r.kind]} ${tr.toFixed(1)} ms`);
       }
-      c.baked = P.bake();
+      const out = (c.bakedSoFar ??= []);
+      for (let tk = performance.now(), l = P.bakeNext(); l; tk = performance.now(), l = P.bakeNext()) {
+        out.push(l);
+        const tkk = performance.now() - tk;
+        if (tkk > 2.5) prof.note(`interior bake ${l.m.length / 16} parts ${tkk.toFixed(1)} ms`);
+        if (budget.spent()) return false;
+      }
+      c.baked = out;
+      c.bakedSoFar = null;
       c.extras = [...c.group.children];
       c.parts = null;
       c.next = 0;
@@ -2555,7 +2642,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       const tm = performance.now();
       c.group.add(bakedMesh(c.baked[c.mi++], geos, mats));
       const tmm = performance.now() - tm;
-      if (tmm > 4) prof.note(`interior mesh ${tmm.toFixed(0)} ms`);
+      if (tmm > 2.5) prof.note(`interior mesh ${c.baked[c.mi - 1].m.length / 16} parts ${tmm.toFixed(1)} ms`);
     }
     c.built = true;
     return true;
@@ -2571,6 +2658,8 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
     }
     c.built = false;
     c.parts = null;
+    c.room = null;
+    c.bakedSoFar = null;
     c.next = 0;
     c.mi = 0;
   };
@@ -2626,6 +2715,22 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       if (!c.built && Math.hypot(c.cx - cx, c.cz - cz) < NEAR_R) urgent = true;
     }
     budget.start(budgetMs ?? (urgent ? BUDGET_URGENT : BUDGET));
+    // Drop first (it frees room in the bake cache), then build with what's left of the budget.
+    let dropped = false;
+    const tPlan = performance.now();
+    for (const i of plan.drop) {
+      const c = chunks[i];
+      if (c.built || c.parts || c.mi > 0) {
+        dropChunk(c);
+        dropped = true;
+      }
+    }
+    if (dropped) trimBaked();
+    // Free dropped meshes' buffers within FREE_MS (at least one a frame), out of the frame's budget.
+    let nFreed = 0;
+    for (; toFree.length && (nFreed === 0 || performance.now() - tPlan < FREE_MS); nFreed++) freeBakedMesh(toFree.pop()!);
+    const tDrop = performance.now() - tPlan;
+    if (tDrop > 2.5) prof.note(`interior drop ${tDrop.toFixed(1)} ms (${nFreed} freed)`);
     for (const i of plan.build) {
       const c = chunks[i];
       if (c.built) continue;
@@ -2643,20 +2748,6 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
       missing++;
       if (Math.hypot(c.cx - cx, c.cz - cz) < NEAR_R) near++;
     }
-    let dropped = false;
-    const tPlan = performance.now();
-    for (const i of plan.drop) {
-      const c = chunks[i];
-      if (c.built || c.parts || c.mi > 0) {
-        dropChunk(c);
-        dropped = true;
-      }
-    }
-    if (dropped) trimBaked();
-    // Free dropped meshes' buffers within FREE_MS (at least one a frame).
-    for (let k = 0; toFree.length && (k === 0 || performance.now() - tPlan < FREE_MS); k++) freeBakedMesh(toFree.pop()!);
-    const tDrop = performance.now() - tPlan;
-    if (tDrop > 4) prof.note(`interior drop ${tDrop.toFixed(0)} ms`);
     for (const c of chunks) {
       if (!c.built) continue;
       for (const ch of c.group.children) {
