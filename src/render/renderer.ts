@@ -84,6 +84,8 @@ const SETTLE_RESET = 8;
 /** Length of a full in-game day in real seconds. */
 export { DAY_LENGTH } from '../game/simulation';
 
+const flareMat = new THREE.Matrix4();
+
 export class GameRenderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -117,6 +119,8 @@ export class GameRenderer {
   private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh; cable: THREE.Mesh; y: number; broke: number }[] = [];
   private searchRing: THREE.Mesh;
   private jobBeam: THREE.Mesh;
+  /** Road flares at a street race's next checkpoints (sim.races.flarePts). */
+  private flares: THREE.InstancedMesh;
   private elapsed = 0;
   /** Time of day comes from the simulation clock (sleeping skips it forward). */
   get timeOfDay(): number {
@@ -476,12 +480,16 @@ export class GameRenderer {
     this.jobBeam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 30, 16, 1, true), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.25, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     this.jobBeam.visible = false;
     this.scene.add(this.jobBeam);
+    this.flares = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a10, toneMapped: false }), 8);
+    this.flares.count = 0;
+    this.flares.frustumCulled = false;
+    this.scene.add(this.flares);
 
     this.yaw = sim.player.heading;
     if (this.ultra) {
       crumb('world', { detail: 'post chain objects' });
       this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, budget.msaa, () => [
-        this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
+        this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.flares, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
       ], { safeFormats: budget.safeFormats, skip: boot?.skips ?? [] });
     }
     this.resize();
@@ -1447,6 +1455,16 @@ export class GameRenderer {
       this.jobBeam.position.set(jm.x, sim.city.groundHeight(jm.x, jm.z) + 15, jm.z);
       (this.jobBeam.material as THREE.MeshBasicMaterial).opacity = 0.22 + Math.sin(this.elapsed * 3) * 0.06;
     }
+    // Race flares: a flickering red point either side of the road at the next checkpoints.
+    const fp = sim.races.flarePts;
+    this.flares.count = Math.min(8, fp.length);
+    for (let i = 0; i < this.flares.count; i++) {
+      const f = fp[i];
+      const k = 0.8 + 0.35 * Math.abs(Math.sin(this.elapsed * 17 + i * 2.3));
+      flareMat.makeScale(k, k, k).setPosition(f.x, sim.city.groundHeight(f.x, f.z) + 0.15, f.z);
+      this.flares.setMatrixAt(i, flareMat);
+    }
+    if (this.flares.count) this.flares.instanceMatrix.needsUpdate = true;
     // Search area ring.
     // No ring at five stars and up: there's no area, it's the whole city.
     const searching = sim.wanted.stars > 0 && sim.wanted.stars < 5 && !sim.liveFix;

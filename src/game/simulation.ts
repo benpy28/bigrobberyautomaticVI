@@ -74,6 +74,7 @@ import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
 import { StreetEventRun } from './streetEventRun';
+import { RaceRun } from './raceRun';
 import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
@@ -596,10 +597,13 @@ export class Simulation {
     this.pickpocket = new PickpocketRun(this);
     this.fence = new FenceRun(this);
     this.streetEvents = new StreetEventRun(this);
+    this.races = new RaceRun(this);
   }
 
   /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
   readonly streetEvents: StreetEventRun;
+  /** Night street races (raceRun.ts). */
+  readonly races: RaceRun;
 
   /** The drunk driver has stopped: out he gets, swaying, and somebody calls the police. */
   stopDrunk(v: VehicleState): void {
@@ -1371,6 +1375,7 @@ export class Simulation {
     this.chop.step(input, dt);
     this.fence.step();
     this.streetEvents.step(input, dt);
+    this.races.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
@@ -3310,6 +3315,7 @@ export class Simulation {
       if (this.crashedDrivers.has(id)) inp = { throttle: forwardSpeed(v) > 0.5 ? -1 : 0, steer: 0, handbrake: speed(v) < 2, boost: false };
       this.inputs.set(id, inp);
     }
+    this.races.drive(this.inputs, dt);
     this.lap('traffic');
     // Team up: lead, cutoff, flankers and back-up instead of everyone in one lane.
     const team: { u: PoliceUnit; v: VehicleState }[] = [];
@@ -7239,7 +7245,7 @@ export class Simulation {
 
   /** The active activity's objective (contracts first), else a place you marked in the phone. */
   activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
+    const c = this.contracts.objective() ?? this.races.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
     if (c) return c;
     const w = this.waypoint;
     if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
@@ -7278,6 +7284,9 @@ export class Simulation {
       const busy = this.chop.strip[i] > 0;
       rows.push({ tag: 'CHOP SHOP', title: sh.name, detail: `${this.city.districtAt(sh.x, sh.z).name}. Orders by text; strips any car for parts${busy ? ` (full for ${Math.ceil(this.chop.strip[i] / 60)} min)` : ''}. Not while you're wanted.`, action: `mark:chop:${i}`, shady: true });
     });
+    this.races.meets.forEach((m, i) => {
+      rows.push({ tag: 'STREET RACES', title: m.name, detail: `${this.city.districtAt(m.x, m.z).name}. Racers meet from 22:00 to 4:00. Pull up in a car and put your money in; the winner takes the pot.`, action: `mark:race:${i}`, shady: true });
+    });
     this.contracts.dens.forEach((den, i) => {
       const open = tierUnlocked(den.tier, this.contracts.finished);
       rows.push({
@@ -7304,6 +7313,12 @@ export class Simulation {
         this.waypoint = { x: sh.x, z: sh.z, label: sh.name };
         this.notify(`${sh.name} marked`);
       }
+    } else if (verb === 'mark' && what === 'race') {
+      const m = this.races.meets[Number(n)];
+      if (m) {
+        this.waypoint = { x: m.x, z: m.z, label: m.name };
+        this.notify(`${m.name} marked`);
+      }
     } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
     else if (verb === 'drop' && what === 'order') this.chop.drop();
     else if (verb === 'call' && what === 'fence') this.fence.call();
@@ -7315,9 +7330,9 @@ export class Simulation {
    */
   activityPrompt(): string | null {
     if (this.death) return null;
-    if (this.mode.mode === 'driving') return this.chop.prompt();
+    if (this.mode.mode === 'driving') return this.races.prompt() ?? this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.contracts.prompt() ?? this.races.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
@@ -8201,7 +8216,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
@@ -8227,7 +8242,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
