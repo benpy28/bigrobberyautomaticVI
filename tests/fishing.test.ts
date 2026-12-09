@@ -5,6 +5,13 @@ import { Simulation } from '../src/game/simulation';
 import { biteDelay, CATCH_TABLE, CATCHES, CatchId, catchOdds, pickBait, rollCatch, sellPrice, WaterKind } from '../src/systems/fishing';
 import { pawnStock, shopEntries, ShopEntry } from '../src/systems/shop';
 import type { GameLocation } from '../src/world/locations';
+import { bagOf, countOf, migrateItems } from '../src/systems/inventory';
+
+/** Gear and catches go in the backpack (inventory.ts). */
+const kit = (sim: Simulation, d: { rod?: boolean; worms?: number; bag?: Record<string, number> }) => {
+  sim.player.pack = migrateItems(d);
+};
+const bag = (sim: Simulation) => bagOf(sim.player.pack);
 
 const DT = 1 / 60;
 
@@ -129,8 +136,7 @@ describe('fishing in the simulation', () => {
     const sim = new Simulation(4);
     sim.peds = [];
     expect(atTheWater(sim)).toBe(true);
-    sim.player.rod = true;
-    sim.player.worms = 5;
+    kit(sim, { rod: true, worms: 5 });
     expect(sim.fishableWater()).toBe('canal');
     hold(sim, 1, { rob: true });
     expect(sim.fishing?.phase).toBe('wait');
@@ -139,22 +145,21 @@ describe('fishing in the simulation', () => {
     expect(sim.fishing?.phase).toBe('bite');
     sim.step({ ...emptyInput(), rob: true }, DT);
     expect(sim.fishing).toBe(null);
-    const total = Object.values(sim.player.bag).reduce((a, b) => a + (b ?? 0), 0);
+    const total = Object.values(bag(sim)).reduce((a, b) => a + b, 0);
     expect(total).toBe(1);
-    expect(sim.player.worms).toBe(4);
+    expect(countOf(sim.player.pack, 'worms')).toBe(4);
   });
 
   it('miss the bite and it gets away', () => {
     const sim = new Simulation(4);
     sim.peds = [];
     atTheWater(sim);
-    sim.player.rod = true;
-    sim.player.worms = 5;
+    kit(sim, { rod: true, worms: 5 });
     hold(sim, 1, { rob: true });
     let t = 0;
     while (sim.fishing && t++ < 60 * 40) hold(sim, 1 / 60);
     expect(sim.fishing).toBe(null);
-    expect(Object.keys(sim.player.bag).length).toBe(0);
+    expect(Object.keys(bag(sim)).length).toBe(0);
   });
 });
 
@@ -165,7 +170,7 @@ describe('selling and eating', () => {
     expect(sellPrice('gold_ring', 'pawn')).toBeGreaterThan(300);
     const sim = new Simulation(6);
     const p = sim as unknown as Priv;
-    sim.player.bag = { seabass: 2, gold_ring: 1, boot: 1 };
+    kit(sim, { bag: { seabass: 2, gold_ring: 1, boot: 1 } });
     const pawn = sim.locations.find((l) => l.kind === 'pawn')!;
     // Be there (the added shops' clerks are only in while you're near).
     const goTo = (l: { x: number; z: number }) => {
@@ -179,41 +184,39 @@ describe('selling and eating', () => {
     const cash0 = sim.cash;
     for (const r of rows) p.buy(r, pawn);
     expect(sim.cash).toBe(cash0 + sellPrice('seabass', 'pawn') * 2 + sellPrice('gold_ring', 'pawn'));
-    expect(Object.keys(sim.player.bag).length).toBe(0);
+    expect(Object.keys(bag(sim)).length).toBe(0);
     // The fish market only wants the fish.
-    sim.player.bag = { seabass: 2, gold_ring: 1 };
+    kit(sim, { bag: { seabass: 2, gold_ring: 1 } });
     const fm = p.sellEntries('fishmonger');
     expect(fm.map((e) => e.id)).toEqual(['sell:seabass']);
     const market = sim.locations.find((l) => l.kind === 'fishmarket')!;
     goTo(market);
     p.buy(fm[0], market);
-    expect(sim.player.bag).toEqual({ gold_ring: 1 });
+    expect(bag(sim)).toEqual({ gold_ring: 1 });
   });
 
   it('eating a fish fills you up; you cannot eat a boot', () => {
     const sim = new Simulation(6);
-    sim.player.bag = { trout: 2, boot: 1 };
+    kit(sim, { bag: { trout: 2, boot: 1 } });
     sim.player.hunger = 20;
     expect(sim.eat('trout')).toBe(true);
     expect(sim.player.hunger).toBe(20 + CATCHES.trout.food);
-    expect(sim.player.bag.trout).toBe(1);
+    expect(bag(sim).trout).toBe(1);
     expect(sim.eat('boot')).toBe(false);
-    expect(sim.player.bag.boot).toBe(1);
-    // Through the phone (Bag app).
+    expect(bag(sim).boot).toBe(1);
+    // Through a phone / UI action (the old Bag app's eat action still works).
     sim.step({ ...emptyInput(), action: { type: 'service', id: 'eat:trout' } }, DT);
-    expect(sim.player.bag.trout).toBeUndefined();
+    expect(bag(sim).trout).toBeUndefined();
   });
 
   it('rod, bait and the bag are saved', () => {
     const sim = new Simulation(6);
-    sim.player.rod = true;
-    sim.player.worms = 7;
-    sim.player.bag = { pike: 1 };
+    kit(sim, { rod: true, worms: 7, bag: { pike: 1 } });
     const s = JSON.parse(JSON.stringify(sim.exportSave()));
     const b = new Simulation(6);
     b.importSave(s);
-    expect(b.player.rod).toBe(true);
-    expect(b.player.worms).toBe(7);
-    expect(b.player.bag).toEqual({ pike: 1 });
+    expect(countOf(b.player.pack, 'rod')).toBe(1);
+    expect(countOf(b.player.pack, 'worms')).toBe(7);
+    expect(bag(b)).toEqual({ pike: 1 });
   });
 });

@@ -4,6 +4,7 @@
  * menus, notifications, death screens, district toasts and world-space
  * witness icons.
  */
+import { countOf, hasItem } from './inventory';
 import { MACHINE_LABEL } from '../game/simulation';
 import type { Simulation } from '../game/simulation';
 import { MAX_STARS } from './wanted';
@@ -196,7 +197,7 @@ export class Hud {
     const d = sim.detectionSummary();
     const parts: string[] = [];
     if (d.noticing) parts.push(`<span class="det-eye">👁 ${d.noticing} watching</span>`);
-    if (d.calling) parts.push(`<span class="det-call">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && p.scanner ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
+    if (d.calling) parts.push(`<span class="det-call">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && hasItem(p, 'scanner') ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
     if (d.cctv) parts.push(`<span class="det-cctv">● REC CCTV sending footage</span>`);
     setHtml(this.detect, parts.join(''));
 
@@ -211,7 +212,7 @@ export class Hud {
     if (b.jump > 0) bl.push(statusIconHtml('jump', `${Math.ceil(b.jump)}s`));
     if (b.disguise > 0) bl.push(statusIconHtml('disguise', `${Math.ceil(b.disguise)}s`));
     if (b.damage > 0) bl.push(statusIconHtml('adrenaline', `${Math.ceil(b.damage)}s`));
-    if (p.scanner) bl.push(statusIconHtml('scanner'));
+    if (hasItem(p, 'scanner')) bl.push(statusIconHtml('scanner'));
     // Needs only show up when they matter.
     if (p.hunger < 30) bl.push(statusIconHtml('hunger', p.hunger <= 0 ? 'starving (slower)' : 'hungry'));
     if (p.energy < 25) bl.push(statusIconHtml('tired', p.energy <= 12 ? 'exhausted' : 'tired'));
@@ -231,7 +232,7 @@ export class Hud {
     } else {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
-      const owned = p.slots.map((g, k) => (g >= 0 ? `<span class="${g === p.weapon ? 'sel' : ''}">${k + 1}</span>` : '')).join('');
+      const owned = p.slots.map((g, k) => (g >= 0 ? `<span class="${g === p.weapon ? 'sel' : ''}">${k + 1}</span>` : p.keyItems[k] ? `<span class="itm">${k + 1}</span>` : '')).join('');
       // Rounds in the magazine / unlimited reserve, and a thin line while reloading.
       const cap = magCapacity(wpn.id);
       const prog = reloadProgress(p);
@@ -289,7 +290,7 @@ export class Hud {
       const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
       const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
         || '<div class="item">Locker empty. Guns you buy end up on a free key, or here.</div>';
-      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''}</div>`);
+      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it</div>`);
       this.shop.style.display = 'block';
     } else if (sim.inShopMenu()) {
       const { entries, page, pages } = sim.shopPageEntries();
@@ -325,6 +326,8 @@ export class Hud {
     if (sim.death) return '';
     const key = (k: string) => `<kbd>${k}</kbd>`;
     const armed = !WEAPONS[sim.player.weapon].melee;
+    // Something didn't fit (too heavy to pick up, buy or keep): says so for a moment.
+    if (sim.invNote && sim.invNote.until > sim.time) return sim.invNote.text;
     const ts = sim.trafficStop;
     if (ts) return ts.phase === 'signal' ? `Police are pulling you over: ${ts.reason}. Stop and wait - or run.` : 'Wait while the officer writes you up...';
     const burning = sim.playerVehicle;
@@ -362,7 +365,7 @@ export class Hud {
     if (l && sim.sellsHere(l) && !sim.shopOpen) return `${key('T')} Talk to the clerk to shop`;
     const fsh = sim.fishing;
     if (fsh) return fsh.phase === 'bite' ? `Bite! ${key('E')} strike` : fsh.phase === 'wait' ? `Waiting for a bite… ${key('E')} reel in` : 'Casting…';
-    if (sim.player.rod && !armed && !l && !sim.nearLoot && sim.fishableWater()) return `Hold ${key('E')} to cast${sim.player.worms + sim.player.lures === 0 ? ' (no bait)' : ''}`;
+    if (hasItem(sim.player, 'rod') && !armed && !l && !sim.nearLoot && sim.fishableWater()) return `Hold ${key('E')} to cast${countOf(sim.player.pack, 'worms') + countOf(sim.player.pack, 'lures') === 0 ? ' (no bait)' : ''}`;
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;

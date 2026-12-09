@@ -3,6 +3,7 @@
  * gameplay state. Owns the scene, lighting/day cycle, entity models, effects
  * and the third-person / chase camera rig with a wall-collision spring arm.
  */
+import { hasItem } from '../systems/inventory';
 import * as THREE from 'three';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
@@ -2486,7 +2487,7 @@ export class GameRenderer {
   }
 
   private drawCameras(): void {
-    const scanner = this.sim.player.scanner;
+    const scanner = hasItem(this.sim.player, 'scanner');
     const cams = this.sim.cameras;
     for (let i = 0; i < cams.length; i++) {
       const c = cams[i];

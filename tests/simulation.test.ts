@@ -111,7 +111,7 @@ describe('Simulation', () => {
     expect(sim.mode.mode).toBe('onFoot');
   });
 
-  it('buying a protein bar costs cash and makes you faster', () => {
+  it('buying a protein bar costs cash, goes in your backpack, and eating it makes you faster', () => {
     const sim = new Simulation(2);
     const store = sim.locations.find((l) => l.kind === 'store')!;
     sim.player.x = store.x;
@@ -124,7 +124,12 @@ describe('Simulation', () => {
     const idx = sim.shopPageEntries().entries.findIndex((e) => e.id === 'item:protein');
     sim.step({ ...emptyInput(), digit: idx }, DT);
     expect(sim.cash).toBe(960);
+    expect(sim.player.pack).toEqual([{ id: 'protein', n: 1 }]);
+    expect(sim.player.buffs.speed).toBe(0);
+    // Eat it (the inventory screen's Use).
+    expect(sim.inventoryOp({ op: 'use', pack: 0 })).toBe(true);
     expect(sim.player.buffs.speed).toBeGreaterThan(80);
+    expect(sim.player.pack).toEqual([]);
   });
 
   it('robbing a store at gunpoint pays out', () => {

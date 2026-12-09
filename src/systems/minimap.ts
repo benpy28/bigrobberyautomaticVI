@@ -4,6 +4,7 @@
  * live blips: police with vision cones, the helicopter spotlight, witnesses,
  * the search area, shops and your last car.
  */
+import { hasItem } from './inventory';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { metroStations } from '../world/metro';
 import { GANGS, turfOf } from '../world/gangs';
@@ -321,7 +322,7 @@ export class Minimap {
       cone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT * 0.6, u.seesPlayer ? 'rgba(255,40,60,0.28)' : 'rgba(80,140,255,0.16)');
     }
     for (const q of sim.peds) if (q.role === 'cop' && q.alive) cone(q.x, q.z, q.heading, FOOT_FOV, FOOT_SIGHT * 0.5, 'rgba(80,140,255,0.14)');
-    if (sim.player.scanner) for (const c of sim.cameras) if (c.alive) cone(c.x, c.z, c.heading, c.fov, c.range, 'rgba(255,60,90,0.25)');
+    if (hasItem(sim.player, 'scanner')) for (const c of sim.cameras) if (c.alive) cone(c.x, c.z, c.heading, c.fov, c.range, 'rgba(255,60,90,0.25)');
     if (sim.heli?.alive) {
       const [hx, hy] = P(sim.heli.lightX, sim.heli.lightZ);
       g.fillStyle = sim.heli.seesPlayer ? 'rgba(255,60,80,0.4)' : 'rgba(220,240,255,0.3)';

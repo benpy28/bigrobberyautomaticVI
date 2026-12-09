@@ -11,7 +11,7 @@ import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT
 import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
 import { aimShake, ARMOUR_SOAK, healWounds, type HurtKind, limpFactor } from './incoming';
 import { cancelReload, fullMags, type GunEventFn, magCapacity, refillUncarried, type ReloadState, startReload, tickReload } from './magazine';
-import type { Bag } from '../systems/fishing';
+import type { ItemStack, Stash } from '../systems/inventory';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
@@ -92,6 +92,14 @@ export interface PlayerState {
   slots: number[];
   /** Your gun locker (one shared stash in every gun store): every gun you own that you aren't carrying, duplicates too. */
   locker: number[];
+  /** The rest of the locker stash: any item (inventory.ts). */
+  lockerItems: ItemStack[];
+  /** The stash at home (the same in every home you own). */
+  home: Stash;
+  /** Keys 1-9 that point at a backpack item instead of a gun (item id, null none; never both on one key). */
+  keyItems: (string | null)[];
+  /** The backpack (inventory.ts): food, fish, gear, bait, spare guns... limited by weight. */
+  pack: ItemStack[];
   fireCooldown: number;
   /** A single-shot click made while the gun was cycling (seconds it stays queued). */
   fireQueued?: number;
@@ -106,13 +114,6 @@ export interface PlayerState {
   regenDelay: number;
   /** Timed consumable effects (seconds remaining). */
   buffs: { speed: number; jump: number; disguise: number; damage: number };
-  /** Police scanner owned: reveals police vision cones. */
-  scanner: boolean;
-  /** Fishing gear (fishing.ts): a rod, bait, and what you caught or fished up. */
-  rod: boolean;
-  worms: number;
-  lures: number;
-  bag: Bag;
   /** Seconds left lying on the ground after being knocked down (no control). */
   down: number;
   /** 100 = full / rested, 0 = starving / exhausted. */
@@ -139,7 +140,8 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), slots: startSlots(), locker: [],
-    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, rod: false, worms: 0, lures: 0, bag: {}, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
+    lockerItems: [], home: { guns: [], items: [] }, keyItems: new Array<string | null>(SLOT_COUNT).fill(null), pack: [],
+    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
     mags: fullMags(WEAPON_IDS), reload: null, vault: undefined, limp: 0, armHurt: 0, fallHurt: 0,
   };
@@ -525,6 +527,8 @@ export function ownedCount(p: PlayerState, wi: number): number {
   let n = 0;
   for (const g of p.slots) if (g === wi) n++;
   for (const g of p.locker) if (g === wi) n++;
+  // Guns in the stash at home (inventory.ts) are yours too.
+  for (const g of p.home?.guns ?? []) if (g === wi) n++;
   return n;
 }
 
@@ -534,8 +538,9 @@ export function owns(p: PlayerState, wi: number): boolean {
 
 /** First free slot (key 2 first: key 1 is left as the holster key until the others fill up), or -1. */
 export function freeSlot(p: PlayerState): number {
-  for (let k = 1; k < SLOT_COUNT; k++) if (p.slots[k] < 0) return k;
-  return p.slots[0] < 0 ? 0 : -1;
+  const free = (k: number) => p.slots[k] < 0 && !p.keyItems?.[k];
+  for (let k = 1; k < SLOT_COUNT; k++) if (free(k)) return k;
+  return free(0) ? 0 : -1;
 }
 
 /** A new gun: into a free slot if there is one (returns the slot), else into the locker (-1). */
@@ -558,9 +563,9 @@ export function slotOf(p: PlayerState, wi: number): number {
   return p.slots.indexOf(wi);
 }
 
-/** Every gun you own (slots then locker), for saves and the record. */
+/** Every gun you own (keys, the locker, home), for saves and the record. */
 export function allGuns(p: PlayerState): number[] {
-  return [...p.slots.filter((g) => g >= 0), ...p.locker];
+  return [...p.slots.filter((g) => g >= 0), ...p.locker, ...(p.home?.guns ?? [])];
 }
 
 function draw(p: PlayerState, wi: number): boolean {

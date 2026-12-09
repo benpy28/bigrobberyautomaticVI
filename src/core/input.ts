@@ -4,6 +4,7 @@
  * implementation (keyboard + mouse + pointer lock).
  */
 import { acceptMouse, mouseResync, newMouseFilter } from './mouseFilter';
+import type { InvOp } from '../systems/inventory';
 
 export interface InputFrame {
   moveX: number; // -1 left .. +1 right (A/D)
@@ -50,7 +51,9 @@ export interface InputFrame {
   lookZ?: number;
 }
 
-export type PlayerAction = { type: 'acceptJob'; index: number } | { type: 'cancelJob' } | { type: 'bank'; amount: number } | { type: 'service'; id: string };
+export type PlayerAction =
+  | { type: 'acceptJob'; index: number } | { type: 'cancelJob' } | { type: 'bank'; amount: number } | { type: 'service'; id: string }
+  | { type: 'inv'; op: InvOp };
 
 export function emptyInput(): InputFrame {
   return {
@@ -203,6 +206,12 @@ export class InputManager {
     this.pressed.delete('KeyR');
     this.mousePressed = false;
     return f;
+  }
+
+  /** Forget every key press not yet sampled (a screen that held the keys is closing: none of them reach the game). */
+  clearPressed(): void {
+    this.pressed.clear();
+    this.mousePressed = false;
   }
 
   /** Consume non-simulation key presses (UI toggles). */

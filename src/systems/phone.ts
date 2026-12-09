@@ -17,7 +17,6 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
-import { CATCHES, type CatchId } from './fishing';
 
 type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag';
 
@@ -65,6 +64,8 @@ export class Phone {
 
   /** The Settings app opens the game's settings menu (main.ts: it pauses the game). */
   onSettings: (() => void) | null = null;
+  /** The Bag app opens the inventory screen (main.ts: it pauses the game). */
+  onInventory: (() => void) | null = null;
 
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly act: (a: PlayerAction) => void) {
     this.el = document.createElement('div');
@@ -130,11 +131,6 @@ export class Phone {
     });
   }
 
-  private bagIds(): CatchId[] {
-    const bag = this.sim.player.bag;
-    return (Object.keys(bag) as CatchId[]).filter((id) => (bag[id] ?? 0) > 0);
-  }
-
   private rand(): number {
     this.seed = (this.seed * 16807) % 2147483647;
     return this.seed / 2147483647;
@@ -196,6 +192,12 @@ export class Phone {
           this.toggle();
           this.onSettings?.();
         }
+        // The Bag app is the inventory screen (I / Tab).
+        if (this.app === 'bag') {
+          this.app = 'home';
+          this.toggle();
+          this.onInventory?.();
+        }
       }
       return;
     }
@@ -222,13 +224,6 @@ export class Phone {
         const l = this.sim.homeListings()[this.scroll];
         if (l) this.act({ type: 'service', id: `buyHome:${l.building}` });
       }
-      return;
-    }
-    if (this.app === 'bag') {
-      const ids = this.bagIds();
-      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, ids.length - 1), this.scroll + 1);
-      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
-      if (k === 'Enter' && ids[this.scroll]) this.act({ type: 'service', id: `eat:${ids[this.scroll]}` });
       return;
     }
     if (this.app === 'jobs') {
@@ -295,18 +290,6 @@ export class Phone {
           })
           .join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter buy · ⌫ back';
-        break;
-      }
-      case 'bag': {
-        const p = this.sim.player;
-        const ids = this.bagIds();
-        this.screen.innerHTML = `<div class="ph-title">Bag</div>
-          <div class="ph-sub">${p.rod ? 'Fishing rod' : 'No fishing rod'} · worms ${p.worms} · lures ${p.lures}</div>
-          <div class="jobs">${ids.length ? ids.map((id, i) => {
-            const c = CATCHES[id];
-            return `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${c.food > 0 ? 'EAT' : c.kind === 'valuable' ? 'VALUABLE' : 'JUNK'}</em><b>${c.label}</b><i>x${p.bag[id]}</i></div>`;
-          }).join('') : '<div class="ph-empty">Nothing in your bag. Sell catches at a pawn shop or the Wharf fish market.</div>'}</div>`;
-        hint.textContent = '↑↓ choose · Enter eat · ⌫ back';
         break;
       }
       case 'jobs':

@@ -19,7 +19,12 @@ import {
 } from '../player/player';
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
 import { pageCount, pageOf, pawnStock, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
-import { bagAdd, bagTake, BaitKind, biteDelay, BITE_WINDOW, CAST_HOLD, CAST_REACH, CATCHES, CatchId, isCatchId, pickBait, rollCatch, sellPrice, WaterKind } from '../systems/fishing';
+import { BaitKind, biteDelay, BITE_WINDOW, CAST_HOLD, CAST_REACH, CATCHES, CatchId, isCatchId, pickBait, rollCatch, sellPrice, WaterKind } from '../systems/fishing';
+import {
+  addToPack, ARMOUR_ITEMS, bagOf, bindFromPack, canCarry, carriedWeight, catchesIn, cleanStacks, confiscateGuns, countOf, gunItem, gunOfItem, hasItem,
+  isItemId, itemSpec, migrateItems, PACK_LIMIT, type Stash, stashAdd, stashRows, storeFromKey, storeFromPack, swapKeys, takeFromPack,
+  takeFromStash, unbindKey, type InvOp,
+} from '../systems/inventory';
 import {
   collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
@@ -169,6 +174,8 @@ export interface Pickup {
   weapon?: number;
   /** Sim time it disappears (dropped guns). */
   expires?: number;
+  /** You just dropped it: not picked up again until you've stepped away. */
+  heldOff?: boolean;
   x: number;
   z: number;
   amount: number;
@@ -198,11 +205,16 @@ export interface SaveData {
   clock?: number;
   hunger?: number;
   energy?: number;
-  /** Fishing gear and your bag (newer saves). */
+  /** Fishing gear and your bag (written for older builds; `pack` is the real thing). */
   rod?: boolean;
   worms?: number;
   lures?: number;
   bag?: Record<string, number>;
+  /** Inventory (inventory.ts): the backpack, items on keys, the locker's items and the home stash. Older saves are migrated. */
+  pack?: { id: string; n: number }[];
+  keyItems?: (string | null)[];
+  lockerItems?: { id: string; n: number }[];
+  home?: { guns: number[]; items: { id: string; n: number }[] };
 }
 
 /** What each machine does (HUD prompt). */
@@ -1383,7 +1395,10 @@ export class Simulation {
         }
         if (!this.inShopMenu()) {
           if (input.digit >= 0) {
-            if (input.digit < SLOT_COUNT) selectSlot(p, input.digit);
+            // A key with an item on it uses one (eat, drink, heal, put on armour); a gun key draws / holsters.
+            const it = input.digit < SLOT_COUNT && p.slots[input.digit] < 0 ? p.keyItems[input.digit] : null;
+            if (it) this.useFromPack(it);
+            else if (input.digit < SLOT_COUNT) selectSlot(p, input.digit);
             else selectWeapon(p, 0); // 0: holster
           }
           if (input.cycleWeapon) selectWeapon(p, -2);
@@ -4508,9 +4523,10 @@ export class Simulation {
       if (press) {
         const id = rollCatch(this.fishRng.next(), fsh.water, this.hour, fsh.bait);
         this.useBait(fsh.bait);
-        bagAdd(p.bag, id);
         const c = CATCHES[id];
-        this.notify(c.kind === 'fish' ? `Caught a ${c.label}!` : c.kind === 'valuable' ? `You fished up a ${c.label}! That's worth something` : `${c.label}. Great`);
+        // Into the backpack; too heavy and it goes back (fish) or stays on the bottom.
+        if (!this.receive(id, 1, false)) this.packFull(c.kind === 'fish' ? `Caught a ${c.label}, but you let it go` : `Fished up a ${c.label}, but you leave it`);
+        else this.notify(c.kind === 'fish' ? `Caught a ${c.label}!` : c.kind === 'valuable' ? `You fished up a ${c.label}! That's worth something` : `${c.label}. Great`);
         this.bus.emit('fishCaught', { id, x: fsh.x, z: fsh.z });
         this.fishing = null;
       } else if (fsh.t <= 0) {
@@ -4521,7 +4537,7 @@ export class Simulation {
       return;
     }
     // Hold E facing the water with a rod and no gun out to cast.
-    if (!p.rod || !input.rob || this.gunDrawn() || this.nearLocation || this.nearLoot || this.nearMachine || this.nearLadder || this.nearService || this.nearPump || this.nearBed) {
+    if (!hasItem(p, 'rod') || !input.rob || this.gunDrawn() || this.nearLocation || this.nearLoot || this.nearMachine || this.nearLadder || this.nearService || this.nearPump || this.nearBed) {
       this.fishHold = 0;
       return;
     }
@@ -4533,34 +4549,30 @@ export class Simulation {
     this.fishHold += dt;
     if (this.fishHold < CAST_HOLD) return;
     this.fishHold = 0;
-    const bait = pickBait(water, p.worms, p.lures);
+    const bait = pickBait(water, countOf(p.pack, 'worms'), countOf(p.pack, 'lures'));
     if (!bait) this.notify('No bait on the hook: fish will mostly ignore it');
     this.fishing = { phase: 'cast', t: 0.4, x: p.x, z: p.z, water, bait };
   }
 
   private useBait(b: BaitKind | null): void {
-    if (b === 'worms') this.player.worms = Math.max(0, this.player.worms - 1);
-    else if (b === 'lures') this.player.lures = Math.max(0, this.player.lures - 1);
+    if (b) takeFromPack(this.player, b, 1);
   }
 
-  /** Eat something from your bag (phone, Bag): fish fill you up; anything else isn't food. */
+  /** Eat a catch from your backpack: fish fill you up; anything else isn't food. */
   eat(id: CatchId): boolean {
     const c = CATCHES[id];
     if (!c || c.food <= 0) {
       this.notify(`You can't eat a ${c ? c.label : 'that'}`);
       return false;
     }
-    if (!bagTake(this.player.bag, id)) return false;
-    this.player.hunger = Math.min(100, this.player.hunger + c.food);
-    this.notify(`Ate the ${c.label}`);
-    return true;
+    return this.useFromPack(id);
   }
 
   /** What this buyer would pay for what's in your bag, one row per kind of thing (sells them all). */
   private sellEntries(buyer: 'pawn' | 'fishmonger'): ShopEntry[] {
     const out: ShopEntry[] = [];
-    for (const id of Object.keys(this.player.bag) as CatchId[]) {
-      const n = this.player.bag[id] ?? 0;
+    for (const [cid, n] of catchesIn(this.player.pack)) {
+      const id = cid as CatchId;
       const each = sellPrice(id, buyer);
       if (n <= 0 || (buyer === 'fishmonger' && each <= 0)) continue;
       out.push({ id: `sell:${id}`, label: `Sell ${CATCHES[id].label} x${n}`, price: each * n, detail: `$${each} each`, sell: true });
@@ -6621,7 +6633,7 @@ export class Simulation {
       slots: [...this.player.slots],
       locker: [...this.player.locker],
       armor: this.player.armor,
-      scanner: this.player.scanner,
+      scanner: this.ownsAnywhere('scanner'),
       record: JSON.parse(JSON.stringify(this.record)),
       stats: { ...this.stats },
       bank: this.bank,
@@ -6629,10 +6641,15 @@ export class Simulation {
       clock: this.clock,
       hunger: this.player.hunger,
       energy: this.player.energy,
-      rod: this.player.rod,
-      worms: this.player.worms,
-      lures: this.player.lures,
-      bag: { ...this.player.bag },
+      // Old fishing fields, for older builds reading this save; the inventory below is the real thing.
+      rod: this.ownsAnywhere('rod'),
+      worms: countOf(this.player.pack, 'worms'),
+      lures: countOf(this.player.pack, 'lures'),
+      bag: bagOf(this.player.pack),
+      pack: this.player.pack.map((x) => ({ ...x })),
+      keyItems: [...this.player.keyItems],
+      lockerItems: this.player.lockerItems.map((x) => ({ ...x })),
+      home: { guns: [...this.player.home.guns], items: this.player.home.items.map((x) => ({ ...x })) },
     };
   }
 
@@ -6643,8 +6660,8 @@ export class Simulation {
   ensureSidearm(): void {
     const p = this.player;
     const gun = (g: number) => g >= 0 && !WEAPONS[g].melee;
-    if (p.slots.some(gun) || p.locker.some(gun)) {
-      if (!p.slots.some(gun)) this.notify('Your guns are in your locker at any gun store (T at the locker)');
+    if (p.slots.some(gun) || p.locker.some(gun) || p.home.guns.some(gun)) {
+      if (!p.slots.some(gun)) this.notify(`Your guns are in your ${p.locker.some(gun) ? 'locker at any gun store (T at the locker)' : 'stash at home'}`);
       return;
     }
     const k = giveGun(p, weaponIndex('pistol'));
@@ -6668,7 +6685,6 @@ export class Simulation {
     }
     p.weapon = 0;
     this.player.armor = d.armor;
-    this.player.scanner = d.scanner;
     this.record = d.record;
     this.stats = { ...this.stats, ...d.stats };
     this.bank = d.bank ?? 0;
@@ -6676,11 +6692,22 @@ export class Simulation {
     if (d.clock !== undefined) this.clock = d.clock;
     if (d.hunger !== undefined) this.player.hunger = d.hunger;
     if (d.energy !== undefined) this.player.energy = d.energy;
-    this.player.rod = !!d.rod;
-    this.player.worms = d.worms ?? 0;
-    this.player.lures = d.lures ?? 0;
-    this.player.bag = {};
-    for (const [id, n] of Object.entries(d.bag ?? {})) if (isCatchId(id) && typeof n === "number" && n > 0) this.player.bag[id] = n;
+    // The inventory; saves from before it: the scanner flag, rod, bait and the fishing bag go into the backpack.
+    if (Array.isArray(d.pack)) {
+      p.pack = cleanStacks(d.pack);
+      p.lockerItems = cleanStacks(d.lockerItems);
+      const ok = (g: unknown): g is number => typeof g === 'number' && Number.isInteger(g) && g > 0 && g < WEAPONS.length;
+      p.home = { guns: (d.home?.guns ?? []).filter(ok), items: cleanStacks(d.home?.items) };
+      p.keyItems = Array.from({ length: SLOT_COUNT }, (_x, k) => {
+        const id = d.keyItems?.[k];
+        return typeof id === 'string' && p.slots[k] < 0 && countOf(p.pack, id) > 0 ? id : null;
+      });
+    } else {
+      p.pack = migrateItems(d);
+      p.lockerItems = [];
+      p.home = { guns: [], items: [] };
+      p.keyItems = new Array<string | null>(SLOT_COUNT).fill(null);
+    }
     this.ensureSidearm();
   }
 
@@ -6752,6 +6779,8 @@ export class Simulation {
     } else if (a?.type === 'service' && a.id.startsWith('eat:')) {
       const id = a.id.slice(4);
       if (isCatchId(id)) this.eat(id);
+    } else if (a?.type === 'inv') {
+      this.inventoryOp(a.op);
     } else if (a?.type === 'service' && a.id.startsWith('buyHome:')) {
       const b = Number(a.id.slice(8));
       const listing = this.homeListings().find((l) => l.building === b);
@@ -7470,7 +7499,11 @@ export class Simulation {
         pk.taken -= 1 / 60;
         continue;
       }
-      if (dist(pk.x, pk.z, this.px, this.pz) > r) continue;
+      if (dist(pk.x, pk.z, this.px, this.pz) > r) {
+        if (pk.heldOff && dist(pk.x, pk.z, this.px, this.pz) > 2.5) pk.heldOff = false;
+        continue;
+      }
+      if (pk.heldOff) continue;
       if (pk.kind === 'weapon') {
         if (onFoot) this.takeWeapon(pk);
         continue;
@@ -7493,7 +7526,10 @@ export class Simulation {
 
   private fullHandsNotified = new Set<number>();
 
-  /** Walk over a gun to take it: onto a free weapon key if you have one, else it stays where it is. */
+  /**
+   * Walk over a gun to take it: onto a free weapon key if you have one (and it isn't too heavy: the prompt
+   * line says so), else it stays where it is.
+   */
   private takeWeapon(pk: Pickup): void {
     const p = this.player;
     const wi = pk.weapon ?? weaponIndex('pistol');
@@ -7502,14 +7538,152 @@ export class Simulation {
     if (freeSlot(p) < 0) {
       if (!this.fullHandsNotified.has(pk.id)) {
         this.fullHandsNotified.add(pk.id);
-        this.notify(`Can't carry the ${w.label}: all ${CARRY_LIMIT} weapon keys are taken`);
+        this.notify(`Can't carry the ${w.label}: all ${CARRY_LIMIT} keys are taken`);
       }
+      return;
+    }
+    if (!canCarry(p, gunItem(wi))) {
+      this.packFull(`Too heavy to pick up the ${w.label}`);
       return;
     }
     const k = giveGun(p, wi);
     pk.taken = Infinity;
     this.fullHandsNotified.delete(pk.id);
     this.notify(`Picked up a ${w.label}. Press ${k + 1} to draw it`);
+  }
+
+  // ------------------------------------------------------------ inventory
+
+  /** One line for the HUD prompt when something didn't fit (too heavy), and until when it shows. */
+  invNote: { text: string; until: number } | null = null;
+
+  private packFull(what: string): void {
+    this.invNote = { text: `${what}: backpack full (${carriedWeight(this.player).toFixed(1)} / ${PACK_LIMIT} kg)`, until: this.time + 3 };
+  }
+
+  /** Your stash here: the locker in a gun store, the stash in a home you own (null: not at one). */
+  stashHere(): { kind: 'locker' | 'home'; stash: Stash } | null {
+    if (this.mode.mode !== 'onFoot' || this.riding || this.death) return null;
+    const p = this.player;
+    const b = this.city.buildingAt(p.x, p.z);
+    if (b < 0 || Math.abs(p.y - this.city.buildings[b].base) > 1.5) return null;
+    if (this.homes.has(b)) return { kind: 'home', stash: p.home };
+    if (this.locations.some((l) => l.kind === 'gunstore' && l.building === this.city.buildings[b])) return { kind: 'locker', stash: this.lockerStash() };
+    return null;
+  }
+
+  /** The gun-store locker as a stash (the same arrays as player.locker / lockerItems). */
+  lockerStash(): Stash {
+    return { guns: this.player.locker, items: this.player.lockerItems };
+  }
+
+  /**
+   * Something you got (bought, caught, found) goes into the backpack; too heavy and it goes to your locker
+   * stash instead when `orStash` (shop buys: the shop sends it on), else it's left. Returns where it went.
+   */
+  private receive(id: string, n: number, orStash: boolean): 'pack' | 'stash' | null {
+    if (addToPack(this.player, id, n)) return 'pack';
+    if (!orStash) return null;
+    stashAdd(this.lockerStash(), id, n);
+    return 'stash';
+  }
+
+  /** Use one of an item from the backpack (a key, the inventory screen). Returns true if it was used up. */
+  useFromPack(id: string): boolean {
+    const p = this.player;
+    const spec = itemSpec(id);
+    if (!spec || countOf(p.pack, id) <= 0) return false;
+    if (spec.use === 'none') {
+      this.notify(spec.kind === 'tool' || spec.kind === 'gear' ? `${spec.label}: works from your backpack` : `Nothing to do with the ${spec.label}`);
+      return false;
+    }
+    if (this.death || p.down > 0 || p.swimming) return false;
+    if (!this.useItem(id)) return false;
+    takeFromPack(p, id, 1);
+    return true;
+  }
+
+  /**
+   * Inventory screen / phone actions. `pack` = backpack stack index, `key` = key 0..8, `row` = stash row (as
+   * stashRows lists it). Returns true if anything changed.
+   */
+  inventoryOp(op: InvOp): boolean {
+    const p = this.player;
+    if (this.death) return false;
+    const here = this.stashHere();
+    switch (op.op) {
+      case 'use': {
+        const id = op.key !== undefined ? (p.slots[op.key] > 0 ? null : p.keyItems[op.key]) : p.pack[op.pack ?? -1]?.id;
+        if (op.key !== undefined && p.slots[op.key] > 0) return selectSlot(p, op.key);
+        return id ? this.useFromPack(id) : false;
+      }
+      case 'bind':
+        if (op.key === undefined || op.key < 0 || op.key >= SLOT_COUNT) return false;
+        if (op.fromKey !== undefined) return swapKeys(p, op.fromKey, op.key);
+        if (op.row !== undefined) {
+          if (!here) return false;
+          if (takeFromStash(p, here.stash, op.row, op.key) > 0) return true;
+          this.packFull('Too heavy to carry that');
+          return false;
+        }
+        return bindFromPack(p, op.pack ?? -1, op.key);
+      case 'unbind':
+        return op.key !== undefined && unbindKey(p, op.key);
+      case 'store': {
+        if (!here) return false;
+        const moved = op.key !== undefined ? storeFromKey(p, here.stash, op.key) : storeFromPack(p, here.stash, op.pack ?? -1);
+        if (moved && gunOfItem(moved.id) > 0) cancelReload(p);
+        return !!moved;
+      }
+      case 'take': {
+        if (!here || op.row === undefined) return false;
+        const rows = stashRows(here.stash);
+        const r = rows[op.row];
+        if (!r) return false;
+        const n = takeFromStash(p, here.stash, op.row);
+        if (n <= 0) this.packFull(`Too heavy to take the ${itemSpec(r.id)?.label ?? 'item'}`);
+        return n > 0;
+      }
+      case 'drop': {
+        let id: string | null = null;
+        let n = 1;
+        if (op.key !== undefined) {
+          const g = p.slots[op.key];
+          if (g > 0) {
+            p.slots[op.key] = -1;
+            if (p.weapon === g && p.slots.indexOf(g) < 0) {
+              p.weapon = 0;
+              cancelReload(p);
+            }
+            id = gunItem(g);
+          } else if (p.keyItems[op.key]) {
+            id = p.keyItems[op.key];
+            n = countOf(p.pack, id!);
+            takeFromPack(p, id!, n);
+          }
+        } else {
+          const s = p.pack[op.pack ?? -1];
+          if (s) {
+            id = s.id;
+            n = s.n;
+            p.pack.splice(op.pack!, 1);
+            if (countOf(p.pack, id) <= 0) for (let k = 0; k < SLOT_COUNT; k++) if (p.keyItems[k] === id) p.keyItems[k] = null;
+          }
+        }
+        if (!id) return false;
+        const wi = gunOfItem(id);
+        const label = itemSpec(id)?.label ?? id;
+        if (wi > 0 && this.mode.mode === 'onFoot') {
+          // A gun lands at your feet (you won't pick it straight back up).
+          const f = forward(p.heading);
+          const pk = this.dropWeapon(p.x + f.x * 0.9, p.z + f.z * 0.9, WEAPONS[wi].id, p.y);
+          if (pk) pk.heldOff = true;
+        }
+        this.notify(`Dropped ${label}${n > 1 ? ` x${n}` : ''}`);
+        return true;
+      }
+    }
+    return false;
   }
 
   private buy(item: ShopEntry, l: GameLocation): void {
@@ -7523,22 +7697,26 @@ export class Simulation {
     }
     const [kind, arg, n] = item.id.split(':');
     if (kind === 'none') return;
+    const p = this.player;
     if (kind === 'sell') {
-      // Sell all of that kind.
+      // Sell all of that kind from the backpack.
       const id = arg as CatchId;
-      const count = this.player.bag[id] ?? 0;
+      const count = takeFromPack(p, id, countOf(p.pack, id));
       if (count <= 0) return;
-      delete this.player.bag[id];
       if (item.price > 0) this.addCash(item.price, `Sold ${CATCHES[id].label} x${count}`);
       else this.notify(`"I'll take that off your hands." ${CATCHES[id].label} x${count} gone`);
       return;
     }
-    if (kind === 'tool' && this.player.rod) {
-      this.notify('You already have a fishing rod');
-      return;
-    }
-    if (kind === 'item' && arg === 'scanner' && this.player.scanner) {
-      this.notify('You already have a scanner');
+    // What goes into the inventory, and how many.
+    const got: { id: string; n: number } | null =
+      kind === 'item' ? { id: arg, n: 1 }
+      : kind === 'armor' ? { id: arg && Number(arg) < ARMOR_AMOUNT ? 'armor_worn' : 'armor', n: 1 }
+      : kind === 'tool' ? { id: 'rod', n: 1 }
+      : kind === 'bait' ? { id: arg === 'worms' ? 'worms' : 'lures', n: Number(n) || (arg === 'worms' ? 10 : 5) }
+      : null;
+    if (got && !isItemId(got.id)) return;
+    if (got && (got.id === 'rod' || got.id === 'scanner') && this.ownsAnywhere(got.id)) {
+      this.notify(`You already have a ${got.id === 'rod' ? 'fishing rod' : 'scanner'}`);
       return;
     }
     if (this.cash < item.price) {
@@ -7548,19 +7726,20 @@ export class Simulation {
     this.addCash(-item.price, `Bought ${item.label}`);
     if (kind === 'w') {
       const wi = Number(arg);
-      // Another of the same is fine: every gun is its own (the locker keeps duplicates).
-      const k = giveGun(this.player, wi);
-      if (k >= 0) this.notify(`${item.label} bought. Press ${k + 1} to draw it (press it again to holster)`);
-      else this.notify(`${item.label} bought and put in your gun locker (all ${CARRY_LIMIT} weapon keys are taken)`);
-    } else if (kind === 'armor') {
-      this.player.armor = Math.max(this.player.armor, arg ? Number(arg) : ARMOR_AMOUNT);
-    } else if (kind === 'tool') {
-      this.player.rod = true;
-      this.notify('Fishing rod: hold E at a quay, bank or shore facing the water to cast');
-    } else if (kind === 'bait') {
-      if (arg === 'worms') this.player.worms += Number(n) || 10;
-      else this.player.lures += Number(n) || 5;
-    } else if (kind === 'car') {
+      // Another of the same is fine: every gun is its own (stashes keep duplicates). A free key if it
+      // isn't too heavy, else the backpack, else your locker.
+      const k = freeSlot(p);
+      if (k >= 0 && canCarry(p, gunItem(wi))) {
+        giveGun(p, wi);
+        this.notify(`${item.label} bought. Press ${k + 1} to draw it (press it again to holster)`);
+      } else {
+        p.locker.push(wi);
+        if (k < 0) this.notify(`${item.label} bought and put in your gun locker (all ${CARRY_LIMIT} weapon keys are taken)`);
+        else this.packFull(`${item.label} sent to your locker (any gun store)`);
+      }
+      return;
+    }
+    if (kind === 'car') {
       const k = arg as VehicleKind;
       const f = forward(l.building.door.facing);
       const d = l.building.door;
@@ -7569,22 +7748,62 @@ export class Simulation {
       this.keyed.add(v.id);
       this.lastVehicleId = v.id;
       this.notify(`Your ${SPECS[k].label} is parked out front (keys included)`);
-    } else if (kind === 'item') {
-      this.useItem(arg as StoreItemId);
+      return;
     }
+    if (!got) return;
+    const label = itemSpec(got.id)!.label;
+    if (this.receive(got.id, got.n, true) === 'pack') {
+      const key = p.keyItems.indexOf(got.id);
+      const how = key >= 0 ? `key ${key + 1} uses it` : itemSpec(got.id)!.use === 'none' ? 'it works from there' : 'I: inventory';
+      this.notify(`${label}${got.n > 1 ? ` x${got.n}` : ''} in your backpack (${how})`);
+    } else this.packFull(`${label} sent to your locker (any gun store)`);
   }
 
-  private useItem(id: StoreItemId): void {
+  /** You own one of these somewhere: carried or in a stash. */
+  private ownsAnywhere(id: string): boolean {
+    const p = this.player;
+    return hasItem(p, id) || countOf(p.lockerItems, id) > 0 || countOf(p.home.items, id) > 0;
+  }
+
+  /**
+   * What using one of an item does (from the backpack: a key or the inventory screen). Returns false
+   * (and the item is kept) if it would do nothing now: a first aid kit at full health, a vest no
+   * better than the one you're wearing, a repair kit with no car of yours about.
+   */
+  private useItem(id: string): boolean {
     const p = this.player;
     const last = this.vehicleById(this.lastVehicleId);
-    switch (id) {
+    if (isCatchId(id)) {
+      const c = CATCHES[id];
+      if (c.food <= 0) return false;
+      p.hunger = Math.min(100, p.hunger + c.food);
+      this.notify(`Ate the ${c.label}`);
+      return true;
+    }
+    const armour = ARMOUR_ITEMS[id];
+    if (armour) {
+      if (p.armor >= armour) {
+        this.notify('You already have armour on as good as that');
+        return false;
+      }
+      p.armor = armour;
+      this.notify(`Put on the ${itemSpec(id)!.label}`);
+      return true;
+    }
+    switch (id as StoreItemId) {
       case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); p.hunger = Math.min(100, p.hunger + 20); break;
       case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); p.energy = Math.min(100, p.energy + 35); break;
       case 'hotdog': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 25); p.hunger = Math.min(100, p.hunger + 30); break;
       case 'donut': p.health = Math.min(PLAYER_MAX_HEALTH, p.health + 40); p.buffs.speed = Math.max(p.buffs.speed, 15); p.hunger = Math.min(100, p.hunger + 30); break;
       case 'sandwich': p.hunger = Math.min(100, p.hunger + 55); break;
       case 'coffee': p.energy = Math.min(100, p.energy + 30); break;
-      case 'medkit': p.health = PLAYER_MAX_HEALTH; break;
+      case 'medkit':
+        if (p.health >= PLAYER_MAX_HEALTH) {
+          this.notify("You're not hurt");
+          return false;
+        }
+        p.health = PLAYER_MAX_HEALTH;
+        break;
       case 'disguise':
         p.buffs.disguise = 180;
         this.disguisedAt = this.time;
@@ -7593,7 +7812,6 @@ export class Simulation {
         if (this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && !this.liveFix) this.anonymous = true;
         break;
       case 'adrenaline': p.buffs.damage = 45; break;
-      case 'scanner': p.scanner = true; break;
       case 'scratcher': {
         const prize = scratcherPrize(this.rng.next());
         if (prize > 0) this.addCash(prize, prize >= 1000 ? 'JACKPOT scratcher!' : 'Scratcher win');
@@ -7601,20 +7819,28 @@ export class Simulation {
         break;
       }
       case 'repair':
-        if (last && last.alive) {
-          last.health = last.spec.maxHealth;
-          last.burning = 0;
-          // New panels, bumpers, mirrors and lamps.
-          last.parts.fill(0);
-          last.dragging = 0;
-          this.notify(`${last.spec.label} repaired`);
-        } else this.notify('No car to repair. Money well spent');
+        if (!last || !last.alive) {
+          this.notify('No car of yours to repair');
+          return false;
+        }
+        last.health = last.spec.maxHealth;
+        last.burning = 0;
+        // New panels, bumpers, mirrors and lamps.
+        last.parts.fill(0);
+        last.dragging = 0;
+        this.notify(`${last.spec.label} repaired`);
         break;
       case 'nitro':
-        if (last && last.alive) last.nitro = 1;
+        if (!last || !last.alive) {
+          this.notify('No car of yours to fill with nitro');
+          return false;
+        }
+        last.nitro = 1;
         break;
       case 'cigars': this.notify('You look incredible'); break;
+      default: return false;
     }
+    return true;
   }
 
   private stepPopulation(dt: number): void {
@@ -8146,18 +8372,19 @@ export class Simulation {
     this.surrendered = false;
     this.player = {
       ...createPlayer(loc.x, loc.z, loc.facing),
-      // Arrested: the guns you had on you are confiscated; your locker is untouched.
-      slots: kind === 'cuffed' ? new Array<number>(SLOT_COUNT).fill(-1) : [...this.player.slots],
+      // Arrested: the guns you had on you (keys and backpack) are confiscated; everything else you carry,
+      // your locker and your home stash are untouched. Killed: you keep it all.
+      slots: [...this.player.slots],
       locker: this.player.locker,
-      scanner: this.player.scanner,
-      rod: this.player.rod,
-      worms: this.player.worms,
-      lures: this.player.lures,
-      bag: this.player.bag,
+      lockerItems: this.player.lockerItems,
+      home: this.player.home,
+      keyItems: [...this.player.keyItems],
+      pack: this.player.pack,
       hunger: Math.max(40, this.player.hunger),
       energy: Math.max(40, this.player.energy),
     };
     this.player.health = PLAYER_MAX_HEALTH;
+    if (kind === 'cuffed') confiscateGuns(this.player);
     this.ensureSidearm();
     this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
     this.wanted.clear();
