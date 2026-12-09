@@ -97,7 +97,7 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
 - Left thumb: floating stick (rim = sprint; driving: steer, push well up/down = gas/brake). Right thumb: drag to look,
   FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
   RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
-  with the prompt's verb). Pause / map / phone beside the minimap. Shop and locker rows, phone apps (tap, tap again to
+  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, phone apps (tap, tap again to
   confirm, swipe) and the full map (drag, pinch, ✕) are tappable.
 - Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
   Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables.
@@ -524,15 +524,29 @@ Stores, gun stores and dealerships open their menu only after you talk to the cl
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
 Clerks carry a little cash (looting one never gives items or guns).
-Weapons: nine slots on keys 1-9 (`player.slots`, a WEAPONS index or -1), one gun each, duplicates allowed (two
-pistols are two guns); the key of the drawn gun, or an empty key, holsters (fists take no slot); Q cycles fists then
-each filled key. A new gun goes on the first free key (2..9, then 1), else into the locker. Gun locker
-(`player.locker`, a list: every gun you own and don't carry, duplicates kept) in every gun store (one shared stash):
-T at the locker, Q picks a gun in it, a number key puts the picked gun on that key (the gun there swaps into the
-locker); with nothing picked a number key puts that key's gun away (`stashSlot` / `takeFromLocker` in `player.ts`).
-Arrest confiscates every carried gun; the locker is safe. Old saves (`owned` / `carried` flags) are migrated by
-`migrateGuns` (carried guns onto keys 2.. in catalogue order, the rest into the locker); saves still write the old
-flags too.
+Inventory (`src/systems/inventory.ts`, pure, `tests/backpack.test.ts`): every item has an id, kind (gun / food / fish /
+valuable / junk / tool / consumable / gear), weight, stack size and use (draw / eat / drink / heal / wear / apply /
+none): guns, food and drink, catches, the first aid kit, armour (`armor`, `armor_worn`), the disguise kit, scanner,
+repair / nitro kits, scratchers, the rod and bait. The backpack (`player.pack`, stacks) is weight-limited
+(`PACK_LIMIT` 40 kg; the guns on your keys count): over it nothing more is picked up and the one-line prompt says
+so (`sim.invNote`). Shop buys go into the backpack (nothing is used on the spot), full: into the locker. Gear works
+from the backpack (scanner, rod). Guns never go in the backpack: a gun you carry is on a key, the rest in a stash.
+Keys 1-9: `player.slots` (a gun: WEAPONS index or -1) or `player.keyItems` (a backpack item id; never both on one
+key). A gun key draws, the drawn gun's key or an empty key holsters (fists take no slot); an item key uses one (eat,
+drink, heal, put on armour: `sim.useFromPack`; kept if it would do nothing, e.g. a first aid kit at full health);
+Q cycles fists then each gun key. A new gun goes on the first free key (2..9, then 1) if it isn't too heavy, else
+into the locker. Stashes (no weight limit, duplicates kept): the locker, the same in every gun store (guns
+`player.locker`, items `player.lockerItems`), and home, the same in every home you own (`player.home`);
+`sim.stashHere()` is the one you're inside. The old locker menu still works (T at the locker, Q picks a gun, a
+number key puts it on that key / with nothing picked puts that key's gun away: `stashSlot` / `takeFromLocker`).
+Inventory screen (`inventoryUi.ts`): I or Tab (the phone's Bag app, a bag button on touch), pauses like the full
+map and frees the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
+the stash or back, 1-9 puts the selection on that key, Use / Store / Take / Drop (a dropped gun lands at your
+feet). All changes go through `sim.inventoryOp` (also `PlayerAction` `inv`). Arrest confiscates every gun on your
+keys; the rest of the backpack and both stashes are safe; death keeps everything (only hot cash is lost). Saves:
+`pack`, `keyItems`, `lockerItems`, `home`; older saves migrate (`migrateGuns` for `owned` / `carried` flags,
+`migrateItems` for the `scanner` / `rod` / `worms` / `lures` flags and the old fishing `bag`), and all the old
+fields are still written.
 Shops are spread over the whole map (`locations.ts`: farthest-point coverage after the hand-placed ones, no Rng
 draws): a gun store within ~500 m of anywhere on land, a corner shop within ~300 m, a dealership within ~750 m
 (`tests/shopcoverage.test.ts`). Gun prices are street prices (`GUN_PRICE_CAP` $6,000 except the commented
@@ -542,8 +556,9 @@ Fishing (`src/systems/fishing.ts`, pure, `tests/fishing.test.ts`): bait & tackle
 lures) by the water. With the rod and no gun out, hold E facing water (`sim.fishableWater()`: a quay, bank, the
 pier, a lake shore, the bay) to cast; a bite comes after `biteDelay` and you strike with E within `BITE_WINDOW`.
 `rollCatch` by water (sea / river / canal / lake), hour (eels and catfish at night) and bait: common and rare fish,
-junk, now and then a valuable (ring, watch). Catches go in `player.bag` (saved); eat fish from the phone's Bag app
-(`service` action `eat:<id>`). Pawn shops (`pawn`) buy anything from the bag (fish at 40%, valuables 60%) and sell
+junk, now and then a valuable (ring, watch). Rod and bait are backpack items; catches go into the backpack (too
+heavy: you let it go, and the prompt says so); eat fish like any food (a key, the inventory screen, `sim.eat`, the
+old `service` action `eat:<id>`). Pawn shops (`pawn`) buy any catch in the backpack (fish at 40%, valuables 60%) and sell
 six used things that change daily (`pawnStock`: cheaper second-hand guns, worn armour, a used scanner...); the
 Wharf Fish Market (`fishmarket`) pays full price for fish only. Sell rows are `ShopEntry.sell`.
 
@@ -562,7 +577,8 @@ stars, one objective line, one context prompt, minimap). The minimap uses drawn 
 (`src/systems/mapDraw.ts`), and only shows places nearby: inside the circle, plus the nearest of each kind
 within 230 m pinned small to the rim (`nearbyPlaces` in `mapIcons.ts`, pure + tested). M opens the full city
 map (`fullmap.ts`: pauses the game, mouse pans, wheel zooms, legend); N mutes. Status icons (hunger, tiredness, buffs) appear
-only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P).
+only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
+lives in the inventory screen (I / Tab).
 
 ## Conversations
 
@@ -722,7 +738,7 @@ dealership (and body shop) and the hospital is open 24/7.
 Hunger and energy drain over time. Starving never does damage: sprint is 20% slower and energy drains 20%
 faster. Exhaustion blocks sprinting. Bank
 money is safe from death/arrest; transfers need an ATM (inside a store or the bank). Owned homes have a
-bed: hold E beside it to sleep 8 hours, heal and save (not while wanted).
+bed: hold E beside it to sleep 8 hours, heal and save (not while wanted), and a stash (inventory, I).
 
 ## Conventions
 
