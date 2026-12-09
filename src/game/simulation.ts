@@ -286,6 +286,9 @@ export function bodyPart(y: number, side: number, crouched = false): keyof typeo
 
 /** Ids of the clerks of the shops added by the coverage pass (their own range and Rng stream). */
 const EXTRA_CLERK_ID = 2_000_000;
+/** The added shops' clerks are in the world within this distance of you (m), and gone past EXTRA_CLERK_FAR. */
+const EXTRA_CLERK_NEAR = 200;
+const EXTRA_CLERK_FAR = 260;
 
 export class Simulation {
   readonly bus = new EventBus();
@@ -491,8 +494,9 @@ export class Simulation {
       }
       for (const s of this.city.base.heliSpots) this.milHelis.push(this.parkedMilHeli(s.x, s.z, s.heading));
     }
-    // Clerks behind every shop counter.
-    for (const l of this.locations) this.spawnClerk(l.building, l.extra);
+    // Clerks behind every shop counter (the added shops' only while you're near: stepExtraClerks).
+    for (const l of this.locations) if (!l.extra) this.spawnClerk(l.building);
+    this.stepExtraClerks();
     this.populate(true);
     // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
     // second of play (it was a 30-50 ms step).
@@ -503,6 +507,36 @@ export class Simulation {
   private kerbSpots(): CurbSpot[] {
     const stations = this.stations.map((l) => ({ ...this.stationKerb(l), r: 50 }));
     return curbSpots(this.city, [...this.locations.map((l) => ({ x: l.building.door.x, z: l.building.door.z })), ...stations, ...this.pumps]);
+  }
+
+  /** The added shops' clerks that are in the world now (see stepExtraClerks). */
+  private readonly extraClerks = new Map<GameLocation, PedState>();
+
+  /**
+   * The ~50 shops added across the wider city have their clerk only while you're within EXTRA_CLERK_NEAR
+   * (all of them standing at their counters at once put ~50 more people in every per-step loop: +20% step
+   * time). One goes home once you're past EXTRA_CLERK_FAR; a dead one is replaced, like the others, once
+   * you're 120 m away. A cheap distance check per shop, no allocation.
+   */
+  private stepExtraClerks(): void {
+    for (const l of this.locations) {
+      if (!l.extra || !l.building.clerk) continue;
+      const c = l.building.clerk;
+      const d = dist(c.x, c.z, this.px, this.pz);
+      const p = this.extraClerks.get(l);
+      if (p && (d > EXTRA_CLERK_FAR || (!p.alive && d >= 120))) {
+        // Home for the day (alive), or a body that's been dealt with (dead, far enough away).
+        if (p.alive || d >= 120) {
+          const i = this.peds.indexOf(p);
+          if (i >= 0) this.peds.splice(i, 1);
+        }
+        this.extraClerks.delete(l);
+      }
+      if (!this.extraClerks.has(l) && d < EXTRA_CLERK_NEAR) {
+        const q = this.spawnClerk(l.building, true);
+        if (q) this.extraClerks.set(l, q);
+      }
+    }
   }
 
   private spawnClerk(b: import('../world/city').Building, extra = false): PedState | null {
@@ -671,7 +705,7 @@ export class Simulation {
       // Optional state, declared up front so every person has the same object shape (the per-step
       // loops over everyone stay monomorphic instead of seeing a dozen hidden classes).
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
-      coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, gang: undefined, post: undefined,
+      coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, restX: NaN, restZ: NaN, gang: undefined, post: undefined,
       gun: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined,
     };
     this.peds.push(p);
@@ -7044,12 +7078,13 @@ export class Simulation {
     // Clerks come back once you are far away.
     for (const l of this.locations) {
       const b = l.building;
-      if (!b.clerk || dist(b.clerk.x, b.clerk.z, this.px, this.pz) < 120) continue;
+      if (l.extra || !b.clerk || dist(b.clerk.x, b.clerk.z, this.px, this.pz) < 120) continue;
       if (this.clerksIn(b).length === 0) {
         this.peds = this.peds.filter((p) => !(p.fixed && dist(p.fixed.x, p.fixed.z, b.clerk!.x, b.clerk!.z) < 0.5));
-        this.spawnClerk(b, l.extra);
+        this.spawnClerk(b);
       }
     }
+    this.stepExtraClerks();
     // Police.
     const stars = this.wanted.stars;
     const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock');

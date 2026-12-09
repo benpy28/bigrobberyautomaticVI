@@ -92,6 +92,9 @@ export interface PedState {
   hurtTorso?: number;
   /** Survived a head wound (a graze from a light gun). */
   hurtHead?: boolean;
+  /** Where integrate last left them (it skips the ground / wall checks while they stand still there). */
+  restX?: number;
+  restZ?: number;
   /** Crew member (index into GANGS) and the corner they hang out on. */
   gang?: number;
   post?: { x: number; z: number };
@@ -331,6 +334,9 @@ export const PED_DECEL = 7;
 
 export function integrate(p: PedState, tvx: number, tvz: number, dt: number, city: City): void {
   if (p.hurtTorso) p.hurtTorso = Math.max(0, p.hurtTorso - TORSO_HURT_DECAY * dt);
+  // Standing still exactly where the last step left them (a clerk at the counter, someone idling): nothing
+  // moves, so the ground, water and wall checks would give the same answer again. Skip them.
+  if (tvx === 0 && tvz === 0 && p.vx === 0 && p.vz === 0 && p.x === p.restX && p.z === p.restZ) return;
   if (p.limp) {
     tvx *= 1 - p.limp;
     tvz *= 1 - p.limp;
@@ -361,6 +367,8 @@ export function integrate(p: PedState, tvx: number, tvz: number, dt: number, cit
   wallPed = p;
   city.forEachSolidNear(p.x, p.z, 1, p.y + 0.3, p.y + 1.7, pushOffWall);
   wallPed = null;
+  p.restX = p.x;
+  p.restZ = p.z;
 }
 
 /** integrate's per-solid push-out (module-level: it runs for every person every step, no closure per call). */

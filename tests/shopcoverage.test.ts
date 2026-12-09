@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { City, DistrictId } from '../src/world/city';
+import { Simulation } from '../src/game/simulation';
+import { emptyInput } from '../src/core/input';
 
 const SEEDS = [1, 7, 21];
 
@@ -55,5 +57,24 @@ describe('shops everywhere', () => {
         expect(l.building.clerk, `${l.kind} ${l.id}`).toBeTruthy();
       }
     }
+  });
+});
+
+describe('clerks of the added shops', () => {
+  it('are behind the counter while you are near, and gone home when you are far', () => {
+    const sim = new Simulation(7);
+    const extra = sim.locations.filter((l) => l.extra && l.building.clerk);
+    expect(extra.length).toBeGreaterThan(20);
+    const clerkAt = (l: (typeof extra)[number]) =>
+      sim.peds.some((p) => p.fixed && p.alive && Math.hypot(p.fixed.x - l.building.clerk!.x, p.fixed.z - l.building.clerk!.z) < 0.5);
+    const near = (l: (typeof extra)[number]) => Math.hypot(l.building.clerk!.x - sim.player.x, l.building.clerk!.z - sim.player.z);
+    for (const l of extra) expect(clerkAt(l), `${l.name} at ${near(l).toFixed(0)} m`).toBe(near(l) < 200);
+    // Go to a far one: its clerk is there; the ones you left go home.
+    const far = extra.reduce((a, b) => (near(a) > near(b) ? a : b));
+    sim.player.x = far.x;
+    sim.player.z = far.z;
+    sim.step(emptyInput(), 1 / 60);
+    expect(clerkAt(far)).toBe(true);
+    for (const l of extra) if (near(l) > 260) expect(clerkAt(l)).toBe(false);
   });
 });

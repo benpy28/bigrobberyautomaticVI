@@ -167,6 +167,13 @@ describe('selling and eating', () => {
     const p = sim as unknown as Priv;
     sim.player.bag = { seabass: 2, gold_ring: 1, boot: 1 };
     const pawn = sim.locations.find((l) => l.kind === 'pawn')!;
+    // Be there (the added shops' clerks are only in while you're near).
+    const goTo = (l: { x: number; z: number }) => {
+      sim.player.x = l.x;
+      sim.player.z = l.z;
+      sim.step(emptyInput(), 1 / 60);
+    };
+    goTo(pawn);
     const rows = p.sellEntries('pawn');
     expect(rows.length).toBe(3);
     const cash0 = sim.cash;
@@ -178,6 +185,7 @@ describe('selling and eating', () => {
     const fm = p.sellEntries('fishmonger');
     expect(fm.map((e) => e.id)).toEqual(['sell:seabass']);
     const market = sim.locations.find((l) => l.kind === 'fishmarket')!;
+    goTo(market);
     p.buy(fm[0], market);
     expect(sim.player.bag).toEqual({ gold_ring: 1 });
   });
