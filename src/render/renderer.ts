@@ -39,7 +39,8 @@ import { canvasFreeing, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
-import { UltraPipeline } from './ultra';
+import { ROOM_SLOTS, UltraPipeline } from './ultra';
+import { CEILING } from '../world/interiors';
 import { boot, crumb } from './bootTrail';
 import { gpuTally } from './gpuTally';
 import { LAMP_LIGHT_RANGE } from './water';
@@ -1328,6 +1329,7 @@ export class GameRenderer {
       this.psky!.prepare(this.renderer);
       this.updateLampLights(this.sky.night, frameDt);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
+      if (w.kind === 'rain') this.nearRooms();
       const pv = sim.playerVehicle;
       // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
       if (jump) this.cine.resetExposure();
@@ -2022,6 +2024,45 @@ export class GameRenderer {
       for (const q of sim.peds) live.add(q.id);
       for (const id of this.woundSets.keys()) if (!live.has(id)) this.woundSets.delete(id);
     }
+  }
+
+  private roomBox = new Float32Array(ROOM_SLOTS * 4);
+  private roomY = new Float32Array(ROOM_SLOTS * 2);
+  private roomD = new Float32Array(ROOM_SLOTS);
+  private roomAt = new THREE.Vector3(Infinity, 0, 0);
+  /**
+   * Ultra in the rain: tell the light pass which ground-floor rooms are nearest the camera, so their
+   * floors get no wet-street reflections (ultra.ts setRooms). Redone after the camera moves 3 m.
+   */
+  private nearRooms(): void {
+    const c = this.camera.position;
+    if (c.distanceToSquared(this.roomAt) < 9) return;
+    this.roomAt.copy(c);
+    const D = this.roomD;
+    let n = 0;
+    for (const b of this.sim.city.buildings) {
+      const dx = Math.max(b.box.minX - c.x, 0, c.x - b.box.maxX);
+      const dz = Math.max(b.box.minZ - c.z, 0, c.z - b.box.maxZ);
+      const d = dx * dx + dz * dz;
+      if (d > 90 * 90) continue;
+      if (n === ROOM_SLOTS && d >= D[n - 1]) continue;
+      // insertion into the sorted list (nearest first)
+      let i = n < ROOM_SLOTS ? n++ : n - 1;
+      while (i > 0 && D[i - 1] > d) {
+        D[i] = D[i - 1];
+        this.roomBox.copyWithin(i * 4, (i - 1) * 4, i * 4);
+        this.roomY.copyWithin(i * 2, (i - 1) * 2, i * 2);
+        i--;
+      }
+      D[i] = d;
+      this.roomBox[i * 4] = b.box.minX;
+      this.roomBox[i * 4 + 1] = b.box.minZ;
+      this.roomBox[i * 4 + 2] = b.box.maxX;
+      this.roomBox[i * 4 + 3] = b.box.maxZ;
+      this.roomY[i * 2] = b.base - 0.5;
+      this.roomY[i * 2 + 1] = b.base + Math.min(b.height, CEILING) - 0.05;
+    }
+    this.cine?.setRooms(this.roomBox, this.roomY, n);
   }
 
   private heliBurnt = false;

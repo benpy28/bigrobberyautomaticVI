@@ -278,6 +278,9 @@ class NormalPass extends Pass {
  *    really there (buildings, lamps, cars), fading back to the sky where the ray leaves the screen;
  *  - aerial perspective: height haze whose colour is the sky behind it, read from the sky table.
  */
+/** How many nearby rooms the light pass keeps the wet reflections out of. */
+export const ROOM_SLOTS = 12;
+
 const LightShader = {
   name: 'PhotoLight',
   uniforms: {
@@ -303,12 +306,25 @@ const LightShader = {
     uFrame: { value: 0 },
     uDebug: { value: 0 },
     uNight: { value: 0 },
+    // The ground-floor rooms nearest the camera (minX, minZ, maxX, maxZ; floor and ceiling height):
+    // no wet-road reflections in there (setRooms).
+    uRooms: { value: Array.from({ length: ROOM_SLOTS }, () => new THREE.Vector4(0, 0, 0, 0)) },
+    uRoomY: { value: Array.from({ length: ROOM_SLOTS }, () => new THREE.Vector2(0, -1)) },
   },
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
     #include <packing>
     ${SKY_AIR_GLSL}
     uniform float uDebug, uNight;
+    uniform vec4 uRooms[${ROOM_SLOTS}];
+    uniform vec2 uRoomY[${ROOM_SLOTS}];
+    bool inRoom(vec3 w) {
+      for (int i = 0; i < ${ROOM_SLOTS}; i++) {
+        vec4 r = uRooms[i];
+        if (w.x > r.x && w.x < r.z && w.z > r.y && w.z < r.w && w.y > uRoomY[i].x && w.y < uRoomY[i].y) return true;
+      }
+      return false;
+    }
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
     uniform sampler2D tNormal;
@@ -369,8 +385,10 @@ const LightShader = {
         return;
       }
 
-      // Wet ground: screen-space reflections.
-      if (uWet > 0.01 && nW.y > 0.7) {
+      // Wet ground: screen-space reflections. Not on floors indoors: the sky-swap and puddle test are for
+      // the rained-on street, and on a room's boards they came and went with the view (lamps mirrored,
+      // the floor darkened where the ray left the screen).
+      if (uWet > 0.01 && nW.y > 0.7 && !inRoom(world)) {
         vec3 V = normalize(P);
         float NoV = max(dot(nV, -V), 0.0);
         float F = 0.03 + 0.97 * pow(1.0 - NoV, 5.0);
@@ -802,6 +820,21 @@ export class UltraPipeline {
   }
 
   /** Debug switches (browser console: `game.view.cine.set({ gi: false })`). Skipped passes stay off. */
+  /**
+   * The ground-floor rooms nearest the camera, as flat arrays: box[i*4..] = minX, minZ, maxX, maxZ and
+   * y[i*2..] = floor, ceiling (n of them, at most ROOM_SLOTS). Fragments inside get no wet reflection.
+   */
+  setRooms(box: Float32Array, y: Float32Array, n: number): void {
+    const R = this.light.uniforms.uRooms.value as THREE.Vector4[];
+    const Y = this.light.uniforms.uRoomY.value as THREE.Vector2[];
+    for (let i = 0; i < ROOM_SLOTS; i++) {
+      if (i < n) {
+        R[i].set(box[i * 4], box[i * 4 + 1], box[i * 4 + 2], box[i * 4 + 3]);
+        Y[i].set(y[i * 2], y[i * 2 + 1]);
+      } else Y[i].set(0, -1);
+    }
+  }
+
   set(o: { gi?: boolean; taa?: boolean; ssr?: boolean; ao?: boolean; debug?: number }): void {
     if (o.debug !== undefined) this.light.uniforms.uDebug.value = o.debug;
     if (o.gi !== undefined) this.gi.enabled = o.gi && !this.skipped.has('gi');
