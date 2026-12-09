@@ -39,7 +39,7 @@ import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { CrowdGrid, VehicleGrid } from '../ai/crowd';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
-import { RoofProps } from '../world/roofProps';
+import { RoofProps, ROOF_RAY_ALL, ROOF_RAY_ROUNDS } from '../world/roofProps';
 import { StreetProps, strikeDamage, strikeKnocksDown, strikePath, PROP_MASS } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
 import { Foliage } from '../world/foliage';
@@ -1118,7 +1118,8 @@ export class Simulation {
       const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, 1);
       if (t >= 0 && t < 1) blocked = true;
     });
-    return !blocked;
+    // What stands on the roofs (plant, tanks, parapets, billboards: roofProps.ts) hides you too.
+    return !blocked && this.roofProps.rayBlock(ax, ay, az, dx, dy, dz, 1, ROOF_RAY_ALL) >= 1;
   }
 
   private policeCarSees(u: PoliceUnit, v: VehicleState): boolean {
@@ -2380,7 +2381,9 @@ export class Simulation {
     // A thick hedge stops a round (foliage.ts); shrubs don't.
     tMax = this.foliage.stopsRound(ox, oy, oz, dx, dy, dz, tMax, this.groundAt);
     // So do tree trunks, lamp and signal poles, by their real radius (knockdown.ts).
-    return this.streetProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax);
+    tMax = this.streetProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax);
+    // And what stands on the roofs (roofProps.ts).
+    return this.roofProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax, ROOF_RAY_ROUNDS);
   }
 
   private hitscan(s: ShotRequest): void {
@@ -3980,6 +3983,11 @@ export class Simulation {
     if (tp < best) {
       best = tp;
       r.kind = 'prop';
+    }
+    const tr = this.roofProps.rayBlock(ax, ay, az, dx, dy, dz, best, ROOF_RAY_ROUNDS);
+    if (tr < best) {
+      best = tr;
+      r.kind = 'wall';
     }
     const hl = Math.hypot(dx, dz) || 1e-6;
     const hx = dx / hl;
