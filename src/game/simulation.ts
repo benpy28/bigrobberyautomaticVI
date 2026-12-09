@@ -7650,6 +7650,11 @@ export class Simulation {
         if (op.key !== undefined) {
           const g = p.slots[op.key];
           if (g > 0) {
+            // A gun is put down on the ground, not thrown out of a car or into the water.
+            if (this.mode.mode !== 'onFoot' || this.riding || p.swimming) {
+              this.notify('Put a gun down on foot, on dry ground');
+              return false;
+            }
             p.slots[op.key] = -1;
             if (p.weapon === g && p.slots.indexOf(g) < 0) {
               p.weapon = 0;

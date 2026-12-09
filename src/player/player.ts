@@ -621,6 +621,7 @@ export function takeFromLocker(p: PlayerState, i: number, slot: number): boolean
   p.locker.splice(i, 1);
   if (p.slots[slot] >= 0) stashSlot(p, slot);
   p.slots[slot] = g;
+  if (p.keyItems) p.keyItems[slot] = null; // a gun replaces an item on that key (the item stays in the backpack)
   return true;
 }
 

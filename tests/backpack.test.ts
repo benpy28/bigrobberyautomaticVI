@@ -355,6 +355,35 @@ describe('in the game', () => {
     expect(sim.inventoryOp({ op: 'store', pack: 0 })).toBe(false);
   });
 
+  it('drop a gun: it lands at your feet and is not picked straight back up; a dropped item is gone', () => {
+    const sim = new Simulation(5);
+    sim.peds = [];
+    const p = sim.player;
+    p.pack = [{ id: 'cigars', n: 3 }];
+    expect(sim.inventoryOp({ op: 'drop', key: 1 })).toBe(true); // the pistol
+    expect(p.slots[1]).toBe(-1);
+    const pk = sim.pickups.find((x) => x.kind === 'weapon' && x.weapon === W('pistol'))!;
+    expect(pk).toBeTruthy();
+    for (let i = 0; i < 30; i++) sim.step(emptyInput(), DT);
+    expect(pk.taken).toBe(0); // still there
+    expect(sim.inventoryOp({ op: 'drop', pack: 0 })).toBe(true);
+    expect(p.pack).toEqual([]);
+  });
+
+  it('a gun from the locker menu onto an item key: the item comes off the key, stays in the backpack', () => {
+    const sim = new Simulation(41);
+    const p = sim.player;
+    p.pack = [{ id: 'coffee', n: 1 }];
+    p.keyItems[4] = 'coffee';
+    p.locker.push(W('smg'));
+    inGunStore(sim);
+    sim.step({ ...emptyInput(), talk: true }, DT);
+    sim.step({ ...emptyInput(), digit: 4 }, DT);
+    expect(p.slots[4]).toBe(W('smg'));
+    expect(p.keyItems[4]).toBe(null);
+    expect(countOf(p.pack, 'coffee')).toBe(1);
+  });
+
   it('a home you own has a stash too', () => {
     const sim = new Simulation(7);
     const b = sim.homeListings()[0].building;
