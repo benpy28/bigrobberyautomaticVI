@@ -1853,6 +1853,7 @@ export class GameRenderer {
     this.buildNewVehicles();
     // (before the burnt look is decided: a boat that sank keeps its paint)
     this.effects.sinks.update(sim.vehicles, sim.explosions, sim.time);
+    holePlaceLeft = HOLE_PLACE_BUDGET;
     for (const v of sim.vehicles) {
       seen.add(v.id);
       const m = this.vehicles.get(v.id);
@@ -1987,7 +1988,7 @@ export class GameRenderer {
           }
         }
       }
-      applyDamage(m, v);
+      applyDamage(m, v, camD);
       // Lamps follow use (carLamps.ts); the nearest lit cars get a real beam.
       // (a bus pulled over by the police with you on board sits there with its hazards on)
       const lit = updateLamps(m, v, lampEnv, sim.traffic.get(v.id)?.turnSignal ?? 0, sim.pulledOver === v.id);
@@ -2727,41 +2728,99 @@ function glassSide(p: THREE.Vector3, _halfL: number, halfW: number): number {
  * Bullet holes on the drawn body (carHoles.ts): each sim hole is cast onto the model's own surface (a
  * dark puncture in a chipped-paint ring, or in a frosted star in glass); with no surface there it
  * isn't drawn. Ultra's lofted bodies map the sim's height bands onto their own belt and roof first.
+ *
+ * Hole placements (surface ray casts) allowed per frame, across all cars. Placing is a ray cast into
+ * the whole drawn body, and a 5-star shoot-out hits dozens of cars a second: re-casting every hole on
+ * a car each time it took one more (48 kept) cost ~150 ms a frame. Holes are placed one by one, only
+ * new or moved ones, a few a frame, and only on cars near the camera (3 cm holes don't show past that).
  */
-function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
+const HOLE_PLACE_BUDGET = 6;
+const HOLE_PLACE_RANGE = 70;
+let holePlaceLeft = HOLE_PLACE_BUDGET;
+
+function addBulletHoles(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState, camD: number): void {
   const shown: THREE.Mesh[] = (m.body.userData.holes ??= []);
-  if (shown.length === v.holes.length && (shown.length === 0 || m.body.userData.holeHead === v.holes[0])) return;
-  for (const h of shown) h.parent?.remove(h);
-  shown.length = 0;
-  m.body.userData.holeHead = v.holes[0];
+  const map: Map<object, THREE.Mesh> = (m.body.userData.holeMap ??= new Map());
+  const stale: Set<THREE.Mesh> = (m.body.userData.holeStale ??= new Set());
+  const miss: Set<object> = (m.body.userData.holeMiss ??= new Set());
+  // The sim only pushes new holes and shifts the oldest off, so same count + same first and last =
+  // same holes. Nothing new, nothing gone, nothing to re-cast after a dent: the usual case, no work.
+  const n = v.holes.length;
+  if (n === 0 && map.size === 0) return;
+  const first = n ? v.holes[0] : null;
+  const lastH = n ? v.holes[n - 1] : null;
+  const firstKnown = first !== null && (map.has(first) || miss.has(first));
+  if (stale.size === 0 && map.size + miss.size === n && (n === 0 || (firstKnown && (map.has(lastH!) || miss.has(lastH!))))) return;
+  // Far off (3 cm holes don't show) or out of budget this frame: leave it for later.
+  if (camD > HOLE_PLACE_RANGE || holePlaceLeft <= 0) return;
+  // Drop holes the sim no longer keeps (oldest shifted off).
+  if (map.size + miss.size > n || (n && !firstKnown)) {
+    const keep = new Set<object>(v.holes);
+    for (const [h, mesh] of map) {
+      if (keep.has(h)) continue;
+      mesh.parent?.remove(mesh);
+      map.delete(h);
+      stale.delete(mesh);
+    }
+    for (const h of miss) if (!keep.has(h)) miss.delete(h);
+  }
   const sp = v.spec;
   const targets: THREE.Mesh[] = (m.body.userData.holeTargets ??= holeTargets(m.body));
   for (const h of v.holes) {
-    const hole = new THREE.Mesh(BOX, HOLE_BODY);
-    hole.userData.hole = true;
-    m.body.add(hole);
+    if (holePlaceLeft <= 0) break;
+    let hole = map.get(h);
+    if (hole && !stale.has(hole)) continue;
+    if (!hole && miss.has(h)) continue;
+    holePlaceLeft--;
+    const fresh = !hole;
+    if (!hole) {
+      hole = new THREE.Mesh(BOX, HOLE_BODY);
+      hole.userData.hole = true;
+      m.body.add(hole);
+    }
+    stale.delete(hole);
     const ok = m.placeHole ? m.placeHole(hole, h, targets) : placeHoleOnSurface(m.body, targets, hole, h.side, h.x, h.y, h.z, sp.width, sp.length, sp.height);
     if (!ok) {
       m.body.remove(hole);
+      map.delete(h);
+      miss.add(h);
       continue;
     }
+    if (fresh) map.set(h, hole);
     hole.userData.base = { p: hole.position.clone(), s: hole.scale.clone(), m: hole.material, hole: true };
-    shown.push(hole);
   }
+  rebuildShown(shown, map);
 }
 
-function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState): void {
+/** userData.holes (read by doorRig / vehicleLod) mirrors the placed holes, oldest first. */
+function rebuildShown(shown: THREE.Mesh[], map: Map<object, THREE.Mesh>): void {
+  if (shown.length === map.size) {
+    let i = 0;
+    let same = true;
+    for (const mesh of map.values()) if (shown[i++] !== mesh) (same = false);
+    if (same) return;
+  }
+  shown.length = 0;
+  for (const mesh of map.values()) shown.push(mesh);
+}
+
+function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleState, camD: number): void {
   const d = v.damage;
   let lamps = 0;
   for (let i = 14; i < 18; i++) if (v.parts[i] >= 0.4) lamps |= 1 << i;
   const key = `${d.front.toFixed(2)}|${d.rear.toFixed(2)}|${d.left.toFixed(2)}|${d.right.toFixed(2)}|${v.glass}|${lamps}`;
   if (m.body.userData.dmgKey === key) {
-    addBulletHoles(m, v);
+    addBulletHoles(m, v, camD);
     return;
   }
   m.body.userData.dmgKey = key;
-  // the panels move: the holes are cast onto them again afterwards
-  m.body.userData.holeHead = undefined;
+  // the panels move: the holes are cast onto them again (a few a frame, see HOLE_PLACE_BUDGET)
+  const map = m.body.userData.holeMap as Map<object, THREE.Mesh> | undefined;
+  if (map?.size) {
+    const stale: Set<THREE.Mesh> = (m.body.userData.holeStale ??= new Set());
+    for (const mesh of map.values()) stale.add(mesh);
+  }
+  (m.body.userData.holeMiss as Set<object> | undefined)?.clear();
   const halfL = v.spec.length / 2;
   const halfW = v.spec.width / 2;
   for (const child of m.body.children) {
@@ -2795,7 +2854,7 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
     else if (base.m === GLASS_MAT && (Math.max(d.front, d.rear, d.left, d.right) > 0.5 || (v.glass & glassSide(base.p, halfL, halfW)) !== 0)) mesh.material = m.cracked ?? CRACKED;
     else if (!m.brake.includes(mesh)) mesh.material = base.m;
   }
-  addBulletHoles(m, v);
+  addBulletHoles(m, v, camD);
 }
 
 /** A stand-in root for renderer.compile(): exactly these objects (compile walks its root with traverse). */
