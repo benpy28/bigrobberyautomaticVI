@@ -873,6 +873,35 @@ GSurf gPave(vec2 p, float across, float along, vec2 blk, int style, vec3 tint, f
   return s;
 }
 
+// World-space view direction (surface to camera) and sun direction, set in main before gGround (the grass
+// reads them: blades show their shadowed gaps from above and close up from low, and a lawn is brighter with
+// the sun behind you than looking into it).
+vec3 gViewW = vec3(0.0, 1.0, 0.0);
+vec3 gSunW = vec3(0.0, 1.0, 0.0);
+// Blades seen from above: one short stroke per cell at a random lean, in two interleaved layers. Returns
+// coverage (0 = soil and shade between blades) in x and a lit-tip term in y; faded to the mean once a blade is
+// under a pixel.
+vec2 gBlades(vec2 p, float fw) {
+  vec2 r = vec2(0.0);
+  for (int L = 0; L < 3; L++) {
+    float sc = L == 0 ? 34.0 : (L == 1 ? 52.0 : 79.0);
+    vec2 q = p * sc + float(L) * vec2(17.3, 5.9);
+    vec2 i = floor(q);
+    vec2 f = q - i - 0.5;
+    vec2 h = gHash2(i);
+    float a = h.x * 6.2832;
+    vec2 d = vec2(cos(a), sin(a));
+    float along = dot(f, d) + (h.y - 0.5) * 0.3;
+    float across = dot(f, vec2(-d.y, d.x));
+    float w = 0.09 + 0.06 * h.y;
+    float b = (1.0 - smoothstep(w * 0.5, w, abs(across) + 0.2 * max(along, 0.0) * w * 4.0)) * (1.0 - smoothstep(0.28, 0.46, abs(along)));
+    r.x = max(r.x, b);
+    r.y = max(r.y, b * smoothstep(-0.2, 0.4, along) * (0.5 + 0.5 * h.y));
+  }
+  float vis = 1.0 - smoothstep(0.006, 0.022, fw);
+  return mix(vec2(0.72, 0.35), r, vis);
+}
+
 // ---- Grass, sand, dirt -----------------------------------------------------
 GSurf gGrass(vec2 p, float fw, float dry) {
   GSurf s;
@@ -881,23 +910,48 @@ GSurf gGrass(vec2 p, float fw, float dry) {
   float n2 = gNoiseAA(p * 1.3, fw * 1.3);
   float n3 = gNoiseAA(p * 6.0, fw * 6.0);
   float n4 = gNoiseAA(p * 21.0, fw * 21.0);
-  float n5 = gNoiseAA(p * 55.0, fw * 55.0);
   vec3 green = mix(vec3(0.04, 0.085, 0.018), vec3(0.1, 0.15, 0.035), n1);
   green = mix(green, vec3(0.15, 0.14, 0.055), smoothstep(0.62, 0.85, n2) * 0.55);
+  // patches of a bluer, finer grass and of a yellower, coarser one (lawns are never one seed)
+  float sp = gFbm(p * 0.33 + 5.0, fw * 0.33);
+  green = mix(green, green * vec3(0.82, 1.0, 1.12), smoothstep(0.55, 0.75, sp) * 0.7);
+  green = mix(green, green * vec3(1.25, 1.08, 0.6), smoothstep(0.55, 0.75, 1.0 - sp) * 0.5);
   vec3 dryc = mix(vec3(0.24, 0.2, 0.095), vec3(0.15, 0.14, 0.07), n1);
   dryc = mix(dryc, vec3(0.08, 0.1, 0.04), smoothstep(0.6, 0.8, n2) * 0.7);
   vec3 c = mix(green, dryc, dry);
-  // Mowing stripes in the city lawns.
-  c *= 1.0 + 0.07 * (1.0 - dry) * (gStripes(p.x + 0.3 * p.y, 2.5, 0.5, fw) * 2.0 - 1.0);
-  c *= 0.72 + 0.56 * n3;
-  c *= 0.8 + 0.4 * n4;
-  c *= 0.85 + 0.3 * n5;
+  // Mowing stripes in the city lawns: alternate rows of blades lean one way and the other along the
+  // mowing line, so which rows look light swaps as you look along it one way or the other.
+  float stripe = gStripes(p.x + 0.3 * p.y, 2.5, 0.5, fw) * 2.0 - 1.0;
+  float mowView = clamp(dot(normalize(gViewW.xz + 1e-4), vec2(-0.287, 0.958)) * 2.5, -1.0, 1.0);
+  c *= 1.0 + 0.1 * (1.0 - dry) * stripe * mowView;
+  // Tufts: soft clumps a hand across, a little darker between them (soft noise: cell edges read as
+  // cracked mud).
+  float tuftVis = 1.0 - smoothstep(0.03, 0.09, fw);
+  float tuft = mix(0.78, 0.6 + 0.36 * gNoiseAA(p * 8.0 + 3.1, fw * 8.0), tuftVis);
+  // Blades: soil and shadow between them seen from above; from low down the blade sides close the gaps.
+  vec2 bl = gBlades(p, fw);
+  float graze = 1.0 - clamp(gViewW.y, 0.0, 1.0);
+  float cover = mix(bl.x, 1.0, smoothstep(0.2, 0.95, graze) * 0.75);
+  c *= mix(0.42, 1.0, cover) * (0.62 + 0.38 * tuft);
+  c += c * bl.y * 0.45 * (1.0 - dry * 0.5);
+  c *= 0.78 + 0.44 * n3;
+  c *= 0.86 + 0.28 * n4;
+  // Seen from low, the blade sides read lighter and more yellow-green.
+  c *= 1.0 + vec3(0.18, 0.22, 0.05) * graze * graze;
+  // Lit from behind you, the shadows hide behind the blades (a soft hot spot); looking into the sun the
+  // blades glow through.
+  float back = max(dot(gViewW, gSunW), 0.0);
+  float into = max(dot(-gViewW.xz, normalize(gSunW.xz + 1e-4)), 0.0) * smoothstep(0.0, 0.25, gSunW.y);
+  c *= 1.0 + 0.3 * pow(back, 5.0);
+  c += vec3(0.05, 0.075, 0.008) * pow(into, 3.0) * graze * (1.0 - dry);
   // Bare patches and clover.
   float bare = smoothstep(0.72, 0.85, gFbm(p * 0.4 + 3.0, fw * 0.4));
   c = mix(c, vec3(0.13, 0.1, 0.07), bare * 0.6);
+  float clover = smoothstep(0.7, 0.8, gFbm(p * 0.7 + 11.0, fw * 0.7)) * (1.0 - dry);
+  c = mix(c, vec3(0.06, 0.12, 0.035) * (0.8 + 0.4 * tuft), clover * 0.5);
   s.col = c * mix(1.0, 0.8, uWet);
   s.rough = mix(0.95, 0.75, uWet);
-  s.h = (n3 - 0.5) * 0.02 + (n4 - 0.5) * 0.01 + (n5 - 0.5) * 0.004;
+  s.h = (n3 - 0.5) * 0.02 + (n4 - 0.5) * 0.01 + (tuft - 0.78) * 0.006 * tuftVis + (bl.x - 0.72) * 0.004;
   return s;
 }
 
@@ -1259,6 +1313,10 @@ export function groundMaterialHD(
         '#include <map_fragment>',
         `#include <map_fragment>
         float gFw = max(max(fwidth(vGPos.x), fwidth(vGPos.z)), 1e-4);
+        gViewW = normalize(cameraPosition - vGPos);
+        #if NUM_DIR_LIGHTS > 0
+          gSunW = normalize((vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz);
+        #endif
         gDpx = dFdx(vGPos.xz);
         gDpy = dFdy(vGPos.xz);
         GSurf gS = gGround(diffuseColor.rgb, gFw);
