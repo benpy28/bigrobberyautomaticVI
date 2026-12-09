@@ -60,7 +60,7 @@ import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './fo
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
-import { admitBuild, applyLod, BUILD_NOW_DIST, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -1853,15 +1853,21 @@ export class GameRenderer {
     cullByRange(this.cityView.ranged, c.x, c.z);
   }
 
-  private pendingV: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
-  private pendPool: { v: import('../vehicle/vehicle').VehicleState; d: number }[] = [];
+  private pendingV: { v: import('../vehicle/vehicle').VehicleState; d: number; seen: boolean }[] = [];
+  private pendPool: { v: import('../vehicle/vehicle').VehicleState; d: number; seen: boolean }[] = [];
   private buildFrustum = new THREE.Frustum();
   private buildPS = new THREE.Matrix4();
   private buildSphere = new THREE.Sphere();
   private buildC = new THREE.Vector3();
+  /** Ultra: cars in view still waiting for their model, drawn as their kind's merged copy (vehicleLod.ts `buildStandIn`). */
+  private standIns = new Map<number, { g: THREE.Group; frame: number }>();
+  private standInFrame = 0;
   /**
-   * Models for cars that just appeared (or were resprayed): nearest first, the near ones and the
-   * player's at once, the rest within a small time budget per frame (vehicleLod.ts `admitBuild`).
+   * Models for cars that just appeared (or were resprayed), within a time budget per frame
+   * (vehicleLod.ts `admitBuild`): the player's car at once, then cars in view nearest first, then the
+   * rest, at least one a frame. A car in view that has to wait shows a stand-in (its kind's merged
+   * copy in its colour) until its turn, so nothing pops in; with no stand-in to show (High's models,
+   * a kind not merged yet) a near car in view is still built at once.
    * A new area spawns a dozen cars in one step; building them all in one frame was a hitch.
    */
   private buildNewVehicles(): void {
@@ -1869,6 +1875,7 @@ export class GameRenderer {
     const pend = this.pendingV;
     pend.length = 0;
     let np = 0;
+    const frameNo = ++this.standInFrame;
     for (const v of this.sim.vehicles) {
       const m = this.vehicles.get(v.id);
       if (m && m.color === v.color) continue;
@@ -1880,16 +1887,20 @@ export class GameRenderer {
         this.releaseKind(v.spec.kind);
       }
       // (pooled entries: cars past the draw distance are listed every frame)
-      const e = (this.pendPool[np++] ??= { v, d: 0 });
+      const e = (this.pendPool[np++] ??= { v, d: 0, seen: false });
       e.v = v;
       e.d = Math.hypot(v.x - cam.x, v.z - cam.z);
+      e.seen = false;
       pend.push(e);
     }
     this.nearCarsPending = 0;
-    if (!pend.length) return;
-    pend.sort((a, b) => a.d - b.d);
+    if (!pend.length) {
+      this.dropStandIns(frameNo);
+      return;
+    }
     const t0 = performance.now();
     let built = 0;
+    let waiting = 0;
     // After a cut nothing is forced into one frame: nearest first within a bigger budget (behind the cover).
     const catching = catchingUp(this.coverState);
     // In view (with a margin, so a car just off the edge is there when the camera swings round).
@@ -1897,17 +1908,22 @@ export class GameRenderer {
     if (!catching) {
       this.camera.updateMatrixWorld();
       fr.setFromProjectionMatrix(this.buildPS.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
-    }
-    for (const { v, d } of pend) {
+      for (const e of pend) e.seen = e.d <= this.carDraw && fr.intersectsSphere(this.buildSphere.set(this.buildC.set(e.v.x, e.v.y + 1, e.v.z), 9));
+      pend.sort(buildOrder);
+    } else pend.sort((a, b) => a.d - b.d);
+    // Stand-ins: Ultra's detailed cars only (not with the phone budget, which frees a kind's merged copy).
+    const standIns = this.carsHD && !this.kindRefs;
+    for (const e of pend) {
+      const { v, d, seen } = e;
       const must = v === this.sim.playerVehicle;
+      const canStand = standIns && v.alive && hasStandIn(v.spec.kind);
       let ok: boolean;
       if (catching) ok = must || (d <= this.carDraw && performance.now() - t0 < CATCH_UP_CARS_MS);
-      else {
-        const seen = d < BUILD_NOW_DIST && fr.intersectsSphere(this.buildSphere.set(this.buildC.set(v.x, v.y + 1, v.z), 9));
-        ok = admitBuild(performance.now() - t0, d, this.carDraw, must, seen);
-      }
+      else ok = admitBuild(performance.now() - t0, d, this.carDraw, must, seen, built, canStand);
       if (!ok) {
         if (d < BUILD_NOW_DIST) this.nearCarsPending++;
+        if (d <= this.carDraw) waiting++;
+        if (seen && canStand) this.standIn(v, frameNo);
         continue;
       }
       const m: VehicleModel & { burnt: boolean; color: number; kind: string; geos?: THREE.BufferGeometry[] } = { ...buildVehicle(v.spec, v.color, this.carsHD), burnt: false, color: v.color, kind: v.spec.kind };
@@ -1921,8 +1937,32 @@ export class GameRenderer {
       this.scene.add(m.root);
       built++;
     }
-    if (built) prof.note(`${built} car model${built > 1 ? 's' : ''} ${(performance.now() - t0).toFixed(0)} ms`);
+    const shown = this.dropStandIns(frameNo);
+    if (built) prof.note(`${built} car model${built > 1 ? 's' : ''} ${(performance.now() - t0).toFixed(0)} ms${waiting ? ` (${waiting} waiting${shown ? `, ${shown} as stand-ins` : ''})` : ''}`);
     pend.length = 0;
+  }
+
+  /** Show (or keep) a stand-in for a car in view whose model has to wait. */
+  private standIn(v: import('../vehicle/vehicle').VehicleState, frameNo: number): void {
+    let e = this.standIns.get(v.id);
+    if (!e) {
+      const g = buildStandIn(v.spec.kind, v.color);
+      if (!g) return;
+      this.scene.add(g);
+      e = { g, frame: frameNo };
+      this.standIns.set(v.id, e);
+    }
+    e.frame = frameNo;
+  }
+
+  /** Free the stand-ins not wanted this frame (built, gone, out of view). Returns how many are left. */
+  private dropStandIns(frameNo: number): number {
+    for (const [id, e] of this.standIns) {
+      if (e.frame === frameNo && !this.vehicles.has(id)) continue;
+      releaseStandIn(e.g);
+      this.standIns.delete(id);
+    }
+    return this.standIns.size;
   }
 
   private drawVehicles(dt: number): void {
@@ -1944,8 +1984,16 @@ export class GameRenderer {
     for (const v of sim.vehicles) {
       seen.add(v.id);
       const m = this.vehicles.get(v.id);
-      // Not built yet (out of range, or waiting for its turn in the build budget).
-      if (!m) continue;
+      // Not built yet (out of range, or waiting for its turn in the build budget): its stand-in, if in view.
+      if (!m) {
+        const si = this.standIns.get(v.id);
+        if (si) {
+          const vp = this.vPose(v);
+          si.g.position.set(vp[0], vp[1], vp[2]);
+          si.g.rotation.set(-Math.atan(v.slopeF), vp[3], -Math.atan(v.slopeR), 'YXZ');
+        }
+        continue;
+      }
       const vp = this.vPose(v);
       m.root.position.set(vp[0], vp[1], vp[2]);
       const camD = Math.hypot(vp[0] - this.camera.position.x, vp[2] - this.camera.position.z);

@@ -65,6 +65,10 @@ interface Slot {
   cast: boolean;
   /** Left out at the far level (small parts). */
   small: boolean;
+  /** The material of the model the template was merged from (stand-ins, `standIn`). */
+  mat: THREE.Material;
+  /** That material is the car's paint (a stand-in takes it in its own car's colour). */
+  paint: boolean;
 }
 interface LampSlot {
   geo: THREE.BufferGeometry;
@@ -103,6 +107,8 @@ export interface LodState {
 }
 
 const templates = new Map<string, Template | null>();
+/** One template per kind for stand-ins (the first merged). */
+const byKind = new Map<string, Template>();
 /** At most one template is merged per frame (each is a few ms); others wait a frame at their level. */
 let builtThisFrame = false;
 /** Call once per frame before applyLod. */
@@ -155,6 +161,7 @@ export function prepareTemplate(spec: { kind: string }, m: VehicleModel): Templa
     console.warn('vehicle LOD', spec.kind, err);
   }
   templates.set(k, t);
+  if (t && !byKind.has(spec.kind)) byKind.set(spec.kind, t);
   builtThisFrame = true;
   prof.note(`car LOD merge ${spec.kind} ${(performance.now() - t0).toFixed(0)} ms`);
   return t;
@@ -166,7 +173,7 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
   const rootInv = new THREE.Matrix4().copy(m.root.matrixWorld).invert();
   const rel = new THREE.Matrix4();
   // Group by material (+ attribute layout, + small or not).
-  const groups = new Map<string, { geos: THREE.BufferGeometry[]; src: number; cast: boolean; small: boolean; shared?: THREE.Material }>();
+  const groups = new Map<string, { geos: THREE.BufferGeometry[]; src: number; cast: boolean; small: boolean; shared?: THREE.Material; mat: THREE.Material; paint: boolean }>();
   const paint = new Set<THREE.Object3D>(m.paint);
   const slotOf = new Int16Array(meshes.length).fill(-1);
   const groupIdx = new Map<string, number>();
@@ -191,7 +198,7 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     const gk = `${shared ? shared.uuid : mt.uuid}|${layout}|${small ? 's' : 'b'}`;
     let grp = groups.get(gk);
     if (!grp) {
-      grp = { geos: [], src: i, cast: false, small, shared: shared ?? undefined };
+      grp = { geos: [], src: i, cast: false, small, shared: shared ?? undefined, mat: mt, paint: paint.has(mesh) };
       groups.set(gk, grp);
       groupIdx.set(gk, order.length);
       order.push(gk);
@@ -246,7 +253,7 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
       if (!a || (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
       (a as THREE.BufferAttribute).onUpload(freeArray);
     }
-    slots.push({ geo: merged, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared });
+    slots.push({ geo: merged, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared, mat: grp.mat, paint: grp.paint });
   }
   return { meshCount: meshes.length, slotOf, slots, lamps };
 }
@@ -450,20 +457,106 @@ function slotGeometry(s: Slot, src: THREE.Mesh): THREE.BufferGeometry {
 
 /** Time (ms) per frame for building the models of cars that just appeared. */
 export const BUILD_BUDGET_MS = 3;
-/** Within this distance (m) a new car is built at once, budget or not (it may be in plain view). */
+/**
+ * Within this distance (m) a new car in view with nothing to show in its place (no stand-in: High's
+ * models, or a kind not merged yet) is built at once, budget or not.
+ */
 export const BUILD_NOW_DIST = 45;
 
 /**
- * Build a new car's model this frame? Candidates come nearest first. The player's car and near ones
- * in view always; ones beyond the draw distance wait until they come into range; the rest while the
- * frame's budget lasts (they appear a frame or two later, far away or out of view). A near car out
- * of view (`seen` false: parked cars filling the kerbs behind and beside a fast car) waits for the
- * budget too: forcing every one of them into one frame was a driving hitch.
+ * Build a new car's model this frame? Candidates come in `buildOrder` (in view first, nearest first).
+ * The player's car always; ones beyond the draw distance wait until they come into range; a near car
+ * in view with no stand-in at once (it would be missing from the picture); the rest while the frame's
+ * budget lasts, and always at least one a frame (`built`: models built so far this frame) so the
+ * queue keeps moving. A car in view that has to wait is drawn as its stand-in meanwhile (`standIn`):
+ * the merged far copy of its kind in its own colour, which costs a fraction of a model. Forcing every
+ * near car into one frame was the hitch driving into a new area (a dozen parked cars at once).
  */
-export function admitBuild(spentMs: number, dist: number, drawDist: number, must: boolean, seen = true): boolean {
-  if (must || (dist < BUILD_NOW_DIST && seen)) return true;
+export function admitBuild(spentMs: number, dist: number, drawDist: number, must: boolean, seen = true, built = 1, standIn = false): boolean {
+  if (must) return true;
   if (dist > drawDist) return false;
+  if (dist < BUILD_NOW_DIST && seen && !standIn) return true;
+  if (built === 0) return true;
   return spentMs < BUILD_BUDGET_MS;
+}
+
+/** Build queue order: cars in view first, then nearest first. */
+export function buildOrder(a: { seen: boolean; d: number }, b: { seen: boolean; d: number }): number {
+  if (a.seen !== b.seen) return a.seen ? -1 : 1;
+  return a.d - b.d;
+}
+
+/** Paint copies in another car's colour, shared by the stand-ins showing it (same program: a clone). */
+const standInPaint = new Map<string, { m: THREE.Material; n: number }>();
+
+/** Can a car of this kind be shown as a stand-in (its merged template is ready)? */
+export function hasStandIn(kind: string): boolean {
+  return byKind.has(kind);
+}
+
+/**
+ * A stand-in for a car whose model isn't built yet: the merged copy of its kind (the far-detail
+ * level, ~10 meshes sharing the template's geometry) with the paint in this car's colour, the rest
+ * in the materials of the car it was merged from, lamps dark. Null if the kind has no template.
+ * Free it with `releaseStandIn`.
+ */
+export function buildStandIn(kind: string, color: number): THREE.Group | null {
+  const t = byKind.get(kind);
+  if (!t) return null;
+  const g = new THREE.Group();
+  g.name = 'car-standin';
+  for (const s of t.slots) {
+    const pm = new THREE.Mesh(s.geo, s.shared ?? (s.paint ? paintIn(s.mat, color) : s.mat));
+    pm.castShadow = s.cast;
+    pm.receiveShadow = true;
+    pm.matrixAutoUpdate = false;
+    g.add(pm);
+  }
+  for (const l of t.lamps) {
+    const lm = new THREE.Mesh(l.geo, l.material);
+    lm.receiveShadow = l.receive;
+    lm.matrixAutoUpdate = false;
+    g.add(lm);
+  }
+  return g;
+}
+
+function paintIn(base: THREE.Material, color: number): THREE.Material {
+  const bm = base as THREE.MeshStandardMaterial;
+  if (!bm.color || bm.color.getHex() === color) return base;
+  const key = `${base.uuid}|${color}`;
+  let e = standInPaint.get(key);
+  if (!e) {
+    const m = base.clone() as THREE.MeshStandardMaterial;
+    // (clone() leaves the shader hooks behind: the same ones keep the same program)
+    m.onBeforeCompile = base.onBeforeCompile;
+    m.customProgramCacheKey = base.customProgramCacheKey;
+    m.color.setHex(color);
+    m.userData.standIn = key;
+    e = { m, n: 0 };
+    standInPaint.set(key, e);
+  }
+  e.n++;
+  return e.m;
+}
+
+/** Done with a stand-in: its paint copy goes once no other stand-in shows it. */
+export function releaseStandIn(g: THREE.Group): void {
+  for (const c of g.children) {
+    const key = ((c as THREE.Mesh).material as THREE.Material).userData.standIn as string | undefined;
+    if (!key) continue;
+    const e = standInPaint.get(key);
+    if (e && --e.n <= 0) {
+      standInPaint.delete(key);
+      e.m.dispose();
+    }
+  }
+  g.removeFromParent();
+}
+
+/** Paint copies held by stand-ins (tests). */
+export function standInPaints(): number {
+  return standInPaint.size;
 }
 
 const kindOf = (key: string): string => key.slice(0, key.lastIndexOf(':'));
@@ -474,6 +567,7 @@ const kindOf = (key: string): string => key.slice(0, key.lastIndexOf(':'));
  * go, and the next car of the kind merges a new template.
  */
 export function releaseLodKind(kind: string): void {
+  byKind.delete(kind);
   for (const [k, t] of templates) {
     if (kindOf(k) !== kind) continue;
     templates.delete(k);

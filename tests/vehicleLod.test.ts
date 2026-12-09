@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { SPECS, type VehicleKind } from '../src/vehicle/specs';
 
 // The detailed models paint a few canvas textures (plates, seats): a do-nothing 2D canvas is enough
@@ -82,6 +83,63 @@ describe('new car models per frame', () => {
     expect(admitBuild(0, 10, 700, false, false)).toBe(true);
     expect(admitBuild(BUILD_BUDGET_MS + 0.1, 10, 700, false, false)).toBe(false);
     expect(admitBuild(BUILD_BUDGET_MS + 0.1, 10, 700, false, true)).toBe(true);
+  });
+
+  it('with a stand-in to show, even a near car in view waits for the budget; one a frame always', () => {
+    const { admitBuild, BUILD_BUDGET_MS } = L;
+    // near, in view, a stand-in available: budget spent and something built already -> waits
+    expect(admitBuild(BUILD_BUDGET_MS + 0.1, 10, 700, false, true, 1, true)).toBe(false);
+    // the first of the frame is built whatever it costs (the queue always moves)
+    expect(admitBuild(BUILD_BUDGET_MS + 50, 10, 700, false, true, 0, true)).toBe(true);
+    expect(admitBuild(BUILD_BUDGET_MS + 50, 300, 700, false, false, 0, true)).toBe(true);
+    // within the budget: yes; beyond the draw distance: never (the player's car: always)
+    expect(admitBuild(1, 10, 700, false, true, 3, true)).toBe(true);
+    expect(admitBuild(0, 701, 700, false, false, 0, true)).toBe(false);
+    expect(admitBuild(BUILD_BUDGET_MS + 50, 5, 700, true, true, 9, true)).toBe(true);
+  });
+
+  it('the queue: cars in view first, nearest first', () => {
+    const q = [
+      { id: 1, seen: false, d: 5 },
+      { id: 2, seen: true, d: 80 },
+      { id: 3, seen: true, d: 12 },
+      { id: 4, seen: false, d: 2 },
+    ];
+    expect(q.sort(L.buildOrder).map((e) => e.id)).toEqual([3, 2, 4, 1]);
+  });
+
+  it('a stand-in is the kind\'s merged copy in the car\'s own colour, on the same programs', () => {
+    const spec = SPECS.hatch;
+    const m = buildVehicle(spec, spec.colors[0], true);
+    L.lodFrame();
+    expect(L.prepareTemplate(spec, m)).not.toBeNull();
+    expect(L.hasStandIn('hatch')).toBe(true);
+    expect(L.hasStandIn('no-such-kind')).toBe(false);
+    const before = L.standInPaints();
+    const other = spec.colors.find((c) => c !== spec.colors[0]) ?? 0x123456;
+    const a = L.buildStandIn('hatch', other)!;
+    const b = L.buildStandIn('hatch', other)!;
+    expect(a.children.length).toBeGreaterThan(3);
+    const paintOf = (g: THREE.Group) => g.children.map((c) => (c as THREE.Mesh).material as THREE.MeshPhysicalMaterial).filter((mt) => mt.userData.standIn);
+    const pa = paintOf(a);
+    expect(pa.length).toBeGreaterThan(0);
+    for (const mt of pa) {
+      expect(mt.color.getHex()).toBe(other);
+      // the same shader hooks as the car paint: three reuses its program (no compile in play)
+      expect(mt.customProgramCacheKey()).toBe((m.paint[0].material as THREE.Material).customProgramCacheKey());
+    }
+    // two stand-ins in one colour share one copy; it goes with the last of them
+    expect(paintOf(b)[0]).toBe(pa[0]);
+    expect(L.standInPaints()).toBe(before + 1);
+    L.releaseStandIn(a);
+    expect(L.standInPaints()).toBe(before + 1);
+    L.releaseStandIn(b);
+    expect(L.standInPaints()).toBe(before);
+    // geometry is the template's (shared, nothing built per stand-in)
+    const c = L.buildStandIn('hatch', spec.colors[0])!;
+    const proxy = L.lodTemplateMeshes('hatch');
+    for (const ch of c.children.slice(0, proxy.length)) expect(proxy.some((p) => p.geometry === (ch as THREE.Mesh).geometry)).toBe(true);
+    L.releaseStandIn(c);
   });
 });
 
