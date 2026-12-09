@@ -42,6 +42,7 @@ import { DEBRIS_MASS, DebrisField, partsBullet, partState } from '../vehicle/par
 import { bulletHitsCar, carPartAt, GLASS_BIT, MAX_HOLES, roundIntoCar, sideFacing, smallArmsProof } from '../vehicle/bullets';
 import { blastShelter, type HurtKind, npcRoundDamage, type NpcGun, PLAYER_PART, type PlayerPart, playerPartAt, woundPlayer } from '../player/incoming';
 import { rolledBody } from '../vehicle/rollover';
+import { reloadFraction, shellImpact, tankMuzzle, TANK_RELOAD, TANK_SHELL_RANGE, type ShellImpact, type ShellRay } from '../vehicle/tankGun';
 import {
   driverTemper, FLOOR_ESCAPE, JACK_LINES, JackReaction, jackReaction, occupantHitPart, frontSeats, seatWorld, RAGE_CHASE_TIME, RAGE_DECAY, RAGE_LINES, RAGE_SNAP,
   rageAction, rageFor, rageGetsOut, rammingInput, RESIST_EXTRA,
@@ -230,8 +231,6 @@ export const MOVING_VIOLATIONS = false;
 /** Crash jolt (m/s change of speed) below which nobody in a car gets hurt. */
 export const CRASH_HURT_JOLT = 14;
 export const BARRICADE_DELAY = 40;
-/** Your tank's main gun reloads in this long (s). */
-export const TANK_RELOAD = 2.5;
 /** Police see a tank as if it were this many times nearer (it's a 45-tonne tank)... */
 export const TANK_SIGHT_SCALE = 1.5;
 /** ...and hear it all round them within this (m), whichever way they face. */
@@ -1133,6 +1132,7 @@ export class Simulation {
     if (this.profiler) this.lapT = this.profiler.now();
     this.time += dt;
     this.lastInput = input;
+    this.tankAim = null; // (set again below while you're at a tank's wheel)
     const ctx = this.aiContext();
 
     if (this.death) {
@@ -1424,6 +1424,7 @@ export class Simulation {
       case 'exiting': {
         this.tankGunCd = Math.max(0, this.tankGunCd - dt);
         if (v && v.spec.kind === 'tank' && this.mode.mode === 'driving' && input.firePressed && this.tankGunCd === 0) this.fireTankGun(v, input);
+        this.updateTankAim(v, input);
         if (v) {
           p.x = v.x;
           p.z = v.z;
@@ -1949,29 +1950,37 @@ export class Simulation {
     this.bus.emit('corpseHit', { pedId: p.id, x, y, z, dx: dx / l, dy: dy / l, dz: dz / l, part, kind });
   }
 
-  private hitscan(s: ShotRequest): void {
-    this.counters.shots++;
-    const max = s.weapon.range;
-    // World geometry.
+  /**
+   * How far a round along (o + d t) gets before the world stops it (buildings, the ground or water,
+   * a standing hedge, a tree trunk or pole), up to `max`.
+   */
+  private worldReach(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, max: number): number {
     let tMax = max;
-    const ex = s.ox + s.dx * max;
-    const ez = s.oz + s.dz * max;
-    this.city.grid.forEachIn(Math.min(s.ox, ex), Math.min(s.oz, ez), Math.max(s.ox, ex), Math.max(s.oz, ez), (b) => {
+    const ex = ox + dx * max;
+    const ez = oz + dz * max;
+    this.city.grid.forEachIn(Math.min(ox, ex), Math.min(oz, ez), Math.max(ox, ex), Math.max(oz, ez), (b) => {
       if (!b.collide || b.kind === 'doorway') return;
-      const t = rayVsBox3(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, tMax);
+      const t = rayVsBox3(ox, oy, oz, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, tMax);
       if (t >= 0 && t < tMax) tMax = t;
     });
     // Where does the shot hit the (hilly) ground? March along the ray.
     for (let t = 1; t < tMax; t += 1.5) {
-      if (s.oy + s.dy * t < this.floorAt(s.ox + s.dx * t, s.oz + s.dz * t)) {
+      if (oy + dy * t < this.floorAt(ox + dx * t, oz + dz * t)) {
         tMax = Math.max(0.5, t - 0.75);
         break;
       }
     }
     // A thick hedge stops a round (foliage.ts); shrubs don't.
-    tMax = this.foliage.stopsRound(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax, this.groundAt);
+    tMax = this.foliage.stopsRound(ox, oy, oz, dx, dy, dz, tMax, this.groundAt);
     // So do tree trunks, lamp and signal poles, by their real radius (knockdown.ts).
-    tMax = this.streetProps.rayBlock(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, tMax);
+    return this.streetProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax);
+  }
+
+  private hitscan(s: ShotRequest): void {
+    this.counters.shots++;
+    const max = s.weapon.range;
+    // World geometry.
+    const tMax = this.worldReach(s.ox, s.oy, s.oz, s.dx, s.dy, s.dz, max);
     const h = Math.hypot(s.dx, s.dz) || 1e-6;
     const hx = s.dx / h;
     const hz = s.dz / h;
@@ -5522,14 +5531,52 @@ export class Simulation {
   private fireTankGun(v: VehicleState, input: InputFrame): void {
     this.tankGunCd = TANK_RELOAD;
     this.tankGunHeard();
-    const yaw = input.aimYaw ?? input.cameraYaw;
-    const pitch = Math.max(-AIM_PITCH_LIMIT, Math.min(AIM_PITCH_LIMIT, input.aimPitch ?? input.cameraPitch));
+    const r = this.tankRay(v, input);
     const launcher = WEAPONS.find((w) => w.id === 'launcher')!;
-    const shell = { ...launcher, damage: 220, explosive: 7, range: 180, tracer: 0xffd166 };
-    const f = forward(yaw);
-    this.hitscan({ weapon: shell, ox: v.x + f.x * 4.5, oy: v.y + 2.1, oz: v.z + f.z * 4.5, dx: Math.sin(yaw) * Math.cos(pitch), dy: Math.sin(pitch), dz: Math.cos(yaw) * Math.cos(pitch) });
+    const shell = { ...launcher, damage: 220, explosive: 7, range: TANK_SHELL_RANGE, tracer: 0xffd166 };
+    this.hitscan({ weapon: shell, ox: r.ox, oy: r.oy, oz: r.oz, dx: r.dx, dy: r.dy, dz: r.dz });
     this.effectsShake = Math.max(this.effectsShake, 0.6);
     this.crime('gunfire');
+  }
+
+  private readonly shellRay: ShellRay = { ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 1 };
+  private readonly shellHit: ShellImpact = { x: 0, y: 0, z: 0, t: 0, hits: false };
+
+  /** The main gun's ray from the input's aim (the same one the shell is fired along). */
+  private tankRay(v: VehicleState, input: InputFrame): ShellRay {
+    const yaw = input.aimYaw ?? input.cameraYaw;
+    const pitch = Math.max(-AIM_PITCH_LIMIT, Math.min(AIM_PITCH_LIMIT, input.aimPitch ?? input.cameraPitch));
+    return tankMuzzle(v.x, v.y, v.z, yaw, pitch, this.shellRay);
+  }
+
+  /**
+   * At the wheel of a tank: where a shell fired now would go off (the HUD's reticle is drawn there),
+   * and how far the gun has reloaded (0..1). null when you're not in one.
+   */
+  tankAim: { x: number; y: number; z: number; hits: boolean; reload: number } | null = null;
+  private readonly tankAimPt = { x: 0, y: 0, z: 0, hits: false, reload: 1 };
+
+  private updateTankAim(v: VehicleState | null, input: InputFrame): void {
+    if (!v || v.spec.kind !== 'tank' || this.mode.mode !== 'driving' || this.death) {
+      this.tankAim = null;
+      return;
+    }
+    const r = this.tankRay(v, input);
+    // What the shell meets first: walls, the ground, poles and hedges (the same test as hitscan), and vehicles.
+    let reach = this.worldReach(r.ox, r.oy, r.oz, r.dx, r.dy, r.dz, TANK_SHELL_RANGE);
+    for (const o of this.vehicles) {
+      if (o === v || o.driver === 'player') continue;
+      const t = this.rayVsVehicle(o, r.ox, r.oy, r.oz, r.dx, r.dy, r.dz, reach);
+      if (t >= 0 && t < reach) reach = t;
+    }
+    const hit = shellImpact(r, reach < TANK_SHELL_RANGE ? reach : Infinity, this.shellHit);
+    const a = this.tankAimPt;
+    a.x = hit.x;
+    a.y = hit.y;
+    a.z = hit.z;
+    a.hits = hit.hits;
+    a.reload = reloadFraction(this.tankGunCd);
+    this.tankAim = a;
   }
 
   /**

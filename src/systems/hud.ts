@@ -64,6 +64,9 @@ export class Hud {
   private big: HTMLElement;
   private district: HTMLElement;
   private crosshair: HTMLElement;
+  /** The tank gun's reticle: where the shell will land, with its reload ring. */
+  private tankRet: HTMLElement;
+  private tankRetCss = '';
   private swayT = 0;
   private swayCss = '';
   private buffs: HTMLElement;
@@ -113,6 +116,7 @@ export class Hud {
     this.speedo = el('div', 'speedo', br);
 
     this.crosshair = el('div', 'crosshair', this.root);
+    this.tankRet = el('div', 'tankret', this.root);
     this.prompt = el('div', 'prompt', this.root);
     this.shop = el('div', 'shop', this.root);
     this.popups = el('div', 'popups', this.root);
@@ -313,6 +317,7 @@ export class Hud {
     this.minimap.draw(cameraYaw);
     this.fullMap.draw();
     this.drawIcons();
+    this.drawTankReticle();
   }
 
   private promptText(): string {
@@ -371,6 +376,30 @@ export class Hud {
     if (v) return `${key('F')} ${v.driver === 'npc' || v.driver === 'police' ? 'Jack' : 'Enter'} ${v.spec.label}`;
     if (armed && this.armedTime < 6) return `Gun out: people notice. Point it at someone close to mug them · ${document.body.classList.contains('touch') ? 'hold the weapon button to' : key('1')} holster`;
     return '';
+  }
+
+  /**
+   * At a tank's wheel: a reticle on the spot the sim says the shell will go off (sim.tankAim), dimmed
+   * when the shot would fly on out of range, with a ring that fills as the gun reloads. Whole pixels,
+   * style only touched on change.
+   */
+  private drawTankReticle(): void {
+    const a = this.sim.tankAim;
+    const s = a ? this.projector.project(a.x, a.y, a.z) : null;
+    let css = 'none';
+    if (a && s) css = `${Math.round(s.x)}|${Math.round(s.y)}|${Math.round(a.reload * 20)}|${a.hits ? 1 : 0}`;
+    if (css === this.tankRetCss) return;
+    this.tankRetCss = css;
+    const r = this.tankRet;
+    if (!a || !s) {
+      r.style.display = 'none';
+      return;
+    }
+    r.style.display = 'block';
+    r.style.transform = `translate(${Math.round(s.x)}px, ${Math.round(s.y)}px)`;
+    r.style.setProperty('--reload', `${Math.round(a.reload * 20) * 5}%`);
+    r.classList.toggle('ready', a.reload >= 1);
+    r.classList.toggle('far', !a.hits);
   }
 
   /** Eye / phone icons over witnesses' heads. */

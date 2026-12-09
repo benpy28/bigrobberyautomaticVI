@@ -648,7 +648,10 @@ shifts), stood down past 450 m, and a dead guard's slot refills only once you've
 (mast lamp heads; High/Low: an additive pool disc of the sim's radius; Ultra: a lamp in `lampHeads` over the
 pool, so the ground shader and pooled point lights light it). The alarm ends with the stars. Getting into a
 tank = 4 stars at once. Your tank:
-heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
+heavy, slow, left-click (or touch FIRE) fires the main gun (2.5 s reload). Its reticle is drawn where the shell will go
+off: `sim.tankAim` (pure geometry in `src/vehicle/tankGun.ts`: muzzle, `shellImpact`, `reloadFraction`; the same ray
+`fireTankGun` uses, against walls, ground, poles, hedges and vehicles), projected by the HUD (`drawTankReticle`) with
+a reload ring, dimmed when nothing is in range (`TANK_SHELL_RANGE`, `tests/tankgun.test.ts`). At 5 stars one tank rolls out of the gate to
 hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to
 barricade junctions 110-230 m away that you can't see (they swing across the road out of sight).
 Two army helicopters sit on the helipad at the back of the yard (`base.heliSpots`, `sim.milHelis`): at 5+ stars one
