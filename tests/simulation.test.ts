@@ -608,5 +608,6 @@ describe('NPC reactions', () => {
     }
     expect(alarms + fights + maniacs).toBeGreaterThan(0);
     expect(sim.wanted.stars).toBe(0);
-  }, 120000);
+    // Long run (simulated hours of city life): ~100 s alone, past 120 s in a full parallel run on 4 cores.
+  }, 300000);
 });
