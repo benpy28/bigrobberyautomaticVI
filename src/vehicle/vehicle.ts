@@ -756,7 +756,7 @@ function resolveWorld(v: VehicleState, city: City): void {
   if (c.hitX) {
     const nx = c.x < v.x ? -1 : 1;
     v.x = c.x;
-    mapEdge(v, nx, 0, r);
+    mapEdge(v, nx, 0, r, nx > 0); // (nx < 0: the coast: you stop at the waterline, not steered along the beach)
   }
   if (c.hitZ) {
     const nz = c.z < v.z ? -1 : 1;
@@ -791,10 +791,10 @@ const EDGE_TURN = 0.012;
 /**
  * The invisible map edge (inward normal nx, nz). Below `EDGE_CRASH_SPEED` it is a soft boundary: the
  * velocity into it is taken away (no bounce), speed along it is scrubbed gently and the vehicle is
- * turned along it, so pushing at it just slides you along. A genuine high-speed run into it is a wall
+ * turned along it (not at the coast), so pushing at it just slides you along. A genuine high-speed run into it is a wall
  * hit scaled by the real closing speed (the same rules as a building).
  */
-function mapEdge(v: VehicleState, nx: number, nz: number, r: number): void {
+function mapEdge(v: VehicleState, nx: number, nz: number, r: number, turn = true): void {
   const vn = -(v.vx * nx + v.vz * nz); // closing speed (positive = into the edge)
   if (vn >= EDGE_CRASH_SPEED) {
     impactAt(v, v.x - nx * r, v.z - nz * r, nx, nz);
@@ -810,7 +810,7 @@ function mapEdge(v: VehicleState, nx: number, nz: number, r: number): void {
   const fx = Math.sin(v.heading);
   const fz = Math.cos(v.heading);
   const into = -(fx * nx + fz * nz);
-  if (into > 0.02) {
+  if (turn && into > 0.02) {
     // Tangent directions: (nz, -nx) and (-nz, nx); pick the one the nose is closer to.
     const s = fx * nz - fz * nx >= 0 ? 1 : -1;
     const d = wrapAngle(Math.atan2(s * nz, -s * nx) - v.heading);
