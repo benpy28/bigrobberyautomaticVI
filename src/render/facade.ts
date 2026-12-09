@@ -1283,6 +1283,31 @@ totalEmissiveRadiance += dayEmis * (irradiance + iblIrradiance) * 0.1;
 }
 #endif`;
 
+/**
+ * Point lights (street lamps, the fire light, muzzle flashes) cast no shadows: from outside a building
+ * they lit the inside of its far walls and the underside of its upper floor straight through the near
+ * wall. A wall fragment inside the building's footprint (`vBox`: its inner faces) gets nothing from a
+ * point light outside it. The number of lights is unchanged (no recompiles), and walls lit from
+ * outside are unaffected (Lambert already keeps a lamp off the back of the face it lights).
+ */
+function gatePointLights(chunk: string): string {
+  return chunk
+    .replace(
+      'PointLight pointLight;',
+      `PointLight pointLight;
+      bool fIn = all(greaterThan(vWPos.xz, vBox.xy + 0.25)) && all(lessThan(vWPos.xz, vBox.zw - 0.25));
+      mat3 fViewT = transpose(mat3(viewMatrix));`,
+    )
+    .replace(
+      'getPointLightInfo( pointLight, geometryPosition, directLight );',
+      `getPointLightInfo( pointLight, geometryPosition, directLight );
+      if (fIn) {
+        vec2 fl = (fViewT * (pointLight.position - viewMatrix[3].xyz)).xz;
+        if (any(lessThan(fl, vBox.xy)) || any(greaterThan(fl, vBox.zw))) directLight.color = vec3(0.0);
+      }`,
+    );
+}
+
 /** Building wall material: procedural windows (and on Ultra the full photoreal facade). */
 export function facadeMaterial(uNight: { value: number }, hd = false): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.05 });
@@ -1298,13 +1323,13 @@ export function facadeMaterial(uNight: { value: number }, hd = false): THREE.Mes
         // Sun glints off thousands of slightly bowed panes: keep them bright but bounded, or single pixels
         // blow up the half-float buffer and smear the lens streaks across the frame.
         .replace('#include <opaque_fragment>', 'outgoingLight = min(outgoingLight, vec3(4.0));\n#include <opaque_fragment>')
-        .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
+        .replace('#include <lights_fragment_begin>', gatePointLights(THREE.ShaderChunk.lights_fragment_begin.replace(
           'getDirectionalLightInfo( directionalLight, directLight );',
           'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= fSunVis;',
-        ))
+        )))
         .replace('#include <lights_fragment_maps>', FRAG_ENV);
     };
-    m.customProgramCacheKey = () => 'facade-hd-3';
+    m.customProgramCacheKey = () => 'facade-hd-4';
     return m;
   }
   const start = (CEILING + 0.6).toFixed(1);
@@ -1312,7 +1337,8 @@ export function facadeMaterial(uNight: { value: number }, hd = false): THREE.Mes
     shader.uniforms.uNight = uNight;
     shader.vertexShader = shader.vertexShader.replace('#include <common>', VERT_PARS).replace('#include <worldpos_vertex>', VERT_MAIN);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nflat varying float vBase;\nflat varying vec4 vInfo;\nuniform float uNight;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;\nvarying vec3 vONormal;\nflat varying float vBase;\nflat varying vec4 vInfo;\nflat varying vec4 vBox;\nuniform float uNight;')
+      .replace('#include <lights_fragment_begin>', gatePointLights(THREE.ShaderChunk.lights_fragment_begin))
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
