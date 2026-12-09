@@ -1516,6 +1516,12 @@ export class Simulation {
         // A police car or boat its crew left standing: nobody in it, so it's taken like any empty car.
         if (v.driver === 'police') this.abandonPoliceVehicle(v);
         if (!e.jacking) this.ownerWatches(v);
+        // A moored boat belongs to someone: casting it off is theft, if anyone sees it (only reported
+        // through the usual witnesses / CCTV / police; once per boat).
+        if (!e.jacking && isBoat(v) && this.moored.has(v.id) && !isPoliceVehicle(v) && !this.boatsTaken.has(v.id)) {
+          this.boatsTaken.add(v.id);
+          this.crime('carTheft', v.x, v.z, { vehicleId: v.id });
+        }
         // Police know their own cars: a stolen one is on every patrol's list at once.
         if (isPoliceVehicle(v) && v.driver !== 'player' && !this.hotVehicles.has(v.id)) {
           this.hotVehicles.add(v.id);
@@ -6496,6 +6502,8 @@ export class Simulation {
 
   /** Moored boats never despawn. */
   readonly moored = new Set<number>();
+  /** Moored boats the player has already taken (theft charged once). */
+  readonly boatsTaken = new Set<number>();
   /** Harbour patrol boat id, if one is out. */
   private patrolBoat = -1;
   private patrolShootCd = 0;
