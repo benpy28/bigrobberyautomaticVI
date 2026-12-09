@@ -74,6 +74,7 @@ import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
 import { StreetEventRun } from './streetEventRun';
+import { ServiceRun } from './serviceRun';
 import { RaceRun } from './raceRun';
 import type { HeistSave } from '../systems/heists';
 import { HeistRun } from './heistRun';
@@ -83,7 +84,7 @@ import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contract
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
-import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
+import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, vehicleHeat, WRECK_FLAMES, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
@@ -613,6 +614,7 @@ export class Simulation {
     this.fence = new FenceRun(this);
     this.streetEvents = new StreetEventRun(this);
     this.races = new RaceRun(this);
+    this.services = new ServiceRun(this);
     this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
   }
 
@@ -620,6 +622,8 @@ export class Simulation {
   readonly streetEvents: StreetEventRun;
   /** Night street races (raceRun.ts). */
   readonly races: RaceRun;
+  /** The fire engine and the ambulance (serviceRun.ts). */
+  readonly services: ServiceRun;
   /** Cased, prepped jobs (heistRun.ts). */
   readonly heists: HeistRun;
 
@@ -938,6 +942,7 @@ export class Simulation {
     this.police.delete(id);
     this.lastPlayerHit.delete(id);
     this.owners.delete(id);
+    this.extinguished.delete(id);
   }
 
   spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
@@ -1395,6 +1400,7 @@ export class Simulation {
     this.fence.step();
     this.streetEvents.step(input, dt);
     this.races.step(input, dt);
+    this.services.step(dt);
     this.heists.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
@@ -3294,7 +3300,7 @@ export class Simulation {
       if (near >= FIRE_AVOID) continue;
       // Keep off the flames: civilians run from them; anyone else (officers, fighters) is
       // walked back out of them.
-      if (p.role === 'civ' && p.mode !== 'fight' && (p.mode !== 'flee' || near < 1.5)) {
+      if (p.role === 'civ' && p.mode !== 'fight' && (p.mode !== 'flee' || near < 1.5) && !(p.fixed && this.services.keepsPed(p.id))) {
         p.threatX = nx;
         p.threatZ = nz;
         p.mode = 'flee';
@@ -3306,6 +3312,25 @@ export class Simulation {
       }
     }
   }
+
+  /** How fierce a vehicle's fire is now, 0..1 (0: not burning, or put out). The renderer can draw wreck flames by it. */
+  fireHeat(v: VehicleState): number {
+    const since = this.wreckedAt.get(v.id);
+    return vehicleHeat(v, since === undefined ? undefined : this.time - since);
+  }
+
+  /** The fire crew has it out: a burning car stops burning (and won't catch again on its own), a wreck stops flaming. */
+  putOut(v: VehicleState): void {
+    if (v.alive) {
+      v.burning = 0;
+      v.health = Math.max(v.health, v.spec.maxHealth * 0.16 + 1);
+    } else if (this.wreckedAt.has(v.id)) this.wreckedAt.set(v.id, this.time - WRECK_FLAMES);
+    this.fireBy.delete(v.id);
+    this.extinguished.add(v.id);
+  }
+
+  /** Vehicles whose fire the fire crew put out (renderer: no more flames on that wreck). */
+  readonly extinguished = new Set<number>();
 
   /** People out walking keep away from where something just blew up: they turn back from it. */
   private walkWideOfBlasts(): void {
@@ -3426,6 +3451,7 @@ export class Simulation {
       this.inputs.set(id, inp);
     }
     this.races.drive(this.inputs, dt);
+    this.services.drive(this.inputs, dt);
     this.lap('traffic');
     // Team up: lead, cutoff, flankers and back-up instead of everyone in one lane.
     const team: { u: PoliceUnit; v: VehicleState }[] = [];
@@ -8342,7 +8368,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id) || this.heists.keepsVehicle(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id) || this.heists.keepsVehicle(v.id) || this.services.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
@@ -8368,7 +8394,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id) || this.services.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
