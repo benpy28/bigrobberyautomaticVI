@@ -26,7 +26,7 @@ import { magCapacity, npcReloadTime } from '../player/magazine';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
-import { PeopleRenderer, Pose, setWoundDarkLow } from './people';
+import { PeopleRenderer, Pose, setWoundDarkLow, type PersonDraw } from './people';
 import { PeopleRendererHD, setWoundDarkHD } from './peopleHD';
 import { bindStreetLamps, RoomPicker } from './roomLight';
 import { bloodLook, DEFAULT_SETTINGS, viewDistanceScale, type Settings, type ShadowSetting } from '../systems/settings';
@@ -2373,6 +2373,7 @@ export class GameRenderer {
   /** The player's hands-up pose, 0..1 (eased). */
   private handsUpT = 0;
 
+  private pedDraw: PersonDraw = { x: 0, y: 0, z: 0, heading: 0, phase: 0, speed: 0, pose: 'walk', shirt: 0, pants: 0, skin: 0, hat: null, gun: false, gunSize: 1, deadTime: 0 };
   private drawPeople(): void {
     const sim = this.sim;
     const pr = this.people;
@@ -2427,16 +2428,45 @@ export class GameRenderer {
       else if (q.role === 'cop' && sim.wanted.stars >= 2) pose = 'aim';
       const qp = this.pedPose(q);
       const ws = this.woundSets.get(q.id);
-      pr.add({
-        x: qp[0], y: qp[1], z: qp[2], heading: kq ? kq.heading : qp[3], phase: q.phase, speed: Math.hypot(q.vx, q.vz), pose,
-        shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: !down && (q.role === 'cop' || (q.armed && q.mode === 'fight')), gunSize: 1, deadTime: kq ? 0 : q.deadTime,
-        face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
-        mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
-        hurtLeg: q.hurtLeg, hurtArm: q.hurtArm, hurtTorso: q.hurtTorso, hurtHead: q.hurtHead,
-        ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
-        wounds: this.prefs.blood === 'off' ? undefined : ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
-        ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : !q.alive ? { slideX: q.vx, slideZ: q.vz } : null),
-      });
+      // One reused record (no object per person per frame: that garbage set off the GC pauses that
+      // showed as drawPeople spikes; the people renderers read it during add() and keep nothing).
+      const d = this.pedDraw;
+      const gun = npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined);
+      const rl = this.npcReload(q, gun);
+      d.x = qp[0];
+      d.y = qp[1];
+      d.z = qp[2];
+      d.heading = kq ? kq.heading : qp[3];
+      d.phase = q.phase;
+      d.speed = Math.hypot(q.vx, q.vz);
+      d.pose = pose;
+      d.shirt = q.shirt;
+      d.pants = q.pants;
+      d.skin = q.skin;
+      d.hat = q.role === 'cop' ? 0x0b1640 : null;
+      d.gun = !down && (q.role === 'cop' || (q.armed && q.mode === 'fight'));
+      d.gunSize = 1;
+      d.deadTime = kq ? 0 : q.deadTime;
+      d.face = q.id * 31 + 7;
+      d.weapon = gun;
+      d.fire = q.muzzle;
+      d.mode = q.mode;
+      d.health = q.health;
+      d.limp = q.limp;
+      d.mugged = q.mugged;
+      d.hurtLeg = q.hurtLeg;
+      d.hurtArm = q.hurtArm;
+      d.hurtTorso = q.hurtTorso;
+      d.hurtHead = q.hurtHead;
+      d.reload = rl.reload;
+      d.reloadKind = rl.reloadKind;
+      d.wounds = this.prefs.blood === 'off' ? undefined : ws;
+      d.hitAge = ws ? this.elapsed - ws.lastT : undefined;
+      d.knock = kq ? kq.lie * kq.dir : undefined;
+      d.kneel = kq ? kq.kneel : undefined;
+      d.slideX = kq ? kq.slideX : !q.alive ? q.vx : undefined;
+      d.slideZ = kq ? kq.slideZ : !q.alive ? q.vz : undefined;
+      pr.add(d);
     }
     pr.end();
     this.blood.update(this.frameDt, this.bloodGround);
