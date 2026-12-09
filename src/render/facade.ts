@@ -224,7 +224,25 @@ vec3 fLamp(float kind, float rs) {
   if (kind > 0.5 && kind < 1.5) return vec3(0.9, 0.97, 1.05);
   float r = fH(vec2(rs, 41.0));
   float w = fH(vec2(rs, 43.0));
-  return r < 0.6 ? mix(vec3(1.0, 0.52, 0.22), vec3(1.0, 0.7, 0.42), w) : r < 0.85 ? mix(vec3(1.0, 0.78, 0.55), vec3(0.98, 0.88, 0.74), w) : mix(vec3(0.85, 0.92, 1.0), vec3(0.8, 1.0, 0.9), w * 0.5);
+  return r < 0.5 ? mix(vec3(1.0, 0.52, 0.22), vec3(1.0, 0.7, 0.42), w) : r < 0.78 ? mix(vec3(1.0, 0.78, 0.55), vec3(0.98, 0.88, 0.74), w) : mix(vec3(0.82, 0.9, 1.0), vec3(0.78, 1.0, 0.92), w * 0.5);
+}
+
+// How many rooms are lit (0..1). Each building has its own occupancy (some busy, some half empty);
+// at night homes are mostly lit, offices go by floor (a cleaner's floor, a late team, a dark floor).
+float fOcc(float sd) { return fH(vec2(sd * 3.7, 77.0)); }
+float fPLit(float kind, float sd, float row, float night) {
+  float occ = fOcc(sd);
+  if (kind > 0.5 && kind < 1.5) {
+    float floorOn = step(fH(vec2(row + sd * 31.0, 79.0)), mix(0.3, 0.8, occ));
+    return mix(0.8, 0.12 + 0.78 * floorOn, night);
+  }
+  return mix(0.04, mix(0.42, 0.82, occ), night);
+}
+// The same on average over a facade (far away).
+float fPLitAvg(float kind, float sd, float night) {
+  float occ = fOcc(sd);
+  if (kind > 0.5 && kind < 1.5) return mix(0.8, 0.12 + 0.78 * mix(0.3, 0.8, occ), night);
+  return mix(0.04, mix(0.42, 0.82, occ), night);
 }
 
 // Interior mapping: a room behind the glass. p = entry point (x across, y up from the floor, z = 0 at the
@@ -1006,8 +1024,8 @@ vec3 dayEmis = vec3(0.0);
         vec3 rp = vec3(ci * cw + x0 + g.x - rx0, sillY + g.y, 0.0);
         rp.y = clamp(rp.y, 0.01, rh - 0.01);
         float rs = fH(vec2(roomI + face * 101.0, row + 3.0) + sd * 57.0);
-        float pLit = L.kind > 0.5 && L.kind < 1.5 ? mix(0.8, 0.35, uNight) : mix(0.04, 0.4, uNight);
-        float lit = step(fH(vec2(rs * 13.1, 2.0)), pLit) * (0.3 + 1.0 * fH(vec2(rs, 5.0))) * mix(0.3, 1.0, uNight);
+        float pLit = fPLit(L.kind, sd, row, uNight);
+        float lit = step(fH(vec2(rs * 13.1, 2.0)), pLit) * (0.5 + 0.75 * fH(vec2(rs, 5.0))) * mix(0.3, 1.0, uNight);
         vec3 roomDay;
         float rdet = 1.0 - smoothstep(0.03, 0.12, max(wu, wy) / max(rd.z, 0.2));
         vec3 room = fRoom(rp, rd, vec3(rw, rh, rdp), rs, lit, L.kind, rdet, roomDay);
@@ -1152,7 +1170,7 @@ vec3 dayEmis = vec3(0.0);
         }
         float Fv = glassF0.g + (1.0 - glassF0.g) * pow(1.0 - rd.z, 5.0);
         // Far away: the average room instead of one room per pixel.
-        vec3 avgRoom = lampC * 0.3 * pLit * mix(0.3, 1.0, uNight);
+        vec3 avgRoom = lampC * 0.36 * fPLitAvg(L.kind, sd, uNight) * mix(0.3, 1.0, uNight);
         room = mix(room, avgRoom, far);
         roomDay = mix(roomDay, vec3(0.45), far);
         float glassAmt = mix(gl, 0.82, far);
@@ -1212,8 +1230,7 @@ vec3 dayEmis = vec3(0.0);
         // Distant facades: the grid as an average (no shimmer).
         float fGlass = covFar * far;
         vec3 lampC2 = fLamp(L.kind, 0.5);
-        float pLit = L.kind > 0.5 && L.kind < 1.5 ? mix(0.8, 0.35, uNight) : mix(0.04, 0.4, uNight);
-        emis += fGlass * 0.82 * lampC2 * 0.3 * pLit * mix(0.3, 1.0, uNight);
+        emis += fGlass * 0.82 * lampC2 * 0.36 * fPLitAvg(L.kind, sd, uNight) * mix(0.3, 1.0, uNight);
         dayEmis += fGlass * 0.82 * vec3(0.4);
         col = mix(col, L.frame * 0.6 + base * 0.4, fGlass * 0.18);
         winMask = fGlass * 0.82;
@@ -1222,7 +1239,7 @@ vec3 dayEmis = vec3(0.0);
     }
   }
   diffuseColor.rgb = col;
-  totalEmissiveRadiance += emis * mix(0.6, 0.85, uNight);
+  totalEmissiveRadiance += emis * mix(0.6, 1.0, uNight);
   roughnessFactor = mix(rough, glassRough, winMask);
   metalnessFactor = 0.0;
   if (nOverK > 0.0) normal = normalize(mix(normal, normalize((viewMatrix * vec4(nOver, 0.0)).xyz), nOverK));
