@@ -10,6 +10,7 @@ import { GameRenderer } from './render/renderer';
 import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
+import { InventoryScreen } from './systems/inventoryUi';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
 import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_CRASH_NOTICE, ULTRA_PHONE_WARNING, detectTouch, loadPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
@@ -93,6 +94,19 @@ const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
 const phone = new Phone(sim, ui, (a) => input.queueAction(a));
+// Inventory (I / Tab, the phone's Bag app, the bag button on touch): the game waits while it's open and the
+// mouse is free to click and drag.
+const inventory = new InventoryScreen(sim, ui);
+const toggleInventory = () => {
+  inventory.toggle();
+  input.clearPressed();
+  if (inventory.open) {
+    if (phone.open) phone.toggle();
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  } else if (!touch.enabled && !paused) canvas.requestPointerLock?.();
+};
+inventory.onClose = toggleInventory;
+phone.onInventory = toggleInventory;
 const touch = new TouchControls({
   sim, input,
   mapEl: () => hud.fullMap.el,
@@ -101,6 +115,7 @@ const touch = new TouchControls({
   unlockAudio: () => audio.start(),
 });
 if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · ✕: close';
+if (touch.enabled) inventory.hint = 'Tap: select · drag onto a key, into the backpack or the stash · ✕: close';
 // The settings that aren't the renderer's.
 const applySettings = (s: Settings) => {
   view.applySettings(s);
@@ -300,7 +315,8 @@ playBtn.addEventListener('click', () => {
   showOverlay(false);
 });
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement !== canvas) showOverlay(true);
+  // (the inventory lets the mouse go on purpose)
+  if (document.pointerLockElement !== canvas && !inventory.open) showOverlay(true);
 });
 
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
@@ -386,10 +402,16 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   }
   const m = input.consumeMouse();
   // Full map (M): the game waits while you read it; the mouse moves the map instead of the camera.
-  if (!paused && input.consumePressed('KeyM')) hud.fullMap.toggle();
+  if (!paused && !inventory.open && input.consumePressed('KeyM')) hud.fullMap.toggle();
+  const invKey = input.consumePressed('KeyI') || input.consumePressed('Tab');
+  if (inventory.open && (paused || invKey || input.consumePressed('Escape'))) toggleInventory();
+  else if (!paused && !hud.fullMap.open && invKey) toggleInventory();
   if (hud.fullMap.open && (paused || input.consumePressed('Escape'))) hud.fullMap.toggle();
   if (hud.fullMap.open) {
     hud.fullMap.control(m.dx, m.dy, m.wheel);
+    input.consumePressed('KeyP');
+  } else if (inventory.open) {
+    inventory.update();
     input.consumePressed('KeyP');
   } else if (!paused) {
     view.look(m.dx, m.dy);
@@ -402,7 +424,8 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
   prof.mark('view');
-  view.render(paused || hud.fullMap.open ? 0 : frameDt, aiming, paused || hud.fullMap.open ? 1 : alpha);
+  const frozen = paused || hud.fullMap.open || inventory.open;
+  view.render(frozen ? 0 : frameDt, aiming, frozen ? 1 : alpha);
   prof.mark('hud');
   hud.update(view.yaw, frameDt);
   touch.update();

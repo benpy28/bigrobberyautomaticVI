@@ -261,3 +261,51 @@ body.touch .settings input[type='range'] { width: 150px; height: 40px; }
 #fps.ok { color: #ffd76a; }
 #fps.bad { color: #ff6a8a; }
 #shadernote { position: absolute; left: calc(env(safe-area-inset-left, 0px) + 8px); bottom: calc(env(safe-area-inset-bottom, 0px) + 6px); font: 11px/1.2 system-ui, sans-serif; color: rgba(255, 255, 255, 0.55); pointer-events: none; }
+
+/* ---------- Inventory (I / Tab): backpack, keys 1-9, the stash. Pauses like the full map. ---------- */
+.inv { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; pointer-events: auto; background: radial-gradient(circle at 50% 40%, rgba(11, 6, 24, 0.55), rgba(11, 6, 24, 0.88) 75%); }
+.inv-panel { width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 32px); display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; background: rgba(12, 6, 28, 0.92); border: 2px solid var(--pink); border-radius: 16px; box-shadow: 0 0 30px rgba(255, 47, 168, 0.4), inset 0 0 30px rgba(24, 240, 255, 0.06); }
+.inv-top { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 4px 14px; }
+.inv-title { font: italic 900 24px var(--font); color: var(--cyan); text-shadow: 0 0 10px var(--cyan); }
+.inv-kg { grid-column: 3; font: 800 14px var(--font); color: #7dffa6; }
+.inv-kg.over { color: #ff6680; }
+.inv-bar { grid-column: 2; grid-row: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.inv-bar div { height: 100%; background: #7dffa6; }
+.inv-bar.heavy div { background: var(--gold); } .inv-bar.over div { background: #ff3355; }
+.inv-x { grid-column: 4; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 50%; font: 900 15px var(--font); cursor: pointer; background: rgba(255, 255, 255, 0.08); }
+.inv-keys { display: grid; grid-template-columns: repeat(9, 1fr); gap: 6px; }
+.inv-key { position: relative; height: 58px; padding: 16px 5px 4px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); border: 1px dashed rgba(255, 255, 255, 0.18); cursor: pointer; overflow: hidden; }
+.inv-key em { position: absolute; left: 6px; top: 3px; font: 900 11px var(--font); font-style: normal; color: var(--pink); }
+.inv-key b { display: block; font: 700 10px/1.15 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-key i { position: absolute; right: 5px; top: 3px; font: 800 10px var(--font); font-style: normal; color: #7dffa6; }
+.inv-key .inv-g { position: absolute; right: 6px; bottom: 3px; opacity: 0.5; font-size: 14px; }
+.inv-key.k-gun, .inv-key[class*=' k-'] { border-style: solid; border-color: rgba(255, 255, 255, 0.25); }
+.inv-key.drawn { box-shadow: inset 0 0 0 1px var(--pink); background: rgba(255, 47, 168, 0.18); }
+.inv-body { display: flex; gap: 12px; min-height: 0; flex: 1; }
+.inv-col { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 8px; border-radius: 12px; background: rgba(255, 255, 255, 0.03); }
+.inv-stash { background: rgba(24, 240, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(24, 240, 255, 0.25); }
+.inv-h { display: flex; align-items: baseline; gap: 8px; margin: 0 2px 6px; }
+.inv-h b { font: 900 14px var(--font); }
+.inv-h span { font: 600 11px var(--font); color: #aaa; }
+.inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; overflow-y: auto; max-height: 38vh; }
+.inv-cell { position: relative; padding: 6px 8px 6px 30px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); cursor: grab; touch-action: none; }
+.inv-cell b { display: block; font: 700 12px/1.2 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-cell i { display: block; font: 600 10px var(--font); font-style: normal; color: #aaa; }
+.inv-cell .inv-g { position: absolute; left: 8px; top: 50%; width: 16px; text-align: center; transform: translateY(-50%); font-size: 17px; line-height: 1; }
+.inv-cell .inv-on { position: absolute; right: 5px; top: 4px; padding: 0 4px; border-radius: 4px; font: 900 9px var(--font); background: var(--pink); }
+.inv-cell.sel, .inv-key.sel { background: rgba(131, 56, 236, 0.35); box-shadow: inset 0 0 0 1px #b388ff; }
+.k-gun .inv-g { color: #ff6680; } .k-food .inv-g { color: var(--gold); } .k-fish .inv-g { color: var(--cyan); } .k-valuable .inv-g { color: #ffe08a; }
+.k-junk .inv-g { color: #888; } .k-tool .inv-g { color: #c6a27a; } .k-consumable .inv-g { color: #7dffa6; } .k-gear .inv-g { color: #9fd0ff; }
+.inv-empty { grid-column: 1 / -1; padding: 10px 4px; font: 600 12px var(--font); color: #7dffa6; }
+.inv-detail { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); }
+.inv-detail.dim { font: 600 12px var(--font); color: #aaa; }
+.inv-detail b { font: 900 14px var(--font); margin-right: 8px; }
+.inv-detail span { font: 600 12px var(--font); color: #ccc; }
+.inv-detail i { display: block; font: 600 11px var(--font); font-style: normal; color: #888; }
+.inv-acts { display: flex; gap: 6px; flex-shrink: 0; }
+.inv-acts button { padding: 6px 14px; border: 0; border-radius: 999px; font: 800 12px var(--font); color: #0b0618; background: linear-gradient(90deg, var(--pink), var(--cyan)); cursor: pointer; }
+.inv-acts button.warn { color: #fff; background: rgba(255, 51, 85, 0.45); }
+.inv-note { font: 700 12px var(--font); color: var(--gold); text-align: center; }
+.inv-hint { font: 600 11px var(--font); color: #888; text-align: center; }
+.inv-ghost { position: fixed; left: 0; top: 0; width: 130px; z-index: 60; pointer-events: none; opacity: 0.85; }
+.weapon .wslots span.itm { color: var(--gold); }

@@ -11,7 +11,7 @@
  *    driving GAS, BRAKE, HANDBRAKE, HORN, RADIO, EXIT,
  *  - context buttons (F / E / T / G) only while the HUD prompt offers that key, labelled
  *    with the prompt's verb ("Jack", "Rob", "Talk"...),
- *  - top-left, beside the minimap: pause, map, phone.
+ *  - top-left, beside the minimap: pause, map, phone, inventory.
  * Shop / locker rows and the full map are tappable; the map pans with one finger and pinches to zoom.
  *
  * Only built on touch devices (coarse pointer, or the first real touch); desktop is untouched.
@@ -137,6 +137,7 @@ export class TouchControls {
     sysBtn('pause', 'Pause', '<i class="g-pause"></i>', () => this.d.pause());
     sysBtn('map', 'Map', '<i class="g-map"></i>', () => this.d.input.virtualTap('KeyM'));
     sysBtn('phone', 'Phone', '<i class="g-phone"></i>', () => this.d.input.virtualTap('KeyP'));
+    sysBtn('bag', 'Inventory', '<i class="g-bag"></i>', () => this.d.input.virtualTap('KeyI'));
 
     const all: TouchButton[] = ['fire', 'jump', 'aim', 'handsup', 'weapon', 'reload', 'gas', 'brake', 'handbrake', 'horn', 'radio', 'F', 'E', 'T', 'G'];
     for (const id of all) {
