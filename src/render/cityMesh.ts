@@ -637,7 +637,9 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       lamps.add(f.x + Math.sin(a) * 0.3, gy + f.h + 0.2, f.z + Math.cos(a) * 0.3, 0.9, 0.5, 0.35, 0xfff2c4, a);
     }
     group.add(fort.build(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 }), { cast: true, receive: true }));
-    group.add(lamps.build(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff }), { cast: false, receive: false }));
+    // Lamp heads glow at night (Ultra: dim by day); their light is the ground pools below (High) or
+    // a lamp in lampHeads (Ultra), over the pools the guards see in (military.ts floodlights).
+    group.add(lamps.build(BOX, hd ? nightGlow(uNight, 0.35, 1.6) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }));
   }
 
   section = 'busShelters';
@@ -868,6 +870,9 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const f = forward(p.rot);
     pool.add(p.x - f.x * 1.7, city.groundHeight(p.x - f.x * 1.7, p.z - f.z * 1.7) + 0.1, p.z - f.z * 1.7, 9, 1, 9, 0xffb860);
   });
+  // Fort Bayview's floodlights: their pools are where a guard sees as far at night as by day.
+  pool.tag = -1;
+  if (!street && city.base) for (const f of city.base.floodlights) pool.add(f.lx, city.groundHeight(f.lx, f.lz) + 0.12, f.lz, f.r * 2, 1, f.r * 2, 0xfff0c8);
   const poolGeo = new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2);
   const poolMat = street ? street.poolMat : new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   if (!street) group.add(pool.build(poolGeo, poolMat, { cast: false, receive: false }));

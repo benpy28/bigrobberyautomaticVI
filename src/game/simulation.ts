@@ -929,8 +929,10 @@ export class Simulation {
   crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean; vehicleId?: number; seatVehicle?: number } = {}): void {
     if (this.death) return;
     const policeSaw = this.computePoliceSight();
-    // A soldier who sees it raises the base alarm.
-    if (policeSaw && this.city.base && !this.baseAlarm) {
+    // A soldier who sees it at the fort (inside the wire or at the fence: not a scuffle down the
+    // street from the gate, which is a matter for the police) raises the base alarm.
+    const yd = this.city.base?.yard;
+    if (policeSaw && yd && !this.baseAlarm && x > yd.minX - 10 && x < yd.maxX + 10 && z > yd.minZ - 10 && z < yd.maxZ + 10) {
       for (const p of this.peds) {
         if (p.soldier && this.copsSeeing.has(p.id)) {
           this.raiseBaseAlarm(true, this.px, this.pz);
@@ -7533,7 +7535,9 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.soldier && p.soldier.slot >= 0) return p.alive || p.deadTime < 400;
+      // The garrison stays while you are anywhere near the fort (it is only posted within 300 m, past
+      // the 250 m people are drawn to), and goes once you are well away: nobody simulated city-wide.
+      if (p.soldier && p.soldier.slot >= 0) return d < 450 && (p.alive || p.deadTime < 400);
       if (p.role === 'cop' && p.alive && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) {
         const body = this.bodies.get(p.id);

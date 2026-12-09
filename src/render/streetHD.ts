@@ -1958,5 +1958,8 @@ export function lampHeads(city: City): { x: number; y: number; z: number; prop: 
     if (id === 'westgate' || id === 'canals') out.push({ x: p.x, y: gy + 4.6, z: p.z, prop });
     else out.push({ x: p.x + Math.sin(p.rot) * 2.45, y: gy + 7.8, z: p.z + Math.cos(p.rot) * 2.45, prop });
   });
+  // Fort Bayview's floodlights (negative ids: no street prop), over the pool each one lights in the
+  // sim (military.ts), so the yard is lit where the guards can see you at night.
+  city.base?.floodlights.forEach((f, k) => out.push({ x: f.lx, y: city.groundHeight(f.lx, f.lz) + f.h, z: f.lz, prop: -1 - k }));
   return out;
 }

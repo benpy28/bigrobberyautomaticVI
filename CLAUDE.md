@@ -617,12 +617,15 @@ inside of the fence; the barracks, containers and sandbag walls are solids (cove
 gap in the west fence where the wire is down, hidden behind the barracks. Each guard has its own cone and
 range (`SOLDIER_SIGHT`); at night they see `NIGHT_SIGHT` as far except in a floodlight's pool. Seen inside the
 wire, a guard's awareness builds (faster up close) and drains out of sight; at 1, or a guard sees a body in
-the yard, is hit and still up, or sees you commit a crime: the alarm (`sim.baseAlarm`): 3 stars (the old
+the yard, is hit and still up, or sees you commit a crime at the fort (inside the wire or within 10 m of it;
+a scuffle down the street is the police's business): the alarm (`sim.baseAlarm`): 3 stars (the old
 trespass rule; a live fix if they saw you), four reinforcements out of the barracks door then one every 8 s
 (up to 8), and every soldier fights (traced rounds; tower guards from the tower). Shots they hear (within
 `SOLDIER_HEAR`) send them to look, no alarm: a guard dropped with one round unseen (a tower: the body stays up
 there) is one fewer. The garrison is posted while you're within 300 m (own Rng stream: the main one never
-shifts) and a dead guard's slot refills only once you've gone. The alarm ends with the stars. Getting into a
+shifts), stood down past 450 m, and a dead guard's slot refills only once you've gone. Floodlights are drawn
+(mast lamp heads; High/Low: an additive pool disc of the sim's radius; Ultra: a lamp in `lampHeads` over the
+pool, so the ground shader and pooled point lights light it). The alarm ends with the stars. Getting into a
 tank = 4 stars at once. Your tank:
 heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
 hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to

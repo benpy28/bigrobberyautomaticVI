@@ -47,7 +47,8 @@ function scene(seed = 41) {
   return { sim, base };
 }
 
-describe('Fort Bayview garrison', () => {
+// Whole-sim scenes (up to ~200 s of play stepped): room to finish when the suite runs in parallel.
+describe('Fort Bayview garrison', { timeout: 180000 }, () => {
   it('towers at the corners, guards at the gate, tanks and helipad, two patrols; structures are solid', () => {
     const { sim, base } = scene();
     expect(base.guards.filter((g) => g.role === 'tower').length).toBe(4);
@@ -180,5 +181,48 @@ describe('Fort Bayview garrison', () => {
     expect(t.alive).toBe(false);
     hold(sim, 1);
     expect(t.y).toBeCloseTo(sim.city.groundHeight(t.x, t.z) + TOWER_TOP, 1);
+  });
+  it('a crime a gate guard sees down the street is for the police; at the fence it is the alarm', () => {
+    const { sim, base } = scene();
+    const cx = (base.yard.minX + base.yard.maxX) / 2;
+    const place = (x: number, z: number) => {
+      sim.player.x = x;
+      sim.player.z = z;
+      sim.player.y = sim.city.groundHeight(x, z);
+    };
+    const sees = () => {
+      const s = sim as unknown as { soldierSees(p: PedState): number };
+      return soldiers(sim, 'gate').some((g) => {
+        g.heading = Math.atan2(sim.px - g.x, sim.pz - g.z);
+        return s.soldierSees(g) >= 0;
+      });
+    };
+    // Down the street, seen through the open gate (the west gate guard looks out past the gatepost).
+    place(cx + 30, base.yard.minZ - 25);
+    hold(sim, 1.5);
+    expect(sees()).toBe(true);
+    sim.crime('assault');
+    expect(sim.baseAlarm).toBe(false);
+    // At the fence.
+    place(cx + 6, base.yard.minZ - 4);
+    expect(sees()).toBe(true);
+    sim.crime('assault');
+    expect(sim.baseAlarm).toBe(true);
+  });
+
+  it('the garrison stands down once you are well away, and is posted again when you come back', () => {
+    const { sim, base } = scene();
+    sim.player.x = base.gate.x;
+    sim.player.z = base.gate.z - 60;
+    hold(sim, 1.5);
+    expect(soldiers(sim).length).toBe(base.guards.length);
+    sim.player.x = base.gate.x + 520;
+    sim.player.y = sim.city.groundHeight(sim.player.x, sim.player.z);
+    hold(sim, 3);
+    expect(sim.peds.filter((p) => p.soldier).length).toBe(0);
+    sim.player.x = base.gate.x;
+    sim.player.y = sim.city.groundHeight(sim.player.x, sim.player.z);
+    hold(sim, 1.5);
+    expect(soldiers(sim).length).toBe(base.guards.length);
   });
 });
