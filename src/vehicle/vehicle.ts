@@ -518,6 +518,11 @@ function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta
 /** Old cars and bikes: no stability control. */
 const NO_ESC: ReadonlySet<string> = new Set(['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally']);
 
+/** Wheel angle (rad) one fully bent side adds at walking pace; scaled down with speed in tyreStep. */
+export const DAMAGE_PULL = 0.06;
+/** Most yaw rate (rad/s) one fully bent side asks for at any speed: a pull you feel, not a swerve. */
+export const DAMAGE_PULL_YAW = 0.06;
+
 function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): void {
   const s = v.spec;
   const m = s.mass;
@@ -535,8 +540,13 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   // Steering: speed-sensitive so keyboard input stays controllable at speed.
   const spd = Math.hypot(vF, vL);
   const dmg = v.damage;
-  const pull = (dmg.right - dmg.left) * 0.06; // bent suspension pulls to one side
-  const delta = (-v.steer * s.steerMax) / (1 + (spd * spd) / 700) + pull;
+  // Bent suspension pulls to one side. Scaled down with speed like the steering lock (unscaled, one
+  // side scrape made a sports car at 50 m/s yaw 5 deg and leave the lane in 2 s with no input): you
+  // feel it, and a touch of counter-steer holds it straight.
+  const steerScale = 1 / (1 + (spd * spd) / 700);
+  // Also capped so the yaw it asks for is at most DAMAGE_PULL_YAW rad/s per unit of damage.
+  const pull = (dmg.right - dmg.left) * Math.min(DAMAGE_PULL * steerScale, (DAMAGE_PULL_YAW * L) / Math.max(1, spd));
+  const delta = -v.steer * s.steerMax * steerScale + pull;
   // Direction the wheels roll, smoothed through zero (a car sliding sideways has no
   // clear "forwards": hard sign flips there would make the forces chatter).
   const roll = clamp(vF / 0.5, -1, 1);
