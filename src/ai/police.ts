@@ -89,7 +89,7 @@ export interface PoliceUnit {
   onScene: number;
   /** Current search assignment (key from the SearchCoordinator). */
   taskKey: string | null;
-  taskKind: 'perimeter' | 'interior' | 'foot' | null;
+  taskKind: 'perimeter' | 'interior' | 'foot' | 'raid' | null;
   /** Set when the assigned point has been checked; the coordinator gives a new one. */
   taskDone: boolean;
   holdT: number;
@@ -587,10 +587,11 @@ export function stepPoliceUnit(u: PoliceUnit, v: VehicleState, ctx: AiContext, i
       if (u.holdT <= 0) u.taskDone = true;
     } else if (d < 14 || (u.route && u.route.idx >= u.route.pts.length - 1 && forwardSpeed(v) < 2 && d < 40)) {
       // Perimeter units hold the junction to contain the area; sweepers glance and move on.
-      u.holdT = u.taskKind === 'perimeter' ? 8 : 2.5;
+      u.holdT = u.taskKind === 'perimeter' ? 8 : u.taskKind === 'raid' ? 20 : 2.5;
       act.input = { throttle: -1, steer: 0, handbrake: false, boost: false };
-      // Some crews get out to search alleys and doorways on foot.
-      if (u.taskKind === 'interior' && !u.crewOut && ctx.rng.chance(0.45)) act.dismount = true;
+      // A raid team goes in through the door; some other crews get out to search alleys and doorways on foot.
+      if (u.taskKind === 'raid') act.dismount = !u.crewOut;
+      else if (u.taskKind === 'interior' && !u.crewOut && ctx.rng.chance(0.45)) act.dismount = true;
     } else {
       act.input = navigateTo(u, v, ctx, u.searchX, u.searchZ, d < 60 ? 12 : top * 0.85, dt, true);
     }

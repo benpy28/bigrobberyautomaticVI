@@ -347,6 +347,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   tests/chase.measure.test.ts` is the big batch (`CIV=1` keeps pedestrians).
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
   per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`). You can't escape a search that hasn't started.
+- Building raids (`search.ts` `updateRaids`, `tests/raids.test.ts`): from 3 stars (`RAID_STARS`), lost on foot, the
+  police raid the buildings you could plausibly be in: every door within a brisk walk of the last sighting
+  (`raidReach`: 30 m + 2 m per second lost), nearest first (the one you were seen going into first), 1 at a time at
+  3 stars, 2 at 4-5, 3 at 6 (`raidTeams`). A car (a SWAT truck from 4) is sent to the door and its crew sweeps every
+  room (`roomPoints`), then the next building; cleared ones aren't redone for `RAID_RECHECK`. They don't know which
+  building: they work down the list. Sitting tight in a building inside the raid ring, the escape clock runs at
+  `HOLED_UP_RATE` (0.2x), so hiding isn't a safe wait; slipping out the back and away unseen still works.
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank 3. A live pursuit
   builds heat on its own, faster the longer it runs (`pursuitHeatRate`, `pursuitTime` winds down at half speed
   while unseen): from 1 star, 2 after ~30 s, 3 after ~75 s, 4 after ~2.3 min; never past 4. 5-6 only for

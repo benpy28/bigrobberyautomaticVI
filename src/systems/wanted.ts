@@ -145,6 +145,8 @@ export function starsForHeat(heat: number): number {
  */
 /** How much faster the escape clock runs once you're out of the search area. */
 export const OUTSIDE_AREA_RATE = 1.3;
+/** Hiding in a building inside the raid ring while police go door to door: the clock barely runs. */
+export const HOLED_UP_RATE = 0.2;
 
 export function cooldownFor(stars: number): number {
   if (stars >= MAX_STARS) return Infinity; // six stars: there's no getting away
@@ -232,9 +234,10 @@ export class WantedSystem {
   /**
    * `searching` = officers are actually out looking in the search area. While
    * they're still on their way the clock doesn't run: you can't "escape" a
-   * search that hasn't started.
+   * search that hasn't started. `holedUp` = sitting tight in a building the police are working their
+   * way through (raids, 3+ stars): the heat doesn't die down while they go door to door.
    */
-  update(dt: number, policeHasLineOfSight: boolean, searching = true, outsideArea = false): void {
+  update(dt: number, policeHasLineOfSight: boolean, searching = true, outsideArea = false, holedUp = false): void {
     if (this.stars === 0) {
       this.seen = false;
       this.unseenTime = 0;
@@ -258,7 +261,7 @@ export class WantedSystem {
       return;
     }
     this.pursuitTime = Math.max(0, this.pursuitTime - dt * PURSUIT_COOL_RATE);
-    this.unseenTime += dt * (outsideArea ? OUTSIDE_AREA_RATE : searching ? 0.6 : 0.35);
+    this.unseenTime += dt * (outsideArea ? OUTSIDE_AREA_RATE : holedUp ? HOLED_UP_RATE : searching ? 0.6 : 0.35);
     if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
       this.clear();

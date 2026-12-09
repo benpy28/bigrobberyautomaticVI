@@ -56,6 +56,27 @@ export function searchCentre(s: SearchState): { x: number; z: number } {
   return { x: s.lastX + s.lastVx * t, z: s.lastZ + s.lastVz * t };
 }
 
+/** Building raids start at this many stars (SWAT teams lead them from RAID_SWAT_STARS). */
+export const RAID_STARS = 3;
+export const RAID_SWAT_STARS = 4;
+/** A cleared building isn't raided again for this long. */
+export const RAID_RECHECK = 150;
+/** A raid nobody could finish (no way in, no officers) is given up after this long. */
+export const RAID_TIMEOUT = 75;
+/** How far a suspect on foot plausibly got since they were lost: a brisk walk from the last sighting. */
+export function raidReach(stars: number, lostFor: number): number {
+  return Math.min(searchAreaRadius(stars, lostFor), 30 + lostFor * 2);
+}
+/** Buildings raided at once. */
+export function raidTeams(stars: number): number {
+  return stars < RAID_STARS ? 0 : stars === RAID_STARS ? 1 : stars < 6 ? 2 : 3;
+}
+
+export interface Raid {
+  building: number;
+  startedAt: number;
+}
+
 export function searchAreaRadius(stars: number, lostFor: number): number {
   // Five stars and up: the whole city (well, everything within a long drive of where you were seen).
   if (stars >= 5) return 750;
@@ -110,6 +131,94 @@ export class SearchCoordinator {
   reset(): void {
     this.checked.clear();
     this.claimed.clear();
+    this.raids.length = 0;
+    this.cleared.clear();
+  }
+
+  /** Buildings being raided right now (3+ stars, suspect lost). */
+  readonly raids: Raid[] = [];
+  /** building -> time it was cleared. */
+  readonly cleared = new Map<number, number>();
+
+  /**
+   * Buildings the suspect could plausibly be in, most likely first: every door within a brisk walk of the
+   * last sighting (`raidReach`), nearest the last sighting (or where they were heading) first. Police don't
+   * know which one: they work down the list.
+   */
+  raidCandidates(s: SearchState, stars: number, time: number): number[] {
+    const reach = raidReach(stars, s.lostFor);
+    const c = searchCentre(s);
+    const scored: { b: number; d: number }[] = [];
+    const bs = this.city.buildings;
+    for (let i = 0; i < bs.length; i++) {
+      const door = bs[i].door;
+      const d = Math.min(dist(door.x, door.z, s.lastX, s.lastZ), dist(door.x, door.z, c.x, c.z) + 10);
+      if (d > reach) continue;
+      const cl = this.cleared.get(i);
+      if (cl !== undefined && time - cl < RAID_RECHECK) continue;
+      if (this.raids.some((r) => r.building === i)) continue;
+      // The building they were seen going into is first.
+      scored.push({ b: i, d: i === s.building ? -1 : d });
+    }
+    scored.sort((a, b) => a.d - b.d || a.b - b.b);
+    return scored.map((x) => x.b);
+  }
+
+  /** Is this building one the police would raid now (in reach, not cleared)? */
+  inRaidReach(building: number, s: SearchState, stars: number, time: number): boolean {
+    if (building < 0 || stars < RAID_STARS) return false;
+    if (this.raids.some((r) => r.building === building)) return true;
+    const cl = this.cleared.get(building);
+    if (cl !== undefined && time - cl < RAID_RECHECK) return false;
+    const door = this.city.buildings[building].door;
+    const c = searchCentre(s);
+    return Math.min(dist(door.x, door.z, s.lastX, s.lastZ), dist(door.x, door.z, c.x, c.z) + 10) <= raidReach(stars, s.lostFor);
+  }
+
+  /** Is every spot in this building checked since the raid began? */
+  private raidDone(r: Raid): boolean {
+    for (const p of this.roomPoints(r.building)) {
+      const t = this.checked.get(p.key);
+      if (t === undefined || t < r.startedAt) return false;
+    }
+    return true;
+  }
+
+  /** Close finished raids and start the next ones down the list. Returns the buildings newly raided. */
+  updateRaids(s: SearchState, stars: number, time: number): number[] {
+    for (let i = this.raids.length - 1; i >= 0; i--) {
+      const r = this.raids[i];
+      if (this.raidDone(r) || time - r.startedAt > RAID_TIMEOUT) {
+        this.cleared.set(r.building, time);
+        this.raids.splice(i, 1);
+      }
+    }
+    const want = raidTeams(stars);
+    const fresh: number[] = [];
+    if (this.raids.length >= want) return fresh;
+    for (const b of this.raidCandidates(s, stars, time)) {
+      if (this.raids.length >= want) break;
+      if (!this.roomPoints(b).length) {
+        this.cleared.set(b, time);
+        continue;
+      }
+      this.raids.push({ building: b, startedAt: time });
+      fresh.push(b);
+    }
+    return fresh;
+  }
+
+  /** Is this room-point key in a building being raided? */
+  private raidOf(key: string): boolean {
+    const n = parseInt(key.slice(1), 10);
+    for (const r of this.raids) if (r.building === n) return true;
+    return false;
+  }
+
+  /** A point just outside a building's door, on the street, for the raid team's car. */
+  raidStaging(building: number): { x: number; z: number } {
+    const d = this.city.buildings[building].door;
+    return { x: d.x + Math.sin(d.facing) * 7, z: d.z + Math.cos(d.facing) * 7 };
   }
 
   markChecked(key: string, time: number): void {
@@ -157,6 +266,8 @@ export class SearchCoordinator {
     if (forFoot) {
       // The building they were last seen going into comes first.
       if (s.building !== undefined && s.building >= 0) out.push(...this.roomPoints(s.building));
+      // Buildings being raided: room by room.
+      for (const r of this.raids) if (r.building !== s.building) out.push(...this.roomPoints(r.building));
       // Up on a roof: the ladders down come first (they wait at the foot; the helicopter has the roof).
       if (s.roof !== undefined && s.roof >= 0) out.push(...this.roofPoints(s.roof, s.lastX, s.lastZ));
       for (const p of this.footSpots) if (dist(p.x, p.z, c.x, c.z) < r * 0.7) out.push(p);
@@ -196,6 +307,8 @@ export class SearchCoordinator {
       // Clear the building they ran into before anything else.
       if (forFoot && s.building !== undefined && s.building >= 0 && p.key.startsWith(`b${s.building}:`)) score += 400 - dist(ux, uz, p.x, p.z);
       if (forFoot && s.roof !== undefined && s.roof >= 0 && p.key.startsWith('l')) score += 450 - dist(ux, uz, p.x, p.z);
+      // A raid: the team sweeps the rooms (nearest officers first; a raid is worth crossing the area for).
+      else if (forFoot && p.key.charCodeAt(0) === 98 /* b */ && this.raidOf(p.key)) score += 380 - dist(ux, uz, p.x, p.z) * 0.8;
       if (!forFoot) score += p.kind === 'perimeter' ? (s.lostFor < 25 ? 30 : 0) : s.lostFor < 25 ? 0 : 20;
       if (toC > r) score -= 40;
       if (score > bestScore) {

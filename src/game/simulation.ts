@@ -59,7 +59,7 @@ import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
 import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
-import { searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
+import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
@@ -3483,10 +3483,26 @@ export class Simulation {
     }
     st.lostFor += dt;
     const stars = this.wanted.stars;
+    // 3+ stars: lost near buildings, they raid the likely ones one after another (SWAT teams from 4).
+    this.raidTimer -= dt;
+    if (this.raidTimer <= 0) {
+      this.raidTimer = 1;
+      if (stars >= RAID_STARS) {
+        this.search.updateRaids(st, stars, this.time);
+        this.sendRaidTeams(stars);
+      }
+    }
     for (const [id, u] of this.police) {
       if (u.mode !== 'search' || u.crewOut) continue;
       const v = this.vehicleById(id);
       if (!v) continue;
+      if (u.taskKind === 'raid') {
+        // On the way to (or parked outside) a raid: it keeps that job until the raid is over.
+        const b = u.taskKey ? parseInt(u.taskKey.slice(1), 10) : -1;
+        if (this.search.raids.some((r) => r.building === b)) continue;
+        u.taskDone = true;
+        u.taskKey = null;
+      }
       if (u.taskDone && u.taskKey) this.search.markChecked(u.taskKey, this.time);
       if (!u.taskKey || u.taskDone) {
         const p = this.search.assign(id, v.x, v.z, st, stars, false, this.time);
@@ -3533,6 +3549,48 @@ export class Simulation {
   }
 
   private footTasks = new Map<number, string>();
+  private raidTimer = 0;
+
+  /**
+   * Every raid needs a team: officers on foot already at the door, or a car sent there whose crew goes in
+   * (a SWAT truck first from RAID_SWAT_STARS).
+   */
+  private sendRaidTeams(stars: number): void {
+    for (const r of this.search.raids) {
+      const key = `R${r.building}`;
+      let manned = false;
+      for (const u of this.police.values()) if (u.taskKey === key) manned = true;
+      if (manned) continue;
+      const door = this.city.buildings[r.building].door;
+      let onFoot = 0;
+      for (const p of this.peds) if (p.role === 'cop' && p.alive && dist(p.x, p.z, door.x, door.z) < 45) onFoot++;
+      if (onFoot >= 2) continue;
+      let best: PoliceUnit | null = null;
+      let bestScore = Infinity;
+      for (const [id, u] of this.police) {
+        if (u.mode !== 'search' || u.crewOut || u.taskKind === 'raid') continue;
+        const v = this.vehicleById(id);
+        if (!v || !v.alive) continue;
+        const d = dist(v.x, v.z, door.x, door.z);
+        if (d > 700) continue;
+        const score = d - (stars >= RAID_SWAT_STARS && v.spec.kind === 'swat' ? 250 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          best = u;
+        }
+      }
+      if (!best) continue;
+      const at = this.search.raidStaging(r.building);
+      this.search.release(best.vehicleId);
+      best.taskKey = key;
+      best.taskKind = 'raid';
+      best.searchX = at.x;
+      best.searchZ = at.z;
+      best.taskDone = false;
+      best.holdT = 0;
+      best.route = null;
+    }
+  }
 
   /** Officer on foot -> the police car they got out of. */
   readonly copCar = new Map<number, number>();
@@ -3814,7 +3872,9 @@ export class Simulation {
       const c = this.searchCentre();
       // From five stars there's no area to leave: the whole city is looking.
       const outside = this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && dist(this.px, this.pz, c.x, c.z) > this.searchRadius() * 1.1;
-      this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside);
+      const holedUp = !outside && !this.liveFix && this.wanted.stars >= RAID_STARS && !this.playerUpHigh()
+        && this.search.inRaidReach(this.city.buildingAt(this.px, this.pz), this.searchState, this.wanted.stars, this.time);
+      this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside, holedUp);
     }
 
     const stars = this.wanted.stars;
