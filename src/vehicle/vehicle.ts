@@ -756,12 +756,12 @@ function resolveWorld(v: VehicleState, city: City): void {
   if (c.hitX) {
     const nx = c.x < v.x ? -1 : 1;
     v.x = c.x;
-    impactAt(v, v.x - nx * r, v.z, nx, 0);
+    mapEdge(v, nx, 0, r);
   }
   if (c.hitZ) {
     const nz = c.z < v.z ? -1 : 1;
     v.z = c.z;
-    impactAt(v, v.x, v.z - nz * r, 0, nz);
+    mapEdge(v, 0, nz, r);
   }
   // (Runs for every car every sub-step: no closure or circle arrays allocated here.)
   const top = v.tip !== 0 ? rolledBody(v).top : v.spec.height;
@@ -776,6 +776,47 @@ function resolveWorld(v: VehicleState, city: City): void {
   }
   worldV = null;
   worldCirc = null;
+}
+
+/**
+ * Closing speed (m/s) into the map edge from which it counts as hitting a wall (`impactAt`: damage, jolt,
+ * a rider thrown off from ~25 km/h). Below it the edge is soft: no damage, no jolt.
+ */
+export const EDGE_CRASH_SPEED = 6; // ~22 km/h
+/** Share of the speed along the edge scrubbed per sub-step while pressed against it. */
+const EDGE_SCRUB = 0.006;
+/** Most the heading is turned along the edge per sub-step (rad). */
+const EDGE_TURN = 0.012;
+
+/**
+ * The invisible map edge (inward normal nx, nz). Below `EDGE_CRASH_SPEED` it is a soft boundary: the
+ * velocity into it is taken away (no bounce), speed along it is scrubbed gently and the vehicle is
+ * turned along it, so pushing at it just slides you along. A genuine high-speed run into it is a wall
+ * hit scaled by the real closing speed (the same rules as a building).
+ */
+function mapEdge(v: VehicleState, nx: number, nz: number, r: number): void {
+  const vn = -(v.vx * nx + v.vz * nz); // closing speed (positive = into the edge)
+  if (vn >= EDGE_CRASH_SPEED) {
+    impactAt(v, v.x - nx * r, v.z - nz * r, nx, nz);
+    return;
+  }
+  if (vn > 0) {
+    v.vx += vn * nx;
+    v.vz += vn * nz;
+  }
+  v.vx *= 1 - EDGE_SCRUB;
+  v.vz *= 1 - EDGE_SCRUB;
+  // Turn along the edge (whichever way along it is nearer the current heading), never into it.
+  const fx = Math.sin(v.heading);
+  const fz = Math.cos(v.heading);
+  const into = -(fx * nx + fz * nz);
+  if (into > 0.02) {
+    // Tangent directions: (nz, -nx) and (-nz, nx); pick the one the nose is closer to.
+    const s = fx * nz - fz * nx >= 0 ? 1 : -1;
+    const d = wrapAngle(Math.atan2(s * nz, -s * nx) - v.heading);
+    v.heading += clamp(d, -EDGE_TURN, EDGE_TURN);
+    v.yawRate *= 0.9;
+  }
 }
 
 const worldCircles = [{ x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }, { x: 0, z: 0, r: 0 }];

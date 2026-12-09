@@ -148,7 +148,7 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     `coastOffset(z)`): Gull Head (a broad headland with a hill, in the north), Rook Point (a rocky point
     in the south), Shell Cove and Driftwood Cove, a long gentle wave; it stays put round the pier and
     marina. `coastGLSL` gives the ground and bay shaders the same line. The bay is water east of
-    `coastX(z) - 2.5`; cars are clamped at it; `bounds.maxX` is the furthest point of land. Woodland
+    `coastX(z) - 2.5`; cars are clamped at it (the map edge, `clampToBounds`, is invisible and soft for vehicles: `mapEdge` in `vehicle.ts` takes the velocity into it away and turns you along it, no damage or jolt below `EDGE_CRASH_SPEED` ~22 km/h, a wall hit above; `tests/mapedge.test.ts`); `bounds.maxX` is the furthest point of land. Woodland
     clumps (tree props) grow outside the west, north and south edges and on the headland and the point.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
     the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
