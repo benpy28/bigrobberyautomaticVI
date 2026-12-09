@@ -227,7 +227,7 @@ describe('heists in the game', () => {
     expect(sim.heists.getaway).toBe(t.kind);
     atDoor(sim, t);
     sim.player.heading = sim.city.buildings[t.building].door.facing + Math.PI;
-    for (let k = 0; k < 10 && sim.heists.getawayCar < 0; k++) step(sim, { cameraYaw: sim.player.heading });
+    for (let k = 0; k < 90 && sim.heists.getawayCar < 0; k++) step(sim, { cameraYaw: sim.player.heading });
     const v = sim.vehicleById(sim.heists.getawayCar)!;
     expect(v).not.toBeNull();
     expect(sim.keyed.has(v.id)).toBe(true);

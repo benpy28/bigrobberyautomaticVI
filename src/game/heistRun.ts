@@ -51,6 +51,7 @@ export class HeistRun {
   alert: boolean[];
   job: Job | null = null;
   private shotsSeen = 0;
+  private parkT = 0;
   private rng: Rng;
 
   constructor(private readonly sim: Simulation, avoid: ReadonlySet<number>) {
@@ -122,7 +123,7 @@ export class HeistRun {
       this.stepGuards(i, t);
       this.stepCasing(i, t, dt);
     }
-    this.stepGetaway();
+    this.stepGetaway(dt);
     const j = this.job;
     if (j && dist(this.targets[j.target].doorX, this.targets[j.target].doorZ, s.px, s.pz) > 150) this.job = null;
     this.stepSafe(input, dt);
@@ -334,9 +335,13 @@ export class HeistRun {
 
   // ------------------------------------------------------------ getaway car
 
-  private stepGetaway(): void {
+  private stepGetaway(dt: number): void {
     const s = this.sim;
     if (!this.getaway || this.getawayCar >= 0) return;
+    // Looked for once a second (the kerb list is long).
+    this.parkT -= dt;
+    if (this.parkT > 0) return;
+    this.parkT = 1;
     const t = this.targets.find((x) => x.kind === this.getaway);
     if (!t || dist(t.doorX, t.doorZ, s.px, s.pz) > GETAWAY_PARK) return;
     let best = null as null | { x: number; z: number; heading: number };
