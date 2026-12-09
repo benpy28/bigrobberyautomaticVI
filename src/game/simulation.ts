@@ -163,6 +163,8 @@ export const PUSH_MAX_MASS = 2800;
 /** Riding on a roof: the most the car can push you about (m/s^2, cornering and braking together) before you're off, and how much a fall at its speed hurts (x a bail). */
 export const ROOF_HOLD = 4.5;
 export const ROOF_FALL_HURT = 0.8;
+/** Someone standing this far (m) beside the cable car's side, level with its door, gets it to stop. */
+export const CABLE_WAIT_SIDE = 3.5;
 
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
@@ -458,7 +460,7 @@ export class Simulation {
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
   /** Cable cars run on rails: vehicle id -> direction (+1 north / -1 south) and stop timer. */
-  readonly cableCars = new Map<number, { dir: number; stopT: number; lastStopZ: number }>();
+  readonly cableCars = new Map<number, { dir: number; stopT: number; lastStopZ: number; speed?: number }>();
   readonly search: SearchCoordinator;
   /** Where the police last had eyes on the player, and how they were moving. */
   searchState: SearchState = { lastX: 0, lastZ: 0, lastVx: 0, lastVz: 0, lostFor: 0 };
@@ -1453,7 +1455,8 @@ export class Simulation {
       for (const v of this.vehicles) {
         const d = dist2(v.x, v.z, p.x, p.z);
         if (d > 36) continue;
-        if (this.cableCars.has(v.id) || this.sinkingCars.has(v.id)) continue;
+        // (The cable car you board with F, gun away; with a gun out, F takes it.)
+        if ((this.cableCars.has(v.id) && !(this.gunDrawn() && v.driver === 'npc')) || this.sinkingCars.has(v.id)) continue;
         candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: this.occupied(v), alive: v.alive });
         if (v.alive && d < best) {
           best = d;
@@ -5656,7 +5659,7 @@ export class Simulation {
    * Cable cars: on rails up and down the hill avenue at ~16 km/h, a stop at
    * every corner, turned around at each end of the line.
    */
-  private stepCableCar(v: VehicleState, cc: { dir: number; stopT: number; lastStopZ: number }, dt: number): void {
+  private stepCableCar(v: VehicleState, cc: { dir: number; stopT: number; lastStopZ: number; speed?: number }, dt: number): void {
     const cr = this.city.roadsX[CABLE_CAR_ROAD];
     const b = this.city.bounds;
     // Stay on the rails even after being shunted.
@@ -5664,6 +5667,28 @@ export class Simulation {
     v.heading = cc.dir > 0 ? 0 : Math.PI;
     v.yawRate = 0;
     let sp = v.spec.maxSpeed;
+    if (v.driver !== 'npc') {
+      // Taken (or left standing): you work the grip, forwards or back along the rails; nobody else drives it.
+      const want = v.driver === 'player' && this.mode.mode === 'driving' ? this.lastInput.moveZ * v.spec.maxSpeed : 0;
+      const cur = cc.speed ?? 0;
+      cc.speed = cur + Math.sign(want - cur) * Math.min(Math.abs(want - cur), v.spec.accel * dt);
+      const lineZ0 = this.city.roadsZ[CORE_Z].c + 30;
+      const lineZ1 = this.city.roadsZ[CORE_Z + CORE].c - 30;
+      let vz = cc.dir * cc.speed;
+      if ((vz > 0 && v.z >= lineZ1) || (vz < 0 && v.z <= lineZ0)) vz = cc.speed = 0;
+      for (const o of this.vehicles) {
+        if (o === v) continue;
+        const ahead = (o.z - v.z) * Math.sign(vz);
+        if (vz !== 0 && ahead > 0 && ahead < v.spec.length / 2 + o.spec.length / 2 + 0.5 && Math.abs(o.x - v.x) < 2.2) vz = cc.speed = 0;
+      }
+      v.vx = 0;
+      v.vz = vz;
+      v.z += vz * dt;
+      v.y = this.city.groundHeight(v.x, v.z);
+      v.wheelSpin += (Math.abs(vz) * dt) / 0.4;
+      return;
+    }
+    cc.speed = 0;
     if (this.pulledOver === v.id) sp = 0;
     else if (cc.stopT > 0) {
       cc.stopT -= dt;
@@ -5676,6 +5701,11 @@ export class Simulation {
           cc.stopT = 7;
           cc.lastStopZ = stopZ;
         }
+      }
+      // Someone waiting beside the rails ahead (you, or a passer-by standing there): it stops for them.
+      if (cc.stopT <= 0 && this.waitingForCableCar(v)) {
+        cc.stopT = 7;
+        cc.lastStopZ = v.z;
       }
       // Something in the way on the rails? Wait.
       for (const o of this.vehicles) {
@@ -5701,6 +5731,20 @@ export class Simulation {
     v.slopeF = g.gz * (cc.dir > 0 ? 1 : -1);
     v.slopeR = -g.gx * (cc.dir > 0 ? 1 : -1);
     v.wheelSpin += (sp * dt) / 0.4;
+  }
+
+  /**
+   * Is somebody standing by the cable car's door here, waiting? (You on foot and still, or anyone
+   * idle, beside its lane level with the middle of the car.) Not again within 10 m of the last stop.
+   */
+  private waitingForCableCar(v: VehicleState): boolean {
+    const cc = this.cableCars.get(v.id);
+    if (cc && Math.abs(v.z - cc.lastStopZ) < 10) return false;
+    const reach = v.spec.width / 2 + CABLE_WAIT_SIDE;
+    const p = this.player;
+    if (this.playerOnFoot && !this.riding && !p.swimming && p.vx * p.vx + p.vz * p.vz < 0.25 && Math.abs(p.z - v.z) < 1 && Math.abs(p.x - v.x) < reach) return true;
+    for (const q of this.peds) if (q.alive && q.role === 'civ' && q.mode === 'idle' && !q.fixed && Math.abs(q.z - v.z) < 1 && Math.abs(q.x - v.x) < reach) return true;
+    return false;
   }
 
   /** Current police threat level effects, from the criminal record. */
