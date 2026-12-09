@@ -23,13 +23,13 @@ describe('bodies in contact', () => {
     const p = sim.player;
     const car = sim.spawnVehicle('sedan', p.x - 5, p.z, 0);
     car.driver = 'none';
-    const edge = car.x + car.spec.width / 2 + PLAYER_RADIUS;
-    let minX = Infinity;
+    // (Walking into an empty car pushes it along: pushcar.test.ts. Measure against where it is now.)
+    let worst = Infinity;
     for (let i = 0; i < 180; i++) {
       sim.step({ ...emptyInput(), moveZ: 1, cameraYaw: -Math.PI / 2 }, DT);
-      minX = Math.min(minX, p.x);
+      worst = Math.min(worst, p.x - (car.x + car.spec.width / 2 + PLAYER_RADIUS));
     }
-    expect(minX).toBeGreaterThan(edge - 0.1);
+    expect(worst).toBeGreaterThan(-0.1);
     expect(p.health).toBe(100);
     expect(p.down).toBe(0);
   });

@@ -52,7 +52,10 @@ function handsOff(v: VehicleState, city: City, sp: number, seconds: number): { t
   v.vz = fz * sp;
   let turn = 0;
   let drift = 0;
+  const B = city.bounds;
   for (let i = 0; i < Math.round(seconds / DT); i++) {
+    // Stop at the map edge: it is soft (mapedge.test.ts) and turns you along it, which isn't the camber.
+    if (v.x < B.minX + 4 || v.x > B.maxX - 4 || v.z < B.minZ + 4 || v.z > B.maxZ - 4) break;
     stepVehicle(v, { throttle: 1, steer: 0, handbrake: false, boost: false }, DT, city);
     turn = Math.max(turn, Math.abs(wrapAngle(v.heading - h0)));
     drift = Math.max(drift, Math.abs((v.x - x0) * fz - (v.z - z0) * fx));
