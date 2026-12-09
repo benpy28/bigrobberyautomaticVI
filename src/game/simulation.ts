@@ -55,7 +55,7 @@ import {
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
-import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
+import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, hotwireTime, breakInHasGlass, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext, Hazard } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { headShotLethal, hitSide, torsoHurt } from '../ai/wounds';
@@ -1539,7 +1539,7 @@ export class Simulation {
         v.siren = false;
         p.swimming = false;
         this.lastVehicleId = v.id;
-        if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: v.spec.kind === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME };
+        if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: hotwireTime(v.spec) };
         this.parked.delete(v.id);
         this.bus.emit('vehicleEntered', { vehicleId: v.id, jacked: e.jacking });
       } else if (e.type === 'exited' && this.vehicleById(e.vehicleId) && isBoat(this.vehicleById(e.vehicleId)!)) {
@@ -7570,8 +7570,8 @@ export class Simulation {
 
   /** Smash a window: the alarm goes off if it has one (else the glass is loud now and then), and anyone watching may call it in. */
   private breakIn(v: VehicleState): void {
-    const smash = this.rng.chance(0.4);
-    const loud = hasCarAlarm(v) || smash;
+    const smash = this.rng.chance(0.4); // drawn for every vehicle: the main stream never shifts
+    const loud = hasCarAlarm(v) || (smash && breakInHasGlass(v.spec));
     this.carAlarm(v);
     this.crime('carTheft', v.x, v.z, { loud, vehicleId: v.id });
   }
