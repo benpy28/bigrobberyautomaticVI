@@ -260,6 +260,15 @@ window.addEventListener('keydown', (e) => {
 });
 const stepper = new FixedStepper((dt) => {
   const frame = input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch);
+  const cr = view.camRay;
+  if (Number.isFinite(cr[0])) {
+    frame.camX = cr[0];
+    frame.camY = cr[1];
+    frame.camZ = cr[2];
+    frame.lookX = cr[3];
+    frame.lookY = cr[4];
+    frame.lookZ = cr[5];
+  }
   // Render interpolation: the view keeps where things were before this step.
   view.capturePrev();
   debug.steps++;

@@ -131,6 +131,8 @@ export class GameRenderer {
   private aimBlend = 0;
   aimYaw = 0;
   aimPitch = 0;
+  /** Camera position and unit look direction through the crosshair (set with aimYaw; NaN until the first frame). */
+  readonly camRay = new Float64Array([NaN, NaN, NaN, 0, 0, -1]);
   private lastShotCooldown = 0;
 
   /** Low detail: no shadows or antialiasing, lower resolution, shorter view distance. */
@@ -1290,6 +1292,13 @@ export class GameRenderer {
     }
     t = Math.max(t, 3);
     this.aimDist = t;
+    // The crosshair ray itself goes to the sim (InputFrame.camX.. / lookX..): it finds what's under it.
+    this.camRay[0] = o.x;
+    this.camRay[1] = o.y;
+    this.camRay[2] = o.z;
+    this.camRay[3] = look.x;
+    this.camRay[4] = look.y;
+    this.camRay[5] = look.z;
     const aim = this.aimV.copy(o).addScaledVector(look, t);
     const hx = aim.x - p.x;
     const hz = aim.z - p.z;

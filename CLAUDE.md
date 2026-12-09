@@ -650,4 +650,11 @@ bed: hold E beside it to sleep 8 hours, heal and save (not while wanted).
   existing games.
 - `npm install`, `npm run build` and `npx vitest run` must all pass before committing.
 - Debug tip: the camera/aim yaw is passed as `InputFrame.cameraYaw` (movement basis) and
-  `aimYaw/aimPitch` (bullet direction from the hand to the crosshair target).
+  `aimYaw/aimPitch` (the renderer's hand-to-crosshair direction: facing, mugging, the tank gun).
+- Hit registration: your on-foot rounds don't use aimYaw/aimPitch: the renderer also sends the crosshair ray
+  (`InputFrame.camX..` / `lookX..`) and `sim.crosshairAim` traces it (people where they are this step, cars, poles,
+  hedges, walls, ground; things behind your hand skipped) and fires from the hand (1.45 m up) at that point; at a
+  person, at the point on their centre line, so the round meets the part the crosshair is on. (Aiming the hand at
+  the wall behind someone near passed up to ~0.6 m beside them: the camera is 0.7 m right of and 2.2 m behind you.)
+  `rayVsPed` is the one person test (a muzzle already inside someone's cylinder hits them). A round that meets
+  something the camera looks past leaves an impact puff. `tests/hitreg.test.ts` + `tests/helpers/aimHarness.ts`.

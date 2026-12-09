@@ -35,6 +35,19 @@ export interface InputFrame {
   /** Direction from the player's hand to whatever is under the crosshair (defaults to cameraYaw/cameraPitch). */
   aimYaw?: number;
   aimPitch?: number;
+  /**
+   * The camera ray through the crosshair: the camera's position and its unit look direction. When
+   * present the sim finds what is under the crosshair itself (people included, where they are this
+   * step) and fires from your hand at that point, so a near person the crosshair is on is hit
+   * (the hand is ~0.7 m left of and below the camera: aimYaw/aimPitch towards the wall behind them
+   * passed beside them).
+   */
+  camX?: number;
+  camY?: number;
+  camZ?: number;
+  lookX?: number;
+  lookY?: number;
+  lookZ?: number;
 }
 
 export type PlayerAction = { type: 'acceptJob'; index: number } | { type: 'cancelJob' } | { type: 'bank'; amount: number } | { type: 'service'; id: string };

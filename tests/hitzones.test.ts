@@ -26,7 +26,9 @@ describe('hit zones', () => {
   });
   it('a cowering person can be hit in the head at crouch height', () => {
     expect(bodyPart(0.95, 0.05, true)).toBe('head');
-    expect(bodyPart(1.5, 0, true)).toBeNull();
+    // High / Low draw the cowering head up at ~1.33-1.63 m (people.ts): that counts too.
+    expect(bodyPart(1.5, 0, true)).toBe('head');
+    expect(bodyPart(1.75, 0, true)).toBeNull();
   });
 });
 

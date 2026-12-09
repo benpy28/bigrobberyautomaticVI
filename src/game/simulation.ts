@@ -266,19 +266,29 @@ export const NEAR_MISS = 2.5;
 /** Top of a motorbike rider's helmet above the bike's base (vehicleModel.ts: helmet centre 0.26 + 1.75, 0.32 tall). */
 export const RIDER_TOP = 2.15;
 
+/** A person's hit cylinder (m): arms out to the side are the widest part (bodyPart). */
+export const PED_HIT_RADIUS = 0.45;
+
 export const PART_DAMAGE = { head: 4, torso: 1, arm: 0.6, leg: 0.6 } as const;
 
 /**
  * Which part of a person a round hits, from its height above their feet and how far it passes
- * from their centre line (metres). Null = it passes by. A cowering person is about 1.1 m tall.
+ * from their centre line (metres). Null = it passes by.
+ *
+ * Cowering (crouched) people are drawn differently by the two people renderers: High / Low
+ * (people.ts) keep the head up at ~1.33-1.63 m with the arms over it, Ultra (peopleHD.ts) curls
+ * them right over, head at ~0.8-1.2 m and ~0.28 m forward of the feet (measured from the rig's head
+ * bone). The volume used to stop at 1.2 m, so on High / Low every round at a cowering person's
+ * drawn head passed over it. It now covers both: the head band runs 0.82-1.68 m and is wider
+ * (0.3 m), since the curled head is off the centre line.
  */
 export function bodyPart(y: number, side: number, crouched = false): keyof typeof PART_DAMAGE | null {
   // Tall people are drawn up to ~1.95 m: the volume covers the tallest head, so a round that visibly
   // lands on a head always counts. The head is a little forgiving sideways.
-  const top = crouched ? 1.2 : 1.98;
-  const neck = crouched ? 0.8 : 1.5;
+  const top = crouched ? 1.68 : 1.98;
+  const neck = crouched ? 0.82 : 1.5;
   if (y < 0 || y > top) return null;
-  if (y > neck) return side < 0.2 ? 'head' : null; // wide of the head is a miss
+  if (y > neck) return side < (crouched ? 0.3 : 0.2) ? 'head' : null; // wide of the head is a miss
   if (side > 0.42) return null;
   if (side > 0.27) return 'arm';
   return y < (crouched ? 0.35 : 0.85) ? 'leg' : 'torso';
@@ -1323,7 +1333,7 @@ export class Simulation {
         }
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
-        const shots = updateWeapon(p, input, () => this.rng.next(), dt, this.onGun);
+        const shots = updateWeapon(p, this.crosshairAim(input), () => this.rng.next(), dt, this.onGun);
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
         break;
@@ -1875,14 +1885,11 @@ export class Simulation {
     };
     for (const p of this.peds) {
       if (!p.alive) continue;
-      const t2 = rayCircle(s.ox, s.oz, hx, hz, p.x, p.z, 0.45);
-      if (t2 < 0) continue;
-      // Judge the hit where the round passes the body's centre line, not where it grazes the outer cylinder.
-      const tc = ((p.x - s.ox) * hx + (p.z - s.oz) * hz) / h;
-      const t = t2 / h;
-      const side = Math.abs((p.x - s.ox) * hz - (p.z - s.oz) * hx);
-      const part = bodyPart(s.oy + s.dy * tc - p.y, side, p.mode === 'cower');
-      if (!part) continue;
+      const t = this.rayVsPed(p, s.ox, s.oy, s.oz, s.dy, hx, hz, h);
+      if (t < 0) continue;
+      const part = this.pedPart;
+      // Judged where the round passes the body's centre line (pedTc), not where it grazes the outer cylinder.
+      const tc = this.pedTc;
       // Which of their sides it hit (their own left / right), and whether it's a head shot nobody survives.
       const lr = hitSide(p.x, p.z, p.heading, s.ox + s.dx * tc, s.oz + s.dz * tc, s.ox, s.oz);
       const lethal = part === 'head' && headShotLethal(s.weapon.id, tc * h);
@@ -3049,6 +3056,105 @@ export class Simulation {
 
   private inputs = new Map<number, VehicleInput>();
 
+  /** crosshairAim's input (reused: no allocation per shot). */
+  private readonly aimInput = {} as InputFrame;
+
+  /**
+   * Where your shots go: from the hand (1.45 m up, where updateWeapon fires from) at whatever is
+   * under the crosshair. The renderer's own aim (aimYaw / aimPitch) points the hand at where the
+   * camera ray meets a wall or the ground: it ignores people, and the camera sits ~0.7 m right of
+   * and 2.2 m behind you, so a round aimed at the wall behind someone near passed up to ~0.6 m wide
+   * of the person the crosshair was on (head shots at 2-20 m nearly always missed). With the camera
+   * ray in the input (camX.., lookX..) the sim traces it itself, from where it passes you, against
+   * everything a round can meet (people where they are now, cars, poles, hedges, walls, the ground),
+   * and aims the hand at that point: at a person, at the point on their centre line, so the round
+   * meets the same part the crosshair is on. Only when the trigger is (or may be) pulled.
+   */
+  private crosshairAim(input: InputFrame): InputFrame {
+    const p = this.player;
+    if (input.camX === undefined || input.lookX === undefined || !(input.fire || input.firePressed || (p.fireQueued ?? 0) > 0)) return input;
+    const w = WEAPONS[p.weapon];
+    if (w.melee) return input;
+    const ox = input.camX;
+    const oy = input.camY ?? 0;
+    const oz = input.camZ ?? 0;
+    let lx = input.lookX;
+    let ly = input.lookY ?? 0;
+    let lz = input.lookZ ?? 0;
+    const ll = Math.hypot(lx, ly, lz);
+    if (!(ll > 1e-6) || !Number.isFinite(ox + oy + oz)) return input;
+    lx /= ll;
+    ly /= ll;
+    lz /= ll;
+    const hx = p.x;
+    const hy = p.y + 1.45;
+    const hz = p.z;
+    // From the camera, but things behind you (a hedge, a pole the camera looks past) don't count:
+    // only a person the crosshair is on (point blank, the camera looking across you at them).
+    const pv = this.playerVehicle;
+    const hlx = lx / (Math.hypot(lx, lz) || 1);
+    const hlz = lz / (Math.hypot(lx, lz) || 1);
+    let t0 = Math.max(0, (hx - ox) * lx + (hy - oy) * ly + (hz - oz) * lz - 3);
+    const tEnd = t0 + 3 + w.range;
+    let t = tEnd;
+    for (let k = 0; k < 4 && t0 < tEnd; k++) {
+      const r = this.traceRound(ox + lx * t0, oy + ly * t0, oz + lz * t0, lx, ly, lz, tEnd - t0, -1, pv ? pv.id : -1);
+      if (r.kind === 'none') break;
+      const th = t0 + r.t;
+      if (r.kind === 'ped') {
+        const q = this.peds.find((x) => x.id === r.id);
+        const lh = Math.hypot(lx, lz);
+        // The point on their centre line under the crosshair.
+        if (q && lh > 1e-4) t = Math.max(0, ((q.x - ox) * lx + (q.z - oz) * lz) / (lh * lh));
+        else t = th;
+        break;
+      }
+      // Behind your hand: look on past it.
+      if ((ox + lx * th - hx) * hlx + (oz + lz * th - hz) * hlz < 0) {
+        t0 = th + 0.3;
+        continue;
+      }
+      t = th;
+      break;
+    }
+    const tx = ox + lx * t;
+    const ty = oy + ly * t;
+    const tz = oz + lz * t;
+    const dh = Math.hypot(tx - hx, tz - hz);
+    if (dh < 0.05) return input;
+    const a = Object.assign(this.aimInput, input);
+    a.aimYaw = Math.atan2(tx - hx, tz - hz);
+    a.aimPitch = Math.atan2(ty - hy, dh);
+    return a;
+  }
+
+  /** rayVsPed's answer: the part hit, and the ray parameter where it passes the body's centre line. */
+  private pedPart: 'head' | 'torso' | 'arm' | 'leg' = 'torso';
+  private pedTc = 0;
+
+  /**
+   * A round along a + d t against a person (their 0.45 m cylinder, the part judged by bodyPart
+   * where it passes their centre line; knocked down: low and anywhere inside it). `hx, hz` is the
+   * unit horizontal direction and `hl` the horizontal length of d. Returns t where it enters the
+   * body (0 when the muzzle is already inside it: point blank, pressed up against them), or -1.
+   * Answer in pedPart / pedTc.
+   */
+  private rayVsPed(p: PedState, ax: number, ay: number, az: number, dy: number, hx: number, hz: number, hl: number): number {
+    const fx = p.x - ax;
+    const fz = p.z - az;
+    const along = fx * hx + fz * hz;
+    const side = Math.abs(fx * hz - fz * hx);
+    if (along < 0 || side > PED_HIT_RADIUS) return -1;
+    // (rayCircle went negative when the muzzle was inside the cylinder, and that was read as a miss.)
+    const tc = along / hl;
+    const y = ay + dy * tc - p.y;
+    const part = p.down ? (y >= 0 && y < 0.5 ? 'torso' : null) : bodyPart(y, side, p.mode === 'cower');
+    if (!part) return -1;
+    this.pedPart = part;
+    this.pedTc = tc;
+    return Math.max(0, along - Math.sqrt(PED_HIT_RADIUS * PED_HIT_RADIUS - side * side)) / hl;
+  }
+
   /** traceRound's answer (one object, reused: no allocation per shot). */
   private readonly round: { t: number; kind: RoundKind; id: number; part: 'head' | 'torso' | 'arm' | 'leg' } = { t: 1, kind: 'none', id: -1, part: 'torso' };
 
@@ -3113,17 +3219,12 @@ export class Simulation {
     }
     for (const p of this.peds) {
       if (!p.alive || p.id === skipPed) continue;
-      const t2 = rayCircle(ax, az, hx, hz, p.x, p.z, 0.45);
-      if (t2 < 0 || t2 / hl >= best) continue;
-      const tc = ((p.x - ax) * hx + (p.z - az) * hz) / hl;
-      const side = Math.abs((p.x - ax) * hz - (p.z - az) * hx);
-      const y = ay + dy * tc - p.y;
-      const part = p.down ? (y >= 0 && y < 0.5 && side < 0.45 ? 'torso' : null) : bodyPart(y, side, p.mode === 'cower');
-      if (!part) continue;
-      best = t2 / hl;
+      const t = this.rayVsPed(p, ax, ay, az, dy, hx, hz, hl);
+      if (t < 0 || t >= best) continue;
+      best = t;
       r.kind = 'ped';
       r.id = p.id;
-      r.part = part;
+      r.part = this.pedPart;
     }
     if (player && this.playerOnFoot && !this.death) {
       const t2 = rayCircle(ax, az, hx, hz, this.px, this.pz, 0.4);
