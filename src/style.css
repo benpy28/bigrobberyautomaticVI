@@ -173,10 +173,10 @@ body.touch .settings input[type='range'] { width: 150px; height: 40px; }
 .phone-status { position: absolute; top: 12px; left: 22px; right: 22px; display: flex; justify-content: space-between; font: 700 11px var(--font); color: #ddd; }
 .phone-screen { height: 396px; border-radius: 22px; overflow: hidden; background: linear-gradient(160deg, #1b1035, #0b2a3a); position: relative; }
 .phone-hint { margin-top: 8px; text-align: center; font: 600 11px var(--font); color: #aaa; }
-.ph-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 26px 18px; }
-.ph-app { text-align: center; font: 700 12px var(--font); color: #eee; padding: 8px; border-radius: 16px; }
+.ph-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 4px; padding: 12px 8px; }
+.ph-app { text-align: center; font: 700 11px var(--font); color: #eee; padding: 5px 2px; border-radius: 14px; white-space: nowrap; }
 .ph-app.sel { background: rgba(255, 255, 255, 0.14); }
-.ph-icon { width: 58px; height: 58px; margin: 0 auto 6px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 28px; color: #fff; }
+.ph-icon { width: 42px; height: 42px; margin: 0 auto 4px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 21px; color: #fff; }
 .ph-title { padding: 14px 14px 6px; font: 900 20px var(--font); }
 .ph-threat { margin: 0 14px; font: 900 16px var(--font); }
 .ph-threat.t0 { color: #7dffa6; } .ph-threat.t1 { color: #d4ff7d; } .ph-threat.t2 { color: #ffd166; } .ph-threat.t3 { color: #ffa24d; } .ph-threat.t4 { color: #ff6060; } .ph-threat.t5 { color: #ff2fa8; }
