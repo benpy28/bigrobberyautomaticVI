@@ -10,6 +10,8 @@ import { uploadPrefix } from './instanceUpload';
 import type { WeaponId } from '../player/player';
 import { WOUND_SLOTS } from './woundFx';
 import type { WoundSet } from './woundFx';
+import { Hand, hurtPose, legSeverity, limpDip, newHurtOut, ownSide } from './hurtPose';
+import type { HurtIn } from './hurtPose';
 
 export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
 
@@ -43,6 +45,14 @@ export interface PersonDraw {
   mode?: string;
   health?: number;
   limp?: number;
+  /**
+   * Where they're hurt (sim PedState, src/ai/wounds.ts; sides the sim's: -1 left / 1 right / 0): a leg
+   * (with `limp` as how bad), an arm, the body 0..1, a head wound they survived. Animated by hurtPose.ts.
+   */
+  hurtLeg?: number;
+  hurtArm?: number;
+  hurtTorso?: number;
+  hurtHead?: boolean;
   mugged?: number;
   /** High / Low: hands raised (the player surrendering), 0..1 eased. */
   handsUp?: number;
@@ -102,6 +112,13 @@ export class PeopleRenderer {
   private s = new THREE.Vector3();
   private c = new THREE.Color();
   private hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+  private hin: HurtIn = { leg: 0, limp: 0, arm: 0, torso: 0, head: false, run: 0, t: 0, seed: 0, gun: false, gunSide: 1, armsBusy: false };
+  private ho = newHurtOut();
+  private clock = 0;
+  private lastNow = 0;
+  /** This person's head: pitched forward (rad) and pushed forward with a hunch (m), for face(). */
+  private headTilt = 0;
+  private hz = 0;
 
   constructor(private readonly max = 160) {
     const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
@@ -118,6 +135,9 @@ export class PeopleRenderer {
 
   begin(): void {
     this.count = 0;
+    const now = performance.now() / 1000;
+    this.clock += Math.min(0.1, Math.max(0, now - this.lastNow));
+    this.lastNow = now;
   }
 
   private put(part: Part, i: number, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx: number, ry: number, rz: number, pivotY: number, color: number): void {
@@ -163,30 +183,74 @@ export class PeopleRenderer {
       jz = w.lastDZ * 0.07 * k;
       jy = 0.04 * k;
     }
+    // wounds (hurtPose.ts; +x here is the person's left, own side +1, and the gun is in the +x hand)
+    const alive = p.pose !== 'dead' && !knocked;
+    const run = Math.min(1, Math.max(0, (p.speed - 2.2) / 1.5));
+    const hin = this.hin;
+    hin.leg = ownSide(p.hurtLeg);
+    hin.limp = p.limp ?? 0;
+    hin.arm = ownSide(p.hurtArm);
+    hin.torso = p.hurtTorso ?? 0;
+    hin.head = !!p.hurtHead;
+    hin.run = run;
+    const seed = (bits((p.face ?? 7) + 99) & 1023) / 1024;
+    hin.t = this.clock + seed * 100;
+    hin.seed = seed;
+    hin.gun = p.gun;
+    hin.armsBusy = (p.pose !== 'walk' && p.pose !== 'watch') || p.act !== undefined || (p.reload ?? -1) >= 0 || (p.handsUp ?? 0) > 0.001;
+    const ho = hurtPose(hin, this.ho);
+    const hurt = alive && ho.on;
+    let th = p.phase * 2.2;
+    let legK = 1;
     // a hurt leg: the body drops and leans over it each time it takes the weight (antalgic gait)
-    const limp = p.pose === 'dead' || knocked ? 0 : p.limp ?? 0;
+    const limp = alive ? (hurt && ho.limp > 0 ? ho.limp : p.limp ?? 0) : 0;
     if (limp > 0.01 && p.speed > 0.3) {
-      const on = Math.max(0, Math.sin(p.phase * 2.2));
-      sag += limp * 0.1 * on;
-      leanZ += limp * 0.16 * on * ((p.face ?? 7) % 2 ? 1 : -1);
+      if (hurt && ho.limp > 0) {
+        // the hurt leg's stance hurried through (the phase runs faster while it's loaded: the box's -x
+        // leg, their right, is loaded while cos(th) > 0), the hips dropping onto it, a hop off the good
+        // one running, and it swings stiffer
+        const r = ho.limpSide < 0 ? 1 : -1;
+        th += r * legSeverity(limp) * 0.5 * Math.sin(th);
+        const hurtOn = Math.max(0, r * Math.cos(th)), goodOn = Math.max(0, -r * Math.cos(th));
+        const mv = Math.min(1, p.speed / 1.2);
+        sag -= limpDip(hurtOn, goodOn, limp, run) * 2 * mv;
+        leanZ -= ho.limpSide * 0.26 * limp * hurtOn * mv;
+        legK = 0.7;
+      } else {
+        const on = Math.max(0, Math.sin(p.phase * 2.2));
+        sag += limp * 0.1 * on;
+        leanZ += limp * 0.16 * on * ((p.face ?? 7) % 2 ? 1 : -1);
+      }
+    }
+    let px = p.x, pz = p.z;
+    if (hurt) {
+      leanZ -= ho.lean;
+      px += Math.cos(p.heading) * ho.stagger;
+      pz -= Math.sin(p.heading) * ho.stagger;
     }
     this.e.set(tip * fall * Math.PI / 2 + leanX, p.heading, leanZ, 'YXZ');
     this.q.setFromEuler(this.e);
-    this.base.compose(this.v.set(p.x + jx, p.y + 0.06 + fall * 0.15 - sag + jy, p.z + jz), this.q, this.s.set(1, 1, 1));
+    this.base.compose(this.v.set(px + jx, p.y + 0.06 + fall * 0.15 - sag + jy, pz + jz), this.q, this.s.set(1, 1, 1));
 
     // Vaulting: legs swung up and through, body leaning over, hands planted on the top.
     const vault = p.act === 'vault' ? Math.sin(Math.PI * Math.min(1, Math.max(0, p.actT ?? 0))) : 0;
-    const swing = (p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(p.phase * 2.2) * Math.min(1, p.speed / 4) * 0.7 : 0) * (1 - vault) * (1 - fall * (knocked ? 1 : 0)) * (1 - kneel);
+    const swing = (p.pose === 'walk' || p.pose === 'aim' || p.pose === 'phone' ? Math.sin(th) * Math.min(1, p.speed / 4) * 0.7 : 0) * (1 - vault) * (1 - fall * (knocked ? 1 : 0)) * (1 - kneel) * (hurt ? ho.stride : 1);
+    // hunched over a wound: the trunk bends at the hips, the shoulders and head come forward with it
+    const hun = hurt ? ho.hunch * 0.8 : 0;
+    const hz = 0.62 * Math.sin(hun);
+    const hurtR = hurt && ho.limp > 0 && ho.limpSide < 0 ? legK : 1;
+    const hurtL = hurt && ho.limp > 0 && ho.limpSide > 0 ? legK : 1;
     // getting up: knees under them (the cower crouch), one leg first
     const crouch = p.pose === 'cower' ? -0.35 : -0.35 * kneel;
     const legBend = p.pose === 'cower' ? -1.2 : -1.3 * kneel;
     const hip = 0.92 + crouch;
-    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing + legBend - vault * 1.3, 0, 0, hip, p.pants);
-    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing + legBend * 0.75 - vault * 1.1, 0, 0, hip, p.pants);
-    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, p.pose === 'cower' ? 0.3 : vault * 0.35, 0, 0, hip, p.shirt);
-    const sh = hip + 0.62;
-    let aL = -swing * 0.8;
-    let aR = swing * 0.8;
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing * hurtR + legBend - vault * 1.3, 0, 0, hip, p.pants);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing * hurtL + legBend * 0.75 - vault * 1.1, 0, 0, hip, p.pants);
+    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, (p.pose === 'cower' ? 0.3 : vault * 0.35) + hun, 0, 0, hip, p.shirt);
+    const sh = hip + 0.62 * Math.cos(hun);
+    // (aL is the -x arm, their right: hurtPose hand index 1; aR the +x arm, their left: index 0)
+    let aL = -swing * 0.8 * (hurt ? ho.swing[1] : 1);
+    let aR = swing * 0.8 * (hurt ? ho.swing[0] : 1);
     let zL = 0.05;
     let zR = -0.05;
     if (p.pose === 'aim') aR = -Math.PI / 2;
@@ -244,21 +308,81 @@ export class PeopleRenderer {
       zL += (-0.42 - zL) * hu;
       zR += (0.42 - zR) * hu;
     }
-    this.put('armL', i, -0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
-    this.put('armR', i, 0.33, sh - 0.3, 0, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);
+    // the gun's arm hurt: the whole pose mirrored, the gun in the other hand
+    const mir = hurt && p.gun && ho.gunSide < 0;
+    if (mir) {
+      const a = aL, z = zL;
+      aL = aR;
+      zL = -zR;
+      aR = a;
+      zR = -z;
+    }
+    let headW = 0;
+    if (hurt && !hin.armsBusy) {
+      // the wounded's hands (own side: 0 = left = the +x arm aR, 1 = right = the -x arm aL): an arm angle
+      // (x, - forward) and how far in across the body, blended in by the job's weight
+      for (let k = 0; k < 2; k++) {
+        const job = ho.hand[k];
+        let w = ho.handW[k];
+        let ta = 0, tz = 0;
+        if (job === Hand.Hurt) {
+          // hanging still (w 0) .. held in across the belly (w 1)
+          ta = 0.03 + (-0.6 - 0.03) * w;
+          tz = 0.02 + (0.7 - 0.02) * w;
+          w = 1;
+        } else if (job === Hand.Thigh) {
+          ta = -0.2;
+          tz = 0.22;
+        } else if (job === Hand.Side) {
+          ta = -0.3;
+          tz = 0.4;
+        } else if (job === Hand.Clutch) {
+          // holding the hurt arm: its elbow while it hangs, the forearm once it's held in
+          const c = ho.handW[1 - k];
+          ta = -0.5 + (-0.6 + 0.5) * c;
+          tz = 0.95 + (0.6 - 0.95) * c;
+        } else w = 0;
+        const hw = ho.headSide === (k === 0 ? 1 : -1) ? ho.headW : 0;
+        if (hw > 0.001) {
+          // a hand up to the head now and then
+          if (w < 0.001) {
+            ta = -2.6;
+            tz = 0.55;
+          } else {
+            ta += (-2.6 - ta) * hw;
+            tz += (0.55 - tz) * hw;
+          }
+          w += (1 - w) * hw;
+          headW = hw;
+        }
+        if (w < 0.001) continue;
+        if (k === 0) {
+          aR += (ta - aR) * w;
+          zR += (-tz - zR) * w;
+        } else {
+          aL += (ta - aL) * w;
+          zL += (tz - zL) * w;
+        }
+      }
+    }
+    this.hz = hz;
+    this.headTilt = (p.pose === 'cower' ? 0.3 : 0) + (hurt ? ho.headDrop + headW * 0.25 - hun * 0.4 : 0);
+    this.put('armL', i, -0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
+    this.put('armR', i, 0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);
     // Hands (skin) are approximated by the head colour on the arm tips: keep it simple.
-    this.put('head', i, 0, sh + 0.24, 0, 0.3, 0.32, 0.3, p.pose === 'cower' ? 0.3 : 0, 0, 0, sh, p.skin);
-    if (p.hat !== null) this.put('hat', i, 0, sh + 0.45, 0.04, 0.34, 0.1, 0.38, 0, 0, 0, sh, p.hat);
+    this.put('head', i, 0, sh + 0.24, hz, 0.3, 0.32, 0.3, this.headTilt, 0, 0, sh, p.skin);
+    if (p.hat !== null) this.put('hat', i, 0, sh + 0.45, 0.04 + hz, 0.34, 0.1, 0.38, 0, 0, 0, sh, p.hat);
     else this.meshes.hat.setMatrixAt(i, this.hidden);
     this.face(i, p, sh);
+    const gx = mir ? -0.33 : 0.33, ga = mir ? aL : aR, gz = mir ? zL : zR;
     if (p.gun) {
-      // Gun sits at the end of the right arm.
+      // Gun sits at the end of the gun arm (+x; -x when that arm is hurt).
       const len = 0.25 + p.gunSize * 0.22;
-      this.put('gun', i, 0.33, sh - 0.62 - len / 2 + 0.1, 0.0, 0.08, len, 0.14, aR, 0, zR, sh, 0x1b1b1f);
+      this.put('gun', i, gx, sh - 0.62 - len / 2 + 0.1, hz, 0.08, len, 0.14, ga, 0, gz, sh, 0x1b1b1f);
     } else this.meshes.gun.setMatrixAt(i, this.hidden);
-    if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, 0, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
+    if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, hz, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
     // (the phone's box doubles as the fresh magazine / shell / speed loader in the off hand)
-    else if (magIn) this.put('phone', i, -0.33, sh - 0.68, 0.02, 0.06, p.reloadKind === 'mag' ? 0.16 : 0.06, 0.05, aL, 0, zL, sh, 0x15151a);
+    else if (magIn) this.put('phone', i, -gx, sh - 0.68, 0.02 + hz, 0.06, p.reloadKind === 'mag' ? 0.16 : 0.06, 0.05, mir ? aR : aL, 0, mir ? zR : zL, sh, 0x15151a);
     else this.meshes.phone.setMatrixAt(i, this.hidden);
     // wounds: a dark stain on the trunk or head, a dark band round an arm or leg
     for (let j = 0; j < LOW_WOUNDS; j++) {
@@ -273,16 +397,16 @@ export class PeopleRenderer {
       const col = woundCol;
       if (wd.part === 'torso') {
         const y = hip + 0.12 + wd.u * 0.45;
-        this.put(part, i, sa * 0.252, y, ca * 0.142, 0.13, 0.13, 0.03, p.pose === 'cower' ? 0.3 : 0, wd.ang, 0, y, col);
+        this.put(part, i, sa * 0.252, y, ca * 0.142 + (y - hip) * Math.sin(hun), 0.13, 0.13, 0.03, (p.pose === 'cower' ? 0.3 : 0) + hun, wd.ang, 0, y, col);
       } else if (wd.part === 'head') {
         const y = sh + 0.27;
-        this.put(part, i, sa * 0.152, y, ca * 0.152, 0.09, 0.09, 0.03, 0, wd.ang, 0, y, col);
+        this.put(part, i, sa * 0.152, y, ca * 0.152 + hz, 0.09, 0.09, 0.03, 0, wd.ang, 0, y, col);
       } else if (wd.part === 'arm') {
         const left = wd.side > 0;
-        this.put(part, i, left ? 0.33 : -0.33, sh - 0.12 - wd.u * 0.4, 0, 0.152, 0.08, 0.172, left ? aR : aL, 0, left ? zR : zL, sh, col);
+        this.put(part, i, left ? 0.33 : -0.33, sh - 0.12 - wd.u * 0.4, hz, 0.152, 0.08, 0.172, left ? aR : aL, 0, left ? zR : zL, sh, col);
       } else {
         const left = wd.side > 0;
-        this.put(part, i, left ? 0.12 : -0.12, hip - 0.15 - wd.u * 0.6, 0, 0.192, 0.09, 0.212, (left ? -swing + legBend * 0.75 : swing + legBend), 0, 0, hip, col);
+        this.put(part, i, left ? 0.12 : -0.12, hip - 0.15 - wd.u * 0.6, 0, 0.192, 0.09, 0.212, (left ? -swing * hurtL + legBend * 0.75 : swing * hurtR + legBend), 0, 0, hip, col);
       }
     }
   }
@@ -290,9 +414,10 @@ export class PeopleRenderer {
   /** Eyes, brows, nose, mouth, hair, beard and glasses, all from the face seed. */
   private face(i: number, p: PersonDraw, sh: number): void {
     const b = bits(p.face ?? 7);
-    const tilt = p.pose === 'cower' ? 0.3 : 0;
+    const tilt = this.headTilt;
+    const hz = this.hz;
     const hy = sh + 0.24; // head centre
-    const fz = 0.152; // front of the head
+    const fz = 0.152 + hz; // front of the head
     const hide = (...parts: Part[]) => {
       for (const q of parts) this.meshes[q].setMatrixAt(i, this.hidden);
     };
@@ -323,9 +448,9 @@ export class PeopleRenderer {
     else {
       const top = style === 4 ? 0.14 : 0.07;
       const wide = style === 4 ? 0.4 : 0.33;
-      this.put('hair', i, 0, hy + 0.15 + top / 2 - 0.02, -0.01, wide, top, wide, tilt, 0, 0, sh, hair);
-      if (style === 2) this.put('hairBack', i, 0, hy - 0.05, -0.12, 0.32, 0.36, 0.1, tilt, 0, 0, sh, hair);
-      else if (style === 3) this.put('hairBack', i, 0, hy + 0.17, -0.16, 0.12, 0.12, 0.12, tilt, 0, 0, sh, hair);
+      this.put('hair', i, 0, hy + 0.15 + top / 2 - 0.02, -0.01 + hz, wide, top, wide, tilt, 0, 0, sh, hair);
+      if (style === 2) this.put('hairBack', i, 0, hy - 0.05, -0.12 + hz, 0.32, 0.36, 0.1, tilt, 0, 0, sh, hair);
+      else if (style === 3) this.put('hairBack', i, 0, hy + 0.17, -0.16 + hz, 0.12, 0.12, 0.12, tilt, 0, 0, sh, hair);
       else hide('hairBack');
     }
     // Beards on some, glasses on fewer.

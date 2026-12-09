@@ -36,6 +36,8 @@ import { Fidget, stepFidget } from './peopleMotion';
 import { stainRadius, WOUND_SLOTS, woundSpot } from './woundFx';
 import type { WoundSet } from './woundFx';
 import { uploadPrefix } from './instanceUpload';
+import { Hand, hurtPose, hurtStance, limpDip, newHurtOut, ownSide } from './hurtPose';
+import type { HurtIn, HurtOut } from './hurtPose';
 
 /** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
 function len2(a: number, b: number): number {
@@ -447,6 +449,8 @@ interface Live {
   /** Minigun barrel angle and spin rate. */
   spin: number;
   spinV: number;
+  /** The gun is in the left hand (the right arm is hurt: hurtPose.ts). */
+  mir: boolean;
 }
 
 /** A weapon's meshes: the body and (optionally) its moving part. */
@@ -457,6 +461,15 @@ interface HeldMesh {
   /** Gun frame -> right hand bone frame, and the inverse. */
   toHand: THREE.Matrix4;
   fromHand: THREE.Matrix4;
+  /** The same for the left hand (mirrored across the body: S * m * S, still a proper rotation). */
+  toHandL: THREE.Matrix4;
+  fromHandL: THREE.Matrix4;
+}
+
+/** Reflection across the body's mid-plane (x -> -x). */
+const MIRROR_X = new THREE.Matrix4().makeScale(-1, 1, 1);
+function mirrored(m: THREE.Matrix4): THREE.Matrix4 {
+  return m.clone().premultiply(MIRROR_X).multiply(MIRROR_X);
 }
 
 /** Legacy size code -> weapon (for callers that don't say which weapon). */
@@ -616,7 +629,8 @@ export class PeopleRendererHD {
       const body = new Rigid(model.body, wm, max);
       const moving = model.moving ? new Rigid(model.moving.geo, wm, max) : null;
       const toHand = gunToHand(model);
-      this.weapons.set(id, { model, body, moving, toHand, fromHand: toHand.clone().invert() });
+      const fromHand = toHand.clone().invert();
+      this.weapons.set(id, { model, body, moving, toHand, fromHand, toHandL: mirrored(toHand), fromHandL: mirrored(fromHand) });
       this.group.add(body.mesh);
       if (moving) this.group.add(moving.mesh);
     }
@@ -752,7 +766,7 @@ export class PeopleRendererHD {
     // gait phase: our own, with a stride that lengthens with speed
     let lv = this.live.get(face);
     if (!lv) {
-      lv = { ph: tr.seed, seen: this.time, fire: 0, shotT: -9, shots: 0, spin: tr.seed * 6, spinV: 0 };
+      lv = { ph: tr.seed, seen: this.time, fire: 0, shotT: -9, shots: 0, spin: tr.seed * 6, spinV: 0, mir: false };
       this.live.set(face, lv);
     }
     lv.seen = this.time;
@@ -840,7 +854,7 @@ export class PeopleRendererHD {
     const hand = this.W[B.wrR];
     const law = tr.outfit[23] > 0;
     const held = this.inHand(p, tr);
-    if (held) this.drawHeld(held, hand, dist);
+    if (held) this.drawHeld(held, this.lv.mir ? this.W[B.wrL] : hand, dist, this.lv.mir);
     if (p.pose === 'phone' || this.anim.texting) this.phone.push(hand);
     if (law && tr.outfit[23] !== 3) {
       // holster on the right hip, with the sidearm in it unless it's in the hand
@@ -908,8 +922,8 @@ export class PeopleRendererHD {
 
   private G = new THREE.Matrix4();
   private L = new THREE.Matrix4();
-  private drawHeld(hm: HeldMesh, hand: THREE.Matrix4, dist: number): void {
-    const G = this.G.copy(hand).multiply(hm.toHand);
+  private drawHeld(hm: HeldMesh, hand: THREE.Matrix4, dist: number, left = false): void {
+    const G = this.G.copy(hand).multiply(left ? hm.toHandL : hm.toHand);
     const m = hm.model;
     hm.body.push(G);
     if (hm.moving && m.moving) {
@@ -1074,11 +1088,26 @@ export class PeopleRendererHD {
     const act = p.act && pose !== 'dead' ? p.act : '';
     // idle fidgets (people standing about with nothing in their hands)
     const st0 = this.anim.get(face, tr.seed);
-    const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call' && this.anim.time - st0.hitT > 8;
+    // wounds (hurtPose.ts): how the hurt move; their hands only when no other pose has the arms
+    const hin = this.hin;
+    hin.leg = ownSide(p.hurtLeg);
+    hin.limp = p.limp ?? 0;
+    hin.arm = ownSide(p.hurtArm);
+    hin.torso = p.hurtTorso ?? 0;
+    hin.head = !!p.hurtHead;
+    hin.run = st0.go.run;
+    hin.t = t;
+    hin.seed = tr.seed;
+    hin.gun = p.gun ? this.inHand(p, tr) !== null : false;
+    hin.gunSide = -1;
+    hin.armsBusy = (pose !== 'walk' && pose !== 'watch') || hands || act !== '' || guard || (p.reload ?? -1) >= 0;
+    const ho = hurtPose(hin, this.ho);
+    this.lv.mir = hin.gun && ho.gunSide > 0;
+    const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call' && this.anim.time - st0.hitT > 8 && !ho.on;
     stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5));
     const fk = st0.fidget.kind;
     const talking = this.anim.time - st0.speechT < 3.6;
-    const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '') + ((p.reload ?? -1) >= 0 ? 'R' : '');
+    const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '') + ((p.reload ?? -1) >= 0 ? 'R' : '') + (ho.sig ? 'W' + ho.sig : '');
     const st = this.anim.begin(face, tr.seed, key, dt, player);
     const dead = pose === 'dead';
     if (dead) {
@@ -1127,7 +1156,7 @@ export class PeopleRendererHD {
     bd.ballZ = off[B.toeL * 3 + 2] * h;
     bd.stanceW = (off[B.hipL * 3] + 0.012 + tr.seed * 0.035 - fem * 0.012) * h * (1 + st.crouch * 0.6);
     bd.toeOut = (0.07 + ((tr.seed * 7.31) % 1) * 0.12 - fem * 0.03) * (1 + st.crouch);
-    bd.strideK = (look?.walk.stride ?? 1) * (1 - old * 0.22);
+    bd.strideK = (look?.walk.stride ?? 1) * (1 - old * 0.22) * ho.stride;
     bd.sway = (look?.walk.sway ?? 1) * lerp(1, 1.45, fem);
     bd.stagger = (((tr.seed * 3.7) % 1) - 0.5) * 0.14 + st.crouch * 0.12;
     // getting up: still crouched as the body comes off the ground, then up
@@ -1142,6 +1171,10 @@ export class PeopleRendererHD {
     gin.crouch = st.crouch;
     gin.limp = p.limp ?? 0;
     gin.limpSide = tr.seed < 0.5 ? 1 : -1;
+    if (ho.limp > 0) {
+      gin.limp = ho.limp;
+      gin.limpSide = ho.limpSide;
+    }
     gin.quick = player;
     gin.turnRate = mode === 'flee' ? 16 : guard ? 14 : 0;
     // getting into a car: turn to the door, then back to face the way the car faces as you sit
@@ -1174,6 +1207,25 @@ export class PeopleRendererHD {
     let pelX = go.sway / h;
     let pelY = 0;
     let pelZ = 0;
+    if (ho.on) {
+      // hunched over a wound, leaning off it, the head hanging / tilted; a hurt leg dips the hips as it
+      // takes the weight (a hop-skip off the good one running); arms that don't swing
+      const hk = ho.hunch, ln = ho.lean;
+      this.addR(B.spine, hk * 0.5, 0, -ln * 0.6);
+      this.addR(B.chest, hk * 0.45, 0, -ln * 0.4);
+      this.addR(B.neck, -hk * 0.3 + ho.headDrop * 0.4, 0, ln * 0.3 - ho.headRoll * 0.4);
+      this.addR(B.head, -hk * 0.3 + ho.headDrop * 0.6, 0, ln * 0.4 - ho.headRoll * 0.6);
+      pelX += ho.stagger / h;
+      if (ho.limp > 0 && amt > 0.01) pelY += (limpDip(hurtStance(go.ph, go.duty, ho.limpSide), hurtStance(go.ph, go.duty, -ho.limpSide), ho.limp, run) * amt) / h;
+      for (let k = 0; k < 2; k++) {
+        const sw = ho.swing[k];
+        if (sw >= 1) continue;
+        const sb = k === 0 ? B.shL : B.shR, eb = k === 0 ? B.elL : B.elR;
+        this.rot[sb * 3] *= sw;
+        this.rot[sb * 3 + 1] *= sw;
+        this.rot[eb * 3] = lerp(-0.12, this.rot[eb * 3], sw);
+      }
+    }
     // fleeing: glance back over the shoulder now and then
     let extraYaw = clamp(wrap(p.heading - go.heading), -1, 1) * 0.6;
     if (flee) {
@@ -1232,16 +1284,17 @@ export class PeopleRendererHD {
      */
     const reloadHand = (m: WeaponModel, Gc: THREE.Matrix4, c: THREE.Vector3, fl: THREE.Vector3, tl: THREE.Vector3) => {
       const well = RELOAD_WELL[m.id] ?? RELOAD_WELL.pistol!;
-      const W = chestLocal(well[0], well[1], well[2]).applyMatrix4(Gc);
-      const Wb = chestLocal(well[0], well[1] - 0.09, well[2] - 0.02).applyMatrix4(Gc);
+      const mx = this.lv.mir ? -1 : 1; // the gun in the left hand: the right hand reloads
+      const W = chestLocal(well[0] * mx, well[1], well[2]).applyMatrix4(Gc);
+      const Wb = chestLocal(well[0] * mx, well[1] - 0.09, well[2] - 0.02).applyMatrix4(Gc);
       const rack = RELOAD_RACK[m.id];
-      const K = rack ? chestLocal(rack[0], rack[1], rack[2]).applyMatrix4(Gc) : W;
-      const Kb = rack ? chestLocal(rack[0], rack[1], rack[2] - 0.07).applyMatrix4(Gc) : W;
+      const K = rack ? chestLocal(rack[0] * mx, rack[1], rack[2]).applyMatrix4(Gc) : W;
+      const Kb = rack ? chestLocal(rack[0] * mx, rack[1], rack[2] - 0.07).applyMatrix4(Gc) : W;
       // the pouch: left front of the belt (person frame), into the chest frame
       const Ci = this.chestInverse(pelX);
-      const pouch = chestLocal(0.13, J[B.pelvis * 3 + 1] + 0.04, 0.1).applyMatrix4(Ci);
+      const pouch = chestLocal(0.13 * mx, J[B.pelvis * 3 + 1] + 0.04, 0.1).applyMatrix4(Ci);
       const fPouch = chestLocal(0, -1, 0.25).transformDirection(Ci);
-      const tPouch = chestLocal(-0.3, 0, 1).transformDirection(Ci);
+      const tPouch = chestLocal(-0.3 * mx, 0, 1).transformDirection(Ci);
       const fGun = chestLocal(0, 0.2, 1).transformDirection(Gc);
       const tGun = chestLocal(0, 1, 0).transformDirection(Gc);
       // keyframes: [u, point, at the gun (1) or the pouch (0)]
@@ -1269,6 +1322,10 @@ export class PeopleRendererHD {
     const holdGun = (hm: HeldMesh, mode: 'aim' | 'carry' | 'reload') => {
       const m = hm.model;
       const cls = m.cls;
+      // the right arm hurt (hurtPose.ts): the same hold mirrored into the left hand
+      const mx = this.lv.mir ? -1 : 1;
+      const shoot = -mx;
+      const addRm = (b: number, x: number, y: number, z: number) => this.addR(b, x, y * mx, z * mx);
       const eyeY = J[B.head * 3 + 1] + 0.07;
       const shY = J[B.shR * 3 + 1];
       const P = this.gP, Fw = this.gF, U = this.gU, L = this.gL;
@@ -1280,8 +1337,8 @@ export class PeopleRendererHD {
       if (cls === 'pistol' && mode === 'aim') {
         // isosceles: both arms forward from the shoulders, the sights on the eye line
         P.set(-0.025, eyeY - 0.07 - m.sightY, 0.5);
-        this.addR(B.chest, 0.04, 0.03, 0);
-        this.addR(B.head, 0.06, 0, 0);
+        addRm(B.chest, 0.04, 0.03, 0);
+        addRm(B.head, 0.06, 0, 0);
         poleR = chestLocal(-1, -0.8, -0.2);
         poleL = chestLocal(1, -0.8, -0.2);
       } else if (cls === 'pistol') {
@@ -1292,37 +1349,37 @@ export class PeopleRendererHD {
         poleL = chestLocal(1, -1, -0.3);
       } else if (cls === 'long' && mode === 'aim') {
         // cheek on the stock, the butt in the shoulder pocket, left side bladed forward
-        this.addR(B.chest, 0.03, -0.3, 0);
-        this.addR(B.neck, 0.05, 0.13, 0.05);
-        this.addR(B.head, 0.12, 0.15, 0.17);
-        off[B.shL * 3 + 2] += 0.05;
+        addRm(B.chest, 0.03, -0.3, 0);
+        addRm(B.neck, 0.05, 0.13, 0.05);
+        addRm(B.head, 0.12, 0.15, 0.17);
+        off[(mx > 0 ? B.shL : B.shR) * 3 + 2] += 0.05;
         P.set(-0.08, eyeY - 0.075 - m.sightY, 0.03 - m.butt);
         poleR = chestLocal(-1, -0.45, -0.2);
         poleL = chestLocal(0.25, -1, 0);
       } else if (cls === 'long') {
         // low ready: butt under the shoulder, muzzle down and in
-        this.addR(B.chest, 0.04, -0.18, 0);
-        this.addR(B.neck, 0, 0.09, 0);
-        this.addR(B.head, 0, 0.08, 0);
+        addRm(B.chest, 0.04, -0.18, 0);
+        addRm(B.neck, 0, 0.09, 0);
+        addRm(B.head, 0, 0.08, 0);
         Fw.set(0.25, -0.62, 0.75).normalize();
         P.set(-0.1, shY - 0.13, 0.05).addScaledVector(Fw, -m.butt);
         poleR = chestLocal(-1, -0.7, -0.3);
         poleL = chestLocal(0.4, -1, 0);
       } else if (cls === 'heavy') {
         // on the hip, leaning back against the weight
-        this.addR(B.spine, -0.07, 0, 0);
-        this.addR(B.chest, -0.03, -0.12, 0);
-        this.addR(B.neck, 0.08, 0.08, 0);
+        addRm(B.spine, -0.07, 0, 0);
+        addRm(B.chest, -0.03, -0.12, 0);
+        addRm(B.neck, 0.08, 0.08, 0);
         Fw.set(0, mode === 'aim' ? 0.03 : -0.1, 1).normalize();
         P.set(-0.15, J[B.pelvis * 3 + 1] + 0.05, 0.27);
         poleR = chestLocal(-1, -0.6, -0.4);
         poleL = chestLocal(0.8, -0.6, 0.2);
       } else if (cls === 'launcher') {
         // the tube on the right shoulder, eye to the sight on its left
-        this.addR(B.chest, 0.02, -0.22, 0);
-        this.addR(B.neck, 0.1, 0.1, 0.08);
-        this.addR(B.head, 0.12, 0.12, 0.2);
-        off[B.shL * 3 + 2] += 0.04;
+        addRm(B.chest, 0.02, -0.22, 0);
+        addRm(B.neck, 0.1, 0.1, 0.08);
+        addRm(B.head, 0.12, 0.12, 0.2);
+        off[(mx > 0 ? B.shL : B.shR) * 3 + 2] += 0.04;
         if (mode !== 'aim') Fw.set(0, -0.06, 1).normalize();
         P.set(-0.16, shY + 0.075 - 0.115, 0.17);
         poleR = chestLocal(-0.7, -1, 0);
@@ -1338,7 +1395,7 @@ export class PeopleRendererHD {
       // the player aims up and down; NPCs aim level
       if (mode === 'aim' && p.aimPitch && cls !== 'bat') {
         const a = -clamp(p.aimPitch, -0.7, 0.7);
-        const piv = this.s.set(J[B.shR * 3], shY, J[B.shR * 3 + 2]);
+        const piv = this.s.set(J[B.shR * 3] * mx, shY, J[B.shR * 3 + 2]);
         P.sub(piv).applyAxisAngle(_x, a).add(piv);
         Fw.applyAxisAngle(_x, a);
         U.applyAxisAngle(_x, a);
@@ -1378,23 +1435,31 @@ export class PeopleRendererHD {
       }
       U.addScaledVector(Fw, -U.dot(Fw)).normalize();
       L.crossVectors(U, Fw);
-      const Gc = this.G.makeBasis(L, U, Fw).setPosition(P).premultiply(this.chestInverse(pelX));
+      const Gc = this.G.makeBasis(L, U, Fw).setPosition(P);
+      if (mx < 0) Gc.premultiply(MIRROR_X).multiply(MIRROR_X);
+      Gc.premultiply(this.chestInverse(pelX));
+      if (mx < 0) {
+        poleR.x = -poleR.x;
+        poleL.x = -poleL.x;
+      }
+      // a hurt support arm: a pistol one-handed, a long gun carried in the good hand
+      if (hin.arm === -shoot && (cls === 'pistol' || mode !== 'aim')) support = false;
       // shooting hand
-      const Hw = this.L.copy(Gc).multiply(hm.fromHand);
+      const Hw = this.L.copy(Gc).multiply(mx < 0 ? hm.fromHandL : hm.fromHand);
       const he = Hw.elements;
-      armIK(-1, chestLocal(he[12], he[13], he[14]), poleR, chestLocal(-he[4], -he[5], -he[6]), chestLocal(he[8], he[9], he[10]));
-      fist(-1, cls === 'bat' ? 1 : 0.85);
+      armIK(shoot, chestLocal(he[12], he[13], he[14]), poleR, chestLocal(-he[4], -he[5], -he[6]), chestLocal(he[8], he[9], he[10]));
+      fist(shoot, cls === 'bat' ? 1 : 0.85);
       // support hand
       if (support && m.support) {
         const sp = m.support;
-        const c = chestLocal(sp.c[0], sp.c[1], sp.c[2] + (m.moving?.kind === 'pump' ? this.travel(m) : 0)).applyMatrix4(Gc);
-        const fl = chestLocal(sp.f[0], sp.f[1], sp.f[2]).transformDirection(Gc);
-        const tl = chestLocal(sp.t[0], sp.t[1], sp.t[2]).transformDirection(Gc);
+        const c = chestLocal(sp.c[0] * mx, sp.c[1], sp.c[2] + (m.moving?.kind === 'pump' ? this.travel(m) : 0)).applyMatrix4(Gc);
+        const fl = chestLocal(sp.f[0] * mx, sp.f[1], sp.f[2]).transformDirection(Gc);
+        const tl = chestLocal(sp.t[0] * mx, sp.t[1], sp.t[2]).transformDirection(Gc);
         if (mode === 'reload') reloadHand(m, Gc, c, fl, tl);
         const qL = basis(fl, tl, new THREE.Quaternion());
-        c.sub(FIST_L.clone().applyQuaternion(qL));
-        armIK(1, c, poleL, fl, tl);
-        fist(1, 0.75);
+        c.sub(FIST_L.clone().setX(FIST_L.x * mx).applyQuaternion(qL));
+        armIK(-shoot, c, poleL, fl, tl);
+        fist(-shoot, 0.75);
       }
     };
     const hm = p.gun ? this.inHand(p, tr) : null;
@@ -1550,13 +1615,15 @@ export class PeopleRendererHD {
       // long guns at the low ready, heavy ones on the hip, the launcher on the shoulder, a bat over it
       holdGun(hm, 'carry');
     } else if (pose === 'walk' && hm) {
-      // a pistol / knife / bat held down at the side
-      this.addR(B.shR, -0.08, 0, 0);
-      this.setR(B.elR, -0.35 - run * 0.8, 0, 0);
-      this.setR(B.wrR, 0.25, 0.3, 0);
-      fist(-1, 0.8);
+      // a pistol / knife / bat held down at the side (the left hand if the right arm is hurt)
+      const mir = this.lv.mir;
+      this.addR(mir ? B.shL : B.shR, -0.08, 0, 0);
+      this.setR(mir ? B.elL : B.elR, -0.35 - run * 0.8, 0, 0);
+      this.setR(mir ? B.wrL : B.wrR, 0.25, mir ? -0.3 : 0.3, 0);
+      fist(mir ? 1 : -1, 0.8);
     }
-    if (hm && pose !== 'aim') fist(-1, 0.8);
+    if (hm && pose !== 'aim') fist(this.lv.mir ? 1 : -1, 0.8);
+    if (ho.on && !hin.armsBusy) this.woundHands(ho, armIK, fist, pelX, upLen + foLen, go.ph, run, J[B.pelvis * 3 + 1]);
 
     if (pose === 'cower') {
       // crouched (the gait bends the knees over planted feet), curled over, hands over the head;
@@ -1647,6 +1714,109 @@ export class PeopleRendererHD {
 
   private bd: GaitBody = { thigh: 0.425, shin: 0.42, ankleH: 0.08, hipDrop: 0.05, hipHalfW: 0.09, heelY: -0.068, heelZ: -0.05, ballY: -0.07, ballZ: 0.14, stanceW: 0.1, toeOut: 0.1, strideK: 1, sway: 1, stagger: 0 };
   private gin: GaitInput = { x: 0, y: 0, z: 0, heading: 0, dt: 0, crouch: 0, limp: 0, limpSide: 1, quick: false };
+  private hin: HurtIn = { leg: 0, limp: 0, arm: 0, torso: 0, head: false, run: 0, t: 0, seed: 0, gun: false, gunSide: -1, armsBusy: false };
+  private ho = newHurtOut();
+  private hT = new THREE.Vector3();
+  private hP = new THREE.Vector3();
+  private hF = new THREE.Vector3();
+  private hTh = new THREE.Vector3();
+  private hT2 = new THREE.Vector3();
+  private hqa = new THREE.Quaternion();
+  private hqw = new THREE.Quaternion();
+  private hqb = new THREE.Quaternion();
+
+  /**
+   * The hands of the wounded (hurtPose.ts), over whatever the arms were doing (targets in the chest
+   * frame: +x the person's left, +z forward, in body heights): the hurt arm hanging or held across the
+   * belly, a hand pressed on a thigh or the side, the good hand holding the hurt arm, a hand up to the
+   * head now and then.
+   */
+  private woundHands(ho: HurtOut, armIK: ArmIK, fist: (s: number, k: number) => void, pelX: number, reach: number, ph: number, run: number, pelvY: number): void {
+    let Ci: THREE.Matrix4 | null = null;
+    const T = this.hT, P = this.hP, F = this.hF, Th = this.hTh, T2 = this.hT2;
+    for (let k = 0; k < 2; k++) {
+      const s = k === 0 ? 1 : -1;
+      const job = ho.hand[k];
+      const w = ho.handW[k];
+      const hw = ho.headSide === s ? ho.headW : 0;
+      let wt = 0;
+      if (job === Hand.Hurt) {
+        // hanging straight (w 0) .. held bent across the belly (w 1); a hanging arm flops with the stride
+        const flop = Math.sin(ph * TAU) * 0.05 * run;
+        T.set(s * 0.19, 0.16 - reach * 0.97, 0.03 + flop).lerp(T2.set(-s * 0.03, -0.19, 0.16), w);
+        P.set(s * 0.3, 0, -1).lerp(T2.set(s, -1, -0.2), w);
+        F.set(0, -1, 0.05).lerp(T2.set(-s, -0.1, 0.15), w);
+        Th.set(0, 0, 1).lerp(T2.set(0, 1, 0.2), w);
+        wt = 1;
+      } else if (job === Hand.Thigh) {
+        // pressed on the front of the hurt thigh (person frame, into the chest frame)
+        Ci ??= this.chestInverse(pelX);
+        T.set(s * 0.1, pelvY - 0.07, 0.1).applyMatrix4(Ci);
+        P.set(s, -0.3, -0.7);
+        F.set(-s * 0.15, -1, 0.3);
+        Th.set(-s * 0.3, 0, 1);
+        wt = w;
+      } else if (job === Hand.Side) {
+        // flat on the side of the belly
+        T.set(s * 0.12, -0.2, 0.1);
+        P.set(s, -0.6, -0.5);
+        F.set(-s, -0.5, 0.15);
+        Th.set(0, 0.3, 1);
+        wt = w;
+      } else if (job === Hand.Clutch) {
+        // holding the hurt arm: by the elbow while it hangs, the forearm once it's cradled
+        const c = ho.handW[1 - k];
+        T.set(-s * 0.2, -0.1, 0.07).lerp(T2.set(-s * 0.07, -0.17, 0.19), c);
+        P.set(s, -1, -0.1);
+        F.set(-s * 0.7, -0.6, 0.1);
+        Th.set(0, 0.4, 1);
+        wt = w;
+      }
+      if (hw > 0.001) {
+        // a hand up to the side of the head, the head bowed into it
+        if (wt < 0.001) {
+          T.set(s * 0.06, 0.37, 0.1);
+          P.set(s, -0.2, 0);
+          F.set(-s * 0.4, 0.6, 0.3);
+          Th.set(0, 0, 1);
+        } else {
+          T.lerp(T2.set(s * 0.06, 0.37, 0.1), hw);
+          P.lerp(T2.set(s, -0.2, 0), hw);
+          F.lerp(T2.set(-s * 0.4, 0.6, 0.3), hw);
+          Th.lerp(T2.set(0, 0, 1), hw);
+        }
+        wt += (1 - wt) * hw;
+        this.addR(B.neck, 0.1 * hw, 0, -s * 0.06 * hw);
+        this.addR(B.head, 0.14 * hw, 0, -s * 0.1 * hw);
+      }
+      if (wt < 0.001) continue;
+      this.blendArm(s, wt, armIK, T, P, F, Th);
+      fist(s, job === Hand.Clutch ? 0.6 : job === Hand.Hurt ? 0.35 : 0.15);
+    }
+  }
+
+  /** Solve an arm to a target, blended (by wt) from the pose it already had. */
+  private blendArm(s: number, wt: number, armIK: ArmIK, T: THREE.Vector3, P: THREE.Vector3, F: THREE.Vector3, Th: THREE.Vector3): void {
+    const o = s > 0 ? 0 : 5;
+    const sb = B.shL + o, eb = B.elL + o, wb = B.wrL + o;
+    const r = this.rot;
+    const part = wt < 0.999;
+    if (part) {
+      if (this.ikSet[sb]) this.hqa.copy(this.Rq[sb]);
+      else this.hqa.setFromEuler(this.e.set(r[sb * 3], r[sb * 3 + 1], r[sb * 3 + 2], 'XYZ'));
+      if (this.ikSet[wb]) this.hqw.copy(this.Rq[wb]);
+      else this.hqw.setFromEuler(this.e.set(r[wb * 3], r[wb * 3 + 1], r[wb * 3 + 2], 'XYZ'));
+    }
+    const el0 = r[eb * 3];
+    armIK(s, T, P, F, Th);
+    if (part) {
+      this.hqb.copy(this.Rq[sb]);
+      this.Rq[sb].copy(this.hqa).slerp(this.hqb, wt);
+      r[eb * 3] = lerp(el0, r[eb * 3], wt);
+      this.hqb.copy(this.Rq[wb]);
+      this.Rq[wb].copy(this.hqw).slerp(this.hqb, wt);
+    }
+  }
   /** Ground height for feet (the renderer sets it from the city; flat at the body's height otherwise). */
   ground: ((x: number, z: number, y: number) => number) | null = null;
   private flatY = 0;
@@ -1999,6 +2169,8 @@ function frame2(y: number[], x: number[], o: Float64Array): void {
 }
 
 const SIDES = [1, -1] as const;
+
+type ArmIK = (s: number, target: THREE.Vector3, pole: THREE.Vector3, fingers?: THREE.Vector3, thumb?: THREE.Vector3) => void;
 
 /** Reloads (gun frame: the grip at the origin, y up, z along the bore): the mag well / loading port / cylinder. */
 const RELOAD_WELL: Partial<Record<HeldId, readonly [number, number, number]>> = {

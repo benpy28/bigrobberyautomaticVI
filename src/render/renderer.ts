@@ -2271,6 +2271,7 @@ export class GameRenderer {
         shirt: q.shirt, pants: q.pants, skin: q.skin, hat: q.role === 'cop' ? 0x0b1640 : null, gun: !down && (q.role === 'cop' || (q.armed && q.mode === 'fight')), gunSize: 1, deadTime: kq ? 0 : q.deadTime,
         face: q.id * 31 + 7, weapon: npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined), fire: q.muzzle,
         mode: q.mode, health: q.health, limp: q.limp, mugged: q.mugged,
+        hurtLeg: q.hurtLeg, hurtArm: q.hurtArm, hurtTorso: q.hurtTorso, hurtHead: q.hurtHead,
         ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
         wounds: this.prefs.blood === 'off' ? undefined : ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
         ...(kq ? { knock: kq.lie * kq.dir, kneel: kq.kneel, slideX: kq.slideX, slideZ: kq.slideZ } : !q.alive ? { slideX: q.vx, slideZ: q.vz } : null),

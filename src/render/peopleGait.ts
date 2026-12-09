@@ -460,6 +460,8 @@ export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Gro
       g.wsTimer = 3 + rand(g) * 6;
     }
   } else g.wsT = 0;
+  // a hurt leg: standing, the weight stays on the good one
+  if (inp.limp > 0 && !g.cyc) g.wsT = -inp.limpSide * Math.min(1, 0.5 + inp.limp);
   {
     const w = 3.2;
     g.wsv += (w * w * (g.wsT - g.ws) - 2 * w * g.wsv) * dt;
