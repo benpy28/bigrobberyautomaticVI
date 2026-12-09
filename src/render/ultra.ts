@@ -452,11 +452,19 @@ const LightShader = {
         vec3 rW = cw * R;
         float ht;
         vec2 occ;
-        vec2 hit = rW.y > 0.0 ? ssrMarch(P + nV * 0.05, R, 0.4 * (1.0 + fract(fr * 0.618034) * 0.28), 1.28, ht, occ) : vec2(-1.0);
+        vec2 hit = vec2(-1.0);
+        occ = vec2(-1.0);
+        if (rW.y > 0.0) hit = ssrMarch(P + nV * 0.05, R, 0.4 * (1.0 + fract(fr * 0.618034) * 0.28), 1.28, ht, occ);
+        // Far off the steps are long and the trees on the bank thin: a ray that went behind them is
+        // hidden by them (else the bank's reflection was a speckle of hits and sky).
+        if (hit.x < 0.0) hit = occ;
         if (hit.x >= 0.0) {
           vec2 e = smoothstep(0.0, 0.06, hit) * smoothstep(1.0, 0.94, hit);
-          float fade = e.x * e.y * (1.0 - smoothstep(260.0, 420.0, ht)) * frontHit(hit, R);
-          vec3 Lr = texture2D(tDiffuse, hit).rgb;
+          // (leaf normals are noisy: only half the back-face test, or the trees came out in holes)
+          float fade = e.x * e.y * (1.0 - smoothstep(260.0, 420.0, ht)) * (0.5 + 0.5 * frontHit(hit, R));
+          float sm = clamp(ht * 0.00005, 0.001, 0.004);
+          vec3 Lr = texture2D(tDiffuse, hit).rgb * 0.5
+            + (texture2D(tDiffuse, hit + vec2(0.0, sm)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm)).rgb) * 0.25;
           // What the water shader put there: the sky, darkened for a low ray (it guesses at the bank).
           vec3 skyR = skyAir(rW) * mix(0.45, 1.0, smoothstep(0.02, 0.32, rW.y));
           float k = min(1.0, F * 1.15) * fade * water;
