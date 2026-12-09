@@ -11,7 +11,7 @@ import type { Simulation } from '../game/simulation';
 import { CORE, CORE_Z, DISTRICTS } from '../world/city';
 import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../ai/police';
 
-import { MapPlace, nearbyPlaces } from './mapIcons';
+import { iconFor, MapPlace, nearbyPlaces } from './mapIcons';
 import { drawMapIcon } from './mapDraw';
 
 import { detectTouch } from '../render/mobilePreset';
@@ -24,7 +24,7 @@ export const SCALE = detectTouch() ? 1 : 2;
 
 /** Every place with a map symbol: shops, the bank, hospital, police, your homes and metro stations. */
 export function mapPlaces(sim: Simulation): MapPlace[] {
-  const out: MapPlace[] = sim.locations.map((l) => ({ kind: l.kind, x: l.x, z: l.z, dim: l.cooldown > 0 }));
+  const out: MapPlace[] = sim.locations.map((l) => ({ kind: iconFor(l.kind), x: l.x, z: l.z, dim: l.cooldown > 0 }));
   for (const h of sim.homes) {
     const b = sim.city.buildings[h];
     if (b) out.push({ kind: 'home', x: b.door.x, z: b.door.z });

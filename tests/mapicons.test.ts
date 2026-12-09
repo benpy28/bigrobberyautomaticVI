@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampMapZoom, MapPlace, nearbyPlaces, RIM_RANGE } from '../src/systems/mapIcons';
+import { clampMapZoom, iconFor, MapPlace, nearbyPlaces, RIM_RANGE } from '../src/systems/mapIcons';
 import { Simulation } from '../src/game/simulation';
 import { metroStations } from '../src/world/metro';
 
@@ -34,7 +34,7 @@ describe('minimap places', () => {
   it('in the real city the minimap never shows more than a handful of places', () => {
     const sim = new Simulation(5);
     const all: MapPlace[] = [
-      ...sim.locations.map((l) => ({ kind: l.kind, x: l.x, z: l.z })),
+      ...sim.locations.map((l) => ({ kind: iconFor(l.kind), x: l.x, z: l.z })),
       ...metroStations(sim.city).map((s) => ({ kind: 'metro' as const, x: s.x, z: s.z })),
     ];
     const b = sim.city.bounds;

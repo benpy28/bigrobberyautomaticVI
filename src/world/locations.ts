@@ -7,7 +7,7 @@ import { Rng } from '../core/rng';
 import type { Building, City, DistrictId } from './city';
 import type { InteriorKind } from './interiors';
 
-export type LocationKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police';
+export type LocationKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'tackle' | 'pawn' | 'fishmarket';
 
 export interface GameLocation {
   id: number;
@@ -53,6 +53,8 @@ export const CAMERA_RANGE = 26;
 
 const INTERIOR_FOR: Record<LocationKind, InteriorKind> = {
   store: 'store', bank: 'bank', gunstore: 'gunstore', dealership: 'dealership', hospital: 'hospital', police: 'police',
+  // Counter shops: a clerk, shelves and a till.
+  tackle: 'store', pawn: 'store', fishmarket: 'store',
 };
 
 /**
@@ -164,6 +166,27 @@ export function placeLocations(city: City, seed: number): { locations: GameLocat
   cover('gunstore', GUNSTORE_REACH, 14, () => 'Bullseye Arms', 1);
   cover('store', STORE_REACH, 40, (k) => STORE_NAMES[(k + 3) % STORE_NAMES.length], 1);
   cover('dealership', DEALER_REACH, 6, (k) => (k % 2 === 0 ? 'Sunset Motors' : 'Prestige Autohaus'), 0);
+
+  // Bait & tackle by the water (the docks, the canals, the river, the lakes, the Wharf), pawn shops in the
+  // rougher streets, and the Wharf fish market. Picked last so nothing above moves.
+  const tackle: [DistrictId[], string][] = [
+    [['harbor'], 'Bayside Bait & Tackle'], [['canals'], 'The Tackle Box'], [['westgate'], 'Riverbank Bait'],
+    [['palmcrest'], 'Crest Angler'], [['strip'], 'Hook, Line & Sinker'],
+  ];
+  for (const [d, n] of tackle) {
+    const b = pickIn(d);
+    if (b) add('tackle', n, b, 0);
+  }
+  const pawn: [DistrictId[], string][] = [
+    [['harbor'], 'Second Chance Pawn'], [['lantern', 'coral'], 'Gold & Loan'], [['westgate'], 'Brass Tag Pawnbrokers'],
+    [['canals'], 'Lucky Loans'], [['downtown', 'heights'], 'Corner Pawn'], [['strip', 'coral'], 'Ace Pawn & Swap'],
+  ];
+  for (const [d, n] of pawn) {
+    const b = pickIn(d);
+    if (b) add('pawn', n, b, 1);
+  }
+  const market = pickIn(['strip']);
+  if (market) add('fishmarket', 'Wharf Fish Market', market, 0);
   return { locations: out, cameras };
 }
 

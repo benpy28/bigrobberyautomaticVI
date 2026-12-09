@@ -11,6 +11,7 @@ import { CLIMB_REACH, landingNear, LOW_BANK, SWIM_DEPTH, SWIM_SPEED, SWIM_SPRINT
 import { footSpeed, isSoftFooting, SOFT_SPRINT } from '../world/surface';
 import { aimShake, ARMOUR_SOAK, healWounds, type HurtKind, limpFactor } from './incoming';
 import { cancelReload, fullMags, type GunEventFn, magCapacity, refillUncarried, type ReloadState, startReload, tickReload } from './magazine';
+import type { Bag } from '../systems/fishing';
 
 export const WALK_SPEED = 4.2;
 export const SPRINT_SPEED = 7.8;
@@ -103,6 +104,11 @@ export interface PlayerState {
   buffs: { speed: number; jump: number; disguise: number; damage: number };
   /** Police scanner owned: reveals police vision cones. */
   scanner: boolean;
+  /** Fishing gear (fishing.ts): a rod, bait, and what you caught or fished up. */
+  rod: boolean;
+  worms: number;
+  lures: number;
+  bag: Bag;
   /** Seconds left lying on the ground after being knocked down (no control). */
   down: number;
   /** 100 = full / rested, 0 = starving / exhausted. */
@@ -129,7 +135,7 @@ export function createPlayer(x: number, z: number, heading = 0): PlayerState {
   return {
     x, z, y: 0, vx: 0, vz: 0, vy: 0, heading, onGround: true,
     health: PLAYER_MAX_HEALTH, armor: 0, weapon: weaponIndex('fists'), owned: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'), carried: WEAPONS.map((x) => x.id === 'fists' || x.id === 'pistol'),
-    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
+    buffs: { speed: 0, jump: 0, disguise: 0, damage: 0 }, scanner: false, rod: false, worms: 0, lures: 0, bag: {}, down: 0, hunger: 85, energy: 90, fireCooldown: 0, aimTimer: 0,
     punchAnim: 0, muzzleFlash: 0, sprinting: false, walkPhase: 0, regenDelay: 0, swimming: false,
     mags: fullMags(WEAPON_IDS), reload: null, vault: undefined, limp: 0, armHurt: 0, fallHurt: 0,
   };

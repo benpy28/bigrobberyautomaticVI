@@ -287,8 +287,8 @@ export class Hud {
       setHtml(this.shop, `<div class="shop-title">${l.name}</div>${entries
         .map((e, i) => {
           const owned = e.id.startsWith('w:') && p.owned[Number(e.id.slice(2))];
-          const afford = sim.cash >= e.price;
-          return `<div class="item ${owned ? 'owned' : afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${owned ? 'OWNED' : `$${e.price.toLocaleString()}`}</span><em>${e.detail}</em></div>`;
+          const afford = e.sell || sim.cash >= e.price;
+          return `<div class="item ${owned ? 'owned' : afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${owned ? 'OWNED' : `${e.sell ? '+' : ''}$${e.price.toLocaleString()}`}</span><em>${e.detail}</em></div>`;
         })
         .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`);
       this.shop.style.display = 'block';
@@ -350,6 +350,9 @@ export class Hud {
     }
     if (sim.nearLocker() && !sim.lockerOpen) return `${key('T')} Open your gun locker`;
     if (l && sim.sellsHere(l) && !sim.shopOpen) return `${key('T')} Talk to the clerk to shop`;
+    const fsh = sim.fishing;
+    if (fsh) return fsh.phase === 'bite' ? `Bite! ${key('E')} strike` : fsh.phase === 'wait' ? `Waiting for a bite… ${key('E')} reel in` : 'Casting…';
+    if (sim.player.rod && !armed && !l && !sim.nearLoot && sim.fishableWater()) return `Hold ${key('E')} to cast${sim.player.worms + sim.player.lures === 0 ? ' (no bait)' : ''}`;
     const tt = sim.talkTarget;
     if (tt && !sim.nearLoot && !sim.nearLocation) return `${key('T')} Talk · ${key('G')} Provoke`;
     if (sim.nearBed) return `Hold ${key('E')} to sleep (8 hours, saves the game)`;

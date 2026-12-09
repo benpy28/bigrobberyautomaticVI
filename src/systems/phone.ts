@@ -17,8 +17,9 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
+import { CATCHES, type CatchId } from './fishing';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag';
 
 interface Post {
   handle: string;
@@ -44,6 +45,7 @@ const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
   { id: 'homes', name: 'Homes', color: '#e76f51', glyph: '⌂' },
   { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
   { id: 'stats', name: 'Stats', color: '#7dffa6', glyph: '★' },
+  { id: 'bag', name: 'Bag', color: '#5c8d4f', glyph: '◒' },
   { id: 'loopr', name: 'Loopr', color: '#ff2fa8', glyph: '∞' },
   { id: 'rail', name: 'Rail Dash', color: '#ffb703', glyph: '⇶' },
   { id: 'settings', name: 'Settings', color: '#5c6b7a', glyph: '⚙' },
@@ -126,6 +128,11 @@ export class Phone {
       if (this.scroll === i) this.key('Enter');
       else this.scroll = i;
     });
+  }
+
+  private bagIds(): CatchId[] {
+    const bag = this.sim.player.bag;
+    return (Object.keys(bag) as CatchId[]).filter((id) => (bag[id] ?? 0) > 0);
   }
 
   private rand(): number {
@@ -217,6 +224,13 @@ export class Phone {
       }
       return;
     }
+    if (this.app === 'bag') {
+      const ids = this.bagIds();
+      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, ids.length - 1), this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      if (k === 'Enter' && ids[this.scroll]) this.act({ type: 'service', id: `eat:${ids[this.scroll]}` });
+      return;
+    }
     if (this.app === 'jobs') {
       const n = this.sim.jobOffers.length;
       if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, n - 1), this.scroll + 1);
@@ -281,6 +295,18 @@ export class Phone {
           })
           .join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter buy · ⌫ back';
+        break;
+      }
+      case 'bag': {
+        const p = this.sim.player;
+        const ids = this.bagIds();
+        this.screen.innerHTML = `<div class="ph-title">Bag</div>
+          <div class="ph-sub">${p.rod ? 'Fishing rod' : 'No fishing rod'} · worms ${p.worms} · lures ${p.lures}</div>
+          <div class="jobs">${ids.length ? ids.map((id, i) => {
+            const c = CATCHES[id];
+            return `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${c.food > 0 ? 'EAT' : c.kind === 'valuable' ? 'VALUABLE' : 'JUNK'}</em><b>${c.label}</b><i>x${p.bag[id]}</i></div>`;
+          }).join('') : '<div class="ph-empty">Nothing in your bag. Sell catches at a pawn shop or the Wharf fish market.</div>'}</div>`;
+        hint.textContent = '↑↓ choose · Enter eat · ⌫ back';
         break;
       }
       case 'jobs':

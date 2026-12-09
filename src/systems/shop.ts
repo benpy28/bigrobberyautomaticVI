@@ -26,6 +26,8 @@ export interface ShopEntry {
   label: string;
   price: number;
   detail: string;
+  /** The shop buys this from you (price = what you get). */
+  sell?: boolean;
 }
 
 export const STORE_ITEMS: { id: StoreItemId; label: string; price: number; detail: string }[] = [
@@ -45,7 +47,50 @@ export const STORE_ITEMS: { id: StoreItemId; label: string; price: number; detai
   { id: 'cigars', label: 'Fancy Cigars', price: 120, detail: 'Pure style. Does absolutely nothing' },
 ];
 
+/** Bait & tackle. */
+export const TACKLE_ITEMS: ShopEntry[] = [
+  { id: 'tool:rod', label: 'Fishing Rod', price: 60, detail: 'Hold E at a quay, bank or shore, facing the water' },
+  { id: 'bait:worms:10', label: 'Worms (10)', price: 5, detail: 'Freshwater favourite: river, canals, lakes' },
+  { id: 'bait:lures:5', label: 'Spinner Lures (5)', price: 14, detail: 'For the bay and for pike' },
+];
+
+/** What a pawn shop might have in the window: used, cheap, no questions asked. */
+const PAWN_POOL: ShopEntry[] = [
+  { id: 'tool:rod', label: 'Used Fishing Rod', price: 30, detail: 'A bit bent. Still catches fish' },
+  { id: 'w:pistol', label: 'Second-hand Pistol', price: 340, detail: 'Serial number filed off. Probably' },
+  { id: 'w:bat', label: 'Signed Baseball Bat', price: 25, detail: 'The signature is not real' },
+  { id: 'w:knife', label: 'Old Switchblade', price: 35, detail: 'Still sharp' },
+  { id: 'w:revolver', label: 'Pawned Hand Cannon', price: 900, detail: "Its owner never came back for it" },
+  { id: 'w:shotgun', label: 'Farm Shotgun', price: 300, detail: 'Scratched stock, works fine' },
+  { id: 'armor:50', label: 'Worn Body Armour', price: 280, detail: '+50 armour (it has seen things)' },
+  { id: 'item:scanner', label: 'Used Police Scanner', price: 900, detail: 'Permanent: see police vision cones and incoming calls' },
+  { id: 'item:repair', label: 'Half-used Repair Kit', price: 180, detail: 'Fully repairs your last vehicle' },
+  { id: 'item:cigars', label: 'Vintage Cigars', price: 60, detail: 'Smell of somebody else\'s attic' },
+  { id: 'bait:lures:5', label: 'Tackle Box Odds & Ends', price: 8, detail: '5 lures' },
+  { id: 'item:medkit', label: 'Dented First Aid Kit', price: 140, detail: 'Full health' },
+];
+
+/**
+ * A pawn shop's stock: 6 things from the pool, different in each shop and each day (`key` = building
+ * index, `day` = days since the start). Pure hash, no Rng stream.
+ */
+export function pawnStock(key: number, day: number): ShopEntry[] {
+  const idx = PAWN_POOL.map((_e, i) => i);
+  let h = (Math.imul(key + 1, 0x9e3779b1) ^ Math.imul(day + 7, 0x85ebca6b)) >>> 0;
+  for (let i = idx.length - 1; i > 0; i--) {
+    h = (Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) + 0x297a2d39) >>> 0;
+    const j = h % (i + 1);
+    [idx[i], idx[j]] = [idx[j], idx[i]];
+  }
+  return idx.slice(0, 6).sort((a, b) => a - b).map((i) => {
+    const e = PAWN_POOL[i];
+    // Guns by catalogue index, like the gun store's.
+    return e.id.startsWith('w:') ? { ...e, id: `w:${WEAPONS.findIndex((w) => w.id === e.id.slice(2))}` } : { ...e };
+  });
+}
+
 export function shopEntries(kind: LocationKind, name: string): ShopEntry[] {
+  if (kind === 'tackle') return TACKLE_ITEMS.map((e) => ({ ...e }));
   if (kind === 'store') return STORE_ITEMS.map((i) => ({ id: `item:${i.id}`, label: i.label, price: i.price, detail: i.detail }));
   if (kind === 'gunstore') {
     const out: ShopEntry[] = WEAPONS.map((w, i) => ({ id: `w:${i}`, label: w.label, price: w.price, detail: w.blurb })).filter((e) => e.price > 0);

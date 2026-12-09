@@ -467,6 +467,19 @@ Clerks carry a little cash (looting one never gives items or guns).
 Gun locker: everything you own (`player.owned`) is stashed in a locker found in every gun store (one
 shared stash); you carry up to 4 guns (`player.carried`, fists free). T at the locker, number keys take
 out / put back. Weapon keys only cycle carried guns. Arrest confiscates carried guns; the locker is safe.
+Shops are spread over the whole map (`locations.ts`: farthest-point coverage after the hand-placed ones, no Rng
+draws): a gun store within ~500 m of anywhere on land, a corner shop within ~300 m, a dealership within ~750 m
+(`tests/shopcoverage.test.ts`). Gun prices are street prices (`GUN_PRICE_CAP` $6,000 except the commented
+`PRICEY_GUNS`).
+
+Fishing (`src/systems/fishing.ts`, pure, `tests/fishing.test.ts`): bait & tackle shops (`tackle`: rod, worms,
+lures) by the water. With the rod and no gun out, hold E facing water (`sim.fishableWater()`: a quay, bank, the
+pier, a lake shore, the bay) to cast; a bite comes after `biteDelay` and you strike with E within `BITE_WINDOW`.
+`rollCatch` by water (sea / river / canal / lake), hour (eels and catfish at night) and bait: common and rare fish,
+junk, now and then a valuable (ring, watch). Catches go in `player.bag` (saved); eat fish from the phone's Bag app
+(`service` action `eat:<id>`). Pawn shops (`pawn`) buy anything from the bag (fish at 40%, valuables 60%) and sell
+six used things that change daily (`pawnStock`: cheaper second-hand guns, worn armour, a used scanner...); the
+Wharf Fish Market (`fishmarket`) pays full price for fish only. Sell rows are `ShopEntry.sell`.
 
 ## Machines and customers
 

@@ -17,7 +17,8 @@ import {
   PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, carriedCount, weaponIndex, startSwimming, WeaponId, WeaponSpec, AIM_PITCH_LIMIT,
 } from '../player/player';
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
-import { pageCount, pageOf, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
+import { pageCount, pageOf, pawnStock, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
+import { bagAdd, bagTake, BaitKind, biteDelay, BITE_WINDOW, CAST_HOLD, CAST_REACH, CATCHES, CatchId, isCatchId, pickBait, rollCatch, sellPrice, WaterKind } from '../systems/fishing';
 import {
   collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
@@ -189,6 +190,11 @@ export interface SaveData {
   clock?: number;
   hunger?: number;
   energy?: number;
+  /** Fishing gear and your bag (newer saves). */
+  rod?: boolean;
+  worms?: number;
+  lures?: number;
+  bag?: Record<string, number>;
 }
 
 /** What each machine does (HUD prompt). */
@@ -385,6 +391,7 @@ export class Simulation {
     this.parkRng = new Rng(seed ^ 0x9a4c);
     this.weatherRng = new Rng(seed ^ 0x3e77);
     this.newsRng = new Rng(seed ^ 0x6e65);
+    this.fishRng = new Rng(seed ^ 0xf15c);
     this.city = new City(seed);
     this.locations = this.city.locations;
     this.cameras = this.city.cameras;
@@ -1060,6 +1067,7 @@ export class Simulation {
     this.stepParking(dt);
     this.stepJobs(input, dt);
     this.stepLocations(input, dt);
+    this.stepFishing(input, dt);
     this.lap('other');
     this.stepPopulation(dt);
     this.lap('spawning');
@@ -4043,13 +4051,138 @@ export class Simulation {
 
   /** Places with a clerk who sells things. */
   sellsHere(l: GameLocation | null): boolean {
-    return !!l && (l.kind === 'store' || l.kind === 'gunstore' || l.kind === 'dealership');
+    return !!l && (l.kind === 'store' || l.kind === 'gunstore' || l.kind === 'dealership' || l.kind === 'tackle' || l.kind === 'pawn' || l.kind === 'fishmarket');
   }
 
   shopEntries(): ShopEntry[] {
     const l = this.nearLocation;
     if (!l || !this.shopOpen || this.mode.mode !== 'onFoot' || !this.isOpen(l.kind)) return [];
+    if (l.kind === 'pawn') return [...this.sellEntries('pawn'), ...pawnStock(this.city.buildings.indexOf(l.building), Math.floor(this.time / DAY_LENGTH))];
+    if (l.kind === 'fishmarket') {
+      const sell = this.sellEntries('fishmonger');
+      return sell.length ? sell : [{ id: 'none', label: 'Nothing to sell', price: 0, detail: 'Bring fish: rods and bait at any bait & tackle shop', sell: true }];
+    }
     return shopEntries(l.kind, l.name);
+  }
+
+  // ------------------------------------------------------------ fishing
+
+  /** Your line in the water (fishing.ts): casting (holding E), waiting, or a bite to strike at. */
+  fishing: { phase: 'cast' | 'wait' | 'bite'; t: number; x: number; z: number; water: WaterKind; bait: BaitKind | null } | null = null;
+  private fishHold = 0;
+  private fishPrevE = false;
+  private readonly fishRng: Rng;
+
+  /** Which water is in front of you within casting reach (null if none, or you're not on dry ground above it). */
+  fishableWater(): WaterKind | null {
+    const p = this.player;
+    if (this.mode.mode !== 'onFoot' || this.riding || this.metro || this.climbing || p.swimming || this.death) return null;
+    const f = forward(p.heading);
+    for (const reach of [CAST_REACH, CAST_REACH + 2]) {
+      const x = p.x + f.x * reach;
+      const z = p.z + f.z * reach;
+      const lvl = this.city.waterLevelAt(x, z);
+      if (lvl === null || this.city.isBridge(x, z) || p.y - lvl > 9) continue;
+      const w = this.city.waterAt(x, z);
+      return w ? w.kind : 'sea';
+    }
+    return null;
+  }
+
+  private stepFishing(input: InputFrame, dt: number): void {
+    const p = this.player;
+    const press = input.rob && !this.fishPrevE;
+    this.fishPrevE = input.rob;
+    const fsh = this.fishing;
+    if (fsh) {
+      // Walking off, drawing a gun or getting into anything reels the line in.
+      if (this.mode.mode !== 'onFoot' || this.gunDrawn() || p.swimming || dist(p.x, p.z, fsh.x, fsh.z) > 1.5 || this.death) {
+        this.fishing = null;
+        return;
+      }
+      fsh.t -= dt;
+      if (fsh.phase === 'cast') {
+        if (!input.rob) this.fishing = null;
+        else if (fsh.t <= 0) {
+          fsh.phase = 'wait';
+          fsh.t = biteDelay(this.fishRng.next(), fsh.bait);
+        }
+        return;
+      }
+      if (fsh.phase === 'wait') {
+        if (press) {
+          this.notify('You reel in. Nothing yet');
+          this.fishing = null;
+        } else if (fsh.t <= 0) {
+          fsh.phase = 'bite';
+          fsh.t = BITE_WINDOW;
+          this.notify('Something is biting! Press E');
+          this.bus.emit('fishBite', { x: fsh.x, z: fsh.z });
+        }
+        return;
+      }
+      // A bite: strike now or it's gone (and so is the bait, sometimes).
+      if (press) {
+        const id = rollCatch(this.fishRng.next(), fsh.water, this.hour, fsh.bait);
+        this.useBait(fsh.bait);
+        bagAdd(p.bag, id);
+        const c = CATCHES[id];
+        this.notify(c.kind === 'fish' ? `Caught a ${c.label}!` : c.kind === 'valuable' ? `You fished up a ${c.label}! That's worth something` : `${c.label}. Great`);
+        this.bus.emit('fishCaught', { id, x: fsh.x, z: fsh.z });
+        this.fishing = null;
+      } else if (fsh.t <= 0) {
+        if (this.fishRng.chance(0.5)) this.useBait(fsh.bait);
+        this.notify('It got away');
+        this.fishing = null;
+      }
+      return;
+    }
+    // Hold E facing the water with a rod and no gun out to cast.
+    if (!p.rod || !input.rob || this.gunDrawn() || this.nearLocation || this.nearLoot || this.nearMachine || this.nearLadder || this.nearService || this.nearPump || this.nearBed) {
+      this.fishHold = 0;
+      return;
+    }
+    const water = this.fishableWater();
+    if (!water) {
+      this.fishHold = 0;
+      return;
+    }
+    this.fishHold += dt;
+    if (this.fishHold < CAST_HOLD) return;
+    this.fishHold = 0;
+    const bait = pickBait(water, p.worms, p.lures);
+    if (!bait) this.notify('No bait on the hook: fish will mostly ignore it');
+    this.fishing = { phase: 'cast', t: 0.4, x: p.x, z: p.z, water, bait };
+  }
+
+  private useBait(b: BaitKind | null): void {
+    if (b === 'worms') this.player.worms = Math.max(0, this.player.worms - 1);
+    else if (b === 'lures') this.player.lures = Math.max(0, this.player.lures - 1);
+  }
+
+  /** Eat something from your bag (phone, Bag): fish fill you up; anything else isn't food. */
+  eat(id: CatchId): boolean {
+    const c = CATCHES[id];
+    if (!c || c.food <= 0) {
+      this.notify(`You can't eat a ${c ? c.label : 'that'}`);
+      return false;
+    }
+    if (!bagTake(this.player.bag, id)) return false;
+    this.player.hunger = Math.min(100, this.player.hunger + c.food);
+    this.notify(`Ate the ${c.label}`);
+    return true;
+  }
+
+  /** What this buyer would pay for what's in your bag, one row per kind of thing (sells them all). */
+  private sellEntries(buyer: 'pawn' | 'fishmonger'): ShopEntry[] {
+    const out: ShopEntry[] = [];
+    for (const id of Object.keys(this.player.bag) as CatchId[]) {
+      const n = this.player.bag[id] ?? 0;
+      const each = sellPrice(id, buyer);
+      if (n <= 0 || (buyer === 'fishmonger' && each <= 0)) continue;
+      out.push({ id: `sell:${id}`, label: `Sell ${CATCHES[id].label} x${n}`, price: each * n, detail: `$${each} each`, sell: true });
+    }
+    return out;
   }
 
   shopPageEntries(): { entries: ShopEntry[]; page: number; pages: number } {
@@ -5836,6 +5969,10 @@ export class Simulation {
       clock: this.clock,
       hunger: this.player.hunger,
       energy: this.player.energy,
+      rod: this.player.rod,
+      worms: this.player.worms,
+      lures: this.player.lures,
+      bag: { ...this.player.bag },
     };
   }
 
@@ -5874,6 +6011,11 @@ export class Simulation {
     if (d.clock !== undefined) this.clock = d.clock;
     if (d.hunger !== undefined) this.player.hunger = d.hunger;
     if (d.energy !== undefined) this.player.energy = d.energy;
+    this.player.rod = !!d.rod;
+    this.player.worms = d.worms ?? 0;
+    this.player.lures = d.lures ?? 0;
+    this.player.bag = {};
+    for (const [id, n] of Object.entries(d.bag ?? {})) if (isCatchId(id) && typeof n === "number" && n > 0) this.player.bag[id] = n;
     this.ensureSidearm();
   }
 
@@ -5942,6 +6084,9 @@ export class Simulation {
         this.cash += amt;
         this.notify(`Withdrew $${amt.toLocaleString()}`);
       }
+    } else if (a?.type === 'service' && a.id.startsWith('eat:')) {
+      const id = a.id.slice(4);
+      if (isCatchId(id)) this.eat(id);
     } else if (a?.type === 'service' && a.id.startsWith('buyHome:')) {
       const b = Number(a.id.slice(8));
       const listing = this.homeListings().find((l) => l.building === b);
@@ -6712,7 +6857,22 @@ export class Simulation {
       this.notify('Nobody is behind the counter...');
       return;
     }
-    const [kind, arg] = item.id.split(':');
+    const [kind, arg, n] = item.id.split(':');
+    if (kind === 'none') return;
+    if (kind === 'sell') {
+      // Sell all of that kind.
+      const id = arg as CatchId;
+      const count = this.player.bag[id] ?? 0;
+      if (count <= 0) return;
+      delete this.player.bag[id];
+      if (item.price > 0) this.addCash(item.price, `Sold ${CATCHES[id].label} x${count}`);
+      else this.notify(`"I'll take that off your hands." ${CATCHES[id].label} x${count} gone`);
+      return;
+    }
+    if (kind === 'tool' && this.player.rod) {
+      this.notify('You already have a fishing rod');
+      return;
+    }
     if (kind === 'w' && this.player.owned[Number(arg)]) {
       this.notify(`You already own the ${item.label}`);
       return;
@@ -6734,7 +6894,13 @@ export class Simulation {
         this.notify(`${item.label} bought. Press ${wi + 1 <= 9 ? wi + 1 : 0} to draw it (1 to holster)`);
       } else this.notify(`${item.label} bought and put in your gun locker (you're carrying ${CARRY_LIMIT} already)`);
     } else if (kind === 'armor') {
-      this.player.armor = ARMOR_AMOUNT;
+      this.player.armor = Math.max(this.player.armor, arg ? Number(arg) : ARMOR_AMOUNT);
+    } else if (kind === 'tool') {
+      this.player.rod = true;
+      this.notify('Fishing rod: hold E at a quay, bank or shore facing the water to cast');
+    } else if (kind === 'bait') {
+      if (arg === 'worms') this.player.worms += Number(n) || 10;
+      else this.player.lures += Number(n) || 5;
     } else if (kind === 'car') {
       const k = arg as VehicleKind;
       const f = forward(l.building.door.facing);

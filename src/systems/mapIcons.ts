@@ -8,6 +8,11 @@
  */
 export type MapIconKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro';
 
+/** The map symbol for a location: the smaller counter shops (tackle, pawn, fish market) share the shop symbol. */
+export function iconFor(kind: string): MapIconKind {
+  return kind === 'tackle' || kind === 'pawn' || kind === 'fishmarket' ? 'store' : (kind as MapIconKind);
+}
+
 export interface MapPlace {
   kind: MapIconKind;
   x: number;
