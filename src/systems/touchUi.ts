@@ -43,11 +43,11 @@ const SENS_KEY = 'bra6-touch-look';
 const SENS_STEPS = [0.6, 0.8, 1, 1.3, 1.7, 2.2];
 
 /** Held keys for hold-buttons; taps are sent on release (or press, for instant ones). */
-const HOLD: Partial<Record<TouchButton, string>> = { fire: 'KeyJ', jump: 'Space', handbrake: 'Space', horn: 'KeyH', E: 'KeyE' };
+const HOLD: Partial<Record<TouchButton, string>> = { fire: 'KeyJ', jump: 'Space', handbrake: 'Space', horn: 'KeyH', handsup: 'KeyH', E: 'KeyE' };
 const TAP: Partial<Record<TouchButton, string>> = { F: 'KeyF', T: 'KeyT', G: 'KeyG', radio: 'KeyR', reload: 'KeyR' };
 
 const DEFAULT_LABEL: Record<TouchButton, string> = {
-  fire: 'FIRE', jump: 'JUMP', aim: 'AIM', weapon: '', reload: 'RELOAD', gas: 'GAS', brake: 'BRAKE', handbrake: 'DRIFT', horn: 'HORN', radio: 'RADIO',
+  fire: 'FIRE', jump: 'JUMP', aim: 'AIM', weapon: '', reload: 'RELOAD', handsup: 'HANDS UP', gas: 'GAS', brake: 'BRAKE', handbrake: 'DRIFT', horn: 'HORN', radio: 'RADIO',
   F: 'Enter', E: 'Use', T: 'Talk', G: 'Provoke',
 };
 
@@ -137,7 +137,7 @@ export class TouchControls {
     sysBtn('map', 'Map', '<i class="g-map"></i>', () => this.d.input.virtualTap('KeyM'));
     sysBtn('phone', 'Phone', '<i class="g-phone"></i>', () => this.d.input.virtualTap('KeyP'));
 
-    const all: TouchButton[] = ['fire', 'jump', 'aim', 'weapon', 'reload', 'gas', 'brake', 'handbrake', 'horn', 'radio', 'F', 'E', 'T', 'G'];
+    const all: TouchButton[] = ['fire', 'jump', 'aim', 'handsup', 'weapon', 'reload', 'gas', 'brake', 'handbrake', 'horn', 'radio', 'F', 'E', 'T', 'G'];
     for (const id of all) {
       const b = document.createElement('div');
       b.className = `t-btn b-${id}`;
@@ -469,6 +469,7 @@ export class TouchControls {
       carried: p.carried.filter(Boolean).length,
       reloadable: !p.reload && p.mags[p.weapon] < magCapacity(wpn.id),
       menu: sim.inShopMenu() || sim.lockerOpen,
+      wanted: sim.wanted.stars > 0,
       keys: actions.map((a) => a.key),
     });
     if (this.aimOn && !list.includes('aim')) this.setAim(false);

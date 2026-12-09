@@ -149,7 +149,7 @@ export function promptActions(html: string): PromptAction[] {
 }
 
 export type TouchButton =
-  | 'fire' | 'jump' | 'aim' | 'weapon' | 'reload'
+  | 'fire' | 'jump' | 'aim' | 'weapon' | 'reload' | 'handsup'
   | 'gas' | 'brake' | 'handbrake' | 'horn' | 'radio'
   | 'F' | 'E' | 'T' | 'G';
 
@@ -167,6 +167,8 @@ export interface TouchContext {
   reloadable?: boolean;
   /** A shop / locker menu is open (tap its rows). */
   menu: boolean;
+  /** Wanted by the police (HANDS UP shows on foot with no gun out: hold to surrender). */
+  wanted?: boolean;
   /** Keys in the current HUD prompt. */
   keys: string[];
 }
@@ -188,6 +190,7 @@ export function touchButtons(c: TouchContext): TouchButton[] {
   }
   out.push('fire', 'jump');
   if (c.armed) out.push('aim');
+  else if (c.wanted && !c.menu) out.push('handsup');
   if (c.carried > 1 && !c.menu) out.push('weapon');
   if (c.armed && c.reloadable && !c.menu) out.push('reload');
   for (const k of ['F', 'E', 'T', 'G'] as const) if (has(k)) out.push(k);

@@ -154,6 +154,12 @@ describe('context buttons', () => {
     // Riding a bus: just the prompt's keys.
     expect(touchButtons(ctx({ busy: true, keys: ['F'] }))).toEqual(['F']);
     expect(touchButtons(ctx({ dead: true, keys: ['F'] }))).toEqual([]);
+    // HANDS UP: on foot, wanted, no gun out (a gun gives AIM in its place); not in a menu or a car.
+    expect(touchButtons(ctx({ wanted: true }))).toEqual(['fire', 'jump', 'handsup']);
+    expect(touchButtons(ctx({ wanted: true, armed: true }))).not.toContain('handsup');
+    expect(touchButtons(ctx({ wanted: true, menu: true }))).not.toContain('handsup');
+    expect(touchButtons(ctx({ wanted: true, driving: true }))).not.toContain('handsup');
+    expect(touchButtons(ctx())).not.toContain('handsup');
   });
 
   it('a tapped shop / locker row presses its number key', () => {
