@@ -72,6 +72,8 @@ import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
 import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
+import { FenceRun } from './fenceRun';
+import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
@@ -226,6 +228,8 @@ export interface SaveData {
   contracts?: ContractSave;
   /** The car order in hand and the chop shops' cooldowns. */
   chop?: ChopSave;
+  /** Stolen goods still too hot for a pawn shop: item id -> seconds left. */
+  hotGoods?: Record<string, number>;
 }
 
 /** What each machine does (HUD prompt). */
@@ -589,7 +593,11 @@ export class Simulation {
     this.contracts = new ContractRun(this);
     this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
     this.pickpocket = new PickpocketRun(this);
+    this.fence = new FenceRun(this);
   }
+
+  /** The fence you call from the phone (fenceRun.ts). */
+  readonly fence: FenceRun;
 
   /** Pickpocketing (pickpocketRun.ts). */
   readonly pickpocket: PickpocketRun;
@@ -1342,6 +1350,7 @@ export class Simulation {
     if (input.action?.type === 'service' && input.action.id.startsWith('act:')) this.activityAction(input.action.id.slice(4));
     this.contracts.step(dt);
     this.chop.step(input, dt);
+    this.fence.step();
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
@@ -4701,6 +4710,15 @@ export class Simulation {
       if (n <= 0 || (buyer === 'fishmonger' && each <= 0)) continue;
       out.push({ id: `sell:${id}`, label: `Sell ${CATCHES[id].label} x${n}`, price: each * n, detail: `$${each} each`, sell: true });
     }
+    if (buyer === 'pawn') {
+      for (const id of STOLEN) {
+        const n = countOf(this.player.pack, id);
+        if (n <= 0) continue;
+        const label = itemSpec(id)?.label ?? id;
+        if (pawnTakes(id, this.goodsHot(id))) out.push({ id: `sell:${id}`, label: `Sell ${label} x${n}`, price: pawnEach(id) * n, detail: `$${pawnEach(id)} each`, sell: true });
+        else out.push({ id: 'none', label: `${label} x${n}`, price: 0, detail: id === 'jewellery' ? '"We don\'t handle that. Try a fence."' : '"Too hot. Come back when it\'s cooled off."', sell: true });
+      }
+    }
     return out;
   }
 
@@ -6777,6 +6795,7 @@ export class Simulation {
       home: { guns: [...this.player.home.guns], items: this.player.home.items.map((x) => ({ ...x })) },
       contracts: this.contracts.save(),
       chop: this.chop.save(),
+      hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
     };
   }
 
@@ -6837,6 +6856,7 @@ export class Simulation {
     }
     this.contracts.load(d.contracts);
     this.chop.load(d.chop);
+    for (const [id, left] of Object.entries(d.hotGoods ?? {})) if (typeof left === 'number' && left > 0) this.hotGoods.set(id, this.time + left);
     this.ensureSidearm();
   }
 
@@ -7196,7 +7216,7 @@ export class Simulation {
 
   /** The active activity's objective (contracts first), else a place you marked in the phone. */
   activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective() ?? this.chop.objective();
+    const c = this.contracts.objective() ?? this.fence.objective() ?? this.chop.objective();
     if (c) return c;
     const w = this.waypoint;
     if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
@@ -7223,6 +7243,12 @@ export class Simulation {
         action: c.done ? `mark:den:${c.den}` : 'drop:contract', shady: true,
       });
     }
+    const goods = this.player.pack.filter((x) => STOLEN.has(x.id)).reduce((a, x) => a + x.n, 0);
+    rows.push({
+      tag: 'FENCE', title: `${this.fence.name} · buys stolen goods`,
+      detail: this.fence.meeting ? 'Waiting for you at the spot.' : `Pays better than a pawn shop, and takes things hot. Not while you're wanted.${goods ? ` You have ${goods} stolen item${goods > 1 ? 's' : ''}.` : ''}`,
+      action: 'call:fence', shady: true,
+    });
     const o = this.chop.order;
     if (o) rows.push({ tag: 'ORDER', title: `A ${orderText(o)}`, detail: `One's parked in ${o.district}. Any ${orderText(o)} will do: bring it in clean. Hot plates pay half.`, action: 'drop:order', shady: true });
     this.chop.shops.forEach((sh, i) => {
@@ -7257,6 +7283,7 @@ export class Simulation {
       }
     } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
     else if (verb === 'drop' && what === 'order') this.chop.drop();
+    else if (verb === 'call' && what === 'fence') this.fence.call();
   }
 
   /**
@@ -7267,12 +7294,12 @@ export class Simulation {
     if (this.death) return null;
     if (this.mode.mode === 'driving') return this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.pickpocket.prompt();
+    return this.contracts.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
   private activityTalk(p: PedState): boolean {
-    return this.contracts.talk(p);
+    return this.contracts.talk(p) || this.fence.talk(p);
   }
 
   private failJob(why: string): void {
@@ -7910,11 +7937,12 @@ export class Simulation {
     const p = this.player;
     if (kind === 'sell') {
       // Sell all of that kind from the backpack.
-      const id = arg as CatchId;
+      const id = arg;
+      const label = itemSpec(id)?.label ?? id;
       const count = takeFromPack(p, id, countOf(p.pack, id));
       if (count <= 0) return;
-      if (item.price > 0) this.addCash(item.price, `Sold ${CATCHES[id].label} x${count}`);
-      else this.notify(`"I'll take that off your hands." ${CATCHES[id].label} x${count} gone`);
+      if (item.price > 0) this.addCash(item.price, `Sold ${label} x${count}`);
+      else this.notify(`"I'll take that off your hands." ${label} x${count} gone`);
       return;
     }
     // What goes into the inventory, and how many.
@@ -8171,7 +8199,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && this.contracts.keepsPed(p.id)) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
@@ -8255,7 +8283,7 @@ export class Simulation {
   }
 
   /** Junctions (or pedestrian corners) within a ring around a point: random picks only from these on a big map. */
-  private nodesNear(graph: 'traffic' | 'peds', x: number, z: number, rMin: number, rMax: number): number[] {
+  nodesNear(graph: 'traffic' | 'peds', x: number, z: number, rMin: number, rMax: number): number[] {
     const g = graph === 'traffic' ? this.city.traffic : this.city.peds;
     const nodes = g.nodes;
     const out: number[] = [];
