@@ -15,6 +15,10 @@
  *            drifting the way you were heading (or wherever the radio says).
  *  acquire - the light is on you again: it takes a short dwell with a clear
  *            line of sight before they call it and track you again.
+ *
+ * Helicopters never shoot (police or army): they are eyes in the sky. What they
+ * see is a live fix for the units on the ground, and the spotlight shows you to
+ * everyone. Only one is ever on you at a time (the sim's dispatch: MAX_HELIS).
  */
 import { clamp, dist, rayVsBox3, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
@@ -55,7 +59,6 @@ export interface Helicopter {
   alive: boolean;
   /** The crew has you in the light with a clear line of sight right now. */
   seesPlayer: boolean;
-  shootCd: number;
   sweep: number;
   rotor: number;
   /** Crash animation (falls when shot down). */
@@ -90,8 +93,10 @@ export interface Helicopter {
   sweepAng: number;
   /** Clear 3D line of sight to you this step (debug / tests). */
   los: boolean;
-  /** An army helicopter from Fort Bayview (a door gunner; it hunts at 5-6 stars). */
+  /** An army helicopter from Fort Bayview (an unarmed spotter like the police one; it takes over at 5-6 stars). */
   military?: boolean;
+  /** Stood down: another helicopter has the job. It flies home and lands, and sees nothing on the way. */
+  standDown?: boolean;
   /** Sitting on its pad (no crew aboard, rotor still). */
   parked?: boolean;
   /** Where it parks (army helicopters). */
@@ -158,7 +163,7 @@ export function heliRayHit(h: Helicopter, ox: number, oy: number, oz: number, dx
 
 export function createHelicopter(x: number, z: number, y = 55): Helicopter {
   return {
-    x, z, y, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: HELI_HEALTH, alive: true, seesPlayer: false, shootCd: 2, sweep: 0, rotor: 0, vy: 0,
+    x, z, y, vx: 0, vz: 0, heading: 0, lightX: x, lightZ: z, health: HELI_HEALTH, alive: true, seesPlayer: false, sweep: 0, rotor: 0, vy: 0,
     track: 'search', dwell: 0, lostFor: 0, lastX: x, lastZ: z, lastVx: 0, lastVz: 0, lastSeenAt: -999,
     estX: x, estZ: z, estVx: 0, estVz: 0, lvx: 0, lvz: 0, orbit: 0, sweepAng: 0, los: false,
   };
@@ -271,12 +276,12 @@ export function stepHeliFall(h: Helicopter, city: City, dt: number): void {
   }
 }
 
-/** Helicopter AI. Returns a hit chance when the crew fires at you this step (5+ stars), else 0. */
-export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel, dt: number): number {
+/** Helicopter AI: search, acquire, track (it never fires: a spotter for the units on the ground). */
+export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel, dt: number): void {
   h.rotor += dt * 30;
   if (!h.alive) {
     stepHeliFall(h, ctx.city, dt);
-    return 0;
+    return;
   }
   const { player, city } = ctx;
   h.sweep += dt;
@@ -411,13 +416,6 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
   const floor = Math.max(HELI_CRUISE_Y, (roof > -Infinity ? roof : 0) + HELI_ROOF_CLEARANCE);
   if (h.y < floor) h.y = Math.min(floor, h.y + 12 * dt);
   h.heading = Math.atan2(h.lightX - h.x, h.lightZ - h.z);
-
-  h.shootCd = Math.max(0, h.shootCd - dt);
-  if (h.seesPlayer && intel.stars >= 5 && !intel.surrendered && h.shootCd === 0) {
-    h.shootCd = ctx.rng.range(0.25, 0.5);
-    return clamp(0.35 - intel.playerSpeed / 100, 0.08, 0.35);
-  }
-  return 0;
 }
 
 function searchRadiusFor(stars: number): number {

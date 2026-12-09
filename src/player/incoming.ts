@@ -11,7 +11,7 @@
 import { clamp } from '../core/math';
 import type { PlayerState } from './player';
 
-export type NpcGun = 'pistol' | 'shotgun' | 'rifle' | 'heli';
+export type NpcGun = 'pistol' | 'shotgun' | 'rifle';
 
 /** Damage per hit (before where it lands): min..max at close range, and how it falls off. */
 export const NPC_GUNS: Record<NpcGun, { min: number; max: number; falloff: number; full: number }> = {
@@ -19,7 +19,6 @@ export const NPC_GUNS: Record<NpcGun, { min: number; max: number; falloff: numbe
   pistol: { min: 7, max: 12, full: 25, falloff: 0.012 },
   shotgun: { min: 14, max: 22, full: 6, falloff: 0.045 },
   rifle: { min: 11, max: 16, full: 60, falloff: 0.006 },
-  heli: { min: 10, max: 15, full: 90, falloff: 0.004 },
 };
 
 /** One NPC round's damage at `range` metres (`r` is a 0..1 roll). */

@@ -250,6 +250,8 @@ export const LAUNCHER_RELOAD = 6;
 /** The launcher round's blast (radius m, power at the centre): about a dozen hits wreck a tank. */
 export const LAUNCHER_BLAST = 5;
 export const LAUNCHER_POWER = 160;
+/** Most helicopters (police and army together) on you at once. None of them shoots. */
+export const MAX_HELIS = 1;
 /** A police unit dispatched while you're wanted is only cleared away this far off (m). */
 export const DISPATCHED_DESPAWN = 2500;
 /** Crews out against a tank run back to their car only once it's this far off (m). */
@@ -2663,13 +2665,14 @@ export class Simulation {
   }
 
   /**
-   * The army's helicopters: at 5 stars one scrambles (6: both), hunts like the police one (it has to see
-   * you: heli.ts) and its door gunner fires traced rounds at you (policeShot: real line of sight, cover
-   * works). Once it's over they fly home and land; a wreck is replaced once you're well away.
+   * The army's helicopters: at 5-6 stars one scrambles and takes over from the police one (which flies
+   * home: never more than MAX_HELIS on you), and hunts like it (it has to see you: heli.ts). Unarmed:
+   * a spotter, like the police one. If it's brought down the other one comes. Once it's over they fly
+   * home and land; a wreck is replaced once you're well away.
    */
   private stepMilHelis(ctx: AiContext, intel: PoliceIntel, dt: number): void {
     const stars = this.wanted.stars;
-    const want = stars >= 6 ? 2 : stars >= 5 ? 1 : 0;
+    const want = stars >= 5 ? MAX_HELIS : 0;
     let up = 0;
     for (const h of this.milHelis) if (h.alive && !h.parked) up++;
     for (let i = 0; i < this.milHelis.length; i++) {
@@ -2680,6 +2683,11 @@ export class Simulation {
           h.track = 'search';
           up++;
           this.notify('Army helicopter scrambled from Fort Bayview');
+          // The army takes over the eye in the sky: the police chopper heads home.
+          if (this.heli?.alive && !this.heli.standDown) {
+            this.heli.standDown = true;
+            this.heli.seesPlayer = false;
+          }
         }
         continue;
       }
@@ -2695,8 +2703,7 @@ export class Simulation {
       }
       if (stars > 0) {
         h.y += Math.max(0, HELI_CRUISE_Y - h.y) * Math.min(1, dt * 0.6); // climb out
-        const shoot = stepHelicopter(h, ctx, intel, dt);
-        if (shoot > 0) this.policeShot(h.x, h.y - 2, h.z, Math.min(0.45, shoot * 1.3), 'heli');
+        stepHelicopter(h, ctx, intel, dt);
         continue;
       }
       // Stood down: fly home and land on the pad.
@@ -3201,8 +3208,11 @@ export class Simulation {
     this.lap('peds');
     this.stepHarbourPatrol(dt);
     if (this.heli) {
-      const shoot = stepHelicopter(this.heli, ctx, intel, dt);
-      if (shoot > 0) this.policeShot(this.heli.x, this.heli.y - 2, this.heli.z, shoot, 'heli');
+      // Stood down (the army's has the job): it flies home (stepPopulation) and sees nothing.
+      if (this.heli.standDown && this.heli.alive) {
+        this.heli.rotor += dt * 30;
+        this.heli.seesPlayer = false;
+      } else stepHelicopter(this.heli, ctx, intel, dt);
       if (this.heli.crashed && !this.heli.wreckDone) this.heliCrash(this.heli);
     }
     this.stepMilHelis(ctx, intel, dt);
@@ -7614,17 +7624,17 @@ export class Simulation {
       // (None could be set up: try again soon.)
       if (!this.spawnRoadblock() && tankHunt) this.roadblockTimer = 3;
     }
-    // Helicopter.
+    // Helicopter: only ever one on you (MAX_HELIS), so none while the army's is up.
     const roofCall = stars >= 2 && this.roofSeen !== null;
-    if ((stars >= HELI_FROM_STARS || roofCall) && (!this.heli || (!this.heli.alive && !!this.heli.crashed && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
+    if ((stars >= HELI_FROM_STARS || roofCall) && this.helisOnPlayer() < MAX_HELIS && (!this.heli || (!this.heli.alive && !!this.heli.crashed && dist(this.heli.x, this.heli.z, this.px, this.pz) > 60))) {
       const st = this.nearestStation(this.px, this.pz);
       if (st) {
         this.heli = createHelicopter(st.x, st.z, st.building.base + st.building.height + 2);
         this.notify('Police chopper inbound');
       }
     }
-    if (this.heli?.alive && stars > 0) this.heli.y += Math.max(0, HELI_CRUISE_Y - this.heli.y) * Math.min(1, dt * 0.6); // climb out
-    if (stars === 0 && this.heli) {
+    if (this.heli?.alive && stars > 0 && !this.heli.standDown) this.heli.y += Math.max(0, HELI_CRUISE_Y - this.heli.y) * Math.min(1, dt * 0.6); // climb out
+    if (this.heli && (stars === 0 || this.heli.standDown)) {
       // Fly back to the nearest station's roof and land.
       const st = this.nearestStation(this.heli.x, this.heli.z);
       if (this.heli.alive && st) {
@@ -8115,10 +8125,17 @@ export class Simulation {
     return searchAreaRadius(this.wanted.stars, this.searchState.lostFor);
   }
 
+  /** Helicopters hunting you right now (the police one unless it's stood down, the army's in the air). */
+  helisOnPlayer(): number {
+    let n = this.heli?.alive && !this.heli.standDown ? 1 : 0;
+    for (const h of this.milHelis) if (h.alive && !h.parked) n++;
+    return n;
+  }
+
   /** Are any officers (in cars, on foot or in the air) actually in the search area? */
   policeSearchingArea(): boolean {
     if (this.wanted.stars === 0) return false;
-    if (this.heli?.alive) return true;
+    if (this.heli?.alive && !this.heli.standDown) return true;
     for (const h of this.milHelis) if (h.alive && !h.parked) return true;
     if (this.wanted.stars >= CITYWIDE_STARS) return [...this.police.values()].some((u) => u.mode !== 'leave');
     const c = this.searchCentre();

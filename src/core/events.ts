@@ -21,7 +21,7 @@ export interface GameEvents {
   /**
    * `sx`/`sz`: where it came from (the shooter, the blast's centre, the car or thrown thing; a fire: where
    * they stand). `kind`: the weapon (a WeaponId for your rounds and blows, an NPC's gun: 'pistol' | 'rifle'
-   * | 'shotgun' | 'heli') or the cause: 'blast' | 'debris' | 'fire'.
+   * | 'shotgun') or the cause: 'blast' | 'debris' | 'fire'.
    */
   pedHit: { pedId: number; vehicleId?: number; amount: number; part: 'head' | 'torso' | 'arm' | 'leg'; health: number; maxHealth: number; x: number; y: number; z: number; sx: number; sz: number; kind: string };
   /**

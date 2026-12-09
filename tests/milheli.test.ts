@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createHelicopter, HELI_HEALTH, heliRayHit } from '../src/ai/heli';
 import { emptyInput } from '../src/core/input';
-import { Simulation } from '../src/game/simulation';
+import { MAX_HELIS, Simulation } from '../src/game/simulation';
 import { AIM_PITCH_LIMIT, createPlayer, updateWeapon, weaponIndex, WEAPONS, ensureCarried } from '../src/player/player';
 import { insideBase } from '../src/world/military';
 
@@ -95,7 +95,7 @@ describe('shooting at helicopters', () => {
 });
 
 describe('army helicopters', () => {
-  it('two sit on the Fort Bayview helipad; one scrambles at 5 stars, both at 6', () => {
+  it('two sit on the Fort Bayview helipad; at 5 stars one scrambles and the police one goes home: never more than one up', () => {
     const sim = new Simulation(7);
     expect(sim.milHelis.length).toBe(2);
     for (const h of sim.milHelis) {
@@ -104,47 +104,82 @@ describe('army helicopters', () => {
     }
     for (let i = 0; i < 30; i++) sim.step(emptyInput(), DT);
     expect(sim.milHelis.every((h) => h.parked)).toBe(true);
+    // Three stars: the police helicopter.
+    sim.wanted.setMinimum(3);
+    for (let i = 0; i < 60; i++) sim.step(emptyInput(), DT);
+    expect(sim.heli?.alive).toBe(true);
+    expect(sim.helisOnPlayer()).toBe(1);
+    const police = sim.heli!;
     sim.wanted.setMinimum(5);
     for (let i = 0; i < 60; i++) sim.step(emptyInput(), DT);
     expect(sim.milHelis.filter((h) => !h.parked).length).toBe(1);
+    expect(police.standDown).toBe(true);
+    expect(sim.helisOnPlayer()).toBe(MAX_HELIS);
     const flying = sim.milHelis.find((h) => !h.parked)!;
     const y0 = flying.y;
-    for (let i = 0; i < 60 * 5; i++) sim.step(emptyInput(), DT);
+    let most = 0;
+    for (let i = 0; i < 60 * 5; i++) {
+      sim.player.health = 100;
+      sim.step(emptyInput(), DT);
+      most = Math.max(most, sim.helisOnPlayer());
+    }
     expect(flying.y).toBeGreaterThan(y0 + 10); // up and away
+    expect(most).toBe(1);
+    // Six stars: still just the one.
     sim.wanted.setMinimum(6);
-    for (let i = 0; i < 60; i++) sim.step(emptyInput(), DT);
-    expect(sim.milHelis.filter((h) => !h.parked).length).toBe(2);
+    for (let i = 0; i < 60 * 3; i++) {
+      sim.player.health = 100;
+      sim.step(emptyInput(), DT);
+      most = Math.max(most, sim.helisOnPlayer());
+    }
+    expect(sim.milHelis.filter((h) => !h.parked).length).toBe(1);
+    expect(most).toBe(1);
+    // Bring it down: the other one takes over (one at a time), and no police helicopter joins it.
+    flying.health = 0;
+    flying.alive = false;
+    for (let i = 0; i < 60 * 2; i++) {
+      sim.player.health = 100;
+      sim.step(emptyInput(), DT);
+      most = Math.max(most, sim.helisOnPlayer());
+    }
+    expect(sim.milHelis.filter((h) => h.alive && !h.parked).length).toBe(1);
+    expect(most).toBe(1);
   });
 
-  it('its gunner only hits you with a clear line of sight: indoors you are safe', () => {
+  it('helicopters never fire: tracked in the open at six stars, nobody in the air shoots', () => {
     const sim = new Simulation(7);
     sim.wanted.setMinimum(6);
-    // A building interior: no helicopter can see in.
-    const bi = sim.city.buildings.findIndex((b) => b.frame.depth > 12 && b.frame.width > 10 && b.height > 8);
-    const f = sim.city.buildings[bi].frame;
-    const x = f.ox + f.ix * f.depth * 0.6;
-    const z = f.oz + f.iz * f.depth * 0.6;
-    let hurt = 0;
-    sim.bus.on('playerHurt', (e) => {
-      if (e.cause === 'shot') hurt += e.amount;
-    });
     for (let i = 0; i < 60 * 3; i++) sim.step(emptyInput(), DT);
-    for (const h of sim.milHelis) {
-      h.x = x + 30;
-      h.z = z;
-      h.y = 80;
-      h.track = 'track';
-    }
-    sim.heli = null;
-    for (let i = 0; i < 60 * 6; i++) {
-      sim.player.x = x;
-      sim.player.z = z;
+    let shots = 0;
+    let saw = 0;
+    sim.bus.on('playerHurt', (e) => {
+      if (e.cause === 'shot') shots++;
+    });
+    // Out in the open (the beach), a helicopter right over you with the light on you.
+    const bx = (sim.city.beach.minX + sim.city.beach.maxX) / 2;
+    const bz = (sim.city.beach.minZ + sim.city.beach.maxZ) / 2;
+    for (let i = 0; i < 60 * 8; i++) {
+      sim.player.x = bx;
+      sim.player.z = bz;
       sim.player.health = 100;
+      // Nobody on the ground to shoot (only the air is under test).
       for (const p of sim.peds) if (p.role === 'cop') p.alive = false;
+      for (const id of [...sim.police.keys()]) sim.police.delete(id);
+      for (const h of [sim.heli, ...sim.milHelis]) {
+        if (!h || !h.alive || h.parked || h.standDown) continue;
+        if (i === 0) {
+          h.x = bx + 40;
+          h.z = bz;
+          h.y = 70;
+          h.track = 'track';
+          h.lightX = bx;
+          h.lightZ = bz;
+        }
+        if (h.seesPlayer) saw++;
+      }
       sim.step(emptyInput(), DT);
-      sim.heli = null;
     }
-    expect(sim.milHelis.some((h) => h.seesPlayer)).toBe(false);
-    expect(hurt).toBe(0);
+    expect(saw).toBeGreaterThan(60);
+    expect(shots).toBe(0);
   });
 });

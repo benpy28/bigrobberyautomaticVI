@@ -273,7 +273,7 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   standing hedges, rooted props (`StreetProps.rayBlock`, by real trunk/pole radius), vehicles at their drawn
   heights (`rolledBody` for a tipped car), people. Tracers end at the impact. A round that hits a bystander or
   another car (glass, occupants, parts via `roundIntoCar`) is never your crime. Per-gun damage and range
-  falloff in `src/player/incoming.ts` (`NPC_GUNS`: pistol / shotgun / rifle (SWAT, soldiers) / heli).
+  falloff in `src/player/incoming.ts` (`NPC_GUNS`: pistol / shotgun / rifle (SWAT, soldiers)). Helicopters never shoot.
 - Rounds that hit you land on a body part (`playerPartAt`, `PLAYER_PART`: head x1.8, unarmoured); arm / leg
   wounds shake your aim / slow you (`woundPlayer`, heal in `WOUND_HEAL` s). Armour soaks by kind (`ARMOUR_SOAK`:
   rounds 70%, blasts 40%, falls / crashes / run-overs / fire 0%). Falls over `FALL_HURT_SPEED` hurt (cause 'fall').
@@ -340,6 +340,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   says if ground units have you) -> `acquire` (light on you with clear sight for `HELI_ACQUIRE` s) -> `track`. It flies
   a stand-off orbit (`HELI_ORBIT`) at ~72 m above the roofs with max speed/accel/turn rate, so fast cars weaving between
   towers lose it; in the open (parks, avenues, water, roofs) it is still a real threat. Never sees through roofs.
+  Helicopters are unarmed spotters (police and army): no gunfire from the air. At most `MAX_HELIS` (1) is on you at
+  once (`helisOnPlayer`): no police one is sent while an army one is up, and an army scramble (5+ stars) stands the
+  police one down (`standDown`: it sees nothing and flies home), so there is one light in the sky.
 - Chase tuning: `tests/helpers/chaseBot.ts` drives a bot getaway in a full Simulation and measures sightings, tail
   time, gap, stuck/crashing police, spawns in view, injuries by cause, escapes, pedestrians hit by police (by star,
   needs `civilians`), police-police / police-civilian bumps, pile-ups behind you, roles and heli sight without LOS.
@@ -648,9 +651,9 @@ tank = 4 stars at once. Your tank:
 heavy, slow, left-click fires the main gun (2.5 s reload). At 5 stars one tank rolls out of the gate to
 hunt you (6 stars: two); tank crews shell you when they see you. From 4 stars, cars are sent to
 barricade junctions 110-230 m away that you can't see (they swing across the road out of sight).
-Two army helicopters sit on the helipad at the back of the yard (`base.heliSpots`, `sim.milHelis`): at 5 stars one
-scrambles, at 6 both; they hunt with the police helicopter's AI (must see you) and the door gunner fires through
-`policeShot` (line of sight, cover works); stood down they fly home and land.
+Two army helicopters sit on the helipad at the back of the yard (`base.heliSpots`, `sim.milHelis`): at 5+ stars one
+scrambles (never both: one helicopter on you at a time, it takes over from the police one); it hunts with the police
+helicopter's AI (must see you) and is an unarmed spotter like it; stood down they fly home and land.
 Aiming covers near straight up / down (`AIM_PITCH_LIMIT` 1.45 rad; the camera boom stays low when you look up).
 Your rounds hit helicopters against the real airframe (`heliRayHit`: body + tail boom turned to its heading), but
 small arms barely scratch one (`HELI_ROUNDS_TO_DOWN`: ~3,000 pistol rounds, ~300 rifle rounds, 60 from the .50);
