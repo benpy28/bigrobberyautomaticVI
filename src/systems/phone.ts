@@ -20,7 +20,7 @@ import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts';
+type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts' | 'plans';
 
 interface Post {
   handle: string;
@@ -43,6 +43,7 @@ const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
   { id: 'news', name: 'News', color: '#e63946', glyph: '◉' },
   { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
   { id: 'contacts', name: 'Contacts', color: '#3d405b', glyph: '☏' },
+  { id: 'plans', name: 'Plans', color: '#5c3d2e', glyph: '⌖' },
   { id: 'bank', name: 'Bank', color: '#2a9d8f', glyph: '¤' },
   { id: 'homes', name: 'Homes', color: '#e76f51', glyph: '⌂' },
   { id: 'record', name: 'Record', color: '#37b6ff', glyph: '⚖' },
@@ -237,8 +238,8 @@ export class Phone {
       if (k === 'KeyX' && this.sim.activeJob) this.act({ type: 'cancelJob' });
       return;
     }
-    if (this.app === 'contacts') {
-      const rows = this.sim.contactRows();
+    if (this.app === 'contacts' || this.app === 'plans') {
+      const rows = this.app === 'plans' ? this.sim.planRows() : this.sim.contactRows();
       if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, rows.length - 1), this.scroll + 1);
       if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
       const r = rows[this.scroll];
@@ -307,12 +308,14 @@ export class Phone {
         this.screen.innerHTML = this.jobsHtml();
         hint.textContent = this.sim.activeJob ? 'X cancel job · ⌫ back' : '↑↓ choose · Enter accept · ⌫ back';
         break;
-      case 'contacts': {
-        const rows = this.sim.contactRows();
-        const verb = (a: string | null) => (!a ? '' : a.startsWith('mark') ? 'Enter: mark it' : a.startsWith('drop') ? 'Enter: give it up' : 'Enter');
-        this.screen.innerHTML = `<div class="ph-title">Contacts</div><div class="jobs">${rows
+      case 'contacts':
+      case 'plans': {
+        const plans = this.app === 'plans';
+        const rows = plans ? this.sim.planRows() : this.sim.contactRows();
+        const verb = (a: string | null) => (!a ? '' : a.startsWith('mark') ? 'Enter: mark it' : a.startsWith('drop') ? 'Enter: give it up' : a.startsWith('buy') || a.startsWith('getaway') ? 'Enter: buy' : 'Enter');
+        this.screen.innerHTML = `<div class="ph-title">${plans ? 'Plans' : 'Contacts'}</div><div class="jobs">${rows
           .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''}" data-i="${i}"><em>${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
-          .join('') || '<div class="ph-empty">Nobody to call.</div>'}</div>`;
+          .join('') || `<div class="ph-empty">${plans ? 'Nothing planned.' : 'Nobody to call.'}</div>`}</div>`;
         hint.textContent = '↑↓ choose · Enter · ⌫ back';
         break;
       }

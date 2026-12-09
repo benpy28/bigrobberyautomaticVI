@@ -20,6 +20,7 @@ export const NEWS_LIMIT = 30;
 
 const CRIME_STORY: Partial<Record<Crime, string[]>> = {
   storeRobbery: ['Armed robbery at {place}: clerk shaken, suspect fled', 'Corner store held up in {district}', '{place} robbed at gunpoint, police appeal for witnesses'],
+  heist: ['Safe emptied in {district}: police say the job was planned', 'Thieves crack a safe in {district} and vanish', 'Professional heist in {district}: "they knew exactly where to go"'],
   bankRobbery: ['BREAKING: Armed robbery at Coastal Reserve Bank', 'Bank heist in the Financial District: vault emptied', 'Silent alarm, empty vault: bank robbery shocks downtown'],
   pedKilled: ['Fatal shooting in {district}', 'Homicide investigation opens in {district}', 'Witnesses describe gunman after deadly attack in {district}'],
   policeKilled: ['Officer killed in the line of duty in {district}', 'City mourns officer slain in {district}', 'Manhunt after police officer shot dead'],

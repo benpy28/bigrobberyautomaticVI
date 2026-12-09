@@ -31,6 +31,7 @@ export const CHARGE_NAME: Record<Crime, string> = {
   assault: 'Assault',
   assaultPolice: 'Assaulting an officer',
   bankRobbery: 'Bank robbery',
+  heist: 'Heist',
   storeRobbery: 'Armed robbery',
   mugging: 'Mugging',
   carjack: 'Carjacking',
@@ -56,7 +57,7 @@ export const CHARGE_NAME: Record<Crime, string> = {
 /** Seriousness of each charge for the threat score. */
 const WEIGHT: Record<Crime, number> = {
   pedKilled: 12, policeKilled: 25, vehicularManslaughter: 8, pedHit: 3, assault: 2, assaultPolice: 5,
-  bankRobbery: 15, storeRobbery: 6, mugging: 2, carjack: 3, theft: 1, safeCracking: 3,
+  bankRobbery: 15, heist: 15, storeRobbery: 6, mugging: 2, carjack: 3, theft: 1, safeCracking: 3,
   vehicleDestroyed: 2, policeVehicleDestroyed: 6, policeRammed: 3, recklessCollision: 0.5, gunfire: 1, brandishing: 0.5,
   evadingPolice: 3, trafficViolation: 0.2, stolenVehicle: 2, trafficking: 10, carTheft: 1.5, disorderly: 0.3,
   trespass: 0.5, burglary: 3, vandalism: 0.3,

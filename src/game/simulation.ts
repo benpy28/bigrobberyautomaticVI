@@ -75,6 +75,8 @@ import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
 import { StreetEventRun } from './streetEventRun';
 import { RaceRun } from './raceRun';
+import type { HeistSave } from '../systems/heists';
+import { HeistRun } from './heistRun';
 import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
@@ -230,6 +232,7 @@ export interface SaveData {
   contracts?: ContractSave;
   /** The car order in hand and the chop shops' cooldowns. */
   chop?: ChopSave;
+  heists?: HeistSave;
   /** Stolen goods still too hot for a pawn shop: item id -> seconds left. */
   hotGoods?: Record<string, number>;
 }
@@ -598,12 +601,15 @@ export class Simulation {
     this.fence = new FenceRun(this);
     this.streetEvents = new StreetEventRun(this);
     this.races = new RaceRun(this);
+    this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
   }
 
   /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
   readonly streetEvents: StreetEventRun;
   /** Night street races (raceRun.ts). */
   readonly races: RaceRun;
+  /** Cased, prepped jobs (heistRun.ts). */
+  readonly heists: HeistRun;
 
   /** The drunk driver has stopped: out he gets, swaying, and somebody calls the police. */
   stopDrunk(v: VehicleState): void {
@@ -1147,7 +1153,7 @@ export class Simulation {
     if (extra.alarm) cameras.push(ALARM_CAMERA);
     const peds: { id: number; dist: number; instant?: boolean; heard?: boolean }[] = [];
     // Violence right in front of someone needs no identifying: they run and dial at once.
-    const violent = audible || c === 'assault' || c === 'mugging' || c === 'carjack' || c === 'pedHit' || c === 'vehicularManslaughter' || c === 'assaultPolice' || c === 'storeRobbery' || c === 'bankRobbery';
+    const violent = audible || c === 'assault' || c === 'mugging' || c === 'carjack' || c === 'pedHit' || c === 'vehicularManslaughter' || c === 'assaultPolice' || c === 'storeRobbery' || c === 'bankRobbery' || c === 'heist';
     for (const p of this.peds) {
       if (p.role !== 'civ' || !p.alive || p.gang !== undefined) continue; // crews don't talk to the police
       const d0 = dist(p.x, p.z, this.px, this.pz);
@@ -1376,6 +1382,7 @@ export class Simulation {
     this.fence.step();
     this.streetEvents.step(input, dt);
     this.races.step(input, dt);
+    this.heists.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
     this.stepFishing(input, dt);
@@ -6824,6 +6831,7 @@ export class Simulation {
       home: { guns: [...this.player.home.guns], items: this.player.home.items.map((x) => ({ ...x })) },
       contracts: this.contracts.save(),
       chop: this.chop.save(),
+      heists: this.heists.save(),
       hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
     };
   }
@@ -6885,6 +6893,7 @@ export class Simulation {
     }
     this.contracts.load(d.contracts);
     this.chop.load(d.chop);
+    this.heists.load(d.heists);
     for (const [id, left] of Object.entries(d.hotGoods ?? {})) if (typeof left === 'number' && left > 0) this.hotGoods.set(id, this.time + left);
     this.ensureSidearm();
   }
@@ -7245,7 +7254,7 @@ export class Simulation {
 
   /** The active activity's objective (contracts first), else a place you marked in the phone. */
   activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective() ?? this.races.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
+    const c = this.contracts.objective() ?? this.races.objective() ?? this.heists.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
     if (c) return c;
     const w = this.waypoint;
     if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
@@ -7298,6 +7307,11 @@ export class Simulation {
     return rows;
   }
 
+  /** The phone's Plans app: heist targets once cased, and the prep. */
+  planRows(): { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] {
+    return this.heists.planRows();
+  }
+
   /** A Contacts row was picked (phone): `mark:den:N` marks a place, `drop:contract` gives the contract up. */
   private activityAction(id: string): void {
     const [verb, what, n] = id.split(':');
@@ -7313,6 +7327,14 @@ export class Simulation {
         this.waypoint = { x: sh.x, z: sh.z, label: sh.name };
         this.notify(`${sh.name} marked`);
       }
+    } else if (verb === 'mark' && what === 'heist') {
+      const t = this.heists.targets[Number(n)];
+      if (t) {
+        this.waypoint = { x: t.doorX, z: t.doorZ, label: t.name };
+        this.notify(`${t.name} marked`);
+      }
+    } else if (this.heists.action(verb, what)) {
+      // Prep bought (Plans app).
     } else if (verb === 'mark' && what === 'race') {
       const m = this.races.meets[Number(n)];
       if (m) {
@@ -7332,7 +7354,7 @@ export class Simulation {
     if (this.death) return null;
     if (this.mode.mode === 'driving') return this.races.prompt() ?? this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.races.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
@@ -8216,7 +8238,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id) || this.heists.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
@@ -8242,7 +8264,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
@@ -8730,6 +8752,7 @@ export const CRIME_LABEL: Record<Crime, string> = {
   policeRammed: 'ramming police',
   storeRobbery: 'armed robbery',
   bankRobbery: 'bank robbery',
+  heist: 'heist',
   mugging: 'mugging',
   theft: 'theft',
   safeCracking: 'safe cracking',

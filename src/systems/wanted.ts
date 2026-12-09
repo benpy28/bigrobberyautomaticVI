@@ -26,6 +26,8 @@ export type Crime =
   | 'policeRammed'
   | 'storeRobbery'
   | 'bankRobbery'
+  /** A planned job (heists.ts): stars as the bank. */
+  | 'heist'
   | 'mugging'
   | 'theft'
   | 'safeCracking'
@@ -56,6 +58,7 @@ export const CRIME_HEAT: Record<Crime, number> = {
   policeRammed: 15,
   storeRobbery: 42,
   bankRobbery: 70,
+  heist: 70,
   mugging: 12,
   theft: 10,
   safeCracking: 18,
@@ -206,7 +209,7 @@ export class WantedSystem {
     if (rampage && RAMPAGE_CRIMES.has(crime)) amount *= RAMPAGE_HEAT_MULT;
     // A bank job puts you just short of three stars at once, whatever your record (BANK_JOB_HEAT):
     // two stars now, the third as soon as anything else comes in or they get eyes on you.
-    if (crime === 'bankRobbery' && this.heat < BANK_JOB_HEAT) amount = BANK_JOB_HEAT - this.heat;
+    if ((crime === 'bankRobbery' || crime === 'heist') && this.heat < BANK_JOB_HEAT) amount = BANK_JOB_HEAT - this.heat;
     if (CHASE_CRIMES.has(crime)) amount = Math.min(amount, Math.max(0, STAR_THRESHOLDS[CHASE_STAR_CAP + 1] - 1 - this.heat));
     this.addHeat(amount);
     this.crimeHeat = Math.max(this.crimeHeat, this.heat);
