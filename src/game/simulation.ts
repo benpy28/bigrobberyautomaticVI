@@ -34,6 +34,7 @@ import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { CrowdGrid, VehicleGrid } from '../ai/crowd';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
+import { RoofProps } from '../world/roofProps';
 import { StreetProps, strikeDamage, strikeKnocksDown, strikePath, PROP_MASS } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
 import { Foliage } from '../world/foliage';
@@ -435,6 +436,7 @@ export class Simulation {
     this.turf = turfOf(this.city);
     this.busStops = busStops(this.city);
     this.fireEscapes = fireEscapes(this.city);
+    this.roofProps = new RoofProps(this.city);
     this.search.setLadders(this.fireEscapes);
     this.streetProps = new StreetProps(this.city);
     this.foliage = new Foliage(this.city);
@@ -3806,6 +3808,8 @@ export class Simulation {
       });
       this.vehicleGrid.forEachBox(x, z, r, fn);
       this.streetProps.footBoxes(x, z, r, fn);
+      // Up on a roof: the plant, tanks, parapets... (roofProps.ts; the renderer draws the same layout).
+      if (y > this.city.groundHeight(x, z) + 3) this.roofProps.footBoxes(x, z, r, y - 3, y + 4, fn);
     },
     ground: (x, z, y) => this.city.surfaceAt(x, z, y),
     poles: (x, z, r) => {
@@ -5760,6 +5764,8 @@ export class Simulation {
   // ------------------------------------------------------------ rooftops
 
   readonly fireEscapes: FireEscape[];
+  /** What stands on the flat roofs, solid to people on foot (roofProps.ts). */
+  readonly roofProps: RoofProps;
   /** Ladder you can climb from here (bottom or top), for the HUD. */
   nearLadder: { esc: FireEscape; up: boolean } | null = null;
   climbing: { esc: FireEscape; up: boolean } | null = null;

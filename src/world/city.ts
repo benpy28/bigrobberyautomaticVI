@@ -24,6 +24,7 @@ import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
 import { blob, distToPoly, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
 import { coastMax, coastX } from './coast';
+import { ROOF_DECK } from './roofs';
 
 export type DistrictId = 'strip' | 'downtown' | 'heights' | 'harbor' | 'coral' | 'lantern' | 'canals' | 'westgate' | 'palmcrest';
 
@@ -1512,7 +1513,7 @@ export class City {
     if (!list) return -Infinity;
     for (const i of list) {
       const b = this.buildings[i].box;
-      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return this.buildings[i].base + this.buildings[i].height;
+      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) return this.buildings[i].base + this.buildings[i].height + ROOF_DECK;
     }
     return -Infinity;
   }

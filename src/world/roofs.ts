@@ -20,6 +20,12 @@ export interface FireEscape {
   facing: number;
 }
 
+/**
+ * The roof deck (the membrane you walk on) sits this far above the top of a building's walls: the
+ * roof slab and its insulation. Everything on a roof stands on it.
+ */
+export const ROOF_DECK = 0.66;
+
 /** Climbing speed, m/s. */
 export const CLIMB_SPEED = 3.2;
 
@@ -34,7 +40,7 @@ export function fireEscapes(city: City): FireEscape[] {
     const oz = f.oz + f.uz * u;
     const x = ox - f.ix * (WALL + 0.45);
     const z = oz - f.iz * (WALL + 0.45);
-    out.push({ building: i, x, z, topX: ox + f.ix * 1.2, topZ: oz + f.iz * 1.2, y0: city.groundHeight(x, z), y1: b.base + b.height, facing: b.door.facing });
+    out.push({ building: i, x, z, topX: ox + f.ix * 1.2, topZ: oz + f.iz * 1.2, y0: city.groundHeight(x, z), y1: b.base + b.height + ROOF_DECK, facing: b.door.facing });
   });
   return out;
 }

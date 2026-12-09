@@ -55,12 +55,16 @@ describe('rooftops', () => {
     expect(dist(sim.player.x, sim.player.z, e.x, e.z)).toBeLessThan(1.5);
   });
 
-  it('stepping off a roof is a long way down', () => {
+  it('the parapet stops a walk off the edge; climbing over it is a long way down', () => {
     const { sim, e } = atLadder();
     run(sim, (e.y1 - e.y0) / 3 + 1.5, { rob: true });
     const hp = sim.player.health;
-    // Walk straight out over the street.
+    // Walk straight out towards the street: the parapet holds you on the roof.
     run(sim, 3, { moveZ: 1, cameraYaw: e.facing });
+    expect(sim.player.y).toBeCloseTo(e.y1, 1);
+    // Run and jump at it: over the top and down to the street.
+    for (let i = 0; i < 240 && sim.player.y > e.y0 + 0.5; i++) sim.step({ ...emptyInput(), moveZ: 1, sprint: true, jump: i % 20 === 0, cameraYaw: e.facing }, DT);
+    run(sim, 3);
     expect(sim.player.y).toBeLessThan(e.y0 + 0.5);
     expect(sim.player.health).toBeLessThan(hp);
   });
