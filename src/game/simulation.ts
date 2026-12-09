@@ -1815,11 +1815,14 @@ export class Simulation {
     this.kickN = 0;
     this.soldiersHear(this.px, this.pz);
     this.brandishTimer = Math.max(this.brandishTimer, 8); // gunfire supersedes "person with a gun"
+    // The round first, then the bang: the shot is judged on people where they stood when it was fired.
+    // (Registering the gunfire first scared the person the crosshair was on, and 15% of the time they
+    // ducked under a head shot within the same step.)
+    for (const s of shots) this.hitscan(s);
     if (this.gunfireTimer <= 0) {
       this.gunfireTimer = 2;
       this.crime('gunfire');
     }
-    for (const s of shots) this.hitscan(s);
   }
 
   /**
