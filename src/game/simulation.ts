@@ -6,12 +6,12 @@
 import { EventBus, type GameEvents } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
 import { addHot, loseHot, newHotCash, stepHotCash } from '../systems/hotCash';
-import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
+import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right, wrapAngle } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
 import type { Interactable, Solid } from '../world/interiors';
-import type { FootBox, FootWorld } from '../core/footCollision';
+import { overBox, type FootBox, type FootWorld } from '../core/footCollision';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -160,6 +160,9 @@ export const SIREN_HEARD = 180;
 export const PUSH_SPEED = 1.3;
 export const PUSH_ACCEL = 1.2;
 export const PUSH_MAX_MASS = 2800;
+/** Riding on a roof: the most the car can push you about (m/s^2, cornering and braking together) before you're off, and how much a fall at its speed hurts (x a bail). */
+export const ROOF_HOLD = 4.5;
+export const ROOF_FALL_HURT = 0.8;
 
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
@@ -1636,6 +1639,7 @@ export class Simulation {
         input = footInput;
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
         this.pushCar(input, dt);
+        this.findRoofCar();
         // A hard landing (a drop off a roof, thrown off a bridge or blasted into the air) hurts.
         if (p.fallHurt) {
           const f = p.fallHurt;
@@ -1677,6 +1681,56 @@ export class Simulation {
         break;
       }
     }
+  }
+
+  /** The vehicle whose roof (or load bed, or bonnet) you're standing on (-1 none): you ride along on it. */
+  roofCar = -1;
+  private roofScanY = 0;
+  private readonly roofScan = (b: FootBox): void => {
+    if (b.kind !== 'vehicle' || Math.abs(b.y1 - this.roofScanY) > 0.3 || !overBox(b, this.player.x, this.player.z)) return;
+    this.roofCar = b.id;
+  };
+
+  /** Standing on top of a vehicle? (Not while swimming, climbing a ladder, vaulting or knocked down.) */
+  private findRoofCar(): void {
+    this.roofCar = -1;
+    const p = this.player;
+    if (p.swimming || p.vault || this.climbing || this.metro || this.riding) return;
+    if (p.y < this.city.groundHeight(p.x, p.z) + 0.6) return;
+    this.roofScanY = p.y;
+    this.vehicleGrid.forEachBox(p.x, p.z, 0.5, this.roofScan);
+  }
+
+  /**
+   * You go where the car under your feet goes (and turn with it). A hard turn, hard braking or
+   * acceleration, or a crash and you're off: thrown along with the car's speed, hurt by how fast.
+   */
+  private carryOnRoof(v: VehicleState, x0: number, z0: number, y0: number, h0: number, vx0: number, vz0: number, dt: number): void {
+    const p = this.player;
+    const dh = wrapAngle(v.heading - h0);
+    const ox = p.x - x0;
+    const oz = p.z - z0;
+    const c = Math.cos(dh);
+    const sn = Math.sin(dh);
+    // (Positive heading turns left: rotating (x, z) by dh about +Y as Object3D.rotation.y does.)
+    p.x = v.x + ox * c + oz * sn;
+    p.z = v.z - ox * sn + oz * c;
+    p.y += v.y - y0;
+    p.heading += dh;
+    const sp = speed(v);
+    // How hard the car pushed you about this step (cornering, braking, a shunt): its change of velocity.
+    const ax = (v.vx - vx0) / dt;
+    const az = (v.vz - vz0) / dt;
+    const g = Math.hypot(ax, az);
+    if (g < ROOF_HOLD && !v.airborne) return;
+    const lat = Math.abs(ax * Math.cos(v.heading) - az * Math.sin(v.heading));
+    // Off you go.
+    this.roofCar = -1;
+    const hurt = bailHurt(sp) * ROOF_FALL_HURT;
+    if (hurt > 0) this.hurtPlayer(hurt, { cause: 'fall' });
+    // You carry on the way the car was going (it turned or stopped under you): off over the side or the front.
+    knockDown(p, vx0 * 1.3, vz0 * 1.3, 2.6, Math.max(1, bailDownTime(sp)));
+    this.notify(lat > g * 0.7 ? 'Thrown off the roof on the turn' : 'Thrown off the roof');
   }
 
   /** The car you're leaning on and pushing this step (-1 none): it rolls free, no handbrake. */
@@ -4160,7 +4214,15 @@ export class Simulation {
         this.stepSinking(v, dt);
         continue;
       } else {
+        const riding = v.id === this.roofCar && this.playerOnFoot;
+        const rx0 = v.x;
+        const rz0 = v.z;
+        const ry0 = v.y;
+        const rh0 = v.heading;
+        const rvx0 = v.vx;
+        const rvz0 = v.vz;
         stepVehicle(v, input, dt, this.city);
+        if (riding) this.carryOnRoof(v, rx0, rz0, ry0, rh0, rvx0, rvz0, dt);
         // Driven (or shoved, or flown) off the edge into the bay, a canal or a lake: it stalls and sinks.
         if (v.alive && swimSurfaceAt(this.city, v.x, v.z, v.y) !== null) {
           this.startSinking(v);
