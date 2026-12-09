@@ -1960,6 +1960,24 @@ export class GameRenderer {
     return o;
   }
 
+  /**
+   * Where blood lands: the surface the sim knows, lifted to what is drawn there: the terrain mesh's own
+   * triangles outside (between its 4 m vertices it can sit a few cm above the analytic ground, and a
+   * stain under it came and went with the view), the modelled floor indoors (Ultra's room floor
+   * is 3 cm up, High/Low's flat floor 10 cm).
+   */
+  private readonly bloodGround = (x: number, z: number, y: number): number => {
+    const city = this.sim.city;
+    const s = city.surfaceAt(x, z, y);
+    const bi = city.buildingAt(x, z);
+    if (bi >= 0) {
+      const b = city.buildings[bi];
+      return Math.abs(s - b.base) < 0.05 ? b.base + (this.cityView.interiorStandIns ? 0.035 : 0.105) : s;
+    }
+    const g = gridHeight(this.cityView.terrain.grid, x, z);
+    return Number.isFinite(g) && g > s && g - s < 0.4 ? g : s;
+  };
+
   /** The player's hands-up pose, 0..1 (eased). */
   private handsUpT = 0;
 
@@ -1993,6 +2011,12 @@ export class GameRenderer {
       });
     }
     for (const q of sim.peds) {
+      // A pool spreads slowly under a body that was shot: listed near or far (a pool dropped past the
+      // draw box came back from nothing), its size from how long they've been dead.
+      if (!q.alive) {
+        const wq = this.woundSets.get(q.id);
+        if (wq && wq.n > 0) this.blood.pool(q.id, q.x, this.bloodGround(q.x, q.z, q.y + 0.5), q.z, q.deadTime);
+      }
       if (Math.abs(q.x - p.x) > 160 || Math.abs(q.z - p.z) > 160) continue;
       let pose: Pose = 'walk';
       if (!q.alive) pose = 'dead';
@@ -2012,11 +2036,9 @@ export class GameRenderer {
         ...this.npcReload(q, npcWeapon(q.role, q.shirt, q.id, q.gang !== undefined)),
         wounds: ws, hitAge: ws ? this.elapsed - ws.lastT : undefined,
       });
-      // a pool spreads slowly under a body that was shot
-      if (!q.alive && ws && ws.n > 0) this.blood.pool(q.id, q.x, q.y, q.z, this.frameDt);
     }
     pr.end();
-    this.blood.update(this.frameDt, (x, z, y) => sim.city.surfaceAt(x, z, y));
+    this.blood.update(this.frameDt, this.bloodGround);
     // forget the wounds of people who are gone
     if ((this.woundSweep += this.frameDt) > 5 && this.woundSets.size) {
       this.woundSweep = 0;

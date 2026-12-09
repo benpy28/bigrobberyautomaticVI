@@ -9,7 +9,7 @@ import { poolRadius, sprayVelocities } from './woundFx';
 const DROPS = 160;
 const MIST = 24;
 const SPOTS = 240;
-const POOLS = 24;
+const POOLS = 48;
 const DROPS_PER_HIT = 9;
 
 export type GroundFn = (x: number, z: number, y: number) => number;
@@ -75,9 +75,12 @@ export class BloodFx {
     const mistMat = new THREE.MeshBasicMaterial({ color: 0x3a0306, transparent: true, opacity: 0.42, depthWrite: false });
     this.mist = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), mistMat, MIST);
     const blot = blotTexture();
-    const spotMat = new THREE.MeshStandardMaterial({ color: 0x3a0306, roughness: 0.35, alphaMap: blot, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    // Decals lie a few mm over the ground: the slope-scaled offset alone is ~0 seen from above, and
+    // far off the depth buffer can't tell 8 mm apart, so they faded in and out with distance. The
+    // units term pushes them forward by a fixed number of depth steps at any range.
+    const spotMat = new THREE.MeshStandardMaterial({ color: 0x3a0306, roughness: 0.35, alphaMap: blot, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -6 });
     this.spots = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), spotMat, SPOTS);
-    const poolMat = new THREE.MeshStandardMaterial({ color: 0x320205, roughness: 0.12, metalness: 0.05, alphaMap: blot, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3 });
+    const poolMat = new THREE.MeshStandardMaterial({ color: 0x320205, roughness: 0.12, metalness: 0.05, alphaMap: blot, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -8 });
     this.pools = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), poolMat, POOLS);
     for (const im of [this.drops, this.mist, this.spots, this.pools]) {
       im.frustumCulled = false;
@@ -136,29 +139,26 @@ export class BloodFx {
   beginPools(): void {
     this.pSeen.fill(0);
   }
-  /** A body that's bleeding out here (key: a stable id). Pools of bodies not listed this frame go. */
-  pool(key: number, x: number, y: number, z: number, dt: number): void {
+  /**
+   * A body that's bleeding out here (key: a stable id), dead for `age` seconds (the sim's deadTime, so
+   * the pool's size never restarts). List every such body every frame, near or far: pools of bodies
+   * not listed this frame go. When all slots are taken, a new body gets none until one frees
+   * up (it used to take the oldest's slot, and two bodies swapped a slot back and forth: flicker).
+   */
+  pool(key: number, x: number, y: number, z: number, age: number): void {
     let k = -1;
     for (let i = 0; i < POOLS; i++) if (this.pk[i] === key) k = i;
     if (k < 0) {
-      // a free slot, else the oldest pool
-      let best = 0;
-      for (let i = 0; i < POOLS; i++) {
-        if (this.pk[i] < 0) {
-          best = i;
-          break;
-        }
-        if (this.pa[i] > this.pa[best]) best = i;
-      }
-      k = best;
+      // a free slot (slots of bodies that are gone free up at the end of the frame)
+      for (let i = 0; i < POOLS && k < 0; i++) if (this.pk[i] < 0) k = i;
+      if (k < 0) return;
       this.pk[k] = key;
-      this.pa[k] = 0;
     }
     this.pSeen[k] = 1;
     this.pp[k * 3] = x;
     this.pp[k * 3 + 1] = y + 0.008;
     this.pp[k * 3 + 2] = z;
-    this.pa[k] += dt;
+    this.pa[k] = age;
   }
 
   update(dt: number, ground: GroundFn): void {
