@@ -5,7 +5,7 @@
  * beach and an animated ocean.
  */
 import { metroStations } from '../world/metro';
-import { buildStairwell, metroStairMaterial, stairFade, StairKind } from './metroStairs';
+import { buildStairwell, HOLE_X, HOLE_Z, metroStairMaterial, stairFade, StairKind } from './metroStairs';
 import { barkLiteMaterial } from './bark';
 import { roofLayouts } from '../world/roofProps';
 import { buildFireEscapes, buildRoofsLite } from './roofView';
@@ -457,6 +457,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const metroHD = hd
     ? { stone: new THREE.MeshStandardMaterial({ color: 0x55575a, roughness: 0.7 }), steel: new THREE.MeshStandardMaterial({ color: 0x8d9296, roughness: 0.35, metalness: 0.8 }) }
     : null;
+  const metroLite = { stone: new THREE.MeshStandardMaterial({ color: 0x6a6c70, roughness: 0.8 }) };
   // The stairwell below (metroStairs.ts; the terrain cuts the opening): one instanced batch for every
   // entrance. Ultra: one material (tiles, steel, lamp, fade into the dark); High / Low: plain boxes
   // with the fade baked in, the lamps in a second batch.
@@ -464,7 +465,9 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const stairLamps = new BoxBatch();
   const aStair = hd ? stairs.attr('aStair', 4) : null;
   for (const st of metroStations(city)) {
-    const gy = city.groundHeight(st.x, st.z);
+    // On a slope the stairwell sits at the opening's lowest corner, so its walls never break the pavement.
+    let gy = city.groundHeight(st.x, st.z);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) gy = Math.min(gy, city.groundHeight(st.x + sx * (HOLE_X + 0.2), st.z + sz * (HOLE_Z + 0.2)));
     buildStairwell((x, y, z, sx, sy, sz, color, kind, rx = 0) => {
       if (!hd && kind === StairKind.Lamp) {
         stairLamps.add(st.x + x, gy + y, st.z + z, sx, sy, sz, color, 0, rx);
@@ -500,16 +503,18 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       for (const x of [-0.5, 0.5]) put(metroHD!.steel, 0.05, 0.9, 0.05, x, 0.75, -1.5);
       put(metroHD!.steel, 2.0, 0.06, 0.06, 0, 1.2, -1.5);
     } else {
+      // High / Low: the same railing as Ultra in plain boxes (it was three solid black panels a metre
+      // high that hid the stairwell): a stone upstand, posts and a top rail you see the steps through.
+      const kerb = metroLite.stone;
+      for (const sx of [-1, 1]) put(kerb, 0.22, 0.3, 3.1, sx * 1.0, 0.15, 0);
+      put(kerb, 2.22, 0.3, 0.22, 0, 0.15, -1.5);
       for (const sx of [-1, 1]) {
-        const r = new THREE.Mesh(BOX, rail);
-        r.scale.set(0.08, 1, 3);
-        r.position.set(sx * 0.95, 0.5, 0);
-        g.add(r);
+        for (const z of [-1.45, 0, 1.45]) put(rail, 0.06, 0.9, 0.06, sx * 1.0, 0.75, z);
+        put(rail, 0.07, 0.07, 2.96, sx * 1.0, 1.2, 0);
+        put(rail, 0.035, 0.035, 2.9, sx * 1.0, 0.75, 0);
       }
-      const back = new THREE.Mesh(BOX, rail);
-      back.scale.set(1.9, 1, 0.08);
-      back.position.set(0, 0.5, -1.5);
-      g.add(back);
+      put(rail, 2.0, 0.07, 0.07, 0, 1.2, -1.5);
+      put(rail, 2.0, 0.035, 0.035, 0, 0.75, -1.5);
     }
     // Two single-sided signs back to back, so the text reads correctly from both sides.
     const signTex = textTexture('M ' + st.name.toUpperCase(), hd ? '#e8f4ff' : '#18f0ff', hd ? 'rgba(18,44,88,1)' : undefined);
@@ -528,8 +533,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     post.position.set(0, 1.05, -1.5);
     g.add(post);
     g.position.set(st.x, gy, st.z);
-    // Ultra: one mesh per material (it was ~25 boxes), and only drawn within 250 m.
-    if (hd) mergeStatic(g);
+    // One mesh per material (it was ~25 boxes), and only drawn within 250 m.
+    mergeStatic(g);
     group.add(g);
     ranged.push(rangeItem(g, 250));
   }

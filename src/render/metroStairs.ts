@@ -19,7 +19,9 @@ const RUN = 0.29;
 const STEPS = 17;
 const FLOOR = -STEPS * RISE; // landing level (~ -2.98)
 const BOTTOM = -3.25;
-const TOP = -0.012; // walls stop just under the pavement surface
+// Walls stop under the pavement: the drawn ground (4 m triangles) can sit a few cm under groundHeight,
+// and wall tops 1 cm down showed through it as a pale slab across the entry.
+const TOP = -0.08;
 const CEIL = -0.36; // soffit underside, under the pavement
 const STAIR_END = HOLE_Z - STEPS * RUN; // where the landing starts (~ -3.43)
 const LANDING_END = STAIR_END - 1.7;
