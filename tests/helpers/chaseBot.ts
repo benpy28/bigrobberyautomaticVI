@@ -9,7 +9,7 @@ import { spawnPose } from '../../src/ai/traffic';
 import { Rng } from '../../src/core/rng';
 import { createPoliceUnit } from '../../src/ai/police';
 import type { VehicleKind } from '../../src/vehicle/specs';
-import { collisionCircles } from '../../src/vehicle/vehicle';
+import { collisionCircles, speed } from '../../src/vehicle/vehicle';
 import { PED_RADIUS } from '../../src/ai/peds';
 
 export const DT = 1 / 60;
@@ -280,6 +280,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
         const lat = Math.abs((v.x - car.x) * fz - (v.z - car.z) * fx);
         if (ax < -3 && ax > -45 && lat < 4) pile++;
       }
+      if (pile > 2) opts.trace?.(`PILE ${t.toFixed(1)}s ${pile} behind you at ${car.x.toFixed(0)},${car.z.toFixed(0)} speed ${speed(car).toFixed(1)}`);
       r.maxPile = Math.max(r.maxPile, pile);
     }
     if (Math.abs(t - 20) < DT / 2) r.unitsAt20 = active;

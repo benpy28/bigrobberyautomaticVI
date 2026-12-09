@@ -33,6 +33,9 @@ describe('dropped weapons', () => {
     crew.armed = true;
     crew.gang = 0;
     const civ = sim.spawnPed(x + 9, z);
+    // An unarmed bystander (spawnPed arms a few civilians at random: since the army base grew, the Rng
+    // stream here hands this one a pistol, which it rightly drops).
+    civ.armed = false;
     for (const p of [cop, swat, crew, civ]) hurtPed(p, 999);
     run(sim, 0.1);
     const g = guns(sim);

@@ -119,7 +119,15 @@ describe('map shape', () => {
     }
     for (const l of city.locations) {
       const d = l.building.door;
-      expect(city.isOnRoad(d.x + Math.sin(d.facing) * (SIDEWALK + 3), d.z + Math.cos(d.facing) * (SIDEWALK + 3))).toBe(true);
+      // A landmark (Wend General) opens onto its own forecourt first: the street is past that.
+      const lm = l.building.landmark !== undefined ? city.landmarks[l.building.landmark] : undefined;
+      const p = lm?.plaza;
+      const fx = Math.sin(d.facing);
+      const fz = Math.cos(d.facing);
+      let court = 0;
+      if (p) while (court < 60 && d.x + fx * (court + 0.5) > p.minX && d.x + fx * (court + 0.5) < p.maxX && d.z + fz * (court + 0.5) > p.minZ && d.z + fz * (court + 0.5) < p.maxZ) court += 0.5;
+      if (lm) expect(court, lm.name).toBeLessThan(30);
+      expect(city.isOnRoad(d.x + fx * (court + SIDEWALK + 3), d.z + fz * (court + SIDEWALK + 3)), l.name).toBe(true);
     }
   });
 
