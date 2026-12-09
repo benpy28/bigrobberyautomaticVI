@@ -156,6 +156,10 @@ export function hasSiren(v: { spec: { kind: VehicleKind } }): boolean {
 export const SIREN_HOLD = 0.6;
 /** A siren on a stolen car the police know about gives you away to units within this (m). */
 export const SIREN_HEARD = 180;
+/** Pushing a car on foot: top speed for a 1.5 t car (m/s), how fast you get it going (m/s^2), and the heaviest you can shift (kg). */
+export const PUSH_SPEED = 1.3;
+export const PUSH_ACCEL = 1.2;
+export const PUSH_MAX_MASS = 2800;
 
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
@@ -1631,6 +1635,7 @@ export class Simulation {
         if (!this.handsUp) this.surrenderNoted = false;
         input = footInput;
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
+        this.pushCar(input, dt);
         // A hard landing (a drop off a roof, thrown off a bridge or blasted into the air) hurts.
         if (p.fallHurt) {
           const f = p.fallHurt;
@@ -1671,6 +1676,48 @@ export class Simulation {
         tickBuffs(p, dt);
         break;
       }
+    }
+  }
+
+  /** The car you're leaning on and pushing this step (-1 none): it rolls free, no handbrake. */
+  pushing = -1;
+
+  /**
+   * Walking (not sprinting) into an empty car you can shift moves it: it rolls along at a walking
+   * pace or less (the heavier, the slower; PUSH_SPEED for a 1.5 t car), in the direction you're
+   * walking, as far as its wheels let it (pushed from the side it barely goes).
+   */
+  private pushCar(input: InputFrame, dt: number): void {
+    this.pushing = -1;
+    const p = this.player;
+    if (p.swimming || p.sprinting || this.handsUp || (p.down ?? 0) > 0 || this.death) return;
+    const mx = input.moveX;
+    const mz = input.moveZ;
+    if (mx * mx + mz * mz < 0.25) return;
+    // Where you're trying to walk (the camera's frame, as the on-foot controller does).
+    const f = forward(input.cameraYaw);
+    const r = right(input.cameraYaw);
+    let dx = f.x * mz + r.x * mx;
+    let dz = f.z * mz + r.z * mx;
+    const l = Math.hypot(dx, dz);
+    dx /= l;
+    dz /= l;
+    for (const v of this.vehicles) {
+      if (!v.alive || v.driver !== 'none' || v.spec.mass > PUSH_MAX_MASS || isBoat(v) || v.overturned || this.cableCars.has(v.id) || this.sinkingCars.has(v.id)) continue;
+      if (Math.abs(v.y - p.y) > 1 || Math.abs(v.x - p.x) > 8 || Math.abs(v.z - p.z) > 8) continue;
+      if (distToBody(v, p.x, p.z) > PLAYER_RADIUS + 0.2) continue;
+      // Into it, not along or away from it.
+      if ((v.x - p.x) * dx + (v.z - p.z) * dz <= 0) continue;
+      const cap = PUSH_SPEED * Math.min(1.3, 1500 / v.spec.mass);
+      const along = v.vx * dx + v.vz * dz;
+      if (along < cap) {
+        // (Once it's moving it keeps rolling: vehicle.ts parks anything creeping under 0.25 m/s.)
+        const add = Math.min(cap - along, Math.max(0.3 - along, PUSH_ACCEL * dt));
+        v.vx += dx * add;
+        v.vz += dz * add;
+      }
+      this.pushing = v.id;
+      return;
     }
   }
 
@@ -4089,7 +4136,7 @@ export class Simulation {
       let input: VehicleInput = NO_INPUT;
       if (v === pv) input = this.playerDriveInput(this.lastInput);
       else if (this.mode.mode === 'entering' && v.id === this.mode.vehicleId) input = { throttle: 0, steer: 0, handbrake: true, boost: false };
-      else if (v.driver === 'none') input = { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
+      else if (v.driver === 'none') input = v.id === this.pushing ? NO_INPUT : { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
       else if (v.driver === 'npc' && this.fireBail.has(v.id)) input = forwardSpeed(v) > 0.5 ? FIRE_STOP : FIRE_HOLD; // on fire: pull up
       else input = this.inputs.get(v.id) ?? NO_INPUT;
       const cc = this.cableCars.get(v.id);
@@ -4123,7 +4170,7 @@ export class Simulation {
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);
         if (v.overturned) this.overturned(v, dt);
-        if (parked && !v.airborne && Math.abs(v.vy) < 0.05 && speed(v) < 0.05 && Math.abs(v.yawRate) < 0.02) v.vx = v.vz = v.yawRate = v.vy = 0;
+        if (parked && v.id !== this.pushing && !v.airborne && Math.abs(v.vy) < 0.05 && speed(v) < 0.05 && Math.abs(v.yawRate) < 0.02) v.vx = v.vz = v.yawRate = v.vy = 0;
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
