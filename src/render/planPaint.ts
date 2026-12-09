@@ -57,8 +57,25 @@ function quad(c: PlanCanvas, x: number, z: number, ux: number, uz: number, hu: n
   g.fill();
 }
 
+/** The outline of a box, 0.3 m wide. */
+function g0(c: PlanCanvas, b: { minX: number; maxX: number; minZ: number; maxZ: number }, color: string): void {
+  c.g.strokeStyle = color;
+  c.g.lineWidth = Math.max(1, 0.3 * c.s);
+  c.g.strokeRect(c.X(b.minX + 1), c.Z(b.minZ + 1), (b.maxX - b.minX - 2) * c.s, (b.maxZ - b.minZ - 2) * c.s);
+}
+
 /** Mask colours (terrainMesh.paintMask): R road, G paved, B grass. */
 export function paintPlanMask(c: PlanCanvas, city: City, colors: { road: string; paved: string; grass: string }): void {
+  const fort = city.base;
+  if (fort) {
+    // Fort Bayview: pavement round the wire, mown grass inside, its roads, aprons and pads.
+    box(c, fort.area, colors.paved);
+    box(c, fort.yard, colors.grass);
+    for (const q of fort.ground) {
+      if (q.kind === 'pad') disc(c, fort.helipad.x, fort.helipad.z, fort.helipad.r, colors.paved);
+      else box(c, q.box, q.kind === 'road' || q.kind === 'parade' ? colors.road : q.kind === 'range' ? '#000000' : colors.paved);
+    }
+  }
   for (const l of city.landmarks) {
     // The closed street between the two blocks is part of the square; the car park is paved too.
     box(c, l.site, colors.paved);
@@ -79,6 +96,15 @@ export function paintPlanMask(c: PlanCanvas, city: City, colors: { road: string;
 
 /** The plan's surfaces on the colour map (both modes), over the blocks and closed streets. */
 export function paintPlanBase(c: PlanCanvas, city: City, asphalt: string, paving: string, grass: string): void {
+  const fort = city.base;
+  if (fort) {
+    box(c, fort.area, '#a9a497');
+    box(c, fort.yard, '#7f8c58');
+    for (const q of fort.ground) {
+      if (q.kind === 'pad') disc(c, fort.helipad.x, fort.helipad.z, fort.helipad.r, '#8f8c82');
+      else box(c, q.box, q.kind === 'road' ? '#3a3b3d' : q.kind === 'parade' ? '#4a4b4e' : q.kind === 'range' ? '#8a7656' : '#9a978c');
+    }
+  }
   for (const l of city.landmarks) {
     // The civic square: pale stone paving over the site (the building covers its part).
     box(c, l.site, paving);
@@ -91,15 +117,19 @@ export function paintPlanBase(c: PlanCanvas, city: City, asphalt: string, paving
   }
   for (const r of city.roundabouts) {
     disc(c, r.x, r.z, r.outer, asphalt);
-    disc(c, r.x, r.z, r.island + 0.35, '#b8b4aa'); // the kerb
-    disc(c, r.x, r.z, r.island, grass);
-    // Flower beds round the monument.
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2;
-      disc(c, r.x + Math.sin(a) * (r.island - 1.6), r.z + Math.cos(a) * (r.island - 1.6), 0.9, k % 2 ? '#c84a5a' : '#e6c040');
-    }
-    disc(c, r.x, r.z, r.monument === 'fountain' ? 3.6 : 2.2, '#c9c2b2');
+    island(c, r, grass);
   }
+}
+
+/** A roundabout's island: the kerb, the lawn, flower beds round the monument and its base. */
+function island(c: PlanCanvas, r: City['roundabouts'][number], grass: string): void {
+  disc(c, r.x, r.z, r.island + 0.35, '#b8b4aa'); // the kerb
+  disc(c, r.x, r.z, r.island, grass);
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    disc(c, r.x + Math.sin(a) * (r.island - 1.6), r.z + Math.cos(a) * (r.island - 1.6), 0.9, k % 2 ? '#c84a5a' : '#e6c040');
+  }
+  disc(c, r.x, r.z, r.monument === 'fountain' ? 3.6 : 2.2, '#c9c2b2');
 }
 
 /**
@@ -110,6 +140,43 @@ export function paintPlanBase(c: PlanCanvas, city: City, asphalt: string, paving
  */
 export function paintPlanMarks(c: PlanCanvas, city: City, asphalt: string): void {
   const white = '#ececec';
+  const fort = city.base;
+  if (fort) {
+    for (const q of fort.ground) {
+      const b = q.box;
+      const cx = (b.minX + b.maxX) / 2;
+      const cz = (b.minZ + b.maxZ) / 2;
+      const alongZ = b.maxZ - b.minZ > b.maxX - b.minX;
+      if (q.kind === 'road') {
+        // A dashed centre line.
+        band(c, alongZ ? [{ x: cx, z: b.minZ + 3 }, { x: cx, z: b.maxZ - 3 }] : [{ x: b.minX + 3, z: cz }, { x: b.maxX - 3, z: cz }], 0.15, '#e2c548', [3, 3]);
+      } else if (q.kind === 'parade') {
+        // The parade square: a white border and marker lines for the ranks.
+        g0(c, b, white);
+        for (let x = b.minX + 8; x < b.maxX - 4; x += 8) band(c, [{ x, z: b.minZ + 4 }, { x, z: b.minZ + 6 }], 0.2, white);
+      } else if (q.kind === 'range') {
+        // Firing lanes.
+        for (let z = b.minZ + 4; z < b.maxZ - 2; z += 5) band(c, [{ x: b.minX + 6, z }, { x: b.maxX - 8, z }], 0.12, '#d8cfb0');
+      } else if (q.kind === 'pad') {
+        const h = fort.helipad;
+        c.g.strokeStyle = white;
+        c.g.lineWidth = Math.max(1, 0.4 * c.s);
+        c.g.beginPath();
+        c.g.ellipse(c.X(h.x), c.Z(h.z), (h.r - 1.5) * c.s, (h.r - 1.5) * c.s, 0, 0, Math.PI * 2);
+        c.g.stroke();
+        for (const dx of [-7.5, 7.5]) {
+          // An H under each helicopter's spot.
+          box(c, { minX: h.x + dx - 2, maxX: h.x + dx - 1.4, minZ: h.z - 2.5, maxZ: h.z + 2.5 }, white);
+          box(c, { minX: h.x + dx + 1.4, maxX: h.x + dx + 2, minZ: h.z - 2.5, maxZ: h.z + 2.5 }, white);
+          box(c, { minX: h.x + dx - 1.4, maxX: h.x + dx + 1.4, minZ: h.z - 0.3, maxZ: h.z + 0.3 }, white);
+        }
+      }
+    }
+    // Parking bays in the motor pool.
+    for (const t of [...fort.tankSpots, ...fort.truckSpots]) {
+      for (const dx of [-3.5, 3.5]) band(c, [{ x: t.x + dx, z: t.z - 6 }, { x: t.x + dx, z: t.z + 6 }], 0.15, white);
+    }
+  }
   const junctions: { x: number; z: number; r: number }[] = [];
   for (const r of city.roundabouts) junctions.push({ x: r.x, z: r.z, r: r.outer + 12 });
   for (const bv of city.boulevards) for (const n of bv.nodes) junctions.push({ x: city.traffic.nodes[n].x, z: city.traffic.nodes[n].z, r: 60 });
@@ -153,7 +220,7 @@ export function paintPlanMarks(c: PlanCanvas, city: City, asphalt: string): void
   // island, give-way dashes where each arm comes in.
   for (const r of city.roundabouts) {
     disc(c, r.x, r.z, r.outer, asphalt);
-    disc(c, r.x, r.z, r.island + 0.35, '#b8b4aa');
+    island(c, r, '#5a9a4a');
     c.g.strokeStyle = white;
     c.g.lineWidth = Math.max(1, 0.15 * c.s);
     c.g.beginPath();

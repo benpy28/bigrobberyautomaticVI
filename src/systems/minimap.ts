@@ -159,6 +159,44 @@ export class Minimap {
       g.strokeRect(x0, y0, w, h);
       g.setLineDash([]);
     }
+    // The road plan: landmark squares (pale stone), the boulevard with its pavements, cul-de-sacs,
+    // roundabouts with their islands.
+    g.globalAlpha = 1;
+    for (const l of c.landmarks) {
+      g.fillStyle = '#8a8170';
+      g.fillRect(X(l.site.minX), Z(l.site.maxZ), (l.site.maxX - l.site.minX) * SCALE, (l.site.maxZ - l.site.minZ) * SCALE);
+      if (l.lot) {
+        g.fillStyle = '#2a2833';
+        g.fillRect(X(l.lot.minX), Z(l.lot.maxZ), (l.lot.maxX - l.lot.minX) * SCALE, (l.lot.maxZ - l.lot.minZ) * SCALE);
+      }
+    }
+    const poly = (pts: { x: number; z: number }[], w: number, color: string) => {
+      g.strokeStyle = color;
+      g.lineWidth = w * SCALE;
+      g.lineCap = 'butt';
+      g.beginPath();
+      pts.forEach((p, i) => (i ? g.lineTo(X(p.x), Z(p.z)) : g.moveTo(X(p.x), Z(p.z))));
+      g.stroke();
+    };
+    const disc = (x: number, z: number, r: number, color: string) => {
+      g.fillStyle = color;
+      g.beginPath();
+      g.arc(X(x), Z(z), r * SCALE, 0, Math.PI * 2);
+      g.fill();
+    };
+    for (const bv of c.boulevards) {
+      poly(bv.pts, bv.width + 10, '#6f6a62');
+      poly(bv.pts, bv.width, '#2a2833');
+    }
+    for (const cd of c.culdesacs) {
+      g.fillStyle = '#2a2833';
+      g.fillRect(X(cd.stub.minX), Z(cd.stub.maxZ), (cd.stub.maxX - cd.stub.minX) * SCALE, (cd.stub.maxZ - cd.stub.minZ) * SCALE);
+      disc(cd.bulb.x, cd.bulb.z, cd.bulb.r, '#2a2833');
+    }
+    for (const r of c.roundabouts) {
+      disc(r.x, r.z, r.outer, '#2a2833');
+      disc(r.x, r.z, r.island, '#3d8a48');
+    }
     g.fillStyle = '#4a4458';
     for (const bd of c.buildings) g.fillRect(X(bd.box.minX), Z(bd.box.maxZ), (bd.box.maxX - bd.box.minX) * SCALE, (bd.box.maxZ - bd.box.minZ) * SCALE);
     // Doors as bright notches.
@@ -185,6 +223,15 @@ export class Minimap {
         g.stroke();
       }
     });
+    // ...the boulevard's and the rings' too.
+    for (const bv of c.boulevards) poly(bv.pts, 1, 'rgba(255,255,255,0.25)');
+    for (const r of c.roundabouts) {
+      g.strokeStyle = 'rgba(255,255,255,0.25)';
+      g.lineWidth = 1 * (SCALE / 2);
+      g.beginPath();
+      g.arc(X(r.x), Z(r.z), r.ring * SCALE, 0, Math.PI * 2);
+      g.stroke();
+    }
     // Hill shading: light from the north-west, so the hills read at a glance.
     for (let x = b.minX; x < c.beach.minX; x += 4) {
       for (let z = b.minZ; z < b.maxZ; z += 4) {

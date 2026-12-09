@@ -27,6 +27,7 @@ import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 import { buildInteriorsHD } from './interiorsHD';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
+import { fencePieces } from '../world/military';
 
 export interface CityView {
   group: THREE.Group;
@@ -537,7 +538,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const fenceMat = hd ? chainLinkMaterial() : new THREE.MeshStandardMaterial({ color: 0x9aa39a, roughness: 0.6, metalness: 0.5, transparent: true, opacity: 0.55 });
     const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
     const posts = new BoxBatch();
-    for (const f of city.base.fences) {
+    for (const f of city.base.fences.flatMap((q) => fencePieces(q))) {
       const cx = (f.minX + f.maxX) / 2;
       const cz = (f.minZ + f.maxZ) / 2;
       const gy = city.terrain(cx, cz);
@@ -590,11 +591,13 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     sign.position.set(g.x, city.terrain(g.x, g.z) + 4, g.z - 0.4);
     sign.rotation.y = Math.PI;
     group.add(sign);
-    const yard = city.base.yard;
-    const pad = new THREE.Mesh(BOX, new THREE.MeshStandardMaterial({ color: 0x8d8c7c, roughness: 1 }));
-    pad.scale.set(yard.maxX - yard.minX - 1, 0.06, yard.maxZ - yard.minZ - 1);
-    pad.position.set((yard.minX + yard.maxX) / 2, city.terrain((yard.minX + yard.maxX) / 2, (yard.minZ + yard.maxZ) / 2) + 0.04, (yard.minZ + yard.maxZ) / 2);
-    group.add(pad);
+    // (The yard's ground, roads and aprons are painted on the terrain: planPaint.ts.)
+    const rg = city.base.rearGate;
+    const rear = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), sign.material);
+    rear.scale.set(7, 1.2, 1);
+    rear.position.set(rg.x + 0.4, city.terrain(rg.x, rg.z) + 4, rg.z);
+    rear.rotation.y = Math.PI / 2;
+    group.add(rear);
     // Guard towers, the barracks, containers and sandbag walls (military.ts structures: the sim's
     // solids, drawn at exactly their boxes), and floodlight masts.
     const fort = new BoxBatch();
@@ -604,7 +607,42 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       const x = (s.box.minX + s.box.maxX) / 2;
       const z = (s.box.minZ + s.box.maxZ) / 2;
       const gy = city.terrain(x, z);
+      if (s.kind === 'fueltank') {
+        // A round tank: an octagon (two boxes, one turned 45 degrees), a domed cap and a ladder.
+        const r = Math.min(w, d) / 2;
+        for (const a of [0, Math.PI / 4]) fort.add(x, gy + s.h / 2 - 0.5, z, r * 1.68, s.h + 1, r * 1.68, s.color, a);
+        fort.add(x, gy + s.h + 0.25, z, r * 1.2, 0.5, r * 1.2, 0xa9a896, Math.PI / 8);
+        fort.add(x, gy + s.h / 2, z - r * 0.86, 0.5, s.h, 0.08, 0x55595a);
+        continue;
+      }
       fort.add(x, gy + s.h / 2 - 0.5, z, w, s.h + 1, d, s.color);
+      // Doors (and the hangar's big sliding doors) on the side they face.
+      if (s.facing !== undefined) {
+        const fx = Math.sin(s.facing);
+        const fz = Math.cos(s.facing);
+        const across = Math.abs(fz) > 0.5 ? w : d;
+        const out = (Math.abs(fz) > 0.5 ? d : w) / 2 + 0.04;
+        const dw = s.kind === 'hangar' ? across * 0.8 : s.kind === 'workshop' ? 5 : s.kind === 'hq' ? 3.2 : 1.4;
+        const dh = s.kind === 'hangar' ? s.h * 0.8 : s.kind === 'workshop' ? 4.2 : 2.4;
+        const n = s.kind === 'barracks' ? 3 : s.kind === 'workshop' ? 3 : 1;
+        for (let k = 0; k < n; k++) {
+          const off = n === 1 ? 0 : (k - (n - 1) / 2) * (across / n);
+          const px = x + fx * out + (Math.abs(fz) > 0.5 ? off : 0);
+          const pz = z + fz * out + (Math.abs(fz) > 0.5 ? 0 : off);
+          fort.add(px, gy + dh / 2, pz, Math.abs(fz) > 0.5 ? dw : 0.08, dh, Math.abs(fz) > 0.5 ? 0.08 : dw, s.kind === 'hangar' || s.kind === 'workshop' ? 0x4a4d40 : 0x2f3128);
+        }
+      }
+      if (s.kind === 'hangar') {
+        // A curved roof: three stepped slabs along its length.
+        for (const [k, f] of [[0, 0.85], [1, 0.55], [2, 0.22]] as const) fort.add(x, gy + s.h + 0.45 + k * 0.9, z, w * f + 0.4, 0.9, d + 0.4, 0x5a5e4c);
+      } else if (s.kind === 'hq') {
+        // A roof slab, a dark window band round each floor and a porch over the door.
+        fort.add(x, gy + s.h + 0.15, z, w + 0.6, 0.3, d + 0.6, 0x4a4d40);
+        for (const y of [2.2, 5.6]) fort.add(x, gy + y, z, w + 0.06, 1.1, d + 0.06, 0x2b3236);
+        const fx = Math.sin(s.facing ?? 0);
+        const fz = Math.cos(s.facing ?? 0);
+        fort.add(x + fx * (w / 2 + 1.5), gy + 3, z + fz * (d / 2 + 1.5), Math.abs(fx) > 0.5 ? 3 : 5, 0.25, Math.abs(fx) > 0.5 ? 5 : 3, 0x4a4d40);
+      } else if (s.kind === 'shelter' || s.kind === 'workshop') fort.add(x, gy + s.h + 0.1, z, w + 1.2, 0.2, d + 1.2, 0x4a4d40);
       if (s.kind === 'tower') {
         // A rail round the top and a roof on four posts over the guard.
         for (const [ox, oz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) fort.add(x + ox * (w / 2 - 0.1), gy + s.h + 1.2, z + oz * (d / 2 - 0.1), 0.12, 2.4, 0.12, 0x3d4036);
@@ -616,6 +654,11 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       } else if (s.kind === 'barracks') fort.add(x, gy + s.h + 0.1, z, w + 0.6, 0.2, d + 0.6, 0x4a4d40);
       else if (s.kind === 'container') for (let k = -2; k <= 2; k++) fort.add(x + (w > d ? k * w * 0.2 : 0), gy + s.h / 2, z + (w > d ? 0 : k * d * 0.2), w > d ? 0.06 : w + 0.04, s.h - 0.1, w > d ? d + 0.04 : 0.06, 0x2a2a2a);
     }
+    // The flag in front of the HQ.
+    const fl = city.base.flag;
+    const fy = city.terrain(fl.x, fl.z);
+    fort.add(fl.x, fy + 5, fl.z, 0.14, 10, 0.14, 0xc9ccc4);
+    fort.add(fl.x + 1.1, fy + 9.2, fl.z, 2.1, 1.3, 0.04, 0x2e5e3a);
     const door = city.base.barracksDoor;
     fort.add(door.x - 0.75, city.terrain(door.x, door.z) + 1.05, door.z, 0.08, 2.1, 1.2, 0x2f3128);
     const lamps = new BoxBatch();

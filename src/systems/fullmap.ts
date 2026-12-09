@@ -229,6 +229,14 @@ export class FullMap {
         const w = river[k];
         if (w) label('River Wend', (w.box.minX + w.box.maxX) / 2, (w.box.minZ + w.box.maxZ) / 2, '#9fe8ff');
       }
+      // The civic landmarks, the roundabouts and the boulevard.
+      for (const l of sim.city.landmarks) label(l.name, (l.site.minX + l.site.maxX) / 2, (l.site.minZ + l.site.maxZ) / 2, '#f1e2c0');
+      for (const r of sim.city.roundabouts) label(r.name, r.x, r.z - r.outer - 10, '#e8e2d4');
+      for (const bv of sim.city.boulevards) {
+        const a = bv.pts[1] ?? bv.pts[0];
+        const b = bv.pts[2] ?? bv.pts[bv.pts.length - 1];
+        label(bv.name, (a.x + b.x) / 2, (a.z + b.z) / 2, '#e8e2d4');
+      }
     }
 
     // Legend and help.

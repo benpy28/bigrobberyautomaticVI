@@ -12,7 +12,7 @@
  *     between their bridges, lakes have bays and islands.
  *   - Districts are colour-coded and change building style.
  */
-import { FENCE_HEIGHT, MilitaryBase, planBase } from './military';
+import { baseGround, FENCE_HEIGHT, fencePieces, MilitaryBase, planBase } from './military';
 import { Rng } from '../core/rng';
 import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
@@ -247,7 +247,7 @@ export interface Superblock {
  * staggered), paving (pedestrian streets), a civic landmark's site (`civic`, built over), or a
  * cul-de-sac (`culdesac`: road part way, a turning circle, then a footpath).
  */
-export type ClosedKind = 'park' | 'plaza' | 'civic' | 'culdesac';
+export type ClosedKind = 'park' | 'plaza' | 'civic' | 'culdesac' | 'base';
 
 /** Travel direction for the lights: along Z, along X, or a diagonal boulevard. */
 export type TravelAxis = 'x' | 'z' | 'd';
@@ -466,6 +466,8 @@ export class City {
   readonly closed = new Map<string, ClosedKind>();
   /** Intersections with every approach closed (inside a superblock): `${i},${j}`. */
   private readonly deadJunctions = new Set<string>();
+  /** The dead junctions inside Fort Bayview (closedAreas gives them as 'base'). */
+  private readonly baseJunctions = new Set<string>();
   /** Roundabouts (roadPlan.ts ROUNDABOUTS). */
   readonly roundabouts: Roundabout[] = [];
   /** Diagonal boulevards. */
@@ -507,11 +509,19 @@ export class City {
     this.planSuperblocks();
     this.planStreets();
     this.generateBlocks(rng);
-    // Fort Bayview takes the north-west corner block: clear what was built there
-    // (the block is still generated, so the rest of the city doesn't change).
+    // Fort Bayview takes the blocks in the south-west corner: the streets between them are closed and
+    // what was built there is cleared (the blocks are still generated, so the rest of the city doesn't change).
     this.base = planBase(this.blocks);
     if (this.base) {
-      const y = this.base.block.box;
+      const F = this.base.blocks;
+      for (let i = F.bx0 + 1; i <= F.bx1; i++) for (let j = F.bz0; j <= F.bz1; j++) this.closed.set(`x${i},${j}`, 'base');
+      for (let j = F.bz0 + 1; j <= F.bz1; j++) for (let i = F.bx0; i <= F.bx1; i++) this.closed.set(`z${j},${i}`, 'base');
+      for (let i = F.bx0 + 1; i <= F.bx1; i++)
+        for (let j = F.bz0 + 1; j <= F.bz1; j++) {
+          this.deadJunctions.add(`${i},${j}`);
+          this.baseJunctions.add(`${i},${j}`);
+        }
+      const y = this.base.area;
       for (let i = this.buildings.length - 1; i >= 0; i--) {
         const b = this.buildings[i].box;
         if (b.maxX > y.minX && b.minX < y.maxX && b.maxZ > y.minZ && b.minZ < y.maxZ) this.buildings.splice(i, 1);
@@ -605,7 +615,7 @@ export class City {
     }
     this.planSolids();
     if (this.base) {
-      for (const f of this.base.fences) {
+      for (const f of this.base.fences.flatMap((q) => fencePieces(q))) {
         const g = this.terrain((f.minX + f.maxX) / 2, (f.minZ + f.maxZ) / 2);
         this.solids.push({ box: f, minY: g - 1, maxY: g + FENCE_HEIGHT, kind: 'wall', building: -1, color: 0x7d8471, glow: 0, collide: true });
       }
@@ -787,7 +797,8 @@ export class City {
     const built = (b: Block | undefined) => !!b && !b.park && !b.lake && !b.band && b.sb === undefined && b !== this.base?.block && b.landmark === undefined && b.cut === undefined;
     // (Stretches already planned as something else stay as they are: cul-de-sacs, one-way lanes, landmark sites.)
     const free = (key: string) => !this.closed.has(key) && !this.oneWay.has(key);
-    const near = (b: Block) => this.base && Math.abs(b.bx - this.base.block.bx) <= 1 && Math.abs(b.bz - this.base.block.bz) <= 1;
+    const F = this.base?.blocks;
+    const near = (b: Block) => !!F && b.bx >= F.bx0 - 1 && b.bx <= F.bx1 + 1 && b.bz >= F.bz0 - 1 && b.bz <= F.bz1 + 1;
     const cands: { key: string; a: Block; b: Block }[] = [];
     for (let i = 1; i < BLOCKS; i++) {
       if (this.roadsX[i].avenue || i === CABLE_CAR_ROAD) continue;
@@ -851,7 +862,7 @@ export class City {
       const [i, j] = key.split(',').map(Number);
       const X = this.roadsX[i];
       const Z = this.roadsZ[j];
-      out.push({ kind: 'park', box: { minX: X.c - X.width / 2, maxX: X.c + X.width / 2, minZ: Z.c - Z.width / 2, maxZ: Z.c + Z.width / 2 } });
+      out.push({ kind: this.baseJunctions.has(key) ? 'base' : 'park', box: { minX: X.c - X.width / 2, maxX: X.c + X.width / 2, minZ: Z.c - Z.width / 2, maxZ: Z.c + Z.width / 2 } });
     }
     return out;
   }
@@ -1311,7 +1322,7 @@ export class City {
     // Closed streets: a double row of trees and benches down pedestrian streets, trees on the park lawns.
     for (const a of this.closedAreas()) {
       // (Landmark sites are built over; cul-de-sac footpaths get their trees in dressPlan.)
-      if (a.kind === 'civic' || a.kind === 'culdesac') continue;
+      if (a.kind === 'civic' || a.kind === 'culdesac' || a.kind === 'base') continue;
       const b = a.box;
       const alongZ = b.maxZ - b.minZ > b.maxX - b.minX;
       const len = alongZ ? b.maxZ - b.minZ : b.maxX - b.minX;
@@ -1436,7 +1447,11 @@ export class City {
     // Corners of every block (inside the sidewalk) linked along the edges and across crosswalks.
     // Inside a superblock lake only the shore path is walkable.
     const lakes = this.superblocks.filter((q) => q.kind === 'lake').map((q) => this.superblockInner(q));
-    const wet = (x: number, z: number) => lakes.some((l) => x > l.minX - 0.5 && x < l.maxX + 0.5 && z > l.minZ - 0.5 && z < l.maxZ + 0.5);
+    // (Nor inside Fort Bayview's wire: the pavement round it is.)
+    const fort = this.base?.yard;
+    const wet = (x: number, z: number) =>
+      lakes.some((l) => x > l.minX - 0.5 && x < l.maxX + 0.5 && z > l.minZ - 0.5 && z < l.maxZ + 0.5) ||
+      (!!fort && x > fort.minX - 1 && x < fort.maxX + 1 && z > fort.minZ - 1 && z < fort.maxZ + 1);
     const idx = this.pedCorner;
     const inset = PED_INSET;
     const link = (a: number | undefined, b: number | undefined): void => {
@@ -2280,6 +2295,8 @@ export class City {
     const w = this.waterAt(x, z);
     const bridge = !!w && this.isBridge(x, z);
     if (w && !bridge) return 'water';
+    const fa = this.base?.area;
+    if (fa && x > fa.minX && x < fa.maxX && z > fa.minZ && z < fa.maxZ) return baseGround(this.base!, x, z);
     const plan = this.planRoad(x, z);
     if (plan === 2) return 'grass';
     if (plan === 1 || (plan === 0 && this.isOnRoad(x, z))) return bridge && w!.kind === 'river' ? 'metal' : 'asphalt';

@@ -144,6 +144,34 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
     out across the beach at its mouth); lakes and ponds are seeded blobs with bays. Boats moor at
     `city.berths(w, n, ...)` and you step ashore at the nearest dry, clear spot within `LANDING_REACH`.
+    **The grid is broken up** (`src/world/roadPlan.ts`, fixed like the superblocks, laid out by
+    `planStreets` / `applyPlan` / `planTraffic` / `planPedGraph` in city.ts with their own Rng streams, so
+    the rest of the city is unchanged; `tests/roundabout.test.ts`, `tests/cityplan.test.ts`):
+    - Five **roundabouts** (`ROUNDABOUTS`, `city.roundabouts`) at avenue crossings: a kerbed, planted island
+      (`RB_ISLAND` 7 m, `raisedAt`, grass; a fountain / statue / obelisk solid in the middle), a one-way
+      ring of 8 nodes (`RB_NODES`, island on the driver's left, `city.ringOf`), no lights
+      (`lightPhases` 0). Arms join at `mergeA` and leave at `exitA` (`LaneSpec`s in `city.laneSpecs`:
+      `laneGeometry` reads them first; ring edges carry a `RingArc` and progress is by angle).
+      Traffic slows to `RB_SPEED`, gives way at the line to anything on the ring coming round
+      (`ringTrafficFor`, brakingFor `'yield'`), follows the circle (no grid turn arcs, overtaking or
+      going round people on the ring), signals right before its exit; police A* uses the same edges
+      (no turn penalty on the ring). Pedestrians cross the arms set back `RB_CROSSING` m on a gap in
+      traffic. No parking near them (`noParking`).
+    - **The Parade**, a diagonal boulevard (`BOULEVARDS`): its own traffic edges across four junctions
+      (5/6-way, three light phases: `LIGHT_CYCLE_3`, axis `'d'`; `TravelAxis`), 18 m with 5 m walks; the
+      buildings it cut through were removed and the cut blocks refilled with frontages facing it
+      (still walk-in). `city.signals()` lists every signal head (one-way and diagonal approaches too).
+    - **Civic landmarks** (`LANDMARKS`, `city.landmarks`): City Hall with its plaza, the Westgate Law
+      Courts, Central Station (forecourt), Dogpatch Arena, the Crest Galleria (car park) and Wend General
+      Hospital (a hospital location). Each spans two blocks and the street between (closed: `'civic'`),
+      is a real walk-in building (`landmarkInterior`) and is labelled on the full map.
+    - Cul-de-sacs (`CULDESACS`: a road stub with a turning bulb, footpath beyond), staggered junctions
+      (`STAGGERS`: a side street closed on one side so it jogs) and one-way old-town lanes (`ONE_WAY`,
+      `city.oneWay`). Off-grid road and paving queries go through `planRoad` / `planPaved` behind a 16 m
+      cell mask (`planMask`), so `isOnRoad` stays cheap.
+    - Drawn: `src/render/planPaint.ts` (ground canvas on Low/High, the mask on Ultra), the Ultra ground
+      shader's plan uniforms (fixed array sizes: the program never changes), `landmarks.ts` (civic
+      buildings and monuments), the minimap (discs, the boulevard, landmark squares).
   - `coast.ts` — the coast is a curve, not the line `beach.maxX`: `city.coastX(z)` (= `beach.maxX` +
     `coastOffset(z)`): Gull Head (a broad headland with a hill, in the north), Rook Point (a rocky point
     in the south), Shell Cove and Driftwood Cove, a long gentle wave; it stays put round the pier and
@@ -177,7 +205,8 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   cars (paved roads hold them straight, so a pursuer handles like the car it chases); ambient traffic feels it
   everywhere and steers against it (`steerTowards`' slope hold, sized by `sideSlope`).
 - `src/ai/` — `traffic.ts` (right-hand lanes, lights, obstacle braking, panic, unstick, pull over
-  for sirens). No gridlock (`tests/gridlock.test.ts`, watch helper `tests/helpers/gridlock.ts`): a car waits at
+  for sirens; a car crawling while pointing well away from its edge for `LOST_AFTER` s, e.g. swerved into a
+  side street, takes the street it is in: `rehome`). No gridlock (`tests/gridlock.test.ts`, watch helper `tests/helpers/gridlock.ts`): a car waits at
   the line while its exit past the junction is queued (`exitBlocked`, brakingFor `'box'`; not for a car waiting on
   us); two stopped cars in each other's way (nose to nose, or across each other in the box, e.g. opposing left
   turns) are a standoff: `givesWay` picks the one to back off and hold (sirens, police and the player go first, then
@@ -629,13 +658,21 @@ Shown as a single subtitle line. All lines are original; add more freely (keep t
 
 ## The army
 
-`src/world/military.ts`: Fort Bayview takes the south-west corner block (its buildings are generated then
-cleared so the rest of the city is unchanged): chain-link fence with a south gate, guard booth, two parked
-tanks. Guarded but breachable (`src/ai/army.ts`, `sim.stepGarrison`, `tests/fortguard.test.ts`): four corner
-towers (guard on top at `TOWER_TOP`; the gate pair watch the street, the back pair the yard; long narrow cones
-sweeping a little), posted guards at the gate (all round), the tanks and the helipad, two patrols walking the
-inside of the fence; the barracks, containers and sandbag walls are solids (cover from sight and rounds); a
-gap in the west fence where the wire is down, hidden behind the barracks. Each guard has its own cone and
+`src/world/military.ts`: Fort Bayview covers the four by two blocks in the south-west corner (`FORT_BLOCKS`,
+`base.area`; a ~290 x 122 m yard): the streets between them are closed (`'base'`), what was built there is
+cleared (still generated, so the rest of the city is unchanged), no pedestrian paths inside the wire. Chain-link
+fence (cut into pieces that follow the slope: `fencePieces`) with the main gate south and a rear gate east onto
+the avenue, guard booth; three rows of barracks (west), the HQ with its flag and the parade ground with a
+reviewing stand (middle), the fuel depot and the firing range (shelter, targets, berm) by the main gate, the
+motor pool (three tanks, three army utility trucks, the workshop), two hangars, the helipad and a container
+stack (east); internal roads (spine and cross road), aprons and the range are painted on the ground and are
+real surfaces (`baseGround`). Guarded but breachable (`src/ai/army.ts`, `sim.stepGarrison`,
+`tests/fortguard.test.ts`): six towers (four corners, two mid-fence; guard on top at `TOWER_TOP`; the main gate
+pair watch the street, the rest the yard; long narrow cones sweeping a little), posted guards at both gates (all
+round), the tanks, the helipad, the fuel depot and the HQ (`post`), four patrols (two round the inside of the
+fence one each way, two inner loops that never come over to the west); every structure is a solid (cover from
+sight and rounds; the test checks none overlap a gate, a post, a patrol leg, a parking spot or the helipad); a
+gap in the west fence where the wire is down, hidden behind the middle row of barracks. Each guard has its own cone and
 range (`SOLDIER_SIGHT`); at night they see `NIGHT_SIGHT` as far except in a floodlight's pool. Seen inside the
 wire, a guard's awareness builds (faster up close) and drains out of sight; at 1, or a guard sees a body in
 the yard, is hit and still up, or sees you commit a crime at the fort (inside the wire or within 10 m of it;
@@ -643,8 +680,8 @@ a scuffle down the street is the police's business): the alarm (`sim.baseAlarm`)
 trespass rule; a live fix if they saw you), four reinforcements out of the barracks door then one every 8 s
 (up to 8), and every soldier fights (traced rounds; tower guards from the tower). Shots they hear (within
 `SOLDIER_HEAR`) send them to look, no alarm: a guard dropped with one round unseen (a tower: the body stays up
-there) is one fewer. The garrison is posted while you're within 300 m (own Rng stream: the main one never
-shifts), stood down past 450 m, and a dead guard's slot refills only once you've gone. Floodlights are drawn
+there) is one fewer. The garrison is posted while you're within 300 m of the wire (`fortDistance`; own Rng stream: the main one never
+shifts), stood down past 450 m from it, and a dead guard's slot refills only once you've gone. Floodlights are drawn
 (mast lamp heads; High/Low: an additive pool disc of the sim's radius; Ultra: a lamp in `lampHeads` over the
 pool, so the ground shader and pooled point lights light it). The alarm ends with the stars. Getting into a
 tank = 4 stars at once. Your tank:

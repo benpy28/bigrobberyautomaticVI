@@ -45,6 +45,7 @@ export const SOLDIER_SIGHT: Record<SoldierRole, { range: number; fov: number }> 
   gate: { range: 50, fov: (220 * Math.PI) / 180 },
   tanks: { range: 45, fov: (140 * Math.PI) / 180 },
   helipad: { range: 45, fov: (140 * Math.PI) / 180 },
+  post: { range: 45, fov: (140 * Math.PI) / 180 },
   patrol: { range: 35, fov: (120 * Math.PI) / 180 },
   reserve: { range: 50, fov: (160 * Math.PI) / 180 },
 };

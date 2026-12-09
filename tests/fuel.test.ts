@@ -150,7 +150,10 @@ describe('parked cars and hot-wiring', () => {
       const x = a.x + (b.x - a.x) * f;
       const z = a.z + (b.z - a.z) * f;
       const blk = blockAt(x, z);
-      if (!blk || blk.park || blk.lake || blk.sb !== undefined || blk === city.base?.block) continue;
+      // (The army base is the corner four by two blocks now, its inner streets closed: city.base.blocks.)
+      const F = city.base?.blocks;
+      const fort = !!blk && !!F && blk.bx >= F.bx0 && blk.bx <= F.bx1 && blk.bz >= F.bz0 && blk.bz <= F.bz1;
+      if (!blk || blk.park || blk.lake || blk.sb !== undefined || fort) continue;
       let best = Infinity;
       for (const s of spots) best = Math.min(best, Math.hypot(s.x - x, s.z - z));
       const av = city.roadsX.some((r) => r.avenue && Math.abs(x - r.c) < r.width / 2 + 6) || city.roadsZ.some((r) => r.avenue && Math.abs(z - r.c) < r.width / 2 + 6);

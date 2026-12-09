@@ -10,15 +10,24 @@ const run = (sim: Simulation, s: number, f: Partial<InputFrame> = {}) => {
 };
 
 describe('Fort Bayview', () => {
-  it('a fenced base with a gate and two parked tanks', () => {
+  it('a fenced base over four by two blocks with two gates, three parked tanks and three army trucks', () => {
     const sim = new Simulation(41);
     const base = sim.city.base!;
     expect(base).not.toBeNull();
-    // North, east, the south pair either side of the gate, the west pair either side of the breach.
-    expect(base.fences.length).toBe(6);
+    // (It was one block: 60 x 52 m inside the wire. Now the corner four by two blocks: ~290 x 122 m.)
+    expect(base.yard.maxX - base.yard.minX).toBeGreaterThan(250);
+    expect(base.yard.maxZ - base.yard.minZ).toBeGreaterThan(110);
+    // North; the east pair either side of the rear gate; the south pair either side of the main gate;
+    // the west pair either side of the breach.
+    expect(base.fences.length).toBe(7);
     const tanks = sim.vehicles.filter((v) => v.spec.kind === 'tank');
-    expect(tanks.length).toBe(2);
+    expect(tanks.length).toBe(3);
     for (const t of tanks) expect(insideBase(base, t.x, t.z)).toBe(true);
+    const lorries = sim.vehicles.filter((v) => v.spec.kind === 'guard' && insideBase(base, v.x, v.z));
+    expect(lorries.length).toBe(3);
+    // The rear gate is open too.
+    const r = base.rearGate;
+    expect(sim.city.lineOfSight(r.x - 5, r.z, r.x + 5, r.z)).toBe(true);
     // The fence is solid; the gate is open.
     const g = base.gate;
     expect(sim.city.lineOfSight(g.x, g.z - 5, g.x, g.z + 5)).toBe(true);
@@ -30,8 +39,16 @@ describe('Fort Bayview', () => {
     const tank = sim.vehicles.find((v) => v.spec.kind === 'tank')!;
     sim.player.x = tank.x + 3;
     sim.player.z = tank.z;
-    run(sim, 6);
+    // (Kept alive: this is about the alarm and the tank, not surviving it. Seeded runs where the
+    // garrison's first rounds killed you before you reached the hatch made it a test of luck.)
+    let hurt = false;
+    for (let i = 0; i < 6 * 60; i++) {
+      sim.step(emptyInput(), DT);
+      if (sim.player.health < 100) hurt = true;
+      sim.player.health = 100;
+    }
     expect(sim.wanted.stars).toBeGreaterThanOrEqual(3);
+    expect(hurt).toBe(true);
     sim.step({ ...emptyInput(), interact: true }, DT);
     run(sim, 1.5);
     expect(sim.playerVehicle).toBe(tank);
@@ -87,5 +104,6 @@ describe('the army joins the hunt', () => {
     expect(sent.length).toBeGreaterThan(0);
     expect(first).toBeGreaterThanOrEqual(BARRICADE_DELAY);
     for (const s of sent) expect(dist(s.x, s.z, s.px, s.pz)).toBeGreaterThan(100);
-  });
+    // (~55 s of play stepped: 29-35 s alone, over a minute with the suite running in parallel.)
+  }, 180_000);
 });

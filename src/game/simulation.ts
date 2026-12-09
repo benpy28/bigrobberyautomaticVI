@@ -27,7 +27,7 @@ import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/spe
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
-import { insideBase } from '../world/military';
+import { fortDistance, insideBase } from '../world/military';
 import { awarenessRate, darkAt, floodlit, hear, newSoldier, reserveSoldier, SOLDIER_HEAR, SOLDIER_SIGHT, soldierCanSee, stepSoldierCalm, AWARE_DRAIN, NOISE_TIME } from '../ai/army';
 import { isBoat, stepBoat, WATER_Y } from '../vehicle/boat';
 import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
@@ -542,6 +542,13 @@ export class Simulation {
         tk.driver = 'none';
         this.keyed.add(tk.id);
         this.moored.add(tk.id); // never despawns
+      }
+      // Army utility trucks in the motor pool beside them (parked, keys in: not a police unit).
+      for (const t of this.city.base.truckSpots) {
+        const tr = this.spawnVehicle('guard', t.x, t.z, t.heading);
+        tr.driver = 'none';
+        this.keyed.add(tr.id);
+        this.moored.add(tr.id);
       }
       for (const s of this.city.base.heliSpots) this.milHelis.push(this.parkedMilHeli(s.x, s.z, s.heading));
     }
@@ -5350,16 +5357,15 @@ export class Simulation {
   }
 
   /**
-   * Fort Bayview (army.ts): the garrison in its slots while you're within 300 m (towers, posts,
+   * Fort Bayview (army.ts): the garrison in its slots while you're within 300 m of the wire (towers, posts,
    * patrols; nobody pops in closer than that), what they see (awareness builds while one can see you
    * inside the wire; at 1 the alarm), bodies they find, and the alarm: three stars (the trespass
    * rule), reinforcements out of the barracks, every soldier fights. It ends with the stars.
    */
   private stepGarrison(dt: number): void {
     const base = this.city.base!;
-    const bx = (base.yard.minX + base.yard.maxX) / 2;
-    const bz = (base.yard.minZ + base.yard.maxZ) / 2;
-    const near = dist(bx, bz, this.px, this.pz);
+    // (How far you are from the wire, 0 inside: the fort is ~290 m across.)
+    const near = fortDistance(base, this.px, this.pz);
     if (this.baseAlarm && this.wanted.stars === 0) {
       this.baseAlarm = false;
       this.reserves = 0;
@@ -7726,9 +7732,10 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      // The garrison stays while you are anywhere near the fort (it is only posted within 300 m, past
-      // the 250 m people are drawn to), and goes once you are well away: nobody simulated city-wide.
-      if (p.soldier && p.soldier.slot >= 0) return d < 450 && (p.alive || p.deadTime < 400);
+      // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
+      // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
+      // wire): nobody simulated city-wide.
+      if (p.soldier && p.soldier.slot >= 0) return fortDistance(this.city.base!, this.px, this.pz) < 450 && (p.alive || p.deadTime < 400);
       if (p.role === 'cop' && p.alive && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
       if (!p.alive) {
         const body = this.bodies.get(p.id);

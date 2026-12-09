@@ -329,11 +329,14 @@ describe('Simulation realism', () => {
     const { mayCross } = await import('../src/ai/peds');
     const sim = new Simulation(6);
     const g = sim.city.peds;
-    // Find a crossing edge (between two blocks along X).
+    // Find a crossing edge (between two blocks along X) over a street that's open to traffic. (The
+    // first one used to be by the south-west corner block; since the army base took the corner four by
+    // two blocks the street there is closed, and crossing a closed street needs no lights.)
     let from = -1;
     let to = -1;
     for (const n of g.nodes) for (const m of g.neighbours(n.id)) {
-      if (Math.floor(n.gx / 2) !== Math.floor(g.nodes[m].gx / 2) && from < 0) {
+      const open = sim.city.isOnRoad((n.x + g.nodes[m].x) / 2, (n.z + g.nodes[m].z) / 2);
+      if (open && Math.floor(n.gx / 2) !== Math.floor(g.nodes[m].gx / 2) && from < 0) {
         from = n.id;
         to = m;
       }
