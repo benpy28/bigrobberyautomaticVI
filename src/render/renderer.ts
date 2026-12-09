@@ -47,6 +47,7 @@ import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
 import { programReport, shaderWatch } from './shaderWatch';
+import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { admitBuild, applyLod, LOD_MATERIALS, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
@@ -142,14 +143,15 @@ export class GameRenderer {
   /** Ultra "cinematic mode" (C): letterbox, no HUD, longer lens, shallower focus. */
   cinematic = false;
   private bars = 0;
-  private focusDist = 6;
+  /** The depth of field's focus (focusPull.ts: held, racked only on a lasting change). */
+  private focus = newFocusPull(6);
+  private subjV = new THREE.Vector3();
   private pivotV = new THREE.Vector3();
   private dirV = new THREE.Vector3();
   private desiredV = new THREE.Vector3();
   private lookV = new THREE.Vector3();
   private aimV = new THREE.Vector3();
   private indoor = 0;
-  private boomLen = 4.4;
   private aimDist = 20;
   private lastHeading = 0;
   /** Cars and interiors past these distances aren't drawn. */
@@ -1124,7 +1126,6 @@ export class GameRenderer {
     const clear = this.boom(pivot.x, pivot.y, pivot.z, dir.x, dir.y, dir.z, dist);
     this.armPull = easePull(Math.min(this.armPull, dist), dist - clear, dt);
     const len = Math.max(0.2, Math.min(clear, dist - this.armPull));
-    this.boomLen = len;
     const desired = this.desiredV.copy(pivot).addScaledVector(dir, len);
     desired.y = Math.max(desired.y, this.sim.city.groundHeight(desired.x, desired.z) + 0.4);
     if (v) {
@@ -1310,15 +1311,26 @@ export class GameRenderer {
     }
     if (this.cine) {
       // Focus: the crosshair target when aiming, otherwise the player or their car.
-      const wantFocus = aiming && !sim.playerVehicle ? this.aimDist : this.boomLen + (sim.playerVehicle ? 0.5 : 0);
-      this.focusDist = damp(this.focusDist, wantFocus, 6, frameDt);
+      // The subject's real depth along the view (the chase cam lags, the arm pulls in), not the boom
+      // length; held and racked like a focus puller so a passing car or post never makes it hunt.
+      const aimFocus = aiming && !sim.playerVehicle;
+      let wantFocus = this.aimDist;
+      if (!aimFocus) {
+        const sv = sim.playerVehicle;
+        const sp = sv ? this.vPose(sv) : this.playerPose();
+        const subj = this.subjV.set(sp[0], sp[1] + (sv ? sv.spec.height * 0.5 : 1.3), sp[2]).sub(this.camera.position);
+        wantFocus = Math.max(0.5, subj.dot(this.lookV.set(0, 0, -1).applyQuaternion(this.camera.quaternion)));
+      }
+      const jump = this.camera.position.distanceToSquared(this.lastCamPos) > 60 * 60;
+      if (jump) resetFocus(this.focus, wantFocus);
+      stepFocus(this.focus, wantFocus, frameDt, aimFocus ? FOCUS_AIM : FOCUS_CALM);
       this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
       this.psky!.prepare(this.renderer);
       this.updateLampLights(this.sky.night, frameDt);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       const pv = sim.playerVehicle;
       // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
-      if (this.camera.position.distanceToSquared(this.lastCamPos) > 60 * 60) this.cine.resetExposure();
+      if (jump) this.cine.resetExposure();
       this.lastCamPos.copy(this.camera.position);
       this.renderer.shadowMap.needsUpdate = true;
       this.cityShadow?.planFrame(this.camera);
@@ -1327,7 +1339,7 @@ export class GameRenderer {
         speed: pv ? clamp((speed(pv) - 12) / 40, 0, 1) : 0,
         night: this.sky.night,
         wet: w.kind === 'rain' ? w.intensity : 0,
-        focus: this.focusDist,
+        focus: this.focus.dist,
         dof: this.cinematic ? 2.4 : 1,
         motion: aiming && !pv ? 0 : pv ? 0.6 : 0.25,
         bars: this.bars,
