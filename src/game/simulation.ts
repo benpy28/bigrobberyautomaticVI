@@ -75,6 +75,7 @@ import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
 import { StreetEventRun } from './streetEventRun';
 import { ServiceRun } from './serviceRun';
+import { distToBody, needsRepair, REPAIR_REACH, repairVehicle } from '../vehicle/repair';
 import { RaceRun } from './raceRun';
 import type { HeistSave } from '../systems/heists';
 import { HeistRun } from './heistRun';
@@ -6648,9 +6649,8 @@ export class Simulation {
       p.health = PLAYER_MAX_HEALTH;
       this.notify('Patched up. Try not to come back.');
     } else if (v) {
-      v.health = v.spec.maxHealth;
-      v.damage = { front: 0, rear: 0, left: 0, right: 0 };
-      v.burning = 0;
+      // Everything: bodywork and parts, tyres, glass, bullet holes, the tank.
+      repairVehicle(v);
       const colors = [0x111827, 0xffffff, 0x8d99ae, 0x1d3557, 0x7f1d1d, 0x14532d, 0xd4a373];
       v.color = colors[(colors.indexOf(v.color) + 1 + this.rng.int(0, colors.length - 2)) % colors.length];
       const wasHot = this.hotVehicles.delete(v.id);
@@ -8198,6 +8198,26 @@ export class Simulation {
    * (and the item is kept) if it would do nothing now: a first aid kit at full health, a vest no
    * better than the one you're wearing, a repair kit with no car of yours about.
    */
+  /** The car a repair kit would fix: on foot, right beside it (REPAIR_REACH); your last car first. */
+  repairable(): VehicleState | null {
+    if (this.mode.mode !== 'onFoot' || this.riding || this.player.swimming || this.metro || this.climbing) return null;
+    const p = this.player;
+    const last = this.vehicleById(this.lastVehicleId);
+    const ok = (v: VehicleState) => v.alive && v.spec.kind !== 'cablecar' && Math.abs(v.y - p.y) < 2 && distToBody(v, p.x, p.z) < REPAIR_REACH;
+    if (last && ok(last)) return last;
+    let best: VehicleState | null = null;
+    let bd = Infinity;
+    for (const v of this.vehicles) {
+      if (!ok(v)) continue;
+      const d = distToBody(v, p.x, p.z);
+      if (d < bd) {
+        bd = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
   private useItem(id: string): boolean {
     const p = this.player;
     const last = this.vehicleById(this.lastVehicleId);
@@ -8250,18 +8270,21 @@ export class Simulation {
         else this.notify('Scratcher: nothing. Of course');
         break;
       }
-      case 'repair':
-        if (!last || !last.alive) {
-          this.notify('No car of yours to repair');
+      case 'repair': {
+        // Only standing right beside the car (your last one if it's there, else the nearest).
+        const car = this.repairable();
+        if (!car) {
+          this.notify(this.mode.mode !== 'onFoot' ? 'Get out and stand by the car to use the repair kit' : 'Stand right next to the car to use the repair kit');
           return false;
         }
-        last.health = last.spec.maxHealth;
-        last.burning = 0;
-        // New panels, bumpers, mirrors and lamps.
-        last.parts.fill(0);
-        last.dragging = 0;
-        this.notify(`${last.spec.label} repaired`);
+        if (!needsRepair(car)) {
+          this.notify('Nothing to fix on it');
+          return false;
+        }
+        repairVehicle(car);
+        this.notify(`${car.spec.label} repaired`);
         break;
+      }
       case 'nitro':
         if (!last || !last.alive) {
           this.notify('No car of yours to fill with nitro');
