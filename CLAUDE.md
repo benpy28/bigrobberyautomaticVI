@@ -591,9 +591,32 @@ New features must not crowd the screen. The HUD shows only what matters right no
 stars, one objective line, one context prompt, minimap). The minimap uses drawn symbols, not letters
 (`src/systems/mapDraw.ts`), and only shows places nearby: inside the circle, plus the nearest of each kind
 within 230 m pinned small to the rim (`nearbyPlaces` in `mapIcons.ts`, pure + tested). M opens the full city
-map (`fullmap.ts`: pauses the game, mouse pans, wheel zooms, legend); N mutes. Status icons (hunger, tiredness, buffs) appear
+map (`fullmap.ts`: pauses the game and lets the mouse go, drag pans, wheel zooms, legend); N mutes. Status icons (hunger, tiredness, buffs) appear
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
 lives in the inventory screen (I / Tab).
+
+## Guide and waypoints
+
+- **Guide** (phone app, first on the home screen): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table
+  (`GUIDE`) of every activity and service in five groups (money, activities, shops & services, getting around,
+  staying alive & the police): 1-4 plain lines each (keys, hours / requirements, risks) and either `where` (a query
+  over the sim's own data: locations, dens, chop shops, race meets with "open now", heist targets, ATMs, diners,
+  homes for sale, bus stops, metro, moored boats, fire escapes, gang corners, the fort; `fishingSpots`: a dry spot on
+  the nearest shore of each body of water and the beach) or `noPlace` (a phone app, "anywhere"). The phone shows
+  the nearest three with distances; Enter (or tap twice) sets / clears the waypoint on one. When a feature is
+  added, changed or removed, update its entry; the test fails on entries with no place and on removed features.
+- **Waypoint**: `sim.waypoint` (one; `setWaypoint` / `clearWaypoint`; UI state that nothing in the game reads, so
+  the phone and the paused map set it directly; saved). Cleared within 10 m. It is the objective line, the world
+  beam and the minimap marker whenever no job / activity objective is up (`activityObjective`). Drawn as a pin
+  (`drawWaypointPin`) on the full map and the minimap (held on the rim off the circle); while you drive the minimap
+  draws the road route (`src/systems/gps.ts`: A* on `city.traffic`, recomputed at most every `REROUTE` 1.5 s).
+- **Full map** (M): click / tap a symbol (waypoint named after it) or any spot (waypoint there); click it again to
+  clear. Legend rows (every `ICON_KINDS` kind: shops by counter kind, contract dens, chop shops, race meets, heist
+  targets...) toggle that kind on the map (remembered: `bra6-map-hidden`). Pointer-locked, a click acts on the
+  centre cross (`input.consumeMousePress`).
+- **Place hints** (`guideHints.ts`, pure + tested): the first time you pass within `HINT_RANGE` of a kind of place,
+  one notice line says what it is and points at the Guide; one per kind ever (`bra6-hints-seen`), at most one per
+  `HINT_GAP` s, never while wanted. Settings > HUD > Place hints.
 
 ## Conversations
 
