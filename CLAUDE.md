@@ -208,7 +208,9 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   On-foot collision is `src/core/footCollision.ts` (`sim.footWorld`): every collider is a box with a top (solids,
   planters/benches, cars as body + cabin from `vehicle/bodyBox.ts`, whose drawn heights bullets and seated occupants use
   too), sub-stepped, 0.35 m step-ups, you stand on tops, sprinting/jumping into 0.5-1.3 m with room beyond vaults
-  (`player.vault`) and a jump at a car roof climbs onto it.
+  (`player.vault`) and a jump at a car roof climbs onto it. A vault still under way is dropped the moment anything takes
+  you off your feet (a car, the bus, the metro, a ladder, the water): left on you it resumed when you next walked,
+  carrying you back to where it began (`tests/exitteleport.test.ts`).
   Magazines (`src/player/magazine.ts`, `MAGAZINES`): reserve ammo is unlimited, each gun has a realistic mag and
   reload time (pump shotgun loads shell by shell, fire interrupts); R reloads on foot (radio only in a vehicle), firing
   empty auto-reloads; switching / vehicles / knockdown / swimming cancel. Officers and armed NPCs reload too (per-id,

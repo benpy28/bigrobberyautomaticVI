@@ -200,6 +200,8 @@ export function stepPlayerOnFoot(p: PlayerState, input: InputFrame, dt: number, 
     return;
   }
   if (p.swimming && city) {
+    // In the water a vault is over (left pending it would carry you back to where it began once ashore).
+    p.vault = undefined;
     stepSwim(p, input, dt, city);
     return;
   }

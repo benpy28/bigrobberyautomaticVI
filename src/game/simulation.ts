@@ -1674,6 +1674,9 @@ export class Simulation {
     const v = this.vehicleById(this.mode.vehicleId);
     // Getting in a car, onto the bus or the metro, or climbing: hands busy, the reload stops.
     if (p.reload && (this.mode.mode !== 'onFoot' || this.metro || this.climbing || this.riding)) cancelReload(p, this.onGun);
+    // ...and a vault under way is over. Left on you it was only stepped again on foot, wherever that was:
+    // F mid-vault, drive across town, get out and you were carried back along the old vault (where you got in).
+    if (p.vault && (this.mode.mode !== 'onFoot' || this.metro || this.climbing || this.riding)) p.vault = undefined;
     switch (this.mode.mode) {
       case 'onFoot': {
         if (this.metro) {
