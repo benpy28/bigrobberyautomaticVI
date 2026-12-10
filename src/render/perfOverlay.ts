@@ -333,7 +333,13 @@ export class DebugScreen {
         .finally(() => (this.censusBusy = false));
     }
     this.text.textContent = lines.join('\n');
-    this.world.textContent = this.worldLines().join('\n');
+    // (a throw here used to skip resetWindow: the world lines froze at their last good values
+    // while the top lines averaged over an ever-growing window)
+    try {
+      this.world.textContent = this.worldLines().join('\n');
+    } catch (e) {
+      this.world.textContent = `world lines failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
     Object.assign(this.stats, {
       fps: 1000 / frameMs, frameMs, worstMs: this.worst.ms, bound, sim: a('sim'), view: a('view'), shadow: a('shadow'), scene: a('scene'), post: a('post'), hud: a('hud'), other: a('other'), wait,
       steps: this.stepsAcc / n, calls: this.calls / n, tris: this.tris / n, programs: info.programs?.length ?? 0, gpu: gpuMs,
