@@ -118,6 +118,12 @@ let builtThisFrame = false;
 export function lodFrame(): void {
   builtThisFrame = false;
 }
+/** Has a merge (far template or near copy, carNear.ts) already run this frame? Marks one if not and `claim`. */
+export function mergeBudgetUsed(claim = false): boolean {
+  if (builtThisFrame) return true;
+  if (claim) builtThisFrame = true;
+  return false;
+}
 
 function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
   const out: THREE.Mesh[] = [];
@@ -133,7 +139,7 @@ function meshesOf(root: THREE.Object3D): THREE.Mesh[] {
 }
 
 /** Meshes the renderer changes per car per frame (or that must stay live): never merged. */
-function liveSet(m: VehicleModel): Set<THREE.Object3D> {
+export function liveSet(m: VehicleModel): Set<THREE.Object3D> {
   const live = new Set<THREE.Object3D>([...m.brake, ...m.sirenRed, ...m.sirenBlue]);
   if (m.underglow) live.add(m.underglow);
   const addTree = (o: THREE.Object3D | null | undefined) => o?.traverse((c) => live.add(c));
@@ -293,7 +299,7 @@ function prefixOf(g: THREE.BufferGeometry, end: number): THREE.BufferGeometry {
  * Upload callback: drop the JS copy of an attribute (a module-level function on purpose: a closure made
  * inside buildTemplate kept its whole scope alive, every per-part clone included: ~280 MB on Ultra).
  */
-function freeArray(this: THREE.BufferAttribute): void {
+export function freeArray(this: THREE.BufferAttribute): void {
   const Ctor = this.array.constructor as new (n: number) => THREE.TypedArray;
   (this as { array: THREE.TypedArray }).array = new Ctor(0);
 }
@@ -301,7 +307,7 @@ function freeArray(this: THREE.BufferAttribute): void {
 const WHITE = new THREE.Color(1, 1, 1);
 
 /** Reverse every triangle (indexed: swap two indices; otherwise swap two vertices' data). */
-function flipWinding(g: THREE.BufferGeometry): void {
+export function flipWinding(g: THREE.BufferGeometry): void {
   if (g.index) {
     const ix = g.index.array;
     for (let j = 0; j + 2 < ix.length; j += 3) {
@@ -448,7 +454,7 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
 }
 
 /** A pane mesh's constant dirt and tint (`gcar`, the same on every vertex). */
-function gcarOf(src: THREE.Mesh): [number, number] {
+export function gcarOf(src: THREE.Mesh): [number, number] {
   const own = src.geometry.attributes.gcar as THREE.BufferAttribute | undefined;
   return own && own.array.length ? [own.array[0], own.array[1]] : [0, 0];
 }

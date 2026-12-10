@@ -103,7 +103,8 @@ function rigFor(m: VehicleModel, v: VehicleState): Rig {
   const revHD = hdLampMaterial('reverse');
   m.body.traverse((o) => {
     const mesh = o as THREE.Mesh;
-    if (!mesh.isMesh) return;
+    // (merged copies of the lamps, carNear.ts, take their look from these: not lamps of their own)
+    if (!mesh.isMesh || mesh.name === 'lod-part') return;
     if (mesh.material === HEAD_ON) head.push(mesh);
     else if (revHD && mesh.material === revHD) reverse.push(mesh);
   });

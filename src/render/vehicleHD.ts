@@ -2884,6 +2884,8 @@ export function bodyHD(body: THREE.Group, root: THREE.Group, spec: VehicleSpec, 
   for (const [pos, rear] of [[t.plateF, false], [t.plateR, true]] as const) {
     if (!pos) continue;
     const m = new THREE.Mesh(plateGeo(pi), plateM);
+    // (one of a few dozen numbers: near copies merge it with the car's other extras, carNear.ts)
+    m.userData.plate = true;
     m.position.copy(pos);
     if (rear) m.rotation.y = Math.PI;
     body.add(m);

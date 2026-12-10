@@ -39,7 +39,7 @@ import { addWound, newWoundSet, type WoundSet } from './woundFx';
 import { Effects } from './effects';
 import { ThrowView } from './throwView';
 import { FoliageView } from './foliageView';
-import { partState } from '../vehicle/parts';
+import { PART_INDEX, partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
@@ -61,6 +61,7 @@ import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './fo
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
 import { CarBatcher, noteInstancedProgram } from './carBatch';
+import { NEAR_FULL, NEAR_LAMPS, NEAR_OFF, nearBuild, newNearState, nearOff, nearOn, nearRelease, nearProbeMeshes, nearSync, type NearState } from './carNear';
 import { DOOR_CLEAR, PortalCull, doorDistance, doorRect } from './portalCull';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
 import { followStep } from './chaseFollow';
@@ -91,6 +92,8 @@ const SETTLE_STREAM_FRAMES = 300;
 const SETTLE_STREAM_MAX_MS = 8000;
 const SETTLE_FRAMES = 36;
 const SETTLE_RESET = 8;
+/** Near cars merged during the settle frames: one car a frame, this many ms (carNear.ts `nearBuild`). */
+const SETTLE_NEAR_MS = 60;
 
 /** Length of a full in-game day in real seconds. */
 export { DAY_LENGTH } from '../game/simulation';
@@ -107,7 +110,7 @@ export class GameRenderer {
   private psky: PhysicalSky | null = null;
   private cityView: CityView;
   private people: PeopleRenderer | PeopleRendererHD;
-  private vehicles = new Map<number, VehicleModel & { burnt: boolean; kind?: string; lod?: LodState; doorS?: DoorState; doorSR?: DoorState; crewOut?: boolean; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
+  private vehicles = new Map<number, VehicleModel & { burnt: boolean; kind?: string; lod?: LodState; near?: NearState; doorS?: DoorState; doorSR?: DoorState; crewOut?: boolean; geos?: THREE.BufferGeometry[]; frozen?: Float64Array }>();
   /** Front doors held open until this time (a driver dragged out, a crew getting out), by vehicle id * 2 + side (0 left, 1 right). */
   private doorOpenUntil = new Map<number, number>();
   private frameDt = 0;
@@ -236,6 +239,12 @@ export class GameRenderer {
   readonly carBatch: CarBatcher | null = null;
   /** Dev (console: `game.view.batchCars = false`): draw every car's own meshes, to compare. */
   batchCars = true;
+  /**
+   * Desktop Ultra and High: untouched near cars drawn from merged copies of their own parts (carNear.ts).
+   * Dev switch: `game.view.mergeNear = false` (every near car on its own meshes again, to compare).
+   */
+  private readonly nearMerge: boolean;
+  mergeNear = true;
   /** Indoor culling (portalCull.ts); dev switch: `game.view.cullIndoorsOn = false`. */
   readonly portal = new PortalCull();
   cullIndoorsOn = true;
@@ -258,6 +267,7 @@ export class GameRenderer {
       this.carBatch = new CarBatcher();
       this.scene.add(this.carBatch.group);
     }
+    this.nearMerge = this.carLod && !this.kindRefs;
     this.effects.ultra = this.ultra;
     canvasFreeing.enabled = this.ultra && budget.freeCanvases;
     this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
@@ -743,6 +753,13 @@ export class GameRenderer {
       p.position.set((j % 20) * 1.2, 3, -8 - Math.floor(j / 20) * 1.2);
       extra.add(p);
     });
+    // Near cars' merged copies (carNear.ts): the shared materials as they draw them.
+    if (this.nearMerge) {
+      nearProbeMeshes().forEach((p, j) => {
+        p.position.set(j * 1.2, 3, -6);
+        extra.add(p);
+      });
+    }
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
@@ -891,6 +908,10 @@ export class GameRenderer {
     // Real frames: the interiors' and cars' first uploads, both shadow cascades, the far detail.
     // (phones: fewer, each Ultra frame costs them far more)
     const n = this.cine ? (this.budget.progressivePost ? SETTLE_FRAMES / 2 : SETTLE_FRAMES) : 3;
+    // The near cars round the spawn get their merged copies now (carNear.ts), a car a frame in one go,
+    // rather than a slice a frame in the first seconds of play.
+    const slice = nearBuild.sliceMs;
+    nearBuild.sliceMs = SETTLE_NEAR_MS;
     for (let f = 0; f < n; f++) {
       if (f === SETTLE_RESET) {
         // The scene is complete now: meter it from here and start the temporal histories afresh.
@@ -904,6 +925,7 @@ export class GameRenderer {
       this.render(1 / 60, false, 1);
       await nextFrame();
     }
+    nearBuild.sliceMs = slice;
     console.info(`[load] settled in ${(performance.now() - t0).toFixed(0)} ms (${n} frames${streamed})`);
   }
 
@@ -2170,15 +2192,27 @@ export class GameRenderer {
           m.root.userData.farCast = true;
           bigCastersFar(m.root);
         }
+        // Nearer: an untouched car's own parts merged (carNear.ts), off before the level changes and on after.
+        const ns = this.nearMerge ? (m.near ??= newNearState()) : null;
+        let lv = st.level;
         if (!st.failed) {
           // An untouched parked car is the same picture merged: from closer, and shadows near only.
           // (full detail while a door swings, or near one torn off: the merged copy has its doors shut)
           const doorLive = m.door?.shown || m.doorR?.shown || ((m.door?.open || m.doorR?.open) && camD < 120);
-          const lv = lodLevel(st.level, doorLive || (!this.carsHD && (!pristine(v) || (m.body.userData.holes as unknown[] | undefined)?.length)) ? 0 : camD, parked);
-          if (lv !== st.level || m.burnt !== st.burnt || parked !== st.nearShadow) applyLod(v.spec, m, st, lv, m.burnt, parked);
-          // (dev: the draw census files each car under its level)
-          m.root.name = st.level === 0 ? 'car0' : st.level === 1 ? 'car1' : 'car2';
+          lv = lodLevel(st.level, doorLive || (!this.carsHD && (!pristine(v) || (m.body.userData.holes as unknown[] | undefined)?.length)) ? 0 : camD, parked);
         }
+        // Near: all of it; past LOD_MID a moving car's lamps (live there, unless parked: its copy has them).
+        let mode = NEAR_OFF;
+        if (ns && this.mergeNear) {
+          if (lv === 0 || st.failed) mode = this.nearUntouched(v, m) ? NEAR_FULL : NEAR_OFF;
+          else if (!parked && lampsWhole(v)) mode = NEAR_LAMPS;
+        }
+        const lodChange = !st.failed && (lv !== st.level || m.burnt !== st.burnt || parked !== st.nearShadow);
+        if (ns && (ns.mode !== mode || lodChange)) nearOff(ns);
+        if (lodChange) applyLod(v.spec, m, st, lv, m.burnt, parked);
+        // (dev: the draw census files each car under its level)
+        if (!st.failed) m.root.name = st.level === 0 ? 'car0' : st.level === 1 ? 'car1' : 'car2';
+        if (ns && mode !== NEAR_OFF && (mode === NEAR_LAMPS ? st.level > 0 : st.failed || st.level === 0)) nearOn(m, ns, mode);
       }
       // Sit on the hill: pitch with the slope ahead, roll with the slope across.
       m.root.rotation.order = 'YXZ';
@@ -2335,17 +2369,21 @@ export class GameRenderer {
         for (const pm of m.paint) pm.material = BURNT;
         if (m.underglow) m.underglow.visible = false;
       }
+      // (after the lamps, the paint's look and the burnt look are set: the merged copies take them on)
+      if (m.near?.on) nearSync(m.near);
       if (cb) this.batchCar(cb, m, v);
       else if (m.lod?.proxy && m.lod.level > 0) m.lod.proxy.visible = true;
       // A parked car that hasn't changed since last frame keeps last frame's matrices: three skips its
       // whole subtree (the kerbs are lined with them). Anything that moves a part changes the key first.
       const fk = (m.frozen ??= new Float64Array(8));
-      const same = parked && fk[0] === vp[0] && fk[1] === vp[1] && fk[2] === vp[2] && fk[3] === vp[3] && fk[4] === (m.lod?.level ?? 0) && fk[5] === (lit ? 1 : 0) + (lampEnv.dark ? 2 : 0) + (v.alarm > 0 ? 4 : 0) && fk[6] === v.wheelSpin && fk[7] === m.root.children.length + m.body.children.length * 1000;
+      // (the level key counts the near copies too: they hang off pivots whose child count the last key misses)
+      const lvKey = (m.lod?.level ?? 0) + (m.near?.on ? 8 : 0);
+      const same = parked && fk[0] === vp[0] && fk[1] === vp[1] && fk[2] === vp[2] && fk[3] === vp[3] && fk[4] === lvKey && fk[5] === (lit ? 1 : 0) + (lampEnv.dark ? 2 : 0) + (v.alarm > 0 ? 4 : 0) && fk[6] === v.wheelSpin && fk[7] === m.root.children.length + m.body.children.length * 1000;
       fk[0] = vp[0];
       fk[1] = vp[1];
       fk[2] = vp[2];
       fk[3] = vp[3];
-      fk[4] = m.lod?.level ?? 0;
+      fk[4] = lvKey;
       fk[5] = (lit ? 1 : 0) + (lampEnv.dark ? 2 : 0) + (v.alarm > 0 ? 4 : 0);
       fk[6] = v.wheelSpin;
       fk[7] = m.root.children.length + m.body.children.length * 1000;
@@ -2405,6 +2443,23 @@ export class GameRenderer {
   private static freeKind(kind: string): void {
     releaseKindHD(kind);
     releaseLodKind(kind);
+  }
+
+  /**
+   * Near cars (carNear.ts): nothing about it shows damage or is about to change shape (holes, dents,
+   * burnt, rolled, a door open or about to open: the merged copy has its doors shut).
+   */
+  private nearUntouched(v: import('../vehicle/vehicle').VehicleState, m: VehicleModel & { burnt: boolean; crewOut?: boolean }): boolean {
+    if (!v.alive || m.burnt || !pristine(v)) return false;
+    const ud = m.body.userData;
+    if ((ud.holes as unknown[] | undefined)?.length || ud.dents) return false;
+    if (m.door?.shown || m.doorR?.shown || m.door?.open || m.doorR?.open) return false;
+    if (this.doorOpenUntil.has(v.id * 2) || this.doorOpenUntil.has(v.id * 2 + 1)) return false;
+    // the doors start to swing further down this frame: you getting in or out, a police crew
+    const md = this.sim.mode;
+    if (md.vehicleId === v.id && (md.mode === 'entering' || md.mode === 'exiting')) return false;
+    const unit = this.sim.police.get(v.id);
+    return !unit || unit.crewOut === !!m.crewOut;
   }
 
   /**
@@ -2911,6 +2966,12 @@ export class GameRenderer {
  * anything with `geometry.userData.keepArrays` are left alone. Returns the bytes that will be freed.
  */
 /** Parts of 0.5 m and up cast into both cascades again (smaller ones stay near only). */
+/** No lamp smashed (carLamps.ts puts them out one by one: a merged lamp copy can't show that). */
+function lampsWhole(v: import('../vehicle/vehicle').VehicleState): boolean {
+  for (let i = PART_INDEX.lightFL; i <= PART_INDEX.lightRR; i++) if (v.parts[i] !== 0) return false;
+  return true;
+}
+
 /**
  * High: nothing about the car shows damage (applyDamage moves and squashes High's panels, which the
  * merged copy can't show): it may be drawn from its kind's merged copy.
@@ -2964,7 +3025,9 @@ function claimModel(root: THREE.Object3D): THREE.BufferGeometry[] {
 }
 
 /** Dispose the geometry a removed car model never shared with any other model. */
-function releaseModel(m: { geos?: THREE.BufferGeometry[]; occupants?: { shirt: THREE.Material }[]; body?: THREE.Object3D; underglow?: THREE.Mesh | null }): void {
+function releaseModel(m: { geos?: THREE.BufferGeometry[]; occupants?: { shirt: THREE.Material }[]; body?: THREE.Object3D; underglow?: THREE.Mesh | null; near?: NearState }): void {
+  // (a near car's own merged extras, carNear.ts; the shared merges stay)
+  if (m.near) nearRelease(m.near);
   for (const g of m.geos ?? []) {
     if (geoModels.get(g) === 1 && !g.userData.noDispose) {
       geoModels.delete(g);

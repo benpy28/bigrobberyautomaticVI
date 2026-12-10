@@ -59,7 +59,8 @@ export function holeTargets(body: THREE.Object3D): THREE.Mesh[] {
   const out: THREE.Mesh[] = [];
   body.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (!m.isMesh || m.userData.base?.hole || m.userData.hole) return;
+    // (merged copies, carNear.ts, are hidden whenever a car has holes)
+    if (!m.isMesh || m.userData.base?.hole || m.userData.hole || m.name === 'lod-part') return;
     const mat = Array.isArray(m.material) ? m.material[0] : m.material;
     if (mat === HOLE_BODY || mat === HOLE_GLASS) return;
     // additive glows, sprites and invisible helpers aren't surfaces

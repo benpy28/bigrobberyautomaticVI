@@ -91,6 +91,21 @@ two-sided cabin trim) shares ONE material, `CAR_PLAIN` (`carPlain.ts`: colour, r
 glow per vertex), the opaque lamp emitters one `CAR_GLOW`, a parked car's dark lamps one mesh; small parts sit at the
 end of each slot and the far level draws a prefix (`Slot.far`), not a slot of their own. Anything in the car's own
 colour stays per car. High keeps a damaged car (dents, parts, glass, holes, flats) on its own model.
+Near cars (same settings, `carNear.ts`, `tests/carNear.test.ts`): an untouched car within `LOD_MID` (`nearUntouched`: no
+damage, holes, dents, burn, roll, no door open or about to open) is drawn from merged copies of its OWN parts at full
+detail (~100 meshes -> ~20 for a sedan): the model is cut into pivots (body, each spinning wheel group, a fork, turret,
+gun) and each pivot's parts are merged in its space per material slot (plain -> `CAR_PLAIN`, glows -> `CAR_GLOW`, paint /
+glass / textured / custom shaders keep the car's material; casters and non-casters apart), hung off the pivot so pitch,
+roll, lean, spin, steering and the turret still move them. Merges are shared by hash of what went in (geometry, look,
+placement); the body's per-car extras and plates are one small merge per car (freed in `releaseModel`); the switched
+lamps merge per role and copy the look `carLamps` gave them every frame (`nearSync`; lamps disagreeing = back to own
+meshes). A moving car past `LOD_MID` shows just its lamp copy (`NEAR_LAMPS`). Anything happening goes back to the own
+meshes at once (they were only hidden). Occupants, riders, light bars, underglow, overlays, track links stay live.
+Parts over `nearBuild.bigPart` (16k corners: a bus shell) stay live. Built in play, one car at a time in 3 ms slices a
+frame (`nearBuild.sliceMs`, `mergeBudgetUsed`, shared with the far templates; the car stays on its own meshes till done;
+60 ms a frame during the load's settle frames); shared copies no car uses are dropped past `nearBuild.cacheBytes`
+(128 MB, refcounted). Load compiles only `nearProbeMeshes` (other slots use the cars' own programs). Merged meshes are
+named `lod-part` (skipped by the lamp rig and hole targets). Dev: `game.view.mergeNear`.
 Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from the renderer, 3 ms a frame (8 when a chunk
 within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
 chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.

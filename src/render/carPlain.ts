@@ -176,6 +176,88 @@ export function bakePart(g: THREE.BufferGeometry, color: THREE.Color, look: Plai
   return out;
 }
 
+/**
+ * As `bakePart`, but indexed (the near copies, carNear.ts, keep a whole car at full detail: unindexed it
+ * was ~3x the vertices). A two-sided part gets its vertices again with the normals reversed and every
+ * triangle again wound the other way. The input geometry is untouched.
+ */
+export function bakePartIndexed(g: THREE.BufferGeometry, color: THREE.Color, look: PlainLook | null): THREE.BufferGeometry {
+  const pos = g.attributes.position as THREE.BufferAttribute;
+  let nor = g.attributes.normal as THREE.BufferAttribute | undefined;
+  let tmp: THREE.BufferGeometry | null = null;
+  if (!nor) {
+    tmp = new THREE.BufferGeometry();
+    tmp.setAttribute('position', pos);
+    if (g.index) tmp.setIndex(g.index);
+    tmp.computeVertexNormals();
+    nor = tmp.attributes.normal as THREE.BufferAttribute;
+  }
+  const n = pos.count;
+  const sides = look?.twoSided ? 2 : 1;
+  const total = n * sides;
+  const P = new Float32Array(total * 3);
+  const N = new Float32Array(total * 3);
+  const C = new Float32Array(total * 3);
+  for (let i = 0; i < n; i++) {
+    for (let s = 0; s < sides; s++) {
+      const o = (i + s * n) * 3;
+      const f = s ? -1 : 1;
+      P[o] = pos.getX(i);
+      P[o + 1] = pos.getY(i);
+      P[o + 2] = pos.getZ(i);
+      N[o] = nor.getX(i) * f;
+      N[o + 1] = nor.getY(i) * f;
+      N[o + 2] = nor.getZ(i) * f;
+    }
+  }
+  for (let i = 0; i < total; i++) {
+    C[i * 3] = color.r;
+    C[i * 3 + 1] = color.g;
+    C[i * 3 + 2] = color.b;
+  }
+  const ic = g.index ? g.index.count : n - (n % 3);
+  const I = total > 65535 ? new Uint32Array(ic * sides) : new Uint16Array(ic * sides);
+  for (let k = 0; k < ic; k++) I[k] = g.index ? g.index.getX(k) : k;
+  if (sides === 2) {
+    // The back faces: each triangle again on the reversed-normal vertices, wound the other way.
+    for (let t = 0; t + 2 < ic; t += 3) {
+      I[ic + t] = I[t] + n;
+      I[ic + t + 1] = I[t + 2] + n;
+      I[ic + t + 2] = I[t + 1] + n;
+    }
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(P, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+  out.setAttribute('color', new THREE.BufferAttribute(C, 3));
+  out.setIndex(new THREE.BufferAttribute(I, 1));
+  if (look) {
+    const pbr = new Uint8Array(total * 4);
+    const emi = new Uint8Array(total * 3);
+    const b = (x: number) => Math.round(Math.min(1, Math.max(0, x)) * 255);
+    const r = b(look.rough);
+    const mt = b(look.metal);
+    const cc = b(look.coat);
+    const cr = b(look.coatRough);
+    const er = b(look.emissive.r / EMI_RANGE);
+    const eg = b(look.emissive.g / EMI_RANGE);
+    const eb = b(look.emissive.b / EMI_RANGE);
+    for (let i = 0; i < total; i++) {
+      pbr[i * 4] = r;
+      pbr[i * 4 + 1] = mt;
+      pbr[i * 4 + 2] = cc;
+      pbr[i * 4 + 3] = cr;
+      emi[i * 3] = er;
+      emi[i * 3 + 1] = eg;
+      emi[i * 3 + 2] = eb;
+    }
+    out.setAttribute('carPbr', new THREE.BufferAttribute(pbr, 4, true));
+    out.setAttribute('carEmi', new THREE.BufferAttribute(emi, 3, true));
+  }
+  tmp?.dispose();
+  return out;
+}
+
 function makePlain(): THREE.MeshPhysicalMaterial {
   // clearcoat > 0 so the program has the clear-coat path (each vertex says how much: 0 on most parts)
   const m = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 1, metalness: 0, clearcoat: 1, clearcoatRoughness: 0, emissive: 0xffffff });
