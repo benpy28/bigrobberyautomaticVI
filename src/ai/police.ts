@@ -99,6 +99,8 @@ export interface PoliceUnit {
   roadblockAt?: { x: number; z: number };
   /** Which rule sent it (a roadblock ahead of a chase, or a barricade from 4 stars): bookkeeping. */
   blockKind?: 'roadblock' | 'barricade';
+  /** When it parked across the road (sim time). */
+  blockSince?: number;
   /** The crew is running back to the car to follow a suspect who drove off. */
   recall?: boolean;
   /** Canvassing the streets around a body (no suspect yet). */

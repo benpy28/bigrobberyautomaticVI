@@ -310,6 +310,8 @@ export const BLOCK_ETA_SPEED = 18;
 /** A roadblock or barricade you've got past (this far behind you), or that's this far off, rejoins the hunt. */
 export const BLOCK_REJOIN_BEHIND = 60;
 export const BLOCK_REJOIN_FAR = 700;
+/** ...and one that's sat there this long (s) with nobody in sight goes back to searching. */
+export const BLOCK_HOLD = 75;
 /**
  * From this many stars back-up can come from a patrol already out on the streets (a road out of your sight,
  * FIELD_UNIT_MIN+ m from you), not only from a station: when the station is over FIELD_STATION_FAR m from
@@ -9349,7 +9351,9 @@ export class Simulation {
           track ??= this.suspectTrack();
           const d = dist(at.x, at.z, track.x, track.z);
           const behind = (at.x - track.x) * track.vx + (at.z - track.z) * track.vz < 0 && Math.hypot(track.vx, track.vz) > 6;
-          if ((behind && d > BLOCK_REJOIN_BEHIND) || d > BLOCK_REJOIN_FAR) {
+          // (Nobody has come its way for BLOCK_HOLD s and they've no fix: it goes back to looking.)
+          const stale = u.mode === 'roadblock' && !this.liveFix && this.time - (u.blockSince ?? this.time) > BLOCK_HOLD;
+          if ((behind && d > BLOCK_REJOIN_BEHIND) || d > BLOCK_REJOIN_FAR || stale) {
             u.mode = this.liveFix ? 'pursue' : 'search';
             u.roadblockAt = undefined;
             u.blockKind = undefined;
@@ -9371,6 +9375,7 @@ export class Simulation {
         this.blockNote(`${u.blockKind ?? 'roadblock'}.set`);
         this.parkAcross(v, u.roadblockAt.x, u.roadblockAt.z);
         u.mode = 'roadblock';
+        u.blockSince = this.time;
         u.roadblockAt = undefined;
       }
     }

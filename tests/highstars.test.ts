@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BLOCK_REJOIN_BEHIND, ROADBLOCK_DELAY, Simulation } from '../src/game/simulation';
+import { BLOCK_HOLD, BLOCK_REJOIN_BEHIND, ROADBLOCK_DELAY, Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
 import { Rng } from '../src/core/rng';
 import { City } from '../src/world/city';
@@ -114,6 +114,30 @@ describe('roadblocks ahead of a fast car', () => {
     expect(u.mode).not.toBe('roadblock');
     expect(['pursue', 'search']).toContain(u.mode);
   });
+
+  it(`a block nobody has come near for ${BLOCK_HOLD} s (no fix) goes back to searching`, () => {
+    const sim = new Simulation(21);
+    sim.wanted.setMinimum(4);
+    const g = sim.city.traffic;
+    const n = g.nodes[g.nearest(sim.px + 200, sim.pz)];
+    const cop = sim.spawnVehicle('cruiser', n.x, n.z, Math.PI / 2);
+    cop.driver = 'police';
+    const u = createPoliceUnit(cop.id, 'roadblock', n.id, g.neighbours(n.id)[0], 1);
+    u.blockSince = sim.time;
+    sim.police.set(cop.id, u);
+    for (let i = 0; i < 60 * (BLOCK_HOLD - 5); i++) {
+      sim.player.health = 100;
+      sim.wanted.unseenTime = 0;
+      sim.step(emptyInput(), DT);
+    }
+    expect(u.mode).toBe('roadblock');
+    for (let i = 0; i < 60 * 10; i++) {
+      sim.player.health = 100;
+      sim.wanted.unseenTime = 0;
+      sim.step(emptyInput(), DT);
+    }
+    expect(u.mode).toBe('search');
+  }, 120_000);
 
   it('no roadblocks below 3 stars', () => {
     const { sim, mine, x } = avenueScene(2);

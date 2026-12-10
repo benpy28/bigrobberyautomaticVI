@@ -288,7 +288,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
         const s = (stuck.get(id) ?? 0) + DT;
         stuck.set(id, s);
         r.maxStuck = Math.max(r.maxStuck, s);
-        if (s > 3 && Math.abs(s % 1) < DT) opts.trace?.(`STUCK ${t.toFixed(1)}s unit ${id} ${u.role ?? '-'} ${s.toFixed(1)}s at ${v.x.toFixed(0)},${v.z.toFixed(0)} h=${v.heading.toFixed(2)} d=${d.toFixed(0)} rev=${u.reverse.toFixed(1)} stuckT=${u.stuck.toFixed(1)} impact=${v.impact.toFixed(1)} route=${u.route ? u.route.idx + '/' + u.route.pts.length + ' k' + (u.route.kturn ?? 0) : 'none'} sees=${u.seesPlayer} player ${sim.px.toFixed(0)},${sim.pz.toFixed(0)} v=${Math.hypot(sim.playerVehicle!.vx, sim.playerVehicle!.vz).toFixed(0)}`);
+        if (s > 3 && Math.abs(s % 1) < DT) opts.trace?.(`STUCK ${t.toFixed(1)}s unit ${id} ${u.role ?? '-'} ${s.toFixed(1)}s at ${v.x.toFixed(0)},${v.z.toFixed(0)} h=${v.heading.toFixed(2)} d=${d.toFixed(0)} rev=${u.reverse.toFixed(1)} stuckT=${u.stuck.toFixed(1)} impact=${v.impact.toFixed(1)} route=${u.route ? u.route.idx + '/' + u.route.pts.length + ' k' + (u.route.kturn ?? 0) : 'none'} sees=${u.seesPlayer} player ${sim.px.toFixed(0)},${sim.pz.toFixed(0)} v=${Math.hypot(car.vx, car.vz).toFixed(0)}`);
       } else stuck.set(id, 0);
       const cd = (crashCd.get(id) ?? 0) - DT;
       crashCd.set(id, cd);
