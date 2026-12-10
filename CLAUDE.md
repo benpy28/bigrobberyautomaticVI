@@ -188,8 +188,8 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     rebuilt on demand (`city.dressing(i)`). Floor pieces keep off the way in, counters, clerks, machines,
     safes, beds, handlers and the room points; a flood fill from the door drops any piece that cuts
     off a place reachable before (`tests/interiorDressing.test.ts`). Drawn from `render/decorLooks.ts`
-    (High/Low: in the per-chunk furniture batches, no new draws; Low/Phone big pieces only; Ultra:
-    `interiorsHD` builders and materials, no new programs).
+    (High: a few boxes per piece, Low/Phone: one box per big piece, both in the per-chunk furniture
+    batches, no new draws; Ultra: `interiorsHD` builders and materials, no new programs).
   - `locations.ts` — picks buildings for stores, the bank, gun stores, dealerships, hospital and
     police station; CCTV cameras mounted inside.
   - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids).
