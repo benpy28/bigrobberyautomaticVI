@@ -6,12 +6,12 @@
 import { EventBus, type GameEvents } from '../core/events';
 import { emptyInput, InputFrame } from '../core/input';
 import { addHot, loseHot, newHotCash, stepHotCash } from '../systems/hotCash';
-import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right } from '../core/math';
+import { circleVsAABB, dist, dist2, forward, rayCircle, rayVsBox3, rayVsOrientedBox, right, wrapAngle } from '../core/math';
 import { Rng } from '../core/rng';
 import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } from '../core/stateMachine';
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
 import type { Interactable, Solid } from '../world/interiors';
-import type { FootBox, FootWorld } from '../core/footCollision';
+import { overBox, type FootBox, type FootWorld } from '../core/footCollision';
 import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
@@ -39,7 +39,7 @@ import { landingNear, SWIM_DEPTH, swimSurfaceAt } from '../player/swim';
 import { CrowdGrid, VehicleGrid } from '../ai/crowd';
 import { METRO_DWELL, METRO_FARE, METRO_SPEED, MetroStation, metroStations } from '../world/metro';
 import { CLIMB_SPEED, FireEscape, fireEscapes } from '../world/roofs';
-import { RoofProps } from '../world/roofProps';
+import { RoofProps, ROOF_RAY_ALL, ROOF_RAY_ROUNDS } from '../world/roofProps';
 import { StreetProps, strikeDamage, strikeKnocksDown, strikePath, PROP_MASS } from '../world/knockdown';
 import { blastReach, blastStrength, blastVehicle } from './blast';
 import { Foliage } from '../world/foliage';
@@ -55,8 +55,8 @@ import {
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
-import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, HOTWIRE_TIME, HOTWIRE_TIME_BIKE, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
-import type { AiContext } from '../ai/context';
+import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, hotwireTime, breakInHasGlass, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
+import type { AiContext, Hazard } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
 import { headShotLethal, hitSide, torsoHurt } from '../ai/wounds';
 import { BAIL_SPEED, bailDownTime, bailHurt, isBike, npcRiderHurt, RIDER_HURT_JOLT, riderCrashHurt, riderThrown } from '../vehicle/rider';
@@ -74,16 +74,19 @@ import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
 import { StreetEventRun } from './streetEventRun';
+import { ServiceRun } from './serviceRun';
+import { distToBody, needsRepair, REPAIR_REACH, repairVehicle } from '../vehicle/repair';
 import { RaceRun } from './raceRun';
 import type { HeistSave } from '../systems/heists';
 import { HeistRun } from './heistRun';
+import { ThrowRun } from './throwRun';
 import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
 import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
-import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, fireDistance, fireExposure, newFireSource, vehicleFire, type FireSource } from '../vehicle/fire';
+import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, vehicleHeat, WRECK_FLAMES, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
@@ -144,6 +147,39 @@ export function seatBodyKey(vehicleId: number): number {
 export function isPoliceVehicle(v: { spec: { kind: VehicleKind } }): boolean {
   return POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'policeboat';
 }
+
+/** Six in ten ordinary cars have an alarm (by id: no Rng draw); bikes, boats, buses, trucks, the army's and the services' don't. */
+export function hasCarAlarm(v: { id: number; spec: { kind: VehicleKind; body: string } }): boolean {
+  const b = v.spec.body;
+  if (b === 'bike' || b === 'boat' || b === 'bus' || b === 'truck' || b === 'cablecar' || b === 'tank' || b === 'buggy') return false;
+  if (POLICE_KINDS.includes(v.spec.kind) || v.spec.kind === 'guard' || v.spec.kind === 'ambulance') return false;
+  return v.id % 5 < 3;
+}
+/** A car alarm wails this long (s) and is heard (people look over) within this (m); a bump this hard (m/s) sets one off. */
+export const CAR_ALARM_TIME = 20;
+export const CAR_ALARM_HEARD = 30;
+export const CAR_ALARM_BUMP = 2;
+/** People who hear one stop and look over for this long (s). */
+export const CAR_ALARM_LOOK = 4;
+
+/** Has a siren you can switch on (police cars and boat, the ambulance, the fire engine). */
+export function hasSiren(v: { spec: { kind: VehicleKind } }): boolean {
+  return isPoliceVehicle(v) || v.spec.kind === 'ambulance' || v.spec.kind === 'firetruck';
+}
+
+/** Hold H this long (s) in a vehicle with a siren to switch it on or off (a tap is the horn). */
+export const SIREN_HOLD = 0.6;
+/** A siren on a stolen car the police know about gives you away to units within this (m). */
+export const SIREN_HEARD = 180;
+/** Pushing a car on foot: top speed for a 1.5 t car (m/s), how fast you get it going (m/s^2), and the heaviest you can shift (kg). */
+export const PUSH_SPEED = 1.3;
+export const PUSH_ACCEL = 1.2;
+export const PUSH_MAX_MASS = 2800;
+/** Riding on a roof: the most the car can push you about (m/s^2, cornering and braking together) before you're off, and how much a fall at its speed hurts (x a bail). */
+export const ROOF_HOLD = 4.5;
+export const ROOF_FALL_HURT = 0.8;
+/** Someone standing this far (m) beside the cable car's side, level with its door, gets it to stop. */
+export const CABLE_WAIT_SIDE = 3.5;
 
 export interface Tracer {
   ax: number; ay: number; az: number; bx: number; by: number; bz: number; ttl: number; police: boolean; color?: number;
@@ -322,6 +358,22 @@ export const PED_KNOCKDOWN_SPEED = 5;
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
+/** Seconds after a traffic car catches fire before its driver (and passenger) get out; they pull up first, at most FIRE_BAIL_MAX longer. */
+export const FIRE_BAIL = 0.8;
+export const FIRE_BAIL_MAX = 3;
+/** A car in deep water: how fast its drift dies (1/s), how fast it goes under (m/s) and its nose-down settle (rad). */
+export const SINK_DRAG = 1.2;
+export const SINK_RATE = 0.4;
+export const SINK_PITCH = 0.3;
+/** Bailing off a boat at speed hurts this share of a car bail at the same speed (water, not tarmac). */
+export const BOAT_BAIL_HURT = 0.7;
+/** Fuel docks: a boat stopped within this (m) of one fills up there. */
+export const FUEL_DOCK_REACH = 9;
+/** A blast site is avoided (traffic steers round, walkers go wide) for this long (s), within this radius (m). */
+export const BLAST_HAZARD_TIME = 15;
+export const BLAST_HAZARD_R = 4;
+const FIRE_STOP: VehicleInput = { throttle: -1, steer: 0, handbrake: false, boost: false };
+const FIRE_HOLD: VehicleInput = { throttle: 0, steer: 0, handbrake: true, boost: false };
 /** A round passing this close to someone (m) counts as being shot at. */
 export const NEAR_MISS = 2.5;
 
@@ -423,7 +475,7 @@ export class Simulation {
   muggingTarget: PedState | null = null;
   private nextPickupId = 1;
   /** Cable cars run on rails: vehicle id -> direction (+1 north / -1 south) and stop timer. */
-  readonly cableCars = new Map<number, { dir: number; stopT: number; lastStopZ: number }>();
+  readonly cableCars = new Map<number, { dir: number; stopT: number; lastStopZ: number; speed?: number }>();
   readonly search: SearchCoordinator;
   /** Where the police last had eyes on the player, and how they were moving. */
   searchState: SearchState = { lastX: 0, lastZ: 0, lastVx: 0, lastVz: 0, lostFor: 0 };
@@ -475,6 +527,10 @@ export class Simulation {
   /** Burning vehicles this step (pooled; `fireCount` in use) and whose doing each fire is. */
   readonly fires: FireSource[] = [];
   fireCount = 0;
+  /** Fires and fresh blast sites for the AI to keep clear of (pooled; its length is the count). */
+  readonly hazards: Hazard[] = [];
+  /** Where things blew up lately (x, z, sim time), oldest first; kept BLAST_HAZARD_TIME. */
+  private readonly blastSites: { x: number; z: number; t: number }[] = [];
   private fireBy = new Map<number, boolean>();
   /** Lingering burn left on you / on people who stepped out of the flames (s). */
   playerBurn = 0;
@@ -601,13 +657,20 @@ export class Simulation {
     this.fence = new FenceRun(this);
     this.streetEvents = new StreetEventRun(this);
     this.races = new RaceRun(this);
+    this.services = new ServiceRun(this);
     this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
+    this.throws = new ThrowRun(this);
   }
+
+  /** Grenades, sticky bombs, firebombs, smoke, spike strips, flashbangs (throwRun.ts). */
+  readonly throws: ThrowRun;
 
   /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
   readonly streetEvents: StreetEventRun;
   /** Night street races (raceRun.ts). */
   readonly races: RaceRun;
+  /** The fire engine and the ambulance (serviceRun.ts). */
+  readonly services: ServiceRun;
   /** Cased, prepped jobs (heistRun.ts). */
   readonly heists: HeistRun;
 
@@ -926,6 +989,8 @@ export class Simulation {
     this.police.delete(id);
     this.lastPlayerHit.delete(id);
     this.owners.delete(id);
+    this.extinguished.delete(id);
+    this.sinkingCars.delete(id);
   }
 
   spawnPed(x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
@@ -958,6 +1023,7 @@ export class Simulation {
       rng: this.rng,
       vehicles: this.vehicles,
       peds: this.peds,
+      hazards: this.hazards,
       player: {
         x: this.player.x, z: this.player.z, vx: vel.vx, vz: vel.vz,
         heading: v ? v.heading : this.player.heading, vehicleId: v ? v.id : null,
@@ -986,6 +1052,7 @@ export class Simulation {
       ladderZ: this.roofSeen?.z,
       surrendered: this.handsUp,
       tank: this.inTank(),
+      smoke: this.throws.smoke.length ? this.throws.smokeTest : undefined,
     };
   }
 
@@ -1057,7 +1124,8 @@ export class Simulation {
       const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, 1);
       if (t >= 0 && t < 1) blocked = true;
     });
-    return !blocked;
+    // What stands on the roofs (plant, tanks, parapets, billboards: roofProps.ts) hides you too.
+    return !blocked && this.roofProps.rayBlock(ax, ay, az, dx, dy, dz, 1, ROOF_RAY_ALL) >= 1;
   }
 
   private policeCarSees(u: PoliceUnit, v: VehicleState): boolean {
@@ -1067,24 +1135,25 @@ export class Simulation {
     const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > CAR_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private copSees(p: PedState): boolean {
     if (!p.alive) return false;
     // The garrison: their own cones and ranges (army.ts); calm, only you inside the wire matters to them.
     if (p.soldier) return this.soldierSees(p) >= 0;
+    if (this.throws.isDazed(p.id)) return false;
     const tank = this.inTank();
     const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > FOOT_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private cameraSees(c: Camera): boolean {
     if (!c.alive || this.metro) return false;
     if (!inViewCone(c.x, c.z, c.heading, c.fov, c.range, this.px, this.pz)) return false;
-    return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   /** Disguised players look further away to witnesses (slower ID, shorter range). */
@@ -1097,6 +1166,7 @@ export class Simulation {
     const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / visibility(this.weather);
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
+    if (this.throws.isDazed(p.id) || this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) return -1;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
   }
 
@@ -1127,7 +1197,7 @@ export class Simulation {
     if (this.heli?.alive && this.heli.seesPlayer) any = true;
     for (const h of this.milHelis) if (h.alive && !h.parked && h.seesPlayer) any = true;
     const pb = this.vehicleById(this.patrolBoat);
-    if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
+    if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
     return any;
   }
 
@@ -1148,7 +1218,7 @@ export class Simulation {
         }
       }
     }
-    const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
+    const audible = c === 'gunfire' || c === 'explosives' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
     const peds: { id: number; dist: number; instant?: boolean; heard?: boolean }[] = [];
@@ -1176,7 +1246,7 @@ export class Simulation {
       }
     }
     // Out of sight but within earshot: they heard it and phone it in, but can't say who.
-    if (c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || extra.loud) {
+    if (c === 'gunfire' || c === 'explosives' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || extra.loud) {
       const ears = this.peds
         .filter((p) => p.role === 'civ' && p.alive && p.gang === undefined && !peds.some((q) => q.id === p.id))
         .map((p) => ({ p, d: dist(p.x, p.z, x, z) }))
@@ -1195,7 +1265,7 @@ export class Simulation {
     this.bus.emit('crime', { crime: c, x, z });
     // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
     // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).
-    if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire') && !extra.byCar) this.violentAt = this.time;
+    if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire' || c === 'explosives') && !extra.byCar) this.violentAt = this.time;
     addCrime(this.record, c, false);
     if (c === 'pedKilled' || c === 'policeKilled' || c === 'vehicularManslaughter') {
       // Someone will find the body eventually, unless they already saw it happen.
@@ -1316,10 +1386,12 @@ export class Simulation {
     } else {
       this.stepPlayer(input, dt);
     }
+    this.throws.step(input, dt);
     this.lap('player');
 
     this.hornEdge = input.horn && !this.hornWas;
     this.hornWas = input.horn;
+    this.stepSiren(input, dt);
     this.stepAi(ctx, dt);
     for (const q of this.peds) if (q.alive) this.keepOffPoles(q, 0.35);
     this.stepRoadRage(dt);
@@ -1382,6 +1454,7 @@ export class Simulation {
     this.fence.step();
     this.streetEvents.step(input, dt);
     this.races.step(input, dt);
+    this.services.step(dt);
     this.heists.step(input, dt);
     this.stepWaypoint();
     this.stepLocations(input, dt);
@@ -1406,7 +1479,8 @@ export class Simulation {
       for (const v of this.vehicles) {
         const d = dist2(v.x, v.z, p.x, p.z);
         if (d > 36) continue;
-        if (this.cableCars.has(v.id)) continue;
+        // (The cable car you board with F, gun away; with a gun out, F takes it.)
+        if ((this.cableCars.has(v.id) && !(this.gunDrawn() && v.driver === 'npc')) || this.sinkingCars.has(v.id)) continue;
         candidates.push({ id: v.id, x: v.x, z: v.z, speed: speed(v), occupied: this.occupied(v), alive: v.alive });
         if (v.alive && d < best) {
           best = d;
@@ -1436,11 +1510,7 @@ export class Simulation {
       if (this.metro) interact = false;
     }
     if (this.riding) candidates.length = 0;
-    // Out on the water you can only get off near the shore.
-    if (interact && this.mode.mode === 'driving' && cur && isBoat(cur) && !this.landingFor(cur)) {
-      interact = false;
-      this.notify('Get closer to the shore to get off');
-    }
+    // (Out on the water you can always get off: you go over the side and swim. See 'exited' below.)
     const events = stepMode(this.mode, dt, interact, p.x, p.z, candidates, cur ? forwardSpeed(cur) : 0, cur ? cur.alive : false);
     for (const e of events) {
       if (e.type === 'startEnter') {
@@ -1456,6 +1526,12 @@ export class Simulation {
         // A police car or boat its crew left standing: nobody in it, so it's taken like any empty car.
         if (v.driver === 'police') this.abandonPoliceVehicle(v);
         if (!e.jacking) this.ownerWatches(v);
+        // A moored boat belongs to someone: casting it off is theft, if anyone sees it (only reported
+        // through the usual witnesses / CCTV / police; once per boat).
+        if (!e.jacking && isBoat(v) && this.moored.has(v.id) && !isPoliceVehicle(v) && !this.boatsTaken.has(v.id)) {
+          this.boatsTaken.add(v.id);
+          this.crime('carTheft', v.x, v.z, { vehicleId: v.id });
+        }
         // Police know their own cars: a stolen one is on every patrol's list at once.
         if (isPoliceVehicle(v) && v.driver !== 'player' && !this.hotVehicles.has(v.id)) {
           this.hotVehicles.add(v.id);
@@ -1473,14 +1549,20 @@ export class Simulation {
         v.siren = false;
         p.swimming = false;
         this.lastVehicleId = v.id;
-        if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: v.spec.kind === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME };
+        if (this.parked.has(v.id) && !this.keyed.has(v.id)) this.hotwire = { vehicleId: v.id, t: 0, need: hotwireTime(v.spec) };
         this.parked.delete(v.id);
         this.bus.emit('vehicleEntered', { vehicleId: v.id, jacked: e.jacking });
       } else if (e.type === 'exited' && this.vehicleById(e.vehicleId) && isBoat(this.vehicleById(e.vehicleId)!)) {
         const v = this.vehicleById(e.vehicleId)!;
         this.hotwire = null;
         if (v.driver === 'player') v.driver = 'none';
-        const land = this.landingFor(v);
+        // Over the side at speed: you hit the water hard (like bailing out of a car, a little softer).
+        const sp = speed(v);
+        const land = sp > BAIL_SPEED ? null : this.landingFor(v);
+        if (sp > BAIL_SPEED && v.alive) {
+          this.hurtPlayer(bailHurt(sp) * BOAT_BAIL_HURT, { cause: 'crash' });
+          this.notify('You bailed out');
+        }
         if (land) {
           p.x = land.x;
           p.z = land.z;
@@ -1501,6 +1583,13 @@ export class Simulation {
           startSwimming(p);
         }
         p.vx = p.vz = 0;
+        this.bus.emit('vehicleExited', { vehicleId: v.id });
+      } else if (e.type === 'exited' && this.sinkingCars.has(e.vehicleId) && this.vehicleById(e.vehicleId)) {
+        // Out of a car in the water: you swim.
+        const v = this.vehicleById(e.vehicleId)!;
+        this.hotwire = null;
+        if (v.driver === 'player') v.driver = 'none';
+        this.swimFrom(v);
         this.bus.emit('vehicleExited', { vehicleId: v.id });
       } else if (e.type === 'exited') {
         const v = this.vehicleById(e.vehicleId);
@@ -1566,7 +1655,7 @@ export class Simulation {
             else if (input.digit < SLOT_COUNT) selectSlot(p, input.digit);
             else selectWeapon(p, 0); // 0: holster
           }
-          if (input.cycleWeapon) selectWeapon(p, -2);
+          if (input.cycleWeapon) this.throws.cycle(false);
         }
         const wasSwimming = p.swimming;
         // Vehicles where they are now (spawned / moved since the last contacts pass included).
@@ -1582,6 +1671,8 @@ export class Simulation {
         if (!this.handsUp) this.surrenderNoted = false;
         input = footInput;
         stepPlayerOnFoot(p, input, dt, this.city, this.footWorld);
+        this.pushCar(input, dt);
+        this.findRoofCar();
         // A hard landing (a drop off a roof, thrown off a bridge or blasted into the air) hurts.
         if (p.fallHurt) {
           const f = p.fallHurt;
@@ -1590,7 +1681,7 @@ export class Simulation {
         }
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
-        const shots = updateWeapon(p, this.crosshairAim(input), () => this.rng.next(), dt, this.onGun);
+        const shots = updateWeapon(p, this.crosshairAim(this.throws.weaponInput(input)), () => this.rng.next(), dt, this.onGun);
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
         break;
@@ -1622,6 +1713,98 @@ export class Simulation {
         tickBuffs(p, dt);
         break;
       }
+    }
+  }
+
+  /** The vehicle whose roof (or load bed, or bonnet) you're standing on (-1 none): you ride along on it. */
+  roofCar = -1;
+  private roofScanY = 0;
+  private readonly roofScan = (b: FootBox): void => {
+    if (b.kind !== 'vehicle' || Math.abs(b.y1 - this.roofScanY) > 0.3 || !overBox(b, this.player.x, this.player.z)) return;
+    this.roofCar = b.id;
+  };
+
+  /** Standing on top of a vehicle? (Not while swimming, climbing a ladder, vaulting or knocked down.) */
+  private findRoofCar(): void {
+    this.roofCar = -1;
+    const p = this.player;
+    if (p.swimming || p.vault || this.climbing || this.metro || this.riding) return;
+    if (p.y < this.city.groundHeight(p.x, p.z) + 0.6) return;
+    this.roofScanY = p.y;
+    this.vehicleGrid.forEachBox(p.x, p.z, 0.5, this.roofScan);
+  }
+
+  /**
+   * You go where the car under your feet goes (and turn with it). A hard turn, hard braking or
+   * acceleration, or a crash and you're off: thrown along with the car's speed, hurt by how fast.
+   */
+  private carryOnRoof(v: VehicleState, x0: number, z0: number, y0: number, h0: number, vx0: number, vz0: number, dt: number): void {
+    const p = this.player;
+    const dh = wrapAngle(v.heading - h0);
+    const ox = p.x - x0;
+    const oz = p.z - z0;
+    const c = Math.cos(dh);
+    const sn = Math.sin(dh);
+    // (Positive heading turns left: rotating (x, z) by dh about +Y as Object3D.rotation.y does.)
+    p.x = v.x + ox * c + oz * sn;
+    p.z = v.z - ox * sn + oz * c;
+    p.y += v.y - y0;
+    p.heading += dh;
+    const sp = speed(v);
+    // How hard the car pushed you about this step (cornering, braking, a shunt): its change of velocity.
+    const ax = (v.vx - vx0) / dt;
+    const az = (v.vz - vz0) / dt;
+    const g = Math.hypot(ax, az);
+    if (g < ROOF_HOLD && !v.airborne) return;
+    const lat = Math.abs(ax * Math.cos(v.heading) - az * Math.sin(v.heading));
+    // Off you go.
+    this.roofCar = -1;
+    const hurt = bailHurt(sp) * ROOF_FALL_HURT;
+    if (hurt > 0) this.hurtPlayer(hurt, { cause: 'fall' });
+    // You carry on the way the car was going (it turned or stopped under you): off over the side or the front.
+    knockDown(p, vx0 * 1.3, vz0 * 1.3, 2.6, Math.max(1, bailDownTime(sp)));
+    this.notify(lat > g * 0.7 ? 'Thrown off the roof on the turn' : 'Thrown off the roof');
+  }
+
+  /** The car you're leaning on and pushing this step (-1 none): it rolls free, no handbrake. */
+  pushing = -1;
+
+  /**
+   * Walking (not sprinting) into an empty car you can shift moves it: it rolls along at a walking
+   * pace or less (the heavier, the slower; PUSH_SPEED for a 1.5 t car), in the direction you're
+   * walking, as far as its wheels let it (pushed from the side it barely goes).
+   */
+  private pushCar(input: InputFrame, dt: number): void {
+    this.pushing = -1;
+    const p = this.player;
+    if (p.swimming || p.sprinting || this.handsUp || (p.down ?? 0) > 0 || this.death) return;
+    const mx = input.moveX;
+    const mz = input.moveZ;
+    if (mx * mx + mz * mz < 0.25) return;
+    // Where you're trying to walk (the camera's frame, as the on-foot controller does).
+    const f = forward(input.cameraYaw);
+    const r = right(input.cameraYaw);
+    let dx = f.x * mz + r.x * mx;
+    let dz = f.z * mz + r.z * mx;
+    const l = Math.hypot(dx, dz);
+    dx /= l;
+    dz /= l;
+    for (const v of this.vehicles) {
+      if (!v.alive || v.driver !== 'none' || v.spec.mass > PUSH_MAX_MASS || isBoat(v) || v.overturned || this.cableCars.has(v.id) || this.sinkingCars.has(v.id)) continue;
+      if (Math.abs(v.y - p.y) > 1 || Math.abs(v.x - p.x) > 8 || Math.abs(v.z - p.z) > 8) continue;
+      if (distToBody(v, p.x, p.z) > PLAYER_RADIUS + 0.2) continue;
+      // Into it, not along or away from it.
+      if ((v.x - p.x) * dx + (v.z - p.z) * dz <= 0) continue;
+      const cap = PUSH_SPEED * Math.min(1.3, 1500 / v.spec.mass);
+      const along = v.vx * dx + v.vz * dz;
+      if (along < cap) {
+        // (Once it's moving it keeps rolling: vehicle.ts parks anything creeping under 0.25 m/s.)
+        const add = Math.min(cap - along, Math.max(0.3 - along, PUSH_ACCEL * dt));
+        v.vx += dx * add;
+        v.vz += dz * add;
+      }
+      this.pushing = v.id;
+      return;
     }
   }
 
@@ -1930,10 +2113,53 @@ export class Simulation {
   }
 
   /** Who is sounding a horn this step: the player while H is held in a vehicle, traffic when its honk timer is (re)set. */
+  /** Seconds H has been held this press in the driver's seat, and whether this press already switched the siren. */
+  private hornHeld = 0;
+  private sirenSwitched = false;
+  private sirenReportAt = -99;
+
+  /**
+   * Your siren: hold H (SIREN_HOLD) in a police car, the ambulance or the fire engine to switch it on
+   * or off; traffic pulls over for it as for any siren. Not a crime in itself, but on a stolen car
+   * the police already know about it tells every unit in earshot where you are (and, with nobody
+   * after you, gets it reported again).
+   */
+  private stepSiren(input: InputFrame, dt: number): void {
+    const pv = this.playerVehicle;
+    if (!pv || !pv.alive || this.mode.mode !== 'driving' || !input.horn) {
+      this.hornHeld = 0;
+      this.sirenSwitched = false;
+    } else {
+      this.hornHeld += dt;
+      if (!this.sirenSwitched && this.hornHeld >= SIREN_HOLD && hasSiren(pv)) {
+        this.sirenSwitched = true;
+        pv.siren = !pv.siren;
+        this.notify(pv.siren ? 'Siren on (hold H to switch it off)' : 'Siren off');
+      }
+    }
+    if (!pv || !pv.siren || !this.hotVehicles.has(pv.id) || this.time - this.sirenReportAt < 1) return;
+    this.sirenReportAt = this.time;
+    if (this.wanted.stars > 0) {
+      for (const [id] of this.police) {
+        const u = this.vehicleById(id);
+        if (u && dist(u.x, u.z, pv.x, pv.z) < SIREN_HEARD) {
+          this.knownX = pv.x;
+          this.knownZ = pv.z;
+          break;
+        }
+      }
+    } else if (this.time - this.sirenCrimeAt > 30) {
+      this.sirenCrimeAt = this.time;
+      this.crime('carTheft', pv.x, pv.z, { vehicleId: pv.id });
+    }
+  }
+  private sirenCrimeAt = -99;
+
   private collectHonks(input: InputFrame): void {
     this.honks.length = 0;
     const pv = this.playerVehicle;
-    if (input.horn && pv && pv.alive && this.mode.mode === 'driving') this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id });
+    // (Holding H on to switch a siren isn't a long honk.)
+    if (input.horn && pv && pv.alive && this.mode.mode === 'driving' && !(hasSiren(pv) && this.hornHeld >= SIREN_HOLD)) this.honks.push({ x: pv.x, z: pv.z, vehicleId: pv.id });
     for (const [id, b] of this.traffic) {
       const was = this.honkPrev.get(id) ?? 0;
       if (b.honk > was + 1e-6) {
@@ -2070,6 +2296,7 @@ export class Simulation {
 
   /** A melee blow lands on a vehicle at (x, y, z): see meleeSwing. */
   private meleeOnVehicle(v: VehicleState, weapon: WeaponId, dmg: number, x: number, y: number, z: number): void {
+    this.carAlarm(v);
     const side = sideFacing(v, this.px, this.pz);
     const bike = v.spec.body === 'bike';
     // Driver on the left, a passenger on the right (drivers.ts frontSeats).
@@ -2163,7 +2390,9 @@ export class Simulation {
     // A thick hedge stops a round (foliage.ts); shrubs don't.
     tMax = this.foliage.stopsRound(ox, oy, oz, dx, dy, dz, tMax, this.groundAt);
     // So do tree trunks, lamp and signal poles, by their real radius (knockdown.ts).
-    return this.streetProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax);
+    tMax = this.streetProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax);
+    // And what stands on the roofs (roofProps.ts).
+    return this.roofProps.rayBlock(ox, oy, oz, dx, dy, dz, tMax, ROOF_RAY_ROUNDS);
   }
 
   private hitscan(s: ShotRequest): void {
@@ -2363,6 +2592,8 @@ export class Simulation {
   explode(x: number, y: number, z: number, radius: number, power: number, byPlayer: boolean): void {
     this.explosions.push({ x, y, z, t: 0 });
     this.counters.explosions++;
+    if (this.blastSites.length >= 8) this.blastSites.shift();
+    this.blastSites.push({ x, z, t: this.time });
     // Bodies already on the ground (before this blast's own victims fall): a jolt away from it.
     for (const p of this.peds) {
       if (p.alive || p.swimming) continue;
@@ -2691,6 +2922,7 @@ export class Simulation {
     if (v.health - amount < floor) amount = Math.max(0, v.health - floor);
     damage(v, amount);
     this.lastPlayerHit.set(v.id, this.time);
+    this.carAlarm(v);
     this.sparks.push({ x: v.x, y: v.y + 1, z: v.z, t: 0.12, big: false });
     this.bus.emit('vehicleHit', { vehicleId: v.id, amount, part: 'body', health: Math.max(0, v.health), maxHealth: v.spec.maxHealth, x: v.x, y: v.y + v.spec.height * 0.6, z: v.z });
     if (v.driver === 'npc') {
@@ -2826,6 +3058,93 @@ export class Simulation {
     this.traffic.delete(v.id);
     this.police.delete(v.id);
     v.driver = 'none';
+  }
+
+  /** Land vehicles in deep water (vehicle id -> when it went in, the water's surface there). */
+  readonly sinkingCars = new Map<number, { t: number; surface: number }>();
+
+  /** A car in the water: the engine's dead, whoever's in it (not you) gets out and swims. */
+  private startSinking(v: VehicleState): void {
+    const surface = swimSurfaceAt(this.city, v.x, v.z, v.y) ?? v.y;
+    this.sinkingCars.set(v.id, { t: this.time, surface });
+    v.siren = false;
+    v.burning = 0;
+    v.airborne = false;
+    v.vy = 0;
+    if (v === this.playerVehicle) {
+      this.notify('In the water: the engine is dead. F to get out and swim');
+      return;
+    }
+    const r = right(v.heading);
+    const cop = v.driver === 'police';
+    const crew = (this.occupied(v) && !v.deadDriver ? 1 : 0) + (this.hasPassenger(v) ? 1 : 0);
+    for (let i = 0; i < crew; i++) {
+      const side = i === 0 ? -1 : 1;
+      const ped = this.spawnPed(v.x + r.x * side * (v.spec.width / 2 + 0.6), v.z + r.z * side * (v.spec.width / 2 + 0.6), cop ? 'cop' : 'civ');
+      ped.armed = false;
+      ped.swimming = true;
+      ped.y = (swimSurfaceAt(this.city, ped.x, ped.z, -99) ?? surface) - SWIM_DEPTH;
+    }
+    this.traffic.delete(v.id);
+    if (this.police.has(v.id)) this.abandonPoliceVehicle(v);
+    this.fireBail.delete(v.id);
+    if (v.driver !== 'player') v.driver = 'none';
+  }
+
+  /**
+   * Sinking: it drifts to a stop, settles nose first and goes under (SINK_RATE). You're out of it
+   * (swimming) by the time the roof goes under; once it's gone it's gone.
+   */
+  private stepSinking(v: VehicleState, dt: number): void {
+    const s = this.sinkingCars.get(v.id)!;
+    const k = Math.exp(-SINK_DRAG * dt);
+    v.vx *= k;
+    v.vz *= k;
+    v.yawRate *= k;
+    const nx = v.x + v.vx * dt;
+    const nz = v.z + v.vz * dt;
+    // (Drifting on: never out of the water, through a quay wall onto land.)
+    if (swimSurfaceAt(this.city, nx, nz, s.surface) !== null) {
+      v.x = nx;
+      v.z = nz;
+    } else v.vx = v.vz = 0;
+    v.heading += v.yawRate * dt;
+    // Down to the surface (it may have flown in), then under.
+    v.y = v.y > s.surface ? Math.max(s.surface, v.y - 8 * dt) : v.y - SINK_RATE * dt;
+    v.pitch += (SINK_PITCH - v.pitch) * Math.min(1, dt * 0.8);
+    v.throttle = 0;
+    v.rpm = 0;
+    if (v === this.playerVehicle && v.y + v.spec.height * 0.6 < s.surface && !this.death) {
+      // The water's up to the roof: you're out.
+      this.mode = initialModeState();
+      v.driver = 'none';
+      this.swimFrom(v);
+      this.bus.emit('vehicleExited', { vehicleId: v.id });
+      this.notify('The car went under: swim for it');
+    }
+    if (v.y + v.spec.height < s.surface - 0.5) {
+      this.sinkingCars.delete(v.id);
+      if (this.mode.vehicleId === v.id) this.mode = initialModeState();
+      if (this.lastVehicleId === v.id) this.lastVehicleId = null;
+      this.hotVehicles.delete(v.id);
+      this.removeVehicle(v.id);
+    }
+  }
+
+  /** You in the water beside a vehicle (out of a sinking car, or over the side). */
+  private swimFrom(v: VehicleState): void {
+    const p = this.player;
+    const l = right(v.heading);
+    p.x = v.x - l.x * (v.spec.width / 2 + 0.6);
+    p.z = v.z - l.z * (v.spec.width / 2 + 0.6);
+    if (swimSurfaceAt(this.city, p.x, p.z, -99) === null) {
+      p.x = v.x;
+      p.z = v.z;
+    }
+    p.y = (swimSurfaceAt(this.city, p.x, p.z, -99) ?? WATER_Y) - SWIM_DEPTH;
+    p.vx = p.vz = 0;
+    p.heading = v.heading;
+    startSwimming(p);
   }
 
   /** The helicopter is going down (shot or caught in a blast). */
@@ -3135,7 +3454,29 @@ export class Simulation {
       const since = this.wreckedAt.get(v.id);
       if (vehicleFire(v, since === undefined ? undefined : this.time - since, this.fireBy.get(v.id) ?? false, this.fires[n])) n++;
     }
+    // Firebomb patches burn like a car's flames (throwRun.ts).
+    n = this.throws.addFires(this.fires, n);
     this.fireCount = n;
+    // What traffic and people keep clear of: the flames (body plus their reach), and fresh blast sites.
+    while (this.blastSites.length && this.time - this.blastSites[0].t > BLAST_HAZARD_TIME) this.blastSites.shift();
+    const hz = this.hazards;
+    let h = 0;
+    for (let i = 0; i < n + this.blastSites.length; i++) {
+      if (h === hz.length) hz.push({ x: 0, z: 0, r: 0 });
+      if (i < n) {
+        const f = this.fires[i];
+        hz[h].x = f.x;
+        hz[h].z = f.z;
+        hz[h].r = f.hw + FIRE_REACH + 0.6;
+      } else {
+        const b = this.blastSites[i - n];
+        hz[h].x = b.x;
+        hz[h].z = b.z;
+        hz[h].r = BLAST_HAZARD_R;
+      }
+      h++;
+    }
+    hz.length = h;
     if (this.fireBy.size > n) {
       for (const id of this.fireBy.keys()) {
         let live = false;
@@ -3173,9 +3514,19 @@ export class Simulation {
       if (rate > 0) this.hurtPlayer(rate * dt, { cause: 'fire', x: fx, z: fz });
     }
 
-    // People sitting in a burning car burn too (until they're out: bailing is the drivers' own business).
+    // People sitting in a burning car burn too, until they're out: drivers pull up and everyone
+    // gets out (FIRE_BAIL after it catches; police crews pile out).
     for (const v of this.vehicles) {
       if (!v.alive || v.burning <= 0 || v === this.playerVehicle) continue;
+      if (v.driver === 'npc' && !v.deadDriver && !this.cableCars.has(v.id) && !this.fireBail.has(v.id)) this.fireBail.set(v.id, this.time + FIRE_BAIL + (v.id % 5) * 0.12);
+      else if (this.crewAboard(v) && !isBoat(v)) {
+        const u = this.police.get(v.id);
+        if (u && v.burning > FIRE_BAIL && speed(v) < 3) {
+          this.dismountCrew(u, v);
+          // They're not going back in.
+          this.abandonPoliceVehicle(v);
+        }
+      }
       const rate = cabinBurn(v) * dt;
       if (rate <= 0) continue;
       const blame = this.fireBy.get(v.id) ?? false;
@@ -3194,6 +3545,9 @@ export class Simulation {
         }
       }
     }
+
+    if (this.fireBail.size) this.stepFireBail();
+    if (this.blastSites.length) this.walkWideOfBlasts();
 
     if (n === 0 && this.pedBurn.size === 0) return;
     for (const p of this.peds) {
@@ -3246,7 +3600,7 @@ export class Simulation {
       if (near >= FIRE_AVOID) continue;
       // Keep off the flames: civilians run from them; anyone else (officers, fighters) is
       // walked back out of them.
-      if (p.role === 'civ' && p.mode !== 'fight' && (p.mode !== 'flee' || near < 1.5)) {
+      if (p.role === 'civ' && p.mode !== 'fight' && (p.mode !== 'flee' || near < 1.5) && !(p.fixed && this.services.keepsPed(p.id))) {
         p.threatX = nx;
         p.threatZ = nz;
         p.mode = 'flee';
@@ -3256,6 +3610,80 @@ export class Simulation {
         p.x += ((p.x - nx) / d) * 2.5 * dt;
         p.z += ((p.z - nz) / d) * 2.5 * dt;
       }
+    }
+  }
+
+  /** How fierce a vehicle's fire is now, 0..1 (0: not burning, or put out). The renderer can draw wreck flames by it. */
+  fireHeat(v: VehicleState): number {
+    const since = this.wreckedAt.get(v.id);
+    return vehicleHeat(v, since === undefined ? undefined : this.time - since);
+  }
+
+  /** The fire crew has it out: a burning car stops burning (and won't catch again on its own), a wreck stops flaming. */
+  putOut(v: VehicleState): void {
+    if (v.alive) {
+      v.burning = 0;
+      v.health = Math.max(v.health, v.spec.maxHealth * 0.16 + 1);
+    } else if (this.wreckedAt.has(v.id)) this.wreckedAt.set(v.id, this.time - WRECK_FLAMES);
+    this.fireBy.delete(v.id);
+    this.extinguished.add(v.id);
+  }
+
+  /** Vehicles whose fire the fire crew put out (renderer: no more flames on that wreck). */
+  readonly extinguished = new Set<number>();
+
+  /** People out walking keep away from where something just blew up: they turn back from it. */
+  private walkWideOfBlasts(): void {
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || p.mode !== 'walk' || p.down) continue;
+      const ax = p.x + Math.sin(p.heading) * 2.5;
+      const az = p.z + Math.cos(p.heading) * 2.5;
+      for (const b of this.blastSites) {
+        if (Math.hypot(ax - b.x, az - b.z) > BLAST_HAZARD_R + 1) continue;
+        p.threatX = b.x;
+        p.threatZ = b.z;
+        p.mode = 'flee';
+        p.timer = Math.max(p.timer, 3);
+        break;
+      }
+    }
+  }
+
+  /** Burning cars with people in them: vehicle id -> sim time the driver gets out (once it has pulled up). */
+  private readonly fireBail = new Map<number, number>();
+
+  /**
+   * A traffic car on fire pulls up (stepAi brakes it) and everyone gets out and runs from the
+   * flames, as hurt as the cabin left them. They never wait for it to stop past FIRE_BAIL_MAX.
+   */
+  private stepFireBail(): void {
+    for (const [id, at] of this.fireBail) {
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'npc' || v.deadDriver) {
+        this.fireBail.delete(id);
+        continue;
+      }
+      if (this.time < at || (speed(v) > 3 && this.time < at + FIRE_BAIL_MAX)) continue;
+      this.fireBail.delete(id);
+      const passenger = this.hasPassenger(v);
+      this.traffic.delete(v.id);
+      this.crashedDrivers.delete(v.id);
+      this.bailing.delete(v.id);
+      v.driver = 'none';
+      this.keyed.add(v.id);
+      const l = right(v.heading);
+      const off = v.spec.width / 2 + 0.9;
+      const d = this.spawnPed(v.x - l.x * off, v.z - l.z * off, 'civ');
+      d.health = Math.max(5, Math.min(d.health, v.occupantHealth));
+      this.owners.set(v.id, d.id);
+      scare(d, v.x, v.z, 1, 10);
+      if (passenger) {
+        const q = this.spawnPed(v.x + l.x * off, v.z + l.z * off, 'civ');
+        q.health = Math.max(5, Math.min(q.health, this.passengerHealth.get(v.id) ?? 100));
+        scare(q, v.x, v.z, 1, 10);
+      }
+      this.passengerHealth.delete(v.id);
+      this.bus.emit('driverEjected', { vehicleId: v.id, x: d.x, z: d.z });
     }
   }
 
@@ -3323,6 +3751,7 @@ export class Simulation {
       this.inputs.set(id, inp);
     }
     this.races.drive(this.inputs, dt);
+    this.services.drive(this.inputs, dt);
     this.lap('traffic');
     // Team up: lead, cutoff, flankers and back-up instead of everyone in one lane.
     const team: { u: PoliceUnit; v: VehicleState }[] = [];
@@ -3355,6 +3784,8 @@ export class Simulation {
     for (const p of this.peds) {
       // Knocked off their feet: nothing but lying there till they're up (peds.ts stepDownPed).
       if (p.down && p.alive && stepDownPed(p, dt, this.city)) continue;
+      // Dazed by a flashbang, or diving away from a live grenade (throwRun.ts).
+      if (this.throws.holdPed(p, dt)) continue;
       const sol = p.soldier;
       if (sol && this.city.base) {
         if (sol.role === 'tower' && !p.alive) {
@@ -3566,6 +3997,11 @@ export class Simulation {
       best = tp;
       r.kind = 'prop';
     }
+    const tr = this.roofProps.rayBlock(ax, ay, az, dx, dy, dz, best, ROOF_RAY_ROUNDS);
+    if (tr < best) {
+      best = tr;
+      r.kind = 'wall';
+    }
     const hl = Math.hypot(dx, dz) || 1e-6;
     const hx = dx / hl;
     const hz = dz / hl;
@@ -3713,6 +4149,7 @@ export class Simulation {
 
   /** A stray round (not yours) into a vehicle: the full bullet model, and whoever's behind the glass. */
   private strayIntoVehicle(v: VehicleState, sx: number, sz: number, x: number, y: number, z: number, dmg: number): void {
+    this.carAlarm(v);
     const side = sideFacing(v, sx, sz);
     const f = forward(v.heading);
     const rt = right(v.heading);
@@ -3800,7 +4237,8 @@ export class Simulation {
       let input: VehicleInput = NO_INPUT;
       if (v === pv) input = this.playerDriveInput(this.lastInput);
       else if (this.mode.mode === 'entering' && v.id === this.mode.vehicleId) input = { throttle: 0, steer: 0, handbrake: true, boost: false };
-      else if (v.driver === 'none') input = { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
+      else if (v.driver === 'none') input = v.id === this.pushing ? NO_INPUT : { throttle: 0, steer: 0, handbrake: speed(v) < 6, boost: false };
+      else if (v.driver === 'npc' && this.fireBail.has(v.id)) input = forwardSpeed(v) > 0.5 ? FIRE_STOP : FIRE_HOLD; // on fire: pull up
       else input = this.inputs.get(v.id) ?? NO_INPUT;
       const cc = this.cableCars.get(v.id);
       if (cc && v.alive) {
@@ -3819,13 +4257,29 @@ export class Simulation {
           this.boatSunk(v);
           continue;
         }
+      } else if (this.sinkingCars.has(v.id)) {
+        this.stepSinking(v, dt);
+        continue;
       } else {
+        const riding = v.id === this.roofCar && this.playerOnFoot;
+        const rx0 = v.x;
+        const rz0 = v.z;
+        const ry0 = v.y;
+        const rh0 = v.heading;
+        const rvx0 = v.vx;
+        const rvz0 = v.vz;
         stepVehicle(v, input, dt, this.city);
+        if (riding) this.carryOnRoof(v, rx0, rz0, ry0, rh0, rvx0, rvz0, dt);
+        // Driven (or shoved, or flown) off the edge into the bay, a canal or a lake: it stalls and sinks.
+        if (v.alive && swimSurfaceAt(this.city, v.x, v.z, v.y) !== null) {
+          this.startSinking(v);
+          continue;
+        }
         this.knockProps(v);
         if (v.y < this.city.groundHeight(v.x, v.z) + 1) this.foliage.collide(v, this.time, dt);
         if (v.toppled) this.bikeWentOver(v);
         if (v.overturned) this.overturned(v, dt);
-        if (parked && !v.airborne && Math.abs(v.vy) < 0.05 && speed(v) < 0.05 && Math.abs(v.yawRate) < 0.02) v.vx = v.vz = v.yawRate = v.vy = 0;
+        if (parked && v.id !== this.pushing && !v.airborne && Math.abs(v.vy) < 0.05 && speed(v) < 0.05 && Math.abs(v.yawRate) < 0.02) v.vx = v.vz = v.yawRate = v.vy = 0;
       }
       if (wasAlive && !v.alive) this.onVehicleDestroyed(v);
       if (!isBoat(v) && !v.airborne) this.rockBurning(v, true);
@@ -3903,6 +4357,11 @@ export class Simulation {
         const bInto = -(b.vx * nx + b.vz * nz) / nl;
         const impact = collideVehicles(a, b);
         if (impact > 2) this.sparks.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 0.8, z: (a.z + b.z) / 2, t: 0.25, big: impact > 10 });
+        // A parked car knocked hard enough sets its alarm off.
+        if (impact > CAR_ALARM_BUMP) {
+          if (a.driver === 'none' && a.alarm <= 0) this.carAlarm(a);
+          if (b.driver === 'none' && b.alarm <= 0) this.carAlarm(b);
+        }
         if (impact > 0 && pv && (a === pv || b === pv)) {
           const other = a === pv ? b : a;
           // Only your fault if you drove into them (police ramming you is not a crime of yours,
@@ -5181,7 +5640,7 @@ export class Simulation {
       if (b.t <= 0) {
         // Smash and grab.
         this.sparks.push({ x: v.x, y: v.y + 1.1, z: v.z, t: 0.4, big: true });
-        v.alarm = 25;
+        this.carAlarm(v);
         damage(v, 3);
         p.wallet += this.rng.int(40, 400);
         scare(p, v.x, v.z, 1, 12);
@@ -5249,7 +5708,7 @@ export class Simulation {
    * Cable cars: on rails up and down the hill avenue at ~16 km/h, a stop at
    * every corner, turned around at each end of the line.
    */
-  private stepCableCar(v: VehicleState, cc: { dir: number; stopT: number; lastStopZ: number }, dt: number): void {
+  private stepCableCar(v: VehicleState, cc: { dir: number; stopT: number; lastStopZ: number; speed?: number }, dt: number): void {
     const cr = this.city.roadsX[CABLE_CAR_ROAD];
     const b = this.city.bounds;
     // Stay on the rails even after being shunted.
@@ -5257,6 +5716,28 @@ export class Simulation {
     v.heading = cc.dir > 0 ? 0 : Math.PI;
     v.yawRate = 0;
     let sp = v.spec.maxSpeed;
+    if (v.driver !== 'npc') {
+      // Taken (or left standing): you work the grip, forwards or back along the rails; nobody else drives it.
+      const want = v.driver === 'player' && this.mode.mode === 'driving' ? this.lastInput.moveZ * v.spec.maxSpeed : 0;
+      const cur = cc.speed ?? 0;
+      cc.speed = cur + Math.sign(want - cur) * Math.min(Math.abs(want - cur), v.spec.accel * dt);
+      const lineZ0 = this.city.roadsZ[CORE_Z].c + 30;
+      const lineZ1 = this.city.roadsZ[CORE_Z + CORE].c - 30;
+      let vz = cc.dir * cc.speed;
+      if ((vz > 0 && v.z >= lineZ1) || (vz < 0 && v.z <= lineZ0)) vz = cc.speed = 0;
+      for (const o of this.vehicles) {
+        if (o === v) continue;
+        const ahead = (o.z - v.z) * Math.sign(vz);
+        if (vz !== 0 && ahead > 0 && ahead < v.spec.length / 2 + o.spec.length / 2 + 0.5 && Math.abs(o.x - v.x) < 2.2) vz = cc.speed = 0;
+      }
+      v.vx = 0;
+      v.vz = vz;
+      v.z += vz * dt;
+      v.y = this.city.groundHeight(v.x, v.z);
+      v.wheelSpin += (Math.abs(vz) * dt) / 0.4;
+      return;
+    }
+    cc.speed = 0;
     if (this.pulledOver === v.id) sp = 0;
     else if (cc.stopT > 0) {
       cc.stopT -= dt;
@@ -5269,6 +5750,11 @@ export class Simulation {
           cc.stopT = 7;
           cc.lastStopZ = stopZ;
         }
+      }
+      // Someone waiting beside the rails ahead (you, or a passer-by standing there): it stops for them.
+      if (cc.stopT <= 0 && this.waitingForCableCar(v)) {
+        cc.stopT = 7;
+        cc.lastStopZ = v.z;
       }
       // Something in the way on the rails? Wait.
       for (const o of this.vehicles) {
@@ -5294,6 +5780,20 @@ export class Simulation {
     v.slopeF = g.gz * (cc.dir > 0 ? 1 : -1);
     v.slopeR = -g.gx * (cc.dir > 0 ? 1 : -1);
     v.wheelSpin += (sp * dt) / 0.4;
+  }
+
+  /**
+   * Is somebody standing by the cable car's door here, waiting? (You on foot and still, or anyone
+   * idle, beside its lane level with the middle of the car.) Not again within 10 m of the last stop.
+   */
+  private waitingForCableCar(v: VehicleState): boolean {
+    const cc = this.cableCars.get(v.id);
+    if (cc && Math.abs(v.z - cc.lastStopZ) < 10) return false;
+    const reach = v.spec.width / 2 + CABLE_WAIT_SIDE;
+    const p = this.player;
+    if (this.playerOnFoot && !this.riding && !p.swimming && p.vx * p.vx + p.vz * p.vz < 0.25 && Math.abs(p.z - v.z) < 1 && Math.abs(p.x - v.x) < reach) return true;
+    for (const q of this.peds) if (q.alive && q.role === 'civ' && q.mode === 'idle' && !q.fixed && Math.abs(q.z - v.z) < 1 && Math.abs(q.x - v.x) < reach) return true;
+    return false;
   }
 
   /** Current police threat level effects, from the criminal record. */
@@ -5653,7 +6153,7 @@ export class Simulation {
     const s = p.soldier;
     if (!s || !p.alive || this.metro || this.death) return -1;
     const d = soldierCanSee(s, p.x, p.z, p.heading, this.px, this.pz, dark, lit, vis);
-    if (d < 0) return -1;
+    if (d < 0 || this.throws.isDazed(p.id) || this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) return -1;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
   }
 
@@ -6023,6 +6523,8 @@ export class Simulation {
 
   /** Moored boats never despawn. */
   readonly moored = new Set<number>();
+  /** Moored boats the player has already taken (theft charged once). */
+  readonly boatsTaken = new Set<number>();
   /** Harbour patrol boat id, if one is out. */
   private patrolBoat = -1;
   private patrolShootCd = 0;
@@ -6518,9 +7020,8 @@ export class Simulation {
       p.health = PLAYER_MAX_HEALTH;
       this.notify('Patched up. Try not to come back.');
     } else if (v) {
-      v.health = v.spec.maxHealth;
-      v.damage = { front: 0, rear: 0, left: 0, right: 0 };
-      v.burning = 0;
+      // Everything: bodywork and parts, tyres, glass, bullet holes, the tank.
+      repairVehicle(v);
       const colors = [0x111827, 0xffffff, 0x8d99ae, 0x1d3557, 0x7f1d1d, 0x14532d, 0xd4a373];
       v.color = colors[(colors.indexOf(v.color) + 1 + this.rng.int(0, colors.length - 2)) % colors.length];
       const wasHot = this.hotVehicles.delete(v.id);
@@ -7062,15 +7563,60 @@ export class Simulation {
   private dryWarned = false;
 
   /** Gas pumps: one at the kerb outside every store. */
+  private fuelDockList: { x: number; z: number }[] | null = null;
+
+  /**
+   * Fuel docks for boats: the marina, and one on each stretch of water where boats are moored
+   * (by the first berth along its shore).
+   */
+  get fuelDocks(): { x: number; z: number }[] {
+    if (!this.fuelDockList) {
+      const out = [{ x: this.marina.x, z: this.marina.z }];
+      const named = new Set<string>();
+      for (const w of this.city.water) {
+        if (!w.moor || named.has(w.name)) continue;
+        const b = this.city.berths(w, 1, 8, 3)[0];
+        if (!b) continue;
+        named.add(w.name);
+        out.push({ x: b.x, z: b.z });
+      }
+      this.fuelDockList = out;
+    }
+    return this.fuelDockList;
+  }
+
   get pumps(): { x: number; z: number }[] {
     return this.locations.filter((l) => l.kind === 'store').map(pumpSpot);
   }
 
-  /** Smash a window: maybe the alarm goes off, and anyone watching may call it in. */
+  /** Smash a window: the alarm goes off if it has one (else the glass is loud now and then), and anyone watching may call it in. */
   private breakIn(v: VehicleState): void {
-    const loud = this.rng.chance(0.4);
-    if (loud) v.alarm = 20;
+    const smash = this.rng.chance(0.4); // drawn for every vehicle: the main stream never shifts
+    const loud = hasCarAlarm(v) || (smash && breakInHasGlass(v.spec));
+    this.carAlarm(v);
     this.crime('carTheft', v.x, v.z, { loud, vehicleId: v.id });
+  }
+
+  /**
+   * A parked car's alarm goes off (hit, shot, struck or broken into; see hasCarAlarm): it wails for
+   * CAR_ALARM_TIME, and people about within CAR_ALARM_HEARD stop and look over at it, which is how
+   * whoever's at it gets seen. A mild noise: nobody runs, nobody calls about the noise itself.
+   */
+  carAlarm(v: VehicleState): void {
+    if (!hasCarAlarm(v) || !v.alive || v.driver !== 'none') return;
+    const fresh = v.alarm <= 0;
+    v.alarm = CAR_ALARM_TIME;
+    if (!fresh) return;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || (p.mode !== 'walk' && p.mode !== 'idle') || p.fixed || p.gang !== undefined) continue;
+      if (Math.abs(p.x - v.x) > CAR_ALARM_HEARD || Math.abs(p.z - v.z) > CAR_ALARM_HEARD || dist(p.x, p.z, v.x, v.z) > CAR_ALARM_HEARD) continue;
+      // Someone crossing the road keeps going (stopping in a lane to look held the traffic up).
+      if (this.city.isOnRoad(p.x, p.z)) continue;
+      // They stop and look over (a pause, not the witness's stare: they walk on after).
+      p.mode = 'idle';
+      p.heading = Math.atan2(v.x - p.x, v.z - p.z);
+      p.timer = CAR_ALARM_LOOK;
+    }
   }
 
   private stepFuel(input: InputFrame, dt: number): void {
@@ -7092,11 +7638,12 @@ export class Simulation {
       this.pumpBill = 0;
       return;
     }
+    const boat = isBoat(v);
     if (v.fuel <= 0 && !this.dryWarned) {
       this.dryWarned = true;
-      this.notify('Out of gas. Push on, or find a pump outside any store.');
+      this.notify(boat ? 'Out of fuel: you drift. Fuel docks at the marina and on the canals, river and lakes; F to swim for it.' : 'Out of gas. Push on, or find a pump outside any store.');
     } else if (v.fuel > 0.05) this.dryWarned = false;
-    const atPump = speed(v) < 1.5 && this.pumps.some((p) => dist(p.x, p.z, v.x, v.z) < 5);
+    const atPump = speed(v) < 1.5 && (boat ? this.fuelDocks.some((p) => dist(p.x, p.z, v.x, v.z) < FUEL_DOCK_REACH) : this.pumps.some((p) => dist(p.x, p.z, v.x, v.z) < 5));
     this.nearPump = atPump && v.fuel < 0.995;
     if (atPump && input.rob && v.fuel < 0.995) {
       const add = Math.min(1 - v.fuel, PUMP_RATE * dt);
@@ -7352,9 +7899,9 @@ export class Simulation {
    */
   activityPrompt(): string | null {
     if (this.death) return null;
-    if (this.mode.mode === 'driving') return this.races.prompt() ?? this.chop.prompt();
+    if (this.mode.mode === 'driving') return this.throws.prompt() ?? this.races.prompt() ?? this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.throws.prompt() ?? this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
@@ -7885,6 +8432,11 @@ export class Simulation {
     const p = this.player;
     const spec = itemSpec(id);
     if (!spec || countOf(p.pack, id) <= 0) return false;
+    if (spec.use === 'throw') {
+      // A throwable isn't used up from the menu: it goes in your hand (throwRun.ts).
+      this.throws.select(id);
+      return false;
+    }
     if (spec.use === 'none') {
       this.notify(spec.kind === 'tool' || spec.kind === 'gear' ? `${spec.label}: works from your backpack` : `Nothing to do with the ${spec.label}`);
       return false;
@@ -8068,6 +8620,26 @@ export class Simulation {
    * (and the item is kept) if it would do nothing now: a first aid kit at full health, a vest no
    * better than the one you're wearing, a repair kit with no car of yours about.
    */
+  /** The car a repair kit would fix: on foot, right beside it (REPAIR_REACH); your last car first. */
+  repairable(): VehicleState | null {
+    if (this.mode.mode !== 'onFoot' || this.riding || this.player.swimming || this.metro || this.climbing) return null;
+    const p = this.player;
+    const last = this.vehicleById(this.lastVehicleId);
+    const ok = (v: VehicleState) => v.alive && v.spec.kind !== 'cablecar' && Math.abs(v.y - p.y) < 2 && distToBody(v, p.x, p.z) < REPAIR_REACH;
+    if (last && ok(last)) return last;
+    let best: VehicleState | null = null;
+    let bd = Infinity;
+    for (const v of this.vehicles) {
+      if (!ok(v)) continue;
+      const d = distToBody(v, p.x, p.z);
+      if (d < bd) {
+        bd = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
   private useItem(id: string): boolean {
     const p = this.player;
     const last = this.vehicleById(this.lastVehicleId);
@@ -8120,18 +8692,21 @@ export class Simulation {
         else this.notify('Scratcher: nothing. Of course');
         break;
       }
-      case 'repair':
-        if (!last || !last.alive) {
-          this.notify('No car of yours to repair');
+      case 'repair': {
+        // Only standing right beside the car (your last one if it's there, else the nearest).
+        const car = this.repairable();
+        if (!car) {
+          this.notify(this.mode.mode !== 'onFoot' ? 'Get out and stand by the car to use the repair kit' : 'Stand right next to the car to use the repair kit');
           return false;
         }
-        last.health = last.spec.maxHealth;
-        last.burning = 0;
-        // New panels, bumpers, mirrors and lamps.
-        last.parts.fill(0);
-        last.dragging = 0;
-        this.notify(`${last.spec.label} repaired`);
+        if (!needsRepair(car)) {
+          this.notify('Nothing to fix on it');
+          return false;
+        }
+        repairVehicle(car);
+        this.notify(`${car.spec.label} repaired`);
         break;
+      }
       case 'nitro':
         if (!last || !last.alive) {
           this.notify('No car of yours to fill with nitro');
@@ -8238,7 +8813,7 @@ export class Simulation {
     // Despawn.
     const pv = this.playerVehicle;
     for (const v of [...this.vehicles]) {
-      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id) || this.heists.keepsVehicle(v.id)) continue;
+      if (v === pv || v.id === this.mode.vehicleId || this.cableCars.has(v.id) || this.moored.has(v.id) || v.id === this.patrolBoat || this.contracts.keepsVehicle(v.id) || this.chop.keepsVehicle(v.id) || this.races.keepsVehicle(v.id) || this.heists.keepsVehicle(v.id) || this.services.keepsVehicle(v.id)) continue;
       // A body nobody has found yet stays where it is, car and all (up to ~6 min).
       const sb = this.bodies.get(seatBodyKey(v.id));
       if (sb && !sb.found && this.time - (sb.at ?? 0) < 400) continue;
@@ -8264,7 +8839,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id) || this.services.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
@@ -8688,7 +9263,11 @@ export class Simulation {
       energy: Math.max(40, this.player.energy),
     };
     this.player.health = PLAYER_MAX_HEALTH;
-    if (kind === 'cuffed') confiscateGuns(this.player);
+    if (kind === 'cuffed') {
+      confiscateGuns(this.player);
+      // Grenades, bombs and the rest go with the guns (throwRun.ts confiscate).
+      this.throws.confiscate();
+    }
     this.ensureSidearm();
     this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
     this.wanted.clear();
@@ -8736,6 +9315,37 @@ export class Simulation {
     for (const p of this.peds) if (p.role === 'cop' && p.alive && dist(p.x, p.z, c.x, c.z) < r) return true;
     return false;
   }
+  // ------------------------------------------------------------ throwables hooks (throwRun.ts)
+
+  /** Does any officer / police car / helicopter see you right now? */
+  policeSeesNow(): boolean {
+    return !this.death && this.computePoliceSight();
+  }
+
+  /**
+   * Tyres burst on a spike strip you laid: as a round in a tyre (hitTyre), a police car's is assaulting
+   * police (if anyone sees you at the time, like any crime).
+   */
+  spikeTyres(v: VehicleState, bits: number): void {
+    v.flats |= bits;
+    this.lastPlayerHit.set(v.id, this.time);
+    this.sparks.push({ x: v.x, y: v.y + 0.35, z: v.z, t: 0.2, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 0, part: 'tyre', health: v.health, maxHealth: v.spec.maxHealth, x: v.x, y: v.y + 0.35, z: v.z });
+    if (v.driver === 'npc') {
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 8;
+    }
+    this.shotAtPolice(v);
+  }
+
+  /** Your firebomb sets a car alight: it burns down its fuse and goes up (your fire; a police car: assault). */
+  igniteVehicle(v: VehicleState): void {
+    if (!v.alive || v.burning > 0) return;
+    v.health = Math.min(v.health, v.spec.maxHealth * 0.15);
+    this.lastPlayerHit.set(v.id, this.time);
+    this.fireBy.set(v.id, true);
+    this.shotAtPolice(v);
+  }
 }
 
 export const CRIME_LABEL: Record<Crime, string> = {
@@ -8767,6 +9377,8 @@ export const CRIME_LABEL: Record<Crime, string> = {
   trespass: 'trespassing',
   burglary: 'burglary',
   vandalism: 'vandalism',
+  explosives: 'an explosion',
+  obstruction: 'obstructing police',
 };
 
 

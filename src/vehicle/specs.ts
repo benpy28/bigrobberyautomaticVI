@@ -4,7 +4,7 @@ export type VehicleKind =
   | 'bus' | 'truck' | 'armored' | 'bike' | 'buggy' | 'limo' | 'lowrider'
   | 'cruiser' | 'interceptor' | 'swat' | 'guard' | 'cablecar'
   | 'speedboat' | 'fishingboat' | 'policeboat' | 'tank' | 'jetski'
-  | 'wagon' | 'minivan' | 'convertible' | 'roadster' | 'hotrod' | 'classic' | 'luxury' | 'electric' | 'microcar' | 'crossover' | 'offroad' | 'boxtruck' | 'icecream' | 'ambulance' | 'towtruck' | 'garbage' | 'rally' | 'gt' | 'scooter' | 'chopper';
+  | 'wagon' | 'minivan' | 'convertible' | 'roadster' | 'hotrod' | 'classic' | 'luxury' | 'electric' | 'microcar' | 'crossover' | 'offroad' | 'boxtruck' | 'icecream' | 'ambulance' | 'towtruck' | 'garbage' | 'rally' | 'gt' | 'scooter' | 'chopper' | 'firetruck';
 
 /** Silhouette family used by the renderer. */
 export type BodyStyle = 'car' | 'hatch' | 'coupe' | 'super' | 'suv' | 'pickup' | 'van' | 'bus' | 'truck' | 'bike' | 'buggy' | 'limo' | 'cablecar' | 'boat' | 'tank';
@@ -76,6 +76,7 @@ export const SPECS: Record<VehicleKind, VehicleSpec> = {
   boxtruck: S('boxtruck', { label: 'Movemaster 16', body: 'truck', length: 7.0, width: 2.4, height: 3.2, mass: 5500, maxSpeed: 30, accel: 6, brake: 16, reverseMax: 9, steerMax: 0.6, wheelBase: 4.2, grip: 8.5, driftGrip: 3, boostAccel: 4, maxHealth: 300, colors: [0xffffff, 0xf77f00, 0x219ebc], price: 0, blurb: '' }),
   icecream: S('icecream', { label: 'Mister Swirl', body: 'van', length: 5.2, width: 2.2, height: 2.6, mass: 2800, maxSpeed: 28, accel: 7, brake: 18, reverseMax: 9, steerMax: 0.5, wheelBase: 3.2, grip: 8.5, driftGrip: 2.5, boostAccel: 5, maxHealth: 160, colors: [0xfff1f2, 0xbde0fe], price: 0, blurb: '' }),
   ambulance: S('ambulance', { label: 'Bayview Rescue', body: 'van', length: 6.0, width: 2.3, height: 2.7, mass: 3500, maxSpeed: 40, accel: 11, brake: 22, reverseMax: 9, steerMax: 0.5, wheelBase: 3.6, grip: 9, driftGrip: 2.4, boostAccel: 8, maxHealth: 220, colors: [0xffffff], price: 0, blurb: '' }),
+  firetruck: S('firetruck', { label: 'Bayview Fire Pumper', body: 'truck', length: 8.2, width: 2.5, height: 3.2, mass: 12000, maxSpeed: 32, accel: 7, brake: 16, reverseMax: 8, steerMax: 0.62, wheelBase: 4.8, grip: 9, driftGrip: 3, boostAccel: 5, maxHealth: 500, colors: [0xc1121f], price: 0, blurb: '' }),
   towtruck: S('towtruck', { label: 'Hookline Tow', body: 'pickup', length: 6.0, width: 2.2, height: 2.2, mass: 3800, maxSpeed: 34, accel: 8, brake: 20, reverseMax: 9, steerMax: 0.5, wheelBase: 3.8, grip: 8.5, driftGrip: 2.4, boostAccel: 6, maxHealth: 240, colors: [0xffb703, 0x023047, 0xd62828], price: 0, blurb: '' }),
   garbage: S('garbage', { label: 'Civic Compactor', body: 'truck', length: 8.5, width: 2.5, height: 3.4, mass: 11000, maxSpeed: 22, accel: 4, brake: 13, reverseMax: 9, steerMax: 0.62, wheelBase: 5.2, grip: 8.5, driftGrip: 3, boostAccel: 3, maxHealth: 450, colors: [0x2d6a4f], price: 0, blurb: '' }),
   rally: S('rally', { label: 'Gravel King', body: 'hatch', length: 4.2, width: 1.85, height: 1.45, mass: 1250, maxSpeed: 52, accel: 20, brake: 32, reverseMax: 9, steerMax: 0.66, wheelBase: 2.55, grip: 12, driftGrip: 2.2, boostAccel: 15, maxHealth: 100, colors: [0x1d3557, 0xe63946, 0xf1faee, 0xffb703], price: 19000, blurb: 'Built to slide, happy to' }),

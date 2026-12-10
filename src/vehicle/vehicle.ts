@@ -163,6 +163,9 @@ export interface VehicleState {
   /** On its side or roof: no drive, no steering (rollover.ts). Seconds since it came to rest there. */
   overturned: boolean;
   overturnedFor: number;
+  /** Stopped on the road at a job with someone at the wheel (a fire engine / ambulance at work): traffic
+   *  treats it like a parked car and goes round (traffic.ts stationaryObstacle). */
+  standing: boolean;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -175,7 +178,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
     glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
     kerbs: -1, kerbHit: 0, kerbSeq: 0, kerbPitch: 0, kerbPitchV: 0, kerbRoll: 0, kerbRollV: 0,
-    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0,
+    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0, standing: false,
   };
 }
 
@@ -518,6 +521,11 @@ function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta
 /** Old cars and bikes: no stability control. */
 const NO_ESC: ReadonlySet<string> = new Set(['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally']);
 
+/** Wheel angle (rad) one fully bent side adds at walking pace; scaled down with speed in tyreStep. */
+export const DAMAGE_PULL = 0.06;
+/** Most yaw rate (rad/s) one fully bent side asks for at any speed: a pull you feel, not a swerve. */
+export const DAMAGE_PULL_YAW = 0.06;
+
 function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): void {
   const s = v.spec;
   const m = s.mass;
@@ -535,8 +543,13 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   // Steering: speed-sensitive so keyboard input stays controllable at speed.
   const spd = Math.hypot(vF, vL);
   const dmg = v.damage;
-  const pull = (dmg.right - dmg.left) * 0.06; // bent suspension pulls to one side
-  const delta = (-v.steer * s.steerMax) / (1 + (spd * spd) / 700) + pull;
+  // Bent suspension pulls to one side. Scaled down with speed like the steering lock (unscaled, one
+  // side scrape made a sports car at 50 m/s yaw 5 deg and leave the lane in 2 s with no input): you
+  // feel it, and a touch of counter-steer holds it straight.
+  const steerScale = 1 / (1 + (spd * spd) / 700);
+  // Also capped so the yaw it asks for is at most DAMAGE_PULL_YAW rad/s per unit of damage.
+  const pull = (dmg.right - dmg.left) * Math.min(DAMAGE_PULL * steerScale, (DAMAGE_PULL_YAW * L) / Math.max(1, spd));
+  const delta = -v.steer * s.steerMax * steerScale + pull;
   // Direction the wheels roll, smoothed through zero (a car sliding sideways has no
   // clear "forwards": hard sign flips there would make the forces chatter).
   const roll = clamp(vF / 0.5, -1, 1);
@@ -750,9 +763,12 @@ function vertical(v: VehicleState, dt: number, city: City): void {
   }
 }
 
+/** Land vehicles can go this far (m) out past the coast line: into the bay, where they sink (sim.stepSinking). */
+export const CAR_SEA_REACH = 8;
+
 function resolveWorld(v: VehicleState, city: City): void {
   const r = v.spec.width / 2;
-  const c = city.clampToBounds(v.x, v.z, r);
+  const c = city.clampToBounds(v.x, v.z, r, CAR_SEA_REACH);
   if (c.hitX) {
     const nx = c.x < v.x ? -1 : 1;
     v.x = c.x;
@@ -778,28 +794,18 @@ function resolveWorld(v: VehicleState, city: City): void {
   worldCirc = null;
 }
 
-/**
- * Closing speed (m/s) into the map edge from which it counts as hitting a wall (`impactAt`: damage, jolt,
- * a rider thrown off from ~25 km/h). Below it the edge is soft: no damage, no jolt.
- */
-export const EDGE_CRASH_SPEED = 6; // ~22 km/h
 /** Share of the speed along the edge scrubbed per sub-step while pressed against it. */
 const EDGE_SCRUB = 0.006;
 /** Most the heading is turned along the edge per sub-step (rad). */
 const EDGE_TURN = 0.012;
 
 /**
- * The invisible map edge (inward normal nx, nz). Below `EDGE_CRASH_SPEED` it is a soft boundary: the
- * velocity into it is taken away (no bounce), speed along it is scrubbed gently and the vehicle is
- * turned along it (not at the coast), so pushing at it just slides you along. A genuine high-speed run into it is a wall
- * hit scaled by the real closing speed (the same rules as a building).
+ * The invisible map edge (inward normal nx, nz): a soft boundary at any speed, never a wall. The
+ * velocity into it is taken away (no bounce, no damage, no jolt), speed along it is scrubbed gently
+ * and the vehicle is turned along it (not at the coast), so pushing at it just slides you along.
  */
-function mapEdge(v: VehicleState, nx: number, nz: number, r: number, turn = true): void {
+function mapEdge(v: VehicleState, nx: number, nz: number, _r: number, turn = true): void {
   const vn = -(v.vx * nx + v.vz * nz); // closing speed (positive = into the edge)
-  if (vn >= EDGE_CRASH_SPEED) {
-    impactAt(v, v.x - nx * r, v.z - nz * r, nx, nz);
-    return;
-  }
   if (vn > 0) {
     v.vx += vn * nx;
     v.vz += vn * nz;

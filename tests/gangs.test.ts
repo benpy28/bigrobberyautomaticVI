@@ -103,6 +103,8 @@ describe('crew behaviour', () => {
   it('running one of them down makes the crew hostile', () => {
     const { sim, t } = onTheCorner();
     const m = sim.peds.find((p) => p.gang === t.gang && p.alive)!;
+    // (Clear the street: a passing car where ours appears shoved it off the line before it got there.)
+    sim.vehicles = sim.vehicles.filter((v) => Math.hypot(v.x - (m.x - 4), v.z - m.z) > 8);
     const car = sim.spawnVehicle('sedan', m.x - 6, m.z, Math.PI / 2);
     car.driver = 'player';
     sim.mode = { mode: 'driving', vehicleId: car.id, timer: 0, jacking: false };

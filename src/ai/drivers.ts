@@ -84,6 +84,7 @@ const DRAWN_SEAT: Partial<Record<VehicleKind, readonly [number, number, number, 
   gt: [-0.01, 0.40, 0.55, 0.91],
   guard: [0.27, 0.46, 1.41, 1.00],
   swat: [0.25, 0.48, 1.79, 1.00],
+  firetruck: [3.03, 0.60, 2.14, 1.00],
 };
 
 /** Chest and head heights of the seated figure above its seat, per unit of figure scale. */

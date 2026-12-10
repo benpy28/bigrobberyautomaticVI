@@ -3,7 +3,7 @@ import { City } from '../src/world/city';
 import { COAST_BUMPS, coastOffset } from '../src/world/coast';
 import { inShape } from '../src/world/shapes';
 import { Rng } from '../src/core/rng';
-import { createVehicle, stepVehicle, NO_INPUT } from '../src/vehicle/vehicle';
+import { CAR_SEA_REACH, createVehicle, stepVehicle, NO_INPUT } from '../src/vehicle/vehicle';
 import { stepBoat } from '../src/vehicle/boat';
 import { LANDING_REACH, Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
@@ -113,15 +113,15 @@ describe('the coast and the water', () => {
     expect(beached).toBeGreaterThanOrEqual(shots.length - 2);
   });
 
-  it('a car driven flat out across the sand stops at the waterline (sand is slow going: give it time)', () => {
+  it('a car driven flat out across the sand runs on into the water, at most CAR_SEA_REACH (where the sim sinks it)', () => {
     for (const z of [770, 330, -245, -820, 560]) {
       const v = createVehicle(1, 'sedan', city.beach.minX + 4, z, Math.PI / 2);
       for (let i = 0; i < 60 * 40; i++) {
         stepVehicle(v, { ...NO_INPUT, throttle: 1 }, DT, city);
-        expect(v.x, `z ${z}`).toBeLessThan(city.coastX(v.z) + 0.01);
+        expect(v.x, `z ${z}`).toBeLessThan(city.coastX(v.z) + CAR_SEA_REACH + 0.01);
       }
-      // It really got there (nothing on the beach stopped it short).
-      expect(city.coastX(v.z) - v.x, `z ${z}`).toBeLessThan(6);
+      // It really got there (nothing on the beach stopped it short): out past the waterline.
+      expect(v.x, `z ${z}`).toBeGreaterThan(city.coastX(v.z));
     }
   });
 

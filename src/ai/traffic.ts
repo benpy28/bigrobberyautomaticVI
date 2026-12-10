@@ -8,7 +8,7 @@ import { cornerSpeed, nearestEdge } from './navigation';
 import { chooseNextNode } from '../world/graph';
 import type { City, RingArc, Roundabout, TravelAxis } from '../world/city';
 import { steerTowards, VehicleInput, VehicleState, forwardSpeed, lateralLimit, speed } from '../vehicle/vehicle';
-import type { AiContext } from './context';
+import type { AiContext, Hazard } from './context';
 
 export interface TrafficBrain {
   vehicleId: number;
@@ -38,6 +38,8 @@ export interface TrafficBrain {
   overtake?: { id: number; phase: 'back' | 'pass'; t: number } | null;
   /** Debug/test: the vehicle it is braking for this step (undefined = none). */
   blockerId?: number;
+  /** Seconds stopped beside (not behind) a car that's waiting to go round someone standing in the road: we're in its way out. */
+  besideT?: number;
   /** Seconds stopped face to face (or across) with a car that is also stopped and has it in its way. */
   standoff?: number;
   /** Seconds left holding still after backing off to give way. */
@@ -120,6 +122,11 @@ export const WEDGED_AFTER = 10;
  * near miss crawled back and forth for 40 s trying to face the avenue behind it.)
  */
 export const LOST_AFTER = 4;
+/** The stop line, this far (m) back from the edge of the road crossed (the grid's painted lines; the boulevard's and the give-way lines at roundabouts are nearer). */
+export const STOP_LINE = 3.6;
+export const STOP_LINE_NEAR = 2;
+/** ...or crawling this far (m) beyond the edge of the street its edge runs along: it's in another street. */
+export const LOST_OFF_STREET = 6;
 
 /**
  * Someone standing still in the lane (not crossing): after this long stopped for them (a honk
@@ -198,7 +205,7 @@ export function inStandoff(me: VehicleState, other: VehicleState): boolean {
 
 /** Something worth going round: parked or abandoned, a wreck, or the player's car sitting there (not a car in a queue). */
 function stationaryObstacle(o: VehicleState): boolean {
-  return speed(o) < 0.5 && (!o.alive || o.driver === 'none' || o.driver === 'player');
+  return speed(o) < 0.5 && (!o.alive || o.driver === 'none' || o.driver === 'player' || o.standing);
 }
 
 export interface LaneGeometry {
@@ -342,7 +349,14 @@ const scanState = {
   person: -2, considering: -2,
   /** An ordinary (traffic) driver, not police; the berth it leaves someone standing. */
   npc: false, berth: STANDING_BERTH,
+  /** Our forward speed (m/s). */
+  speed: 0,
 };
+
+/** How far ahead (s) a person walking towards our path is looked at (stepping off the kerb in front of us). */
+export const STEP_IN_LOOK = 2.5;
+/** ...and counted as in the way if they are in our path within this long (s) of when we would get there. */
+export const STEP_IN_MARGIN = 0.7;
 
 /** Something at (ox, oz) ahead in our path: slow so we can stop short of it. */
 function consider(sc: typeof scanState, ox: number, oz: number, halfWidth: number, isPlayer: boolean, otherHalfLen: number, o: VehicleState | null): void {
@@ -369,9 +383,24 @@ function consider(sc: typeof scanState, ox: number, oz: number, halfWidth: numbe
  * driver stops a little further back from someone standing still in the road (`still`), leaving
  * room to steer round them later.
  */
-function considerPerson(sc: typeof scanState, px: number, pz: number, halfWidth: number, isPlayer: boolean, who: number, still: boolean): void {
-  if ((px - sc.vx) * sc.fx + (pz - sc.vz) * sc.fz < sc.halfLen * 0.6) return;
+function considerPerson(sc: typeof scanState, px: number, pz: number, halfWidth: number, isPlayer: boolean, who: number, still: boolean, pvx: number, pvz: number): void {
+  const fd = (px - sc.vx) * sc.fx + (pz - sc.vz) * sc.fz;
+  if (fd < sc.halfLen * 0.6) return;
   sc.considering = who;
+  // Stepping in from the side: where they'll be by the time we get there (a walker heading into our
+  // path is braked for before they're in front of the bonnet, not once they are).
+  const ld = (px - sc.vx) * sc.rx + (pz - sc.vz) * sc.rz;
+  const lv = pvx * sc.rx + pvz * sc.rz;
+  if (Math.abs(ld) > halfWidth && ld * lv < 0 && Math.abs(lv) > 0.3) {
+    // When we'd reach them, and when they're into and out of our path.
+    const t = Math.min(STEP_IN_LOOK, Math.max(0, fd - sc.halfLen) / Math.max(sc.speed, 2));
+    const tIn = (Math.abs(ld) - halfWidth) / Math.abs(lv);
+    const tOut = (Math.abs(ld) + halfWidth) / Math.abs(lv);
+    if (tIn <= t + STEP_IN_MARGIN && tOut >= t - STEP_IN_MARGIN) {
+      px -= sc.rx * (ld - Math.sign(ld) * Math.min(Math.abs(ld), halfWidth * 0.5));
+      pz -= sc.rz * (ld - Math.sign(ld) * Math.min(Math.abs(ld), halfWidth * 0.5));
+    }
+  }
   consider(sc, px, pz, halfWidth, isPlayer, still && sc.npc ? 0.4 + sc.berth : 0.4, null);
   sc.considering = -2;
 }
@@ -416,7 +445,10 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   const roundabout = ring !== null || g.rb >= 0 || city.ringOf[brain.to] >= 0;
 
   const vf = forwardSpeed(v);
-  if (!roundabout && Math.abs(vf) < 1.5 && Math.abs(wrapAngle(v.heading - Math.atan2(g.dx, g.dz))) > 1.3) {
+  // (Or right off the street the edge is on: a bus that swung wide out of a left turn ended up
+  // across the avenue beyond, inching back and forth against the kerb for over a minute.)
+  const offStreet = Math.abs(-(v.x - g.x0) * g.dz + (v.z - g.z0) * g.dx) > g.roadHalf + LOST_OFF_STREET;
+  if (!roundabout && Math.abs(vf) < 1.5 && (offStreet || Math.abs(wrapAngle(v.heading - Math.atan2(g.dx, g.dz))) > 1.3)) {
     brain.lost = (brain.lost ?? 0) + dt;
     if (brain.lost > LOST_AFTER) {
       brain.lost = 0;
@@ -491,10 +523,15 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
 
   // Traffic lights.
   let boxBlocker: VehicleState | null = null;
-  const stopLine = g.len - g.crossHalf - 2;
+  // The painted stop line (terrainMesh: behind the zebra; the boulevard's planPaint lines nearer), and how far
+  // our front bumper is from it: traffic stops with its bumper at the line, not its middle (a lorry's bonnet
+  // used to sit over the crossing, on the people walking it).
+  const lineAt = g.crossHalf + (g.axis === 'd' || g.rb >= 0 ? STOP_LINE_NEAR : STOP_LINE);
+  const stopLine = g.len - lineAt;
   if (!panicking) {
-    const stopDist = toEnd - g.crossHalf - 2;
-    if (stopDist > -0.5 && stopDist < 30) {
+    const stopDist = toEnd - lineAt - v.spec.length / 2;
+    // (A heavy that came to rest with its bumper a little over the line still waits there.)
+    if ((stopDist > -0.5 || (stopDist > -2.5 && vf < 2)) && stopDist < 30) {
       const light = city.lightState(brain.to, g.axis, ctx.time);
       // Commit through amber if too close to stop comfortably.
       const canStop = stopDist > vf * vf / (2 * 9);
@@ -550,6 +587,7 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // (A patrol car in traffic drives like everyone else: it goes round someone standing in the road too.)
   sc.npc = v.driver === 'npc' || v.driver === 'police';
   sc.berth = standingBerth(v.spec);
+  sc.speed = Math.max(0, vf);
   const ot = brain.overtake ?? null;
   // Going round someone standing in the road: they're kept clear of by the pass itself (passPerson).
   const edging = brain.edge ?? null;
@@ -597,10 +635,10 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   }
   // (People: only in front of the bonnet. Someone pressed against the doors at a crossing isn't
   // in the way, and stopping for them pinned them there for good.)
-  if (ctx.player.onFoot && ctx.player.alive && skip !== -1) considerPerson(sc, ctx.player.x, ctx.player.z, 1.8, true, -1, ctx.player.vx * ctx.player.vx + ctx.player.vz * ctx.player.vz < STANDING * STANDING);
+  if (ctx.player.onFoot && ctx.player.alive && skip !== -1) considerPerson(sc, ctx.player.x, ctx.player.z, 1.8, true, -1, ctx.player.vx * ctx.player.vx + ctx.player.vz * ctx.player.vz < STANDING * STANDING, ctx.player.vx, ctx.player.vz);
   if (!panicking) {
     const ps = ctx.peds;
-    for (let i = 0; i < ps.length; i++) if (ps[i].alive && ps[i].id !== skip) considerPerson(sc, ps[i].x, ps[i].z, 1.6, false, i, ps[i].vx * ps[i].vx + ps[i].vz * ps[i].vz < STANDING * STANDING);
+    for (let i = 0; i < ps.length; i++) if (ps[i].alive && ps[i].id !== skip) considerPerson(sc, ps[i].x, ps[i].z, 1.6, false, i, ps[i].vx * ps[i].vx + ps[i].vz * ps[i].vz < STANDING * STANDING, ps[i].vx, ps[i].vz);
   }
   target = sc.target;
   brain.brakingFor = sc.brakingFor;
@@ -636,6 +674,16 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
       brain.giveWay = back + GIVE_WAY_HOLD;
     }
   } else if (brain.reverse <= 0) brain.standoff = 0;
+  // Pulled up alongside a car that's stopped for someone standing in the road: we're sitting in the
+  // line it needs to go round them, and it's what we're waiting for. Back off and let it out.
+  if (!ot && !panicking && block && brain.reverse <= 0 && Math.abs(vf) < 0.5 && speed(block) < 0.5 && (block.driver === 'npc' || block.driver === 'police') && beside(v, block) && waitingForPerson(block, ctx)) {
+    brain.besideT = (brain.besideT ?? 0) + dt;
+    if (brain.besideT > BESIDE_AFTER && roomBehind(v, ctx)) {
+      brain.besideT = 0;
+      brain.reverse = GIVE_WAY_REVERSE * (v.spec.mass > 4000 ? 2.2 : 1);
+      brain.giveWay = brain.reverse + GIVE_WAY_HOLD * 2;
+    }
+  } else if (brain.reverse <= 0) brain.besideT = 0;
   if ((brain.giveWay ?? 0) > 0 && brain.reverse <= 0) {
     target = 0;
     brain.brakingFor = 'obstacle';
@@ -655,7 +703,9 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   // (Only the player's car can be waiting at the lights: empty cars and wrecks are never "at the lights".)
   // A standoff neither side can back out of (cars right behind both) is a stationary obstacle too: go round.
   const stuckFast = (brain.standoff ?? 0) > STANDOFF_AFTER * 6;
-  if (!ot && !panicking && !ring && block && (stationaryObstacle(block) || stuckFast) && !(block.driver === 'player' && atLights(block)) && !(brain.fuming && block.driver === 'player') && Math.abs(vf) < 1 && blockGap < 6) {
+  // So is a car we're stuck alongside that's waiting to go round someone, if we can't back off for it.
+  const besideStuck = (brain.besideT ?? 0) > BESIDE_AFTER;
+  if (!ot && !panicking && !ring && block && (stationaryObstacle(block) || stuckFast || besideStuck) && !(block.driver === 'player' && atLights(block)) && !(brain.fuming && block.driver === 'player') && Math.abs(vf) < 1 && blockGap < 6) {
     brain.blockedT = (brain.blockedT ?? 0) + dt;
     if (brain.blockedT > OVERTAKE_AFTER) {
       if (brain.blockedT - dt <= OVERTAKE_AFTER && brain.honk === 0) brain.honk = 0.6;
@@ -772,6 +822,23 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
       target = Math.min(target, 3);
     }
   }
+  // A fire (or a fresh blast site) in or by the lane ahead: swing wide of it, slowly, if the way is
+  // clear; else stop well short of it.
+  const hz = ctx.hazards;
+  if (hz && hz.length && !ring) {
+    hazardAhead(v, g, hz, ctx);
+    if (hazardScan.stop < target) {
+      target = hazardScan.stop;
+      brain.brakingFor = 'obstacle';
+    }
+    if (hazardScan.shift !== 0) {
+      const lr = right(Math.atan2(g.dx, g.dz));
+      px -= lr.x * hazardScan.shift;
+      pz -= lr.z * hazardScan.shift;
+      target = Math.min(target, HAZARD_PASS_SPEED);
+      if (hazardScan.shift > 0) brain.turnSignal = -1;
+    }
+  }
   let input = steerTowards(v, px, pz, target);
   // Hold position cleanly when stopped (no brake/reverse oscillation).
   if (target < 0.5 && Math.abs(vf) < 1.5) input = { ...input, throttle: 0, handbrake: true };
@@ -791,6 +858,82 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
     brain.reverse = 1.4 * (v.spec.mass > 4000 ? 2.2 : 1) * Math.min(3, 1 + 0.5 * (brain.unsticks - 1));
   }
   return input;
+}
+
+/** Speed (m/s) going round a fire. */
+export const HAZARD_PASS_SPEED = 5;
+/** How far ahead (m) fires are looked for. */
+export const HAZARD_LOOK = 35;
+/** Scratch for hazardAhead: how far to move over (m, + = left, towards the centre line) and the speed cap. */
+const hazardScan = { shift: 0, stop: Infinity };
+
+/**
+ * The nearest hazard ahead in or near our path. Moves the aim over (left into the other lane, or a
+ * little right towards the kerb) far enough for our side to clear it by its radius, as long as
+ * nothing is coming the other way down that side; otherwise a stop short of it.
+ */
+function hazardAhead(v: VehicleState, g: LaneGeometry, hz: readonly Hazard[], ctx: AiContext): void {
+  hazardScan.shift = 0;
+  hazardScan.stop = Infinity;
+  const hx = g.dx;
+  const hzz = g.dz;
+  // Lane frame: along the edge, and across it (right of the lane line positive).
+  const myAlong = (v.x - g.x0) * hx + (v.z - g.z0) * hzz;
+  const hw = v.spec.width / 2;
+  const hl = v.spec.length / 2;
+  let best = -1;
+  let bestAlong = Infinity;
+  for (let i = 0; i < hz.length; i++) {
+    const h = hz[i];
+    const along = (h.x - g.x0) * hx + (h.z - g.z0) * hzz - myAlong;
+    if (along < -h.r - hl || along > HAZARD_LOOK) continue;
+    const lat = -(h.x - g.x0) * hzz + (h.z - g.z0) * hx;
+    if (Math.abs(lat) > g.lane + h.r + hw + 2) continue;
+    if (along < bestAlong) {
+      bestAlong = along;
+      best = i;
+    }
+  }
+  if (best < 0) return;
+  const h = hz[best];
+  const lat = -(h.x - g.x0) * hzz + (h.z - g.z0) * hx;
+  const clear = h.r + hw + 0.4;
+  // Where our centre must be across the lane line to pass on its left, or on its right.
+  const leftAt = lat - clear;
+  const rightAt = lat + clear;
+  const kerb = g.roadHalf - g.lane - hw - 0.3; // furthest right of the lane line we can be
+  const far = -Math.min(2 * g.lane, 6) - 0.5; // furthest left (over the centre line)
+  let want = NaN;
+  if (Math.abs(lat) >= clear) want = 0; // our lane line is clear of it already
+  else if (rightAt <= kerb) want = rightAt;
+  else if (leftAt >= far) want = leftAt;
+  if (want === 0) return;
+  if (want === want && want < 0 && oncomingOn(v, g, want, hw, ctx)) want = NaN;
+  if (want !== want) {
+    // No way round just now: stop short of it.
+    const gap = bestAlong - h.r - hl - 1.5;
+    hazardScan.stop = Math.sqrt(2 * 5 * Math.max(0, gap));
+    return;
+  }
+  hazardScan.shift = -want;
+}
+
+/** Something coming the other way (or stopped) near the line `lat` (m right of our lane line) in the next 40 m. */
+function oncomingOn(v: VehicleState, g: LaneGeometry, lat: number, hw: number, ctx: AiContext): boolean {
+  const vs = ctx.vehicles;
+  const myAlong = (v.x - g.x0) * g.dx + (v.z - g.z0) * g.dz;
+  for (let i = 0; i < vs.length; i++) {
+    const o = vs[i];
+    if (o === v) continue;
+    const along = (o.x - g.x0) * g.dx + (o.z - g.z0) * g.dz - myAlong;
+    if (along < -2 || along > 40) continue;
+    const olat = -(o.x - g.x0) * g.dz + (o.z - g.z0) * g.dx;
+    if (Math.abs(olat - lat) > hw + o.spec.width / 2 + 0.6) continue;
+    const closing = -(o.vx * g.dx + o.vz * g.dz);
+    // Moving towards us, or standing in that line before the fire.
+    if (closing > 1 || speed(o) < 1) return true;
+  }
+  return false;
 }
 
 /**
@@ -976,6 +1119,20 @@ export function exitBlocked(v: VehicleState, brain: TrafficBrain, g: LaneGeometr
 }
 
 /** Is someone standing still in the road just ahead of `o` (what an ordinary car would stop for, then go round)? */
+/** After this long (s) stopped alongside a car waiting to go round someone, back off (see besideT). */
+export const BESIDE_AFTER = 2.5;
+
+/** Are we off to the side of `o` (not queued straight behind it), our nose past its tail? */
+function beside(v: VehicleState, o: VehicleState): boolean {
+  const s = Math.sin(o.heading);
+  const c = Math.cos(o.heading);
+  const rx = v.x - o.x;
+  const rz = v.z - o.z;
+  const along = rx * s + rz * c;
+  const lat = -rx * c + rz * s;
+  return Math.abs(lat) > 1.2 && along + v.spec.length / 2 > -o.spec.length / 2;
+}
+
 function waitingForPerson(o: VehicleState, ctx: AiContext): boolean {
   const reach = o.spec.length / 2 + 0.4 + standingBerth(o.spec) + 4;
   const pl = ctx.player;
@@ -1024,7 +1181,13 @@ function passClear(v: VehicleState, block: VehicleState, g: LaneGeometry, offset
     if (along >= OVERTAKE_CLEAR && closing > 2 && along < OVERTAKE_CLEAR + closing * 6) return false;
   }
   passFail = PASS_PERSON;
-  // Nobody walking in that lane either.
+  // Nobody walking in that lane either (you included).
+  const pl = ctx.player;
+  if (pl.onFoot && pl.alive) {
+    const along = (pl.x - g.x0) * g.dx + (pl.z - g.z0) * g.dz - myAlong;
+    const lat = (pl.x - g.x0) * lr.x + (pl.z - g.z0) * lr.z + offset;
+    if (Math.abs(lat) < 2.5 && along > -2 && along < 25) return false;
+  }
   for (const p of ctx.peds) {
     if (!p.alive) continue;
     const along = (p.x - g.x0) * g.dx + (p.z - g.z0) * g.dz - myAlong;

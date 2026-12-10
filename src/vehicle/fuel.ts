@@ -22,6 +22,16 @@ export const PUMP_RATE = 0.2;
 export const HOTWIRE_TIME = 2.8;
 export const HOTWIRE_TIME_BIKE = 1.6;
 
+/** Hot-wire time for a parked vehicle: every two-wheeler (bike, scooter, chopper) is the quick one. */
+export function hotwireTime(spec: VehicleSpec): number {
+  return spec.body === 'bike' ? HOTWIRE_TIME_BIKE : HOTWIRE_TIME;
+}
+
+/** Breaking into a two-wheeler is just getting on: no glass to smash, so it is never loud on its own. */
+export function breakInHasGlass(spec: VehicleSpec): boolean {
+  return spec.body !== 'bike' && spec.body !== 'boat';
+}
+
 export function usesFuel(kind: VehicleKind): boolean {
   return kind !== 'cablecar';
 }

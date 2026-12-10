@@ -287,6 +287,10 @@ describe('no gridlock in a running city', () => {
     // for 25 s, the lorry waits for them and then a whole red, and the chopper behind it waits 40.2 s.
     // Not a jam, an accident: seed 8 measured under the 30 s limit.)
     [8, 0.3],
+    // (A bus turning left here swung wide past the junction into the waiting cars' stop line, then crawled
+    // back and forth across the avenue beyond for 74 s: traffic stopped with its middle at the line, and a
+    // car well off the street its edge runs along didn't count as lost. Now ~18 s at worst.)
+    [9, 0.3],
     [21, 0.75],
     [99, 0.45],
     // (Two buses tangled in a junction here for 80 s; before that a wagon for 32 s.)

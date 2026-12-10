@@ -31,7 +31,7 @@ describe('boats', () => {
     expect(sim.enterHint?.id).toBe(boat.id);
   });
 
-  it('get in, head out to sea, turn with the rudder; the shore stops you', () => {
+  it('get in, head out to sea, turn with the rudder; out there you can only go over the side', () => {
     const { sim, boat } = onTheBeach();
     sim.step({ ...emptyInput(), interact: true }, DT);
     run(sim, 1.5);
@@ -43,11 +43,12 @@ describe('boats', () => {
     const h0 = boat.heading;
     run(sim, 1.5, { moveZ: 1, moveX: 1 });
     expect(boat.heading).toBeLessThan(h0 - 0.3); // steer right = heading down
-    // Can't get off out here.
+    // Out here getting off means going over the side: you swim (boatfuel.test.ts has the bail).
     run(sim, 3, { moveZ: -1 });
     sim.step({ ...emptyInput(), interact: true }, DT);
     run(sim, 1);
-    expect(sim.mode.mode).toBe('driving');
+    expect(sim.mode.mode).toBe('onFoot');
+    expect(sim.player.swimming).toBe(true);
   });
 
   it('you can only drive back to the shoreline, not onto land; get off onto the beach', () => {

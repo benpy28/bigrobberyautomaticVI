@@ -37,6 +37,7 @@ import { RainFx } from './rain';
 import { BloodFx } from './bloodFx';
 import { addWound, newWoundSet, type WoundSet } from './woundFx';
 import { Effects } from './effects';
+import { ThrowView } from './throwView';
 import { FoliageView } from './foliageView';
 import { partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
@@ -110,6 +111,8 @@ export class GameRenderer {
   private blood = new BloodFx();
   private woundSweep = 0;
   private effects = new Effects();
+  /** Grenades, bombs, smoke, flames, spike strips and the throw arc (throwView.ts). */
+  private throwView = new ThrowView();
   private foliageView: FoliageView;
   private debrisView = new DebrisView();
   private heli: THREE.Group;
@@ -403,7 +406,7 @@ export class GameRenderer {
     this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra);
     this.foliageView.group.name ||= 'foliage';
     this.debrisView.group.name ||= 'debris';
-    this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group, this.debrisView.group);
+    this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group, this.debrisView.group, this.throwView.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
     for (const g of [this.people.group, this.effects.group, ...(this.gunWall ? [this.gunWall] : [])]) keepGeometries(g);
     freezeStatic(this.cityView.group);
@@ -1523,6 +1526,7 @@ export class GameRenderer {
     this.drawPickups();
     this.drawCameras();
     this.effects.update(sim, frameDt, this.camera.position, this.sky.night);
+    this.throwView.update(sim, this.elapsed);
 
     // Job beam: a soft column of light where the job wants you.
     const jm = sim.jobMarker();

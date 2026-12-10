@@ -15,7 +15,7 @@ import { carriedWeight, countOf, gunItem, InvOp, itemSpec, ItemKind, itemWeight,
 type Sel = { where: 'pack' | 'key' | 'stash'; i: number } | null;
 
 const GLYPH: Record<ItemKind, string> = {
-  gun: '▰', food: '◕', fish: '⋟', valuable: '◆', junk: '◌', tool: '⟋', consumable: '✚', gear: '▣',
+  gun: '▰', food: '◕', fish: '⋟', valuable: '◆', junk: '◌', tool: '⟋', consumable: '✚', gear: '▣', throwable: '●',
 };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -119,7 +119,7 @@ export class InventoryScreen {
       const acts: string[] = [];
       if (this.sel!.where !== 'stash') {
         if (spec.use === 'draw') acts.push(`<button data-act="use">${p.weapon === WEAPONS.findIndex((w) => `gun:${w.id}` === s.id) ? 'Holster' : 'Draw'}</button>`);
-        else if (spec.use !== 'none') acts.push(`<button data-act="use">${{ eat: 'Eat', drink: 'Drink', heal: 'Use', wear: 'Put on', apply: 'Use' }[spec.use]}</button>`);
+        else if (spec.use !== 'none') acts.push(`<button data-act="use">${{ eat: 'Eat', drink: 'Drink', heal: 'Use', wear: 'Put on', apply: 'Use', throw: 'Ready' }[spec.use]}</button>`);
         if (this.sel!.where === 'key' && spec.kind !== 'gun') acts.push('<button data-act="unbind">Off the key</button>');
         if (here) acts.push('<button data-act="store">Store</button>');
         acts.push('<button data-act="drop" class="warn">Drop</button>');

@@ -11,6 +11,7 @@
  */
 import type { Building, City } from './city';
 import { fireEscapes, ROOF_DECK } from './roofs';
+import { rayVsOrientedBox } from '../core/math';
 
 /** Deterministic per-building hash (the renderer's colours and details use the same one). */
 export function roofHash(i: number, k: number): number {
@@ -336,7 +337,24 @@ export interface RoofBox {
   y1: number;
   kind: 'solid';
   id: number;
+  /** What it stops besides people on foot: ROOF_RAY_NONE (a guard rail), ROOF_RAY_ROUNDS (thin masts
+   *  and vents: a round, not the eye), ROOF_RAY_ALL (plant, tanks, parapets, the billboard poster). */
+  ray: number;
 }
+
+export const ROOF_RAY_NONE = 0;
+export const ROOF_RAY_ROUNDS = 1;
+export const ROOF_RAY_ALL = 2;
+
+/** Thin things you see past (rounds still stop on them); rails stop neither. */
+function rayClass(kind: RoofItemKind): number {
+  if (kind === 'rail') return ROOF_RAY_NONE;
+  if (kind === 'antenna' || kind === 'vent' || kind === 'turbine' || kind === 'dish') return ROOF_RAY_ROUNDS;
+  return ROOF_RAY_ALL;
+}
+
+/** The billboard poster: raised on its posts, from POSTER_LIFT over the deck to the top of the item. */
+export const POSTER_LIFT = 2.4;
 
 /** Boxes ids start here (other solids use building indices). */
 export const ROOF_BOX_ID = 1 << 24;
@@ -350,15 +368,22 @@ export class RoofProps {
   readonly layouts: (RoofLayout | null)[];
   readonly boxes: RoofBox[] = [];
   private readonly grid = new Map<number, number[]>();
+  /** The lowest box bottom anywhere: a ray that stays under it meets no roof item. */
+  private lowest = Infinity;
 
   constructor(city: City) {
     this.layouts = roofLayouts(city);
     for (const L of this.layouts) {
       if (!L) continue;
       for (const it of L.items) {
-        if (!it.solid) continue;
+        // The billboard is drawn only (posts are their own items), but its poster is a solid board
+        // up on the posts: you walk under it, and it hides you and stops rounds.
+        const poster = it.kind === 'billboard';
+        if (!it.solid && !poster) continue;
+        const y0 = L.deck + it.lift + (poster ? POSTER_LIFT : -0.05);
         // heading = ry: the box's length (hl) runs along forward(ry) = the item's local z.
-        this.boxes.push({ x: it.x, z: it.z, heading: it.ry, hw: it.w / 2, hl: it.d / 2, y0: L.deck + it.lift - 0.05, y1: L.deck + it.lift + it.h, kind: 'solid', id: ROOF_BOX_ID + this.boxes.length });
+        this.boxes.push({ x: it.x, z: it.z, heading: it.ry, hw: it.w / 2, hl: it.d / 2, y0, y1: L.deck + it.lift + it.h, kind: 'solid', id: ROOF_BOX_ID + this.boxes.length, ray: rayClass(it.kind) });
+        if (y0 < this.lowest) this.lowest = y0;
       }
     }
     const C = RoofProps.CELL;
@@ -393,5 +418,42 @@ export class RoofProps {
         }
       }
     }
+  }
+  /**
+   * How far along a + d t (t in [0, tMax]) gets before a roof item stops it: `need` ROOF_RAY_ROUNDS for a
+   * round, ROOF_RAY_ALL for an eye. tMax when nothing does. Allocation-free; a ray that stays below
+   * every roof (most of them: street to street) returns at once.
+   */
+  rayBlock(ax: number, ay: number, az: number, dx: number, dy: number, dz: number, tMax: number, need: number): number {
+    const ey = ay + dy * tMax;
+    if (Math.max(ay, ey) < this.lowest) return tMax;
+    const ex = ax + dx * tMax;
+    const ez = az + dz * tMax;
+    const C = RoofProps.CELL;
+    const gx0 = Math.floor(Math.min(ax, ex) / C);
+    const gx1 = Math.floor(Math.max(ax, ex) / C);
+    const gz0 = Math.floor(Math.min(az, ez) / C);
+    const gz1 = Math.floor(Math.max(az, ez) / C);
+    const hl = Math.hypot(dx, dz);
+    let best = tMax;
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        // Skip cells the segment can't touch (its distance to the cell centre beyond the cell's half-diagonal).
+        if (hl > 1e-6) {
+          const cx = (gx + 0.5) * C - ax;
+          const cz = (gz + 0.5) * C - az;
+          if (Math.abs(cx * dz - cz * dx) / hl > C * 0.75) continue;
+        }
+        const l = this.grid.get((gx + 4096) * 8192 + (gz + 4096));
+        if (!l) continue;
+        for (let n = 0; n < l.length; n++) {
+          const b = this.boxes[l[n]];
+          if (b.ray < need) continue;
+          const t = rayVsOrientedBox(ax, ay, az, dx, dy, dz, b.x, b.z, b.heading, b.hw, b.hl, b.y0, b.y1, best);
+          if (t >= 0 && t < best) best = t;
+        }
+      }
+    }
+    return best;
   }
 }

@@ -295,7 +295,7 @@ body.touch .settings input[type='range'] { width: 150px; height: 40px; }
 .inv-cell .inv-on { position: absolute; right: 5px; top: 4px; padding: 0 4px; border-radius: 4px; font: 900 9px var(--font); background: var(--pink); }
 .inv-cell.sel, .inv-key.sel { background: rgba(131, 56, 236, 0.35); box-shadow: inset 0 0 0 1px #b388ff; }
 .k-gun .inv-g { color: #ff6680; } .k-food .inv-g { color: var(--gold); } .k-fish .inv-g { color: var(--cyan); } .k-valuable .inv-g { color: #ffe08a; }
-.k-junk .inv-g { color: #888; } .k-tool .inv-g { color: #c6a27a; } .k-consumable .inv-g { color: #7dffa6; } .k-gear .inv-g { color: #9fd0ff; }
+.k-junk .inv-g { color: #888; } .k-tool .inv-g { color: #c6a27a; } .k-consumable .inv-g { color: #7dffa6; } .k-gear .inv-g { color: #9fd0ff; } .k-throwable .inv-g { color: #ffb36b; }
 .inv-empty { grid-column: 1 / -1; padding: 10px 4px; font: 600 12px var(--font); color: #7dffa6; }
 .inv-detail { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.05); }
 .inv-detail.dim { font: 600 12px var(--font); color: #aaa; }

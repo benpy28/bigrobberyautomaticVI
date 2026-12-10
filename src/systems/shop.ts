@@ -5,6 +5,7 @@
 import { WEAPONS } from '../player/player';
 import { DEALER_KINDS, SPECS } from '../vehicle/specs';
 import { ARMOR_AMOUNT, ARMOR_PRICE, LocationKind } from '../world/locations';
+import { THROW_KINDS, THROWABLES } from './throwables';
 
 export const PAGE_SIZE = 9;
 
@@ -95,6 +96,8 @@ export function shopEntries(kind: LocationKind, name: string): ShopEntry[] {
   if (kind === 'gunstore') {
     const out: ShopEntry[] = WEAPONS.map((w, i) => ({ id: `w:${i}`, label: w.label, price: w.price, detail: w.blurb })).filter((e) => e.price > 0);
     out.push({ id: 'armor', label: 'Body Armor', price: ARMOR_PRICE, detail: `+${ARMOR_AMOUNT} armor` });
+    // Throwables and deployables (throwables.ts): one each, into the backpack.
+    for (const k of THROW_KINDS) out.push({ id: `item:${k}`, label: THROWABLES[k].label, price: THROWABLES[k].price, detail: THROWABLES[k].detail });
     return out;
   }
   if (kind === 'dealership') {
