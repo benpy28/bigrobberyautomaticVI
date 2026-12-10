@@ -11,6 +11,8 @@
  *  - Rail Dash: endless runner. ←/→ lanes, ↑ jump, ↓ slide, Enter restart.
  *  - Contacts:  the people you do business with (contracts, orders, the fence...): Enter marks the place
  *               or does the row's thing (drop a contract).
+ *  - Guide:     how and where to do everything (guide.ts): ↑↓ pick, Enter opens an entry; in an entry
+ *               ↑↓ picks one of the nearest places, Enter sets (or clears) the waypoint on it.
  *
  * Purely UI: it reads the simulation and never changes gameplay state.
  */
@@ -19,8 +21,10 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
+import { refOfAction } from './tracking';
+import { distanceText, GUIDE_GROUPS, guideList, nearestPlaces, type GuideEntry, type NearPlace } from './guide';
 
-type AppId = 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts' | 'plans';
+type AppId = 'guide' | 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts' | 'plans';
 
 interface Post {
   handle: string;
@@ -40,6 +44,7 @@ const CAPTIONS = [
   'tech interview went great (it did not)', 'who keeps smashing car windows on my street', 'night market in lantern row 🏮',
 ];
 const APPS: { id: AppId; name: string; color: string; glyph: string }[] = [
+  { id: 'guide', name: 'Guide', color: '#f4a300', glyph: '?' },
   { id: 'news', name: 'News', color: '#e63946', glyph: '◉' },
   { id: 'jobs', name: 'Jobs', color: '#8338ec', glyph: '$' },
   { id: 'contacts', name: 'Contacts', color: '#3d405b', glyph: '☏' },
@@ -65,6 +70,13 @@ export class Phone {
   private feedIdx = 0;
   private game: RailDash | null = null;
   private seed = 7;
+  /** Guide: the entry open (null: the list), and its nearest places (refreshed every second). */
+  private guideOpen: GuideEntry | null = null;
+  private guidePlaces: NearPlace[] = [];
+  private guideNear = new Map<string, NearPlace | null>();
+  private guideAt = -Infinity;
+  private guideHtml = '';
+  private guideView = '';
 
   /** The Settings app opens the game's settings menu (main.ts: it pauses the game). */
   onSettings: (() => void) | null = null;
@@ -157,6 +169,7 @@ export class Phone {
     if (!this.open) this.toggle();
     this.app = id;
     this.scroll = 0;
+    this.guideOpen = null;
     if (id === 'rail') {
       this.game = this.game ?? new RailDash();
       if (this.game.over) this.game.reset();
@@ -180,6 +193,10 @@ export class Phone {
       if (k === 'Backspace') this.app = 'home';
       return;
     }
+    if (this.app === 'guide') {
+      this.guideKey(k);
+      return;
+    }
     if (k === 'Backspace' || (k === 'ArrowLeft' && this.app !== 'home')) {
       this.app = 'home';
       return;
@@ -190,6 +207,7 @@ export class Phone {
       if (k === 'Enter' || k === 'ArrowRight') {
         this.app = APPS[this.sel].id;
         this.scroll = 0;
+        this.guideOpen = null;
         if (this.app === 'rail') this.game = this.game ?? new RailDash();
         if (this.app === 'settings') {
           this.app = 'home';
@@ -270,9 +288,30 @@ export class Phone {
     (this.el.querySelector('.ph-time') as HTMLElement).textContent = `${hours}:${String(mins).padStart(2, '0')}`;
     const hint = this.el.querySelector('.phone-hint') as HTMLElement;
     switch (this.app) {
+      case 'guide': {
+        const html = this.guideScreen();
+        if (html !== this.guideHtml) {
+          this.guideHtml = html;
+          const view = this.guideOpen?.id ?? '';
+          const old = (this.screen.querySelector('.gd-scroll') as HTMLElement | null)?.scrollTop ?? 0;
+          this.screen.innerHTML = html;
+          // Keep the scroll where it was (a tapped row must not move under the finger), and the picked row in view.
+          const box = this.screen.querySelector('.gd-scroll') as HTMLElement | null;
+          const sel = this.screen.querySelector('.sel') as HTMLElement | null;
+          if (box) {
+            box.scrollTop = view === this.guideView ? old : 0;
+            if (sel && sel.offsetTop < box.scrollTop + 8) box.scrollTop = Math.max(0, sel.offsetTop - 40);
+            else if (sel && sel.offsetTop + sel.offsetHeight > box.scrollTop + box.clientHeight - 8) box.scrollTop = sel.offsetTop + sel.offsetHeight - box.clientHeight + 40;
+          }
+          this.guideView = view;
+        }
+        hint.textContent = this.guideOpen ? '↑↓ place · Enter waypoint · ⌫ back' : '↑↓ choose · Enter open · ⌫ back';
+        break;
+      }
       case 'home':
         this.screen.innerHTML = `<div class="ph-grid">${APPS.map((a, i) => `<div class="ph-app ${i === this.sel ? 'sel' : ''}" data-i="${i}"><div class="ph-icon" style="background:${a.color}">${a.glyph}</div>${a.name}</div>`).join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter open · P close';
+        this.guideHtml = '';
         break;
       case 'news': {
         const fmt = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
@@ -312,9 +351,14 @@ export class Phone {
       case 'plans': {
         const plans = this.app === 'plans';
         const rows = plans ? this.sim.planRows() : this.sim.contactRows();
-        const verb = (a: string | null) => (!a ? '' : a.startsWith('mark') ? 'Enter: mark it' : a.startsWith('drop') ? 'Enter: give it up' : a.startsWith('buy') || a.startsWith('getaway') ? 'Enter: buy' : 'Enter');
+        // The row being tracked (tracking.ts) says so; Enter on it stops tracking.
+        const tracked = (a: string | null) => {
+          const ref = refOfAction(a);
+          return !!ref && this.sim.waypoint?.ref === ref;
+        };
+        const verb = (a: string | null) => (!a ? '' : tracked(a) ? 'Enter: stop tracking' : a.startsWith('mark') ? 'Enter: track it' : a.startsWith('drop') ? 'Enter: give it up' : a.startsWith('buy') || a.startsWith('getaway') ? 'Enter: buy' : 'Enter');
         this.screen.innerHTML = `<div class="ph-title">${plans ? 'Plans' : 'Contacts'}</div><div class="jobs">${rows
-          .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''}" data-i="${i}"><em>${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
+          .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''} ${tracked(r.action) ? 'tracking' : ''}" data-i="${i}"><em>${tracked(r.action) ? 'TRACKING ✓ · ' : ''}${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
           .join('') || `<div class="ph-empty">${plans ? 'Nothing planned.' : 'Nobody to call.'}</div>`}</div>`;
         hint.textContent = '↑↓ choose · Enter · ⌫ back';
         break;
@@ -348,6 +392,86 @@ export class Phone {
         hint.textContent = this.game?.over ? 'Enter: run again · ⌫ back' : '←→ lane · ↑ jump · ↓ slide';
         break;
     }
+  }
+
+  private guideKey(k: string): void {
+    const list = guideList();
+    if (this.guideOpen) {
+      const n = this.guidePlaces.length;
+      if (k === 'Backspace' || k === 'ArrowLeft') {
+        this.scroll = Math.max(0, list.indexOf(this.guideOpen));
+        this.guideOpen = null;
+        return;
+      }
+      if (k === 'ArrowDown') this.scroll = Math.min(Math.max(0, n - 1), this.scroll + 1);
+      if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+      const p = this.guidePlaces[this.scroll];
+      if (k === 'Enter' && p) {
+        // The waypoint is UI state (simulation.ts track / clearWaypoint): set straight away, like the map does.
+        const e = this.guideOpen;
+        if (this.guideTracking(e, p)) this.sim.clearWaypoint();
+        else {
+          this.sim.clearWaypoint();
+          this.sim.track(p.ref ?? `guide:${e.id}`, p.x, p.z, p.label);
+        }
+      }
+      return;
+    }
+    if (k === 'Backspace' || k === 'ArrowLeft') {
+      this.app = 'home';
+      return;
+    }
+    if (k === 'ArrowDown') this.scroll = Math.min(list.length - 1, this.scroll + 1);
+    if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
+    if (k === 'Enter' || k === 'ArrowRight') {
+      this.guideOpen = list[this.scroll] ?? null;
+      this.guideAt = -Infinity;
+      this.scroll = 0;
+    }
+  }
+
+  /** Is this Guide place the one being tracked? */
+  private guideTracking(e: GuideEntry, p: NearPlace): boolean {
+    const w = this.sim.waypoint;
+    if (!w) return false;
+    // An activity's place (a heist, a den...) moves with its steps: the ref says it; else the same place.
+    return p.ref ? w.ref === p.ref : w.ref === `guide:${e.id}` && w.label === p.label;
+  }
+
+  /** The Guide's screen: the grouped list, or one entry with its nearest places. */
+  private guideScreen(): string {
+    const sim = this.sim;
+    const now = performance.now() / 1000;
+    if (now - this.guideAt > 1) {
+      this.guideAt = now;
+      if (this.guideOpen) this.guidePlaces = nearestPlaces(this.guideOpen, sim);
+      else for (const e of guideList()) this.guideNear.set(e.id, nearestPlaces(e, sim, sim.px, sim.pz, 1)[0] ?? null);
+    }
+    const esc = (t: string) => t.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
+    const e = this.guideOpen;
+    if (e) {
+      const places = this.guidePlaces
+        .map((p, i) => {
+          const on = this.guideTracking(e, p);
+          const act = i === this.scroll ? (on ? 'Enter: stop tracking' : 'Enter: track') : on ? 'TRACKING ✓' : '';
+          return `<div class="job gd-place ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${distanceText(p.dist)}${p.note ? ` · ${esc(p.note)}` : ''}</em><b>${esc(p.label)}</b>${act ? `<i>${act}</i>` : ''}</div>`;
+        })
+        .join('');
+      const where = e.noPlace ? `<div class="gd-where">Where: <b>${esc(e.noPlace)}</b></div>` : places ? `<div class="gd-where">Nearest</div><div class="jobs">${places}</div>` : '<div class="ph-empty">None in this city.</div>';
+      return `<div class="gd-scroll"><div class="ph-title">${esc(e.title)}</div><div class="gd-how">${e.how.map((l) => `<p>${esc(l)}</p>`).join('')}</div>${where}</div>`;
+    }
+    const list = guideList();
+    let html = '<div class="gd-scroll"><div class="ph-title">Guide</div><div class="ph-sub">How and where to do everything. Pick one for the nearest place and a waypoint.</div><div class="jobs">';
+    let group = '';
+    list.forEach((x, i) => {
+      if (x.group !== group) {
+        group = x.group;
+        html += `<div class="gd-group">${GUIDE_GROUPS.find(([g]) => g === group)?.[1] ?? ''}</div>`;
+      }
+      const near = this.guideNear.get(x.id);
+      html += `<div class="job gd-row ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><b>${esc(x.title)}</b>${near ? `<i>${distanceText(near.dist)}</i>` : ''}</div>`;
+    });
+    return `${html}</div></div>`;
   }
 
   private jobsHtml(): string {

@@ -10,6 +10,7 @@ import { GameRenderer } from './render/renderer';
 import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
 import { Phone } from './systems/phone';
+import { GuideHints } from './systems/guideHints';
 import { InventoryScreen } from './systems/inventoryUi';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
@@ -106,6 +107,13 @@ const toggleInventory = () => {
   } else if (!touch.enabled && !paused) canvas.requestPointerLock?.();
 };
 inventory.onClose = toggleInventory;
+// Full map (M): the game waits; the mouse is let go so you can drag the map and click symbols / the legend.
+const toggleMap = () => {
+  hud.fullMap.toggle();
+  if (hud.fullMap.open) {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  } else if (!touch.enabled && !paused) canvas.requestPointerLock?.();
+};
 phone.onInventory = toggleInventory;
 const touch = new TouchControls({
   sim, input,
@@ -114,14 +122,23 @@ const touch = new TouchControls({
   pause: () => showOverlay(true),
   unlockAudio: () => audio.start(),
 });
-if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · ✕: close';
+if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · Tap: waypoint · ✕: close';
 if (touch.enabled) inventory.hint = 'Tap: select · drag onto a key, into the backpack or the stash · ✕: close';
+// First-time place hints ("A bait & tackle shop... Guide on your phone"): Settings > HUD switches them off.
+const hints = new GuideHints((() => {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+})());
 // The settings that aren't the renderer's.
 const applySettings = (s: Settings) => {
   view.applySettings(s);
   sim.drawDistance = view.drawDistance;
   audio.setVolumes(s);
   hud.subtitles = s.subtitles;
+  hints.enabled = s.hints;
   document.body.style.setProperty('--mm', String(s.minimap));
   touch.setStickScale(s.touchStick);
   if (fpsEl) fpsEl.hidden = !(s.fpsCounter || params.has('fps'));
@@ -316,7 +333,7 @@ playBtn.addEventListener('click', () => {
 });
 document.addEventListener('pointerlockchange', () => {
   // (the inventory lets the mouse go on purpose)
-  if (document.pointerLockElement !== canvas && !inventory.open) showOverlay(true);
+  if (document.pointerLockElement !== canvas && !inventory.open && !hud.fullMap.open) showOverlay(true);
 });
 
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
@@ -408,13 +425,14 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   }
   const m = input.consumeMouse();
   // Full map (M): the game waits while you read it; the mouse moves the map instead of the camera.
-  if (!paused && !inventory.open && input.consumePressed('KeyM')) hud.fullMap.toggle();
+  if (!paused && !inventory.open && input.consumePressed('KeyM')) toggleMap();
   const invKey = input.consumePressed('KeyI') || input.consumePressed('Tab');
   if (inventory.open && (paused || invKey || input.consumePressed('Escape'))) toggleInventory();
   else if (!paused && !hud.fullMap.open && invKey) toggleInventory();
-  if (hud.fullMap.open && (paused || input.consumePressed('Escape'))) hud.fullMap.toggle();
+  if (hud.fullMap.open && (paused || input.consumePressed('Escape'))) toggleMap();
   if (hud.fullMap.open) {
     hud.fullMap.control(m.dx, m.dy, m.wheel);
+    if (input.consumeMousePress()) hud.fullMap.clickCentre();
     input.consumePressed('KeyP');
   } else if (inventory.open) {
     inventory.update();
@@ -425,6 +443,8 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     if (input.consumePressed('KeyP')) phone.toggle();
     if (sim.playerVehicle && input.consumePressed('KeyR')) hud.notice(audio.cycleStation(), 'radio');
     input.phoneOpen = phone.open;
+    const hintLine = hints.update(sim, performance.now() / 1000, touch.enabled);
+    if (hintLine) hud.hint(hintLine);
     prof.mark('sim');
     alpha = stepper.advance(frameDt);
   }

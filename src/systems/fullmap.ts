@@ -1,26 +1,34 @@
 /**
  * Full city map (M). North up, the whole city on screen, every place with its
- * symbol, a legend, you, your last car, the job marker and police you can see.
- * Mouse moves the map, the wheel zooms, M or Esc closes. The game is paused while it's open.
+ * symbol, a legend, you, your last car, the job marker, the waypoint and police you can see.
+ * Drag (or, pointer-locked, move the mouse) to pan, the wheel zooms, M or Esc closes. The game is
+ * paused while it's open. Click / tap a symbol or a spot: waypoint there (again on it: cleared).
+ * Click / tap a legend row: hide or show that kind (remembered in this browser).
  */
 import { COAST_BUMPS } from '../world/coast';
 import type { Simulation } from '../game/simulation';
-import { clampMapZoom, ICON_LABEL, MapIconKind } from './mapIcons';
-import { drawMapIcon } from './mapDraw';
+import { clampMapZoom, ICON_KINDS, ICON_LABEL, legendColumns, MapIconKind, pickPlace } from './mapIcons';
+import { drawMapIcon, drawWaypointPin } from './mapDraw';
 import { mapPlaces, Minimap, SCALE } from './minimap';
+import { mapTarget } from './tracking';
 
-const LEGEND: MapIconKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'home', 'metro', 'military'];
+const FILTER_KEY = 'bra6-map-hidden';
 
 export class FullMap {
   readonly el: HTMLCanvasElement;
   private g: CanvasRenderingContext2D;
   open = false;
   /** Help line under the legend (touch screens get their own wording). */
-  hint = 'Mouse: move · Wheel: zoom · M: close';
+  hint = 'Drag: move · Wheel: zoom · Click: waypoint · M: close';
   /** Pixels per metre, and the world point at the centre of the screen. */
   private zoom = 0;
   private cx = 0;
   private cz = 0;
+  /** Kinds switched off in the legend. */
+  readonly hidden = new Set<MapIconKind>();
+  /** Last frame's legend rows and drawn places, in canvas pixels (for clicks). */
+  private legendRows: { kind: MapIconKind; x0: number; y0: number; x1: number; y1: number }[] = [];
+  private drawn: { x: number; y: number; wx: number; wz: number; name: string; ref?: string }[] = [];
 
   constructor(private readonly sim: Simulation, private readonly mini: Minimap, parent: HTMLElement) {
     this.el = document.createElement('canvas');
@@ -28,6 +36,77 @@ export class FullMap {
     this.el.style.display = 'none';
     parent.appendChild(this.el);
     this.g = this.el.getContext('2d')!;
+    try {
+      const saved = JSON.parse(localStorage.getItem(FILTER_KEY) ?? '[]') as unknown;
+      if (Array.isArray(saved)) for (const k of saved) if (ICON_KINDS.includes(k as MapIconKind)) this.hidden.add(k as MapIconKind);
+    } catch {
+      // no storage: every kind shown
+    }
+    // Mouse: drag pans, a click (no drag) sets / clears the waypoint. Touch: a tap does (touchUi pans).
+    let down: { x: number; y: number; moved: number; t: number } | null = null;
+    this.el.addEventListener('pointerdown', (e) => {
+      down = { x: e.clientX, y: e.clientY, moved: 0, t: performance.now() };
+    });
+    this.el.addEventListener('pointermove', (e) => {
+      if (!down || e.pointerType !== 'mouse' || !(e.buttons & 1)) return;
+      down.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+      this.control(e.movementX, e.movementY, 0);
+    });
+    // Right-click pings too (no browser menu).
+    this.el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      this.clickAt(e.clientX, e.clientY);
+    });
+    this.el.addEventListener('pointerup', (e) => {
+      if (e.button === 2) return;
+      const d = down;
+      down = null;
+      if (!d || !this.open) return;
+      const moved = Math.max(d.moved, Math.hypot(e.clientX - d.x, e.clientY - d.y));
+      if (moved < 8 && performance.now() - d.t < 600) this.clickAt(e.clientX, e.clientY);
+    });
+  }
+
+  /** Pointer-locked mouse (no cursor): a click acts on the middle of the screen, where the cross is. */
+  clickCentre(): void {
+    this.clickAt(window.innerWidth / 2, window.innerHeight / 2);
+  }
+
+  /** A click or tap at (clientX, clientY): a legend row toggles its kind, else waypoint on a place / spot. */
+  clickAt(clientX: number, clientY: number): void {
+    if (!this.open) return;
+    const dpr = this.el.width / Math.max(1, window.innerWidth);
+    const x = clientX * dpr;
+    const y = clientY * dpr;
+    const row = this.legendRows.find((r) => x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
+    if (row) {
+      if (this.hidden.has(row.kind)) this.hidden.delete(row.kind);
+      else this.hidden.add(row.kind);
+      try {
+        localStorage.setItem(FILTER_KEY, JSON.stringify([...this.hidden]));
+      } catch {
+        // not remembered
+      }
+      return;
+    }
+    const { sim } = this;
+    const W = this.el.width;
+    const H = this.el.height;
+    const wx = this.cx - (x - W / 2) / this.zoom;
+    const wz = this.cz - (y - H / 2) / this.zoom;
+    const near = 16 * dpr;
+    const w = sim.waypoint;
+    if (w && Math.hypot((W / 2 - (w.x - this.cx) * this.zoom) - x, (H / 2 - (w.z - this.cz) * this.zoom) - y) <= near) {
+      sim.clearWaypoint();
+      return;
+    }
+    const p = pickPlace(this.drawn, x, y, near);
+    if (p?.ref) {
+      // A den, chop shop, race meet or heist target: track it (its next step on the objective line).
+      sim.clearWaypoint();
+      sim.track(p.ref, p.wx, p.wz, p.name);
+    } else if (p) sim.setWaypoint(p.wx, p.wz, p.name);
+    else sim.setWaypoint(wx, wz, `Your ping, ${sim.city.districtAt(wx, wz).name}`);
   }
 
   private fit(): number {
@@ -114,21 +193,60 @@ export class FullMap {
       g.lineWidth = 1.5 * dpr;
       g.stroke();
     }
+    // What you're after (tracking.ts): its zone, and the GPS route the minimap keeps (gps.ts).
+    const target = mapTarget(sim);
+    if (target?.area) {
+      g.fillStyle = 'rgba(255,210,63,0.16)';
+      g.strokeStyle = 'rgba(255,210,63,0.8)';
+      g.lineWidth = 2 * dpr;
+      g.beginPath();
+      g.arc(sx(target.x), sy(target.z), target.area * z, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+    }
+    const route = mini.gps.pts;
+    if (target && route.length >= 2) {
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+      for (const [w, col] of [[7, 'rgba(11,6,24,0.75)'], [3.5, '#ffd23f']] as const) {
+        g.strokeStyle = col;
+        g.lineWidth = w * dpr;
+        g.beginPath();
+        route.forEach((q, i) => (i ? g.lineTo(sx(q.x), sy(q.z)) : g.moveTo(sx(q.x), sy(q.z))));
+        g.stroke();
+      }
+    }
     // Places: bigger as you zoom in.
     const r = Math.max(7, Math.min(13, z * 3)) * dpr;
-    for (const p of mapPlaces(sim)) drawMapIcon(g, p.kind, sx(p.x), sy(p.z), r, p.dim);
-    // Job marker.
-    const jm = sim.jobMarker();
-    if (jm) {
-      g.save();
-      g.translate(sx(jm.x), sy(jm.z));
-      g.rotate(Math.PI / 4);
+    this.drawn = [];
+    for (const p of mapPlaces(sim)) {
+      if (this.hidden.has(p.kind)) continue;
+      const px = sx(p.x);
+      const py = sy(p.z);
+      if (px < -r || py < -r || px > W + r || py > H + r) continue;
+      drawMapIcon(g, p.kind, px, py, r, p.dim);
+      this.drawn.push({ x: px, y: py, wx: p.x, wz: p.z, name: p.name ?? ICON_LABEL[p.kind], ref: p.ref });
+    }
+    // The target's pin with its line; your waypoint (if a phone job outranks it for now) faint.
+    const wp = sim.waypoint;
+    if (wp && (!target || Math.hypot(wp.x - target.x, wp.z - target.z) > 5)) {
+      g.globalAlpha = 0.55;
+      drawWaypointPin(g, sx(wp.x), sy(wp.z), 24 * dpr);
+      g.globalAlpha = 1;
+    }
+    if (target) {
+      const tx = sx(target.x);
+      const ty = sy(target.z);
+      drawWaypointPin(g, tx, ty, 30 * dpr);
+      g.font = `bold ${Math.round(12 * dpr)}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'bottom';
+      const text = target.label.length > 60 ? `${target.label.slice(0, 58)}…` : target.label;
+      g.lineWidth = 4 * dpr;
+      g.strokeStyle = 'rgba(11,6,24,0.9)';
+      g.strokeText(text, tx, ty - 32 * dpr);
       g.fillStyle = '#ffd23f';
-      g.strokeStyle = '#0b0618';
-      g.lineWidth = 2 * dpr;
-      g.fillRect(-7 * dpr, -7 * dpr, 14 * dpr, 14 * dpr);
-      g.strokeRect(-7 * dpr, -7 * dpr, 14 * dpr, 14 * dpr);
-      g.restore();
+      g.fillText(text, tx, ty - 32 * dpr);
     }
     // You: an arrow pointing where you face (heading 0 = north = up).
     const v = sim.playerVehicle;
@@ -239,19 +357,57 @@ export class FullMap {
       }
     }
 
-    // Legend and help.
-    const lx = 18 * dpr;
-    let ly = 20 * dpr;
-    const row = 24 * dpr;
+    // Pointer-locked mouse: a cross in the middle marks where a click lands.
+    if (document.pointerLockElement) {
+      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.lineWidth = 1.5 * dpr;
+      g.beginPath();
+      g.moveTo(W / 2 - 9 * dpr, H / 2);
+      g.lineTo(W / 2 + 9 * dpr, H / 2);
+      g.moveTo(W / 2, H / 2 - 9 * dpr);
+      g.lineTo(W / 2, H / 2 + 9 * dpr);
+      g.stroke();
+    }
+
+    // Legend (each row toggles its kind) and help.
+    const row = 22 * dpr;
+    const colW = 168 * dpr;
+    const top = 8 * dpr;
+    const { perCol, cols } = legendColumns(ICON_KINDS.length, H - top * 2 - 70 * dpr, row);
+    const boxH = row * perCol + 12 * dpr;
     g.fillStyle = 'rgba(11,6,24,0.8)';
-    g.fillRect(8 * dpr, 8 * dpr, 170 * dpr, row * (LEGEND.length + 1) + 18 * dpr);
+    g.fillRect(top, top, colW * cols + 8 * dpr, boxH + (target ? 40 : 22) * dpr);
     g.textAlign = 'left';
     g.font = `${Math.round(13 * dpr)}px system-ui, sans-serif`;
-    for (const k of LEGEND) {
-      drawMapIcon(g, k, lx + 8 * dpr, ly + 8 * dpr, 9 * dpr);
+    this.legendRows = [];
+    ICON_KINDS.forEach((k, i) => {
+      const lx = top + 10 * dpr + Math.floor(i / perCol) * colW;
+      const ly = top + 6 * dpr + (i % perCol) * row;
+      const off = this.hidden.has(k);
+      g.globalAlpha = off ? 0.35 : 1;
+      drawMapIcon(g, k, lx + 8 * dpr, ly + row / 2, 8.5 * dpr);
       g.fillStyle = '#fff';
-      g.fillText(ICON_LABEL[k], lx + 24 * dpr, ly + 8 * dpr);
-      ly += row;
+      g.fillText(ICON_LABEL[k], lx + 22 * dpr, ly + row / 2);
+      if (off) {
+        g.strokeStyle = 'rgba(255,255,255,0.7)';
+        g.lineWidth = 1 * dpr;
+        g.beginPath();
+        g.moveTo(lx + 22 * dpr, ly + row / 2);
+        g.lineTo(lx + 22 * dpr + g.measureText(ICON_LABEL[k]).width, ly + row / 2);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+      this.legendRows.push({ kind: k, x0: lx, y0: ly, x1: lx + colW - 6 * dpr, y1: ly + row });
+    });
+    let ly = top + boxH + 4 * dpr;
+    const lx = top + 10 * dpr;
+    if (target) {
+      const d = Math.hypot(target.x - sim.px, target.z - sim.pz);
+      drawWaypointPin(g, lx + 8 * dpr, ly + 15 * dpr, 16 * dpr);
+      g.fillStyle = '#ffd23f';
+      g.font = `${Math.round(12 * dpr)}px system-ui, sans-serif`;
+      g.fillText(`${target.label.length > 34 ? `${target.label.slice(0, 32)}…` : target.label} · ${d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1)} km`}`, lx + 22 * dpr, ly + 8 * dpr);
+      ly += 18 * dpr;
     }
     g.fillStyle = 'rgba(255,255,255,0.6)';
     g.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;

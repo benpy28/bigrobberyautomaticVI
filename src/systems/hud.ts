@@ -142,6 +142,11 @@ export class Hud {
     this.toast(statusIconHtml(icon, esc(text)));
   }
 
+  /** A first-time place hint (guideHints.ts): one plain line in the notice feed. */
+  hint(text: string): void {
+    this.toast(esc(text));
+  }
+
   private toast(text: string): void {
     const t = el('div', 'toast', this.feed, text);
     setTimeout(() => t.classList.add('out'), 3800);
