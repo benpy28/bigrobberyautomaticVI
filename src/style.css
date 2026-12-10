@@ -244,7 +244,7 @@ body.touch .settings input[type='range'] { width: 150px; height: 40px; }
 
 /* Narrow screens: keep the subtitle clear of the minimap and speedometer by lifting it above them. */
 @media (max-width: 1000px) { .subtitle { bottom: 250px; max-width: 86vw; } }
-.fullmap { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 40; cursor: none; }
+.fullmap { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 40; cursor: crosshair; pointer-events: auto; }
 
 /* Short screens (phones sideways, small laptop windows): compact start screen; it also scrolls. */
 @media (max-height: 560px) {

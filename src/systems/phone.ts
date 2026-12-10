@@ -75,6 +75,7 @@ export class Phone {
   private guideNear = new Map<string, NearPlace | null>();
   private guideAt = -Infinity;
   private guideHtml = '';
+  private guideView = '';
 
   /** The Settings app opens the game's settings menu (main.ts: it pauses the game). */
   onSettings: (() => void) | null = null;
@@ -290,11 +291,18 @@ export class Phone {
         const html = this.guideScreen();
         if (html !== this.guideHtml) {
           this.guideHtml = html;
+          const view = this.guideOpen?.id ?? '';
+          const old = (this.screen.querySelector('.gd-scroll') as HTMLElement | null)?.scrollTop ?? 0;
           this.screen.innerHTML = html;
-          // Keep the picked row in view.
+          // Keep the scroll where it was (a tapped row must not move under the finger), and the picked row in view.
           const box = this.screen.querySelector('.gd-scroll') as HTMLElement | null;
           const sel = this.screen.querySelector('.sel') as HTMLElement | null;
-          if (box && sel) box.scrollTop = Math.max(0, sel.offsetTop - box.clientHeight / 2);
+          if (box) {
+            box.scrollTop = view === this.guideView ? old : 0;
+            if (sel && sel.offsetTop < box.scrollTop + 8) box.scrollTop = Math.max(0, sel.offsetTop - 40);
+            else if (sel && sel.offsetTop + sel.offsetHeight > box.scrollTop + box.clientHeight - 8) box.scrollTop = sel.offsetTop + sel.offsetHeight - box.clientHeight + 40;
+          }
+          this.guideView = view;
         }
         hint.textContent = this.guideOpen ? '↑↓ place · Enter waypoint · ⌫ back' : '↑↓ choose · Enter open · ⌫ back';
         break;
