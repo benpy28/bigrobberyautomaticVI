@@ -220,7 +220,6 @@ export class GameRenderer {
   cullIndoorsOn = true;
   private batchSphere = new THREE.Sphere();
   private batchFrustum = new THREE.Frustum();
-  private batchMeshes: THREE.Mesh[] = [];
 
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting } = {}) {
     this.low = quality === 'low';
@@ -2007,11 +2006,7 @@ export class GameRenderer {
   private batchCar(cb: CarBatcher, m: VehicleModel & { lod?: LodState }, v: import('../vehicle/vehicle').VehicleState): void {
     const st = m.lod;
     if (!st || st.level === 0 || !st.proxy || st.failed) return;
-    const list = this.batchMeshes;
-    list.length = 0;
-    for (const pm of st.proxyMeshes) list.push(pm);
-    for (const lm of st.lampMeshes) list.push(lm);
-    if (!cb.canBatch(list)) {
+    if (!cb.canBatch(st.proxyMeshes, st.lampMeshes)) {
       st.proxy.visible = true;
       return;
     }
@@ -2019,8 +2014,7 @@ export class GameRenderer {
     m.root.updateMatrix();
     const r = Math.max(v.spec.length, v.spec.height) * 0.5 + 12;
     const sph = this.batchSphere.set(m.root.position, r);
-    if (this.batchFrustum.intersectsSphere(sph) && (!this.portal.active || !this.cullIndoorsOn || this.portal.sees(sph))) cb.addCar(list, m.root.matrix.elements);
-    list.length = 0;
+    if (this.batchFrustum.intersectsSphere(sph) && (!this.portal.active || !this.cullIndoorsOn || this.portal.sees(sph))) cb.addCar(st.proxyMeshes, m.root.matrix.elements, st.lampMeshes);
   }
 
   /**
@@ -2264,7 +2258,8 @@ export class GameRenderer {
       // Hanging doors, bonnets and bumpers (carDamage.ts); Ultra: dents pressed into the panels.
       updateDangling(m, v, this.frameDt, this.elapsed, this.effects.ground);
       if (this.carsHD && m.placeHole && v.alive) {
-        const dk = v.parts.reduce((s, d) => s + d, 0);
+        let dk = 0;
+        for (let i = 0; i < v.parts.length; i++) dk += v.parts[i];
         if (dk > 0.15 && m.body.userData.dentSum !== dk) {
           m.body.userData.dentSum = dk;
           if (!m.body.userData.dents) {

@@ -136,4 +136,26 @@ describe('instanced far cars (carBatch.ts)', () => {
     expect(total).toBe(shown * 20);
     expect(most).toBeGreaterThan(8); // past the first capacity (8)
   });
+
+  it('draws with a view of the material: own identity for three.js, settings read through', () => {
+    const mt = new THREE.MeshStandardMaterial({ color: 0x123456, roughness: 0.4 });
+    const v = B.instancedView(mt);
+    expect(B.instancedView(mt)).toBe(v); // one view per material
+    expect(Object.getPrototypeOf(v)).toBe(mt);
+    expect(v.id).not.toBe(mt.id);
+    expect(v.customProgramCacheKey()).toBe(mt.customProgramCacheKey());
+    mt.color.setHex(0xff0000);
+    mt.roughness = 0.9;
+    mt.needsUpdate = true;
+    expect((v as THREE.MeshStandardMaterial).color.getHex()).toBe(0xff0000);
+    expect((v as THREE.MeshStandardMaterial).roughness).toBe(0.9);
+    expect(v.version).toBe(mt.version);
+    // Its dispose event is its own (three.js's listeners on the original stay put).
+    let orig = 0;
+    let view = 0;
+    mt.addEventListener('dispose', () => orig++);
+    v.addEventListener('dispose', () => view++);
+    v.dispose();
+    expect([orig, view]).toEqual([0, 1]);
+  });
 });

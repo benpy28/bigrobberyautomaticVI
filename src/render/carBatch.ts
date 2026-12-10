@@ -92,6 +92,34 @@ export function clearInstancedPrograms(): void {
   compiled.clear();
 }
 
+/**
+ * The material a batch draws with: a view of the car's own material (Object.create: every setting and
+ * uniform is read through from it, so a change to the original shows at once) that three.js keeps its
+ * own program state for. Drawing the same material object both instanced (batches) and not (near cars)
+ * made three.js re-derive the program parameters and cache key at every switch, several dozen times a
+ * frame (CPU time and ~200 KB of garbage a frame). Same program key: the program compiled at load is
+ * reused, nothing compiles.
+ */
+const views = new WeakMap<THREE.Material, THREE.Material>();
+let viewId = 1 << 30;
+export function instancedView(mt: THREE.Material): THREE.Material {
+  let v = views.get(mt);
+  if (!v) {
+    v = Object.create(mt) as THREE.Material;
+    // Own identity for three.js (material id for its caches, own dispose listeners).
+    Object.defineProperty(v, 'id', { value: viewId++ });
+    (v as unknown as { _listeners: unknown })._listeners = {};
+    views.set(mt, v);
+  }
+  return v;
+}
+
+function dropInstancedView(view: THREE.Material): void {
+  const mt = Object.getPrototypeOf(view) as THREE.Material;
+  if (views.get(mt) === view) views.delete(mt);
+  view.dispose();
+}
+
 interface Batch {
   mesh: THREE.InstancedMesh;
   cap: number;
@@ -112,6 +140,7 @@ interface Batch {
 const IDLE_DROP = 1800;
 
 const START_CAP = 8;
+const NONE: readonly THREE.Mesh[] = [];
 
 export class CarBatcher {
   readonly group = new THREE.Group();
@@ -120,6 +149,8 @@ export class CarBatcher {
   /** Per material: may it be batched (instanced program compiled)? Keyed with the geometry flags. */
   private ok = new WeakMap<THREE.Material, Map<number, boolean>>();
   private keyParts: string[] = ['', '', '', ''];
+  /** Per proxy mesh: the batch it went into last time and what that depended on (no key string per frame). */
+  private last = new WeakMap<THREE.Mesh, { mt: THREE.Material; base: THREE.BufferGeometry; mask: number; flags: number; b: Batch }>();
   /** Batched cars / meshes this frame (perf overlay). */
   cars = 0;
   meshes = 0;
@@ -140,12 +171,10 @@ export class CarBatcher {
     this.meshes = 0;
   }
 
-  /** Can every visible mesh in `meshes` be batched? (One car is batched whole or not at all.) */
-  canBatch(meshes: readonly THREE.Mesh[]): boolean {
-    for (const pm of meshes) {
-      if (!pm.visible) continue;
-      if (!this.materialOk(pm)) return false;
-    }
+  /** Can every visible mesh in `meshes` (and `more`) be batched? (One car is batched whole or not at all.) */
+  canBatch(meshes: readonly THREE.Mesh[], more: readonly THREE.Mesh[] = NONE): boolean {
+    for (let i = 0; i < meshes.length; i++) if (meshes[i].visible && !this.materialOk(meshes[i])) return false;
+    for (let i = 0; i < more.length; i++) if (more[i].visible && !this.materialOk(more[i])) return false;
     return true;
   }
 
@@ -164,38 +193,42 @@ export class CarBatcher {
     return r;
   }
 
-  /** Add one car's visible proxy meshes, drawn with the car root's matrix (`elements`, column-major). */
-  addCar(meshes: readonly THREE.Mesh[], elements: ArrayLike<number>): void {
+  /** Add one car's visible proxy meshes (`meshes`, then `more`), drawn with the car root's matrix (`elements`, column-major). */
+  addCar(meshes: readonly THREE.Mesh[], elements: ArrayLike<number>, more: readonly THREE.Mesh[] = NONE): void {
     this.cars++;
-    for (const pm of meshes) {
-      if (!pm.visible) continue;
-      const base = (pm.userData.lodBase as THREE.BufferGeometry | undefined) ?? pm.geometry;
-      const gc = pm.userData.gcar as [number, number] | undefined;
-      const b = this.batchFor(pm, base, !!gc);
-      const i = b.n;
-      if (i >= b.cap) this.grow(b);
-      const arr = b.mesh.instanceMatrix.array as Float32Array;
-      const o = i * 16;
-      for (let k = 0; k < 16; k++) {
-        // (compared as stored: a float64 that isn't a float32 would count as a change every frame)
-        const x = Math.fround(elements[k]);
-        if (arr[o + k] !== x) {
-          arr[o + k] = x;
-          b.dirty = true;
-        }
-      }
-      if (b.gcar && gc) {
-        const ga = b.gcar.array as Float32Array;
-        if (ga[i * 2] !== Math.fround(gc[0]) || ga[i * 2 + 1] !== Math.fround(gc[1])) {
-          ga[i * 2] = gc[0];
-          ga[i * 2 + 1] = gc[1];
-          b.dirty = true;
-        }
-      }
-      b.n++;
-      this.meshes++;
-    }
+    for (let i = 0; i < meshes.length; i++) this.addMesh(meshes[i], elements);
+    for (let i = 0; i < more.length; i++) this.addMesh(more[i], elements);
   }
+
+  private addMesh(pm: THREE.Mesh, elements: ArrayLike<number>): void {
+    if (!pm.visible) return;
+    const base = (pm.userData.lodBase as THREE.BufferGeometry | undefined) ?? pm.geometry;
+    const gc = pm.userData.gcar as [number, number] | undefined;
+    const b = this.batchFor(pm, base, !!gc);
+    const i = b.n;
+    if (i >= b.cap) this.grow(b);
+    const arr = b.mesh.instanceMatrix.array as Float32Array;
+    const o = i * 16;
+    for (let k = 0; k < 16; k++) {
+      // (compared as stored: a float64 that isn't a float32 would count as a change every frame)
+      const x = Math.fround(elements[k]);
+      if (arr[o + k] !== x) {
+        arr[o + k] = x;
+        b.dirty = true;
+      }
+    }
+    if (b.gcar && gc) {
+      const ga = b.gcar.array as Float32Array;
+      if (ga[i * 2] !== Math.fround(gc[0]) || ga[i * 2 + 1] !== Math.fround(gc[1])) {
+        ga[i * 2] = gc[0];
+        ga[i * 2 + 1] = gc[1];
+        b.dirty = true;
+      }
+    }
+    b.n++;
+    this.meshes++;
+  }
+
 
   /** Set the counts and send what changed. */
   commit(): void {
@@ -224,6 +257,8 @@ export class CarBatcher {
         mesh.dispose();
         this.batches.delete(b.key);
         this.list.splice(j, 1);
+        const view = mesh.material as THREE.Material;
+        if (!this.list.some((o) => o.mesh.material === view)) dropInstancedView(view);
       }
     }
   }
@@ -237,6 +272,22 @@ export class CarBatcher {
 
   private batchFor(pm: THREE.Mesh, base: THREE.BufferGeometry, gcar: boolean): Batch {
     const mt = pm.material as THREE.Material;
+    const flags = (pm.castShadow ? 1 : 0) + (pm.receiveShadow ? 2 : 0) + (gcar ? 4 : 0);
+    const mask = pm.layers.mask;
+    const memo = this.last.get(pm);
+    if (memo && memo.mt === mt && memo.base === base && memo.mask === mask && memo.flags === flags && this.batches.get(memo.b.key) === memo.b) return memo.b;
+    const b = this.batchForKey(pm, mt, base, gcar);
+    if (memo) {
+      memo.mt = mt;
+      memo.base = base;
+      memo.mask = mask;
+      memo.flags = flags;
+      memo.b = b;
+    } else this.last.set(pm, { mt, base, mask, flags, b });
+    return b;
+  }
+
+  private batchForKey(pm: THREE.Mesh, mt: THREE.Material, base: THREE.BufferGeometry, gcar: boolean): Batch {
     const kp = this.keyParts;
     kp[0] = base.uuid;
     kp[1] = mt.uuid;
@@ -257,7 +308,7 @@ export class CarBatcher {
       geo.setAttribute('gcar', gattr);
       geo.boundingSphere = base.boundingSphere;
     }
-    const mesh = new THREE.InstancedMesh(geo, mt, START_CAP);
+    const mesh = new THREE.InstancedMesh(geo, instancedView(mt), START_CAP);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.count = 0;
     mesh.frustumCulled = false;
