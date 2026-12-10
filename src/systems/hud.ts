@@ -243,7 +243,7 @@ export class Hud {
       const prog = reloadProgress(p);
       const ammo = cap > 0 ? ` <span class="wammo">${p.mags[p.weapon]} / ∞</span>` : '';
       const reload = prog >= 0 ? `<div class="wreload"><div style="width:${Math.round(prog * 50) * 2}%"></div></div>` : '';
-      setHtml(this.weapon, `<div class="wname">${wpn.label}${ammo}</div>${reload}<div class="wslots">${owned}</div>`);
+      setHtml(this.weapon, `<div class="wname">${sim.throws.hudLabel() ?? wpn.label}${sim.throws.ready ? '' : ammo}</div>${reload}<div class="wslots">${owned}</div>`);
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);

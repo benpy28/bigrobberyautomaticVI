@@ -60,6 +60,7 @@ export const DRAW_CATEGORIES = [
   'cars L0',
   'cars L1',
   'cars L2',
+  'cars batched',
   'people L0',
   'people L1',
   'people L2',
@@ -78,6 +79,8 @@ const GROUND = new Set(['terrain', 'water', 'beach', 'roads', 'ground']);
 export function drawCategory(label: string): DrawCategory {
   const [top, sub = ''] = label.split('/');
   if (top === 'car0' || top === 'car1' || top === 'car2') return `cars L${top[3]}` as DrawCategory;
+  // Distant cars' merged copies, instanced across cars (carBatch.ts).
+  if (top === 'carB') return 'cars batched';
   if (top === 'people') {
     const m = /^body(\d)$/.exec(sub);
     return m ? (`people L${m[1]}` as DrawCategory) : 'people hair+gear';

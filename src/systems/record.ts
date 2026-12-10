@@ -52,6 +52,8 @@ export const CHARGE_NAME: Record<Crime, string> = {
   trespass: 'Trespassing',
   burglary: 'Burglary',
   vandalism: 'Vandalism',
+  explosives: 'Use of an explosive device',
+  obstruction: 'Obstructing police',
 };
 
 /** Seriousness of each charge for the threat score. */
@@ -61,6 +63,7 @@ const WEIGHT: Record<Crime, number> = {
   vehicleDestroyed: 2, policeVehicleDestroyed: 6, policeRammed: 3, recklessCollision: 0.5, gunfire: 1, brandishing: 0.5,
   evadingPolice: 3, trafficViolation: 0.2, stolenVehicle: 2, trafficking: 10, carTheft: 1.5, disorderly: 0.3,
   trespass: 0.5, burglary: 3, vandalism: 0.3,
+  explosives: 3, obstruction: 0.5,
 };
 
 export const THREAT_TIERS = [

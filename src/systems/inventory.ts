@@ -13,10 +13,11 @@
  */
 import { WEAPONS, type WeaponId } from '../player/player';
 import { CATCHES, isCatchId } from './fishing';
+import { THROWABLES } from './throwables';
 
-export type ItemKind = 'gun' | 'food' | 'fish' | 'valuable' | 'junk' | 'tool' | 'consumable' | 'gear';
-/** What using one does (the simulation applies it). */
-export type UseAction = 'draw' | 'eat' | 'drink' | 'heal' | 'wear' | 'apply' | 'none';
+export type ItemKind = 'gun' | 'food' | 'fish' | 'valuable' | 'junk' | 'tool' | 'consumable' | 'gear' | 'throwable';
+/** What using one does (the simulation applies it). `throw`: ready it in your hand (throwables.ts). */
+export type UseAction = 'draw' | 'eat' | 'drink' | 'heal' | 'wear' | 'apply' | 'throw' | 'none';
 
 export interface ItemSpec {
   id: string;
@@ -94,6 +95,8 @@ const GUN_WEIGHT: Record<WeaponId, number> = {
 
 const SPECS = new Map<string, ItemSpec>();
 for (const s of SHOP_ITEMS) SPECS.set(s.id, s);
+// Grenades, bombs and the rest (gun stores sell them): carried in the backpack, readied on a key.
+for (const t of Object.values(THROWABLES)) SPECS.set(t.id, it(t.id, t.label, 'throwable', t.weight, t.stack, 'throw', t.detail));
 for (const [id, c] of Object.entries(CATCHES)) {
   SPECS.set(id, it(id, c.label, c.kind === 'fish' ? 'fish' : c.kind, CATCH_WEIGHT[id] ?? 0.5, c.kind === 'fish' ? 10 : 5, c.food > 0 ? 'eat' : 'none',
     c.food > 0 ? 'Eat it, or sell it at the fish market' : c.kind === 'valuable' ? 'Worth something at a pawn shop' : 'Junk'));

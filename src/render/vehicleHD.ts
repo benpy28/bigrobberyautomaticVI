@@ -647,7 +647,7 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader
       .replace('void main() {', PAINT_VERT + 'void main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;\nvUpV = normalize( normalMatrix * vec3( 0.0, 1.0, 0.0 ) );\nvFwdV = normalize( normalMatrix * vec3( 0.0, 0.0, 1.0 ) );\nvSideV = normalize( normalMatrix * vec3( 1.0, 0.0, 0.0 ) );');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nmat3 pNM = normalMatrix;\n#ifdef USE_INSTANCING\npNM = normalMatrix * mat3( instanceMatrix );\n#endif\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;\nvUpV = normalize( pNM * vec3( 0.0, 1.0, 0.0 ) );\nvFwdV = normalize( pNM * vec3( 0.0, 0.0, 1.0 ) );\nvSideV = normalize( pNM * vec3( 1.0, 0.0, 0.0 ) );');
     sh.fragmentShader = sh.fragmentShader
       .replace('void main() {', PAINT_FRAG_PARS + 'void main() {')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + PAINT_COLOR)

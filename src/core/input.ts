@@ -25,6 +25,8 @@ export interface InputFrame {
   provoke?: boolean;
   digit: number; // number key pressed this step: 0 for '1' .. 8 for '9', 9 for '0', -1 none (weapon select / shop menu)
   cycleWeapon: boolean; // Q pressed this step
+  /** X pressed this step: set off every sticky bomb you placed (throwables). */
+  detonate?: boolean;
   /** R pressed this step on foot: reload (R is the car radio while driving; main.ts takes it there). */
   reload?: boolean;
   cameraYaw: number; // radians, from the camera rig
@@ -197,6 +199,7 @@ export class InputManager {
       digit: DIGITS.findIndex((d) => this.pressed.has(d)),
       cycleWeapon: this.pressed.has('KeyQ'),
       reload: this.pressed.has('KeyR'),
+      detonate: !this.phoneOpen && this.pressed.has('KeyX'),
       cameraYaw,
       cameraPitch,
       aimYaw,
@@ -211,6 +214,7 @@ export class InputManager {
     this.pressed.delete('Enter');
     this.pressed.delete('KeyJ');
     this.pressed.delete('KeyR');
+    this.pressed.delete('KeyX');
     this.mousePressed = false;
     return f;
   }

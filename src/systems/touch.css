@@ -42,8 +42,9 @@ body.touch #game, #touch, body.touch .fullmap { touch-action: none; }
 .b-handsup.down { background: rgba(255, 255, 255, 0.35); border-color: #fff; }
 .b-weapon { right: calc(var(--sr) + 114px); bottom: calc(var(--sb) + 94px); width: 78px; height: 44px; border-radius: 22px; font-size: 9px; }
 .b-reload { right: calc(var(--sr) + 124px); bottom: calc(var(--sb) + 146px); width: 60px; height: 34px; border-radius: 17px; font-size: 9px; }
-.b-F, .b-E, .b-T, .b-G { right: calc(var(--sr) + 204px); bottom: calc(var(--sb) + 14px + var(--slot, 0) * 66px); width: 60px; height: 60px; border-color: rgba(24, 240, 255, 0.8); }
-.b-F .t-lbl, .b-E .t-lbl, .b-T .t-lbl, .b-G .t-lbl { font-size: 10px; }
+.b-F, .b-E, .b-T, .b-G, .b-X { right: calc(var(--sr) + 204px); bottom: calc(var(--sb) + 14px + var(--slot, 0) * 66px); width: 60px; height: 60px; border-color: rgba(24, 240, 255, 0.8); }
+.b-F .t-lbl, .b-E .t-lbl, .b-T .t-lbl, .b-G .t-lbl, .b-X .t-lbl { font-size: 10px; }
+.b-X { border-color: rgba(255, 179, 107, 0.9); }
 
 /* driving: pedals on the right thumb, steering on the left */
 .b-gas { right: calc(var(--sr) + 20px); bottom: calc(var(--sb) + 18px); width: 76px; height: 118px; border-radius: 22px; border-color: rgba(125, 255, 166, 0.85); }
@@ -53,7 +54,8 @@ body.touch #game, #touch, body.touch .fullmap { touch-action: none; }
 .b-handbrake { right: calc(var(--sr) + 196px); bottom: calc(var(--sb) + 18px); width: 64px; height: 64px; }
 .b-horn { right: calc(var(--sr) + 118px); bottom: calc(var(--sb) + 116px); width: 54px; height: 54px; }
 .b-radio { right: calc(var(--sr) + 190px); bottom: calc(var(--sb) + 98px); width: 56px; height: 36px; border-radius: 18px; font-size: 9px; }
-#touch.driving .b-F, #touch.driving .b-E { right: calc(var(--sr) + 26px); bottom: calc(var(--sb) + 152px + var(--slot, 0) * 66px); }
+#touch.driving .b-weapon { right: calc(var(--sr) + 270px); bottom: calc(var(--sb) + 162px); }
+#touch.driving .b-F, #touch.driving .b-E, #touch.driving .b-X { right: calc(var(--sr) + 26px); bottom: calc(var(--sb) + 152px + var(--slot, 0) * 66px); }
 #touch.driving .b-fire { right: calc(var(--sr) + 190px); bottom: calc(var(--sb) + 150px); width: 70px; height: 70px; }
 
 /* system buttons beside the minimap */
