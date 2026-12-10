@@ -4,6 +4,7 @@ import { emptyInput, type InputFrame } from '../src/core/input';
 import { createPoliceUnit } from '../src/ai/police';
 import { addToPack, bindFromPack, countOf, itemSpec } from '../src/systems/inventory';
 import { shopEntries } from '../src/systems/shop';
+import { touchButtons, type TouchContext } from '../src/core/touch';
 import {
   FRAG_FUSE, newImpact, newProjectile, predictArc, segSphereChord, SMOKE_R, SMOKE_TIME, smokeBlocks, smokeRadius, SPIKE_LEN, stepProjectile,
   THROW_KINDS, THROWABLES, throwVelocity, TraceHit, wheelsOnStrip, type ThrowWorld,
@@ -371,5 +372,17 @@ describe('throwables in the game', () => {
     expect(sim.throws.idle()).toBe(true);
     run(sim, 0.5);
     expect(sim.throws.idle()).toBe(true);
+  });
+});
+
+describe('touch', () => {
+  const ctx = (o: Partial<TouchContext> = {}): TouchContext => ({ driving: false, busy: false, dead: false, tank: false, armed: false, carried: 1, menu: false, keys: [], ...o });
+  it('WEAPON reaches throwables, FIRE throws (drops at the wheel), DETONATE shows with stickies out', () => {
+    expect(touchButtons(ctx({ throwables: true }))).toContain('weapon');
+    expect(touchButtons(ctx({ driving: true }))).not.toContain('fire');
+    expect(touchButtons(ctx({ driving: true, throwables: true, throwReady: true }))).toEqual(expect.arrayContaining(['fire', 'weapon']));
+    expect(touchButtons(ctx({ stickies: true }))).toContain('X');
+    expect(touchButtons(ctx({ driving: true, stickies: true }))).toContain('X');
+    expect(touchButtons(ctx())).not.toContain('X');
   });
 });

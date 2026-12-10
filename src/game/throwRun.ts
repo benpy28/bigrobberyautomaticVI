@@ -235,6 +235,8 @@ export class ThrowRun implements ThrowWorld {
     const p = s.player;
     this.cd = Math.max(0, this.cd - dt);
     if (this.ready && (p.weapon !== 0 || countOf(p.pack, this.ready) <= 0)) this.putAway();
+    // Holster (key 0, or holding WEAPON on touch): it goes back in the bag too.
+    if (this.ready && input.digit === 9) this.putAway();
     const driving = s.mode.mode === 'driving' && !!s.playerVehicle;
     const onFoot = s.mode.mode === 'onFoot' && !s.riding && !s.metro && !s.climbing && !p.swimming && !(p.down > 0) && !s.handsUp;
     // At the wheel the number keys and Q reach the throwables (guns aren't drawn in a car).
