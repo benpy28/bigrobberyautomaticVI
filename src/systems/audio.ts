@@ -12,6 +12,7 @@
 import type { Simulation } from '../game/simulation';
 import type { Explosion, Tracer } from '../game/simulation';
 import { speed, type VehicleState } from '../vehicle/vehicle';
+import { sirenKind, sirenTone } from '../render/emergencyLook';
 import { PLAYER_MAX_HEALTH, WEAPONS, type WeaponId } from '../player/player';
 import { doppler, engineVoice, firingHz, footfall, hornVoice, type EngineVoice, type HornVoice, type Listener, place } from './audioMix';
 
@@ -755,12 +756,13 @@ export class AudioFx {
       if (d) this.blip(beat % 2 ? 1250 : 950, 0.25, 'square', 0.05, 0, d);
     }
     this.lastBeat = beat;
-    // Sirens: the nearest one, from where it is.
+    // Sirens: the nearest one, from where it is (police, the fire engine and the ambulance, and yours:
+    // any vehicle with its siren going), each kind with its own tone (emergencyLook.ts).
     let siren: VehicleState | null = null;
     let sirenD = 160;
-    for (const [id] of sim.police) {
-      const pv = sim.vehicleById(id);
-      if (!pv?.siren) continue;
+    for (let i = 0; i < sim.vehicles.length; i++) {
+      const pv = sim.vehicles[i];
+      if (!pv.siren || !pv.alive) continue;
       const d = Math.hypot(pv.x - L.x, pv.z - L.z);
       if (d < sirenD) {
         sirenD = d;
@@ -778,7 +780,7 @@ export class AudioFx {
     if (jukeOn && jb && this.station !== jb.track) this.station = jb.track;
     this.radioGain.gain.setTargetAtTime((radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : jukeOn ? 0.5 * (1 - jbd / 25) : 0) * this.vol.music, t, 0.15);
     if (radioOn || jukeOn) this.scheduleRadio();
-    let wail = 650 + Math.sin((performance.now() / 1000) * Math.PI * 1.4) * 250;
+    let wail = sirenTone(siren ? sirenKind(siren.spec.kind) : 'police', performance.now() / 1000);
     let sirenG = 0;
     if (siren) {
       const pl = place(L, siren.x, siren.z, 15, 160);

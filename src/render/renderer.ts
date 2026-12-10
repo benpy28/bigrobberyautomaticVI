@@ -68,11 +68,16 @@ import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from '
 import { newOwnCar, type OwnCar } from './taa';
 import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodInstancedProbes, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
+import { EmergencyFx, SirenLights } from './emergencyFx';
+import { recoilOffset, sirenFlash, sirenKind } from './emergencyLook';
 
 const SIREN_RED = glow(0xff1030);
 const SIREN_BLUE = glow(0x2050ff);
 const SIREN_OFF_R = mat(0x440000);
 const SIREN_OFF_B = mat(0x000044);
+/** The fire engine's and the ambulance's other side flashes white. */
+const SIREN_WHITE = glow(0xf2f6ff);
+const SIREN_OFF_W = mat(0x4a4a4a);
 const BURNT = mat(0x1c1a1a, { rough: 1 });
 const FOG_RAIN = new THREE.Color(0x7d838c);
 const FOG_GREY = new THREE.Color(0xc9ced6);
@@ -111,6 +116,14 @@ export class GameRenderer {
   private blood = new BloodFx();
   private woundSweep = 0;
   private effects = new Effects();
+  /** Hoses and their water, sinking cars' bubbles and rings, the tank's muzzle blast (emergencyFx.ts). */
+  private emergencyFx!: EmergencyFx;
+  /** Ultra: the two pooled light-bar lights. */
+  private sirenLights: SirenLights | null = null;
+  private sirenO = { a: 0, b: 0 };
+  /** Tanks that fired (vehicle id -> this.elapsed at the shot), for the barrel's recoil. */
+  private tankShots = new Map<number, number>();
+  private seenShells = new WeakSet<object>();
   /** Grenades, bombs, smoke, flames, spike strips and the throw arc (throwView.ts). */
   private throwView = new ThrowView();
   private foliageView: FoliageView;
@@ -394,7 +407,11 @@ export class GameRenderer {
     crumb('world', { detail: 'lights, effects' });
     if (this.ultra) {
       this.setupLampLights();
+      this.sirenLights = new SirenLights(this.scene);
     }
+    this.emergencyFx = new EmergencyFx(this.ultra);
+    this.emergencyFx.group.name = 'emergencyFx';
+    this.scene.add(this.emergencyFx.group);
     // Real headlight beams for the nearest cars (a fixed set of lights; none on Low).
     this.headPool = this.low ? null : new HeadlightPool(this.scene, this.ultra ? 6 : 4);
     this.rainFx = new RainFx(sim.city);
@@ -705,7 +722,7 @@ export class GameRenderer {
     }
     if (!stream) for (const lm of lodTemplateMeshes()) lods.add(lm);
     // Looks a car can take on later (materials swapped in at runtime).
-    const looks: THREE.Material[] = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
+    const looks: THREE.Material[] = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, SIREN_WHITE, SIREN_OFF_W, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
     for (const c of cracked) looks.push(c);
     // A dented car gets its own copy of the paint material with the dent field (same program for all).
     const dented = paint ? dentPaint(paint) : null;
@@ -1526,6 +1543,7 @@ export class GameRenderer {
     this.drawPickups();
     this.drawCameras();
     this.effects.update(sim, frameDt, this.camera.position, this.sky.night);
+    this.emergencyFx.update(sim, frameDt, this.camera.position, this.sky.night, this.elapsed);
     this.throwView.update(sim, this.elapsed);
 
     // Job beam: a soft column of light where the job wants you.
@@ -2082,13 +2100,14 @@ export class GameRenderer {
     const sim = this.sim;
     const seen = this.seenV;
     seen.clear();
-    const flash = Math.floor(this.elapsed * 6) % 2 === 0;
     lodFrame();
     const wx = sim.weather;
     const lampEnv = { dark: this.sky.night > 0.35 || (wx.kind === 'fog' && wx.intensity > 0.45) || (wx.kind === 'rain' && wx.intensity > 0.6), elapsed: this.elapsed };
     const cam = this.camera.position;
     const cf = this.dirV;
     this.headPool?.begin();
+    this.sirenLights?.begin();
+    this.noteTankShots();
     this.buildNewVehicles();
     const cb = this.batchCars ? this.carBatch : null;
     if (this.carBatch && !cb) {
@@ -2186,13 +2205,32 @@ export class GameRenderer {
         }
       }
       for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
-      const sirenOn = v.siren && v.alive;
-      for (const s of m.sirenRed) s.material = sirenOn && flash ? SIREN_RED : SIREN_OFF_R;
-      for (const s of m.sirenBlue) s.material = sirenOn && !flash ? SIREN_BLUE : SIREN_OFF_B;
+      // Light bars (emergencyLook.ts): a double flash a side, each car on its own beat; the fire engine
+      // and the ambulance flash red and white. Ultra: the nearest two throw real light (SirenLights).
+      if (m.sirenRed.length || m.sirenBlue.length) {
+        const sk = sirenKind(v.spec.kind);
+        const fl = this.sirenO;
+        fl.a = fl.b = 0;
+        if (v.siren && v.alive) {
+          sirenFlash(this.elapsed, v.id, sk, fl);
+          this.sirenLights?.offer(v.id, sk, camD, vp[0], vp[1] + v.spec.height + 0.5, vp[2]);
+        }
+        const white = sk !== 'police';
+        for (const s of m.sirenRed) s.material = fl.a ? SIREN_RED : SIREN_OFF_R;
+        for (const s of m.sirenBlue) s.material = fl.b ? (white ? SIREN_WHITE : SIREN_BLUE) : white ? SIREN_OFF_W : SIREN_OFF_B;
+      }
       if (m.rider) m.rider.visible = v.driver !== 'none';
       if (m.turret) {
         const aim = v.driver === 'player' ? this.yaw : Math.atan2(sim.px - v.x, sim.pz - v.z);
         m.turret.rotation.y = v.driver === 'none' ? 0 : aim - v.heading;
+        if (m.gun) {
+          // The barrel follows your aim up and down, and slams back when it fires (emergencyLook.ts).
+          const g = m.gun;
+          g.userData.restZ ??= g.position.z;
+          const shot = this.tankShots.get(v.id);
+          g.position.z = g.userData.restZ - (shot === undefined ? 0 : recoilOffset(this.elapsed - shot));
+          g.rotation.x = v.driver === 'player' ? -Math.max(-0.12, Math.min(0.3, this.aimPitch)) : 0;
+        }
       }
       // Who's in the front seats: police crews in uniform, civilians in their own clothes.
       if (m.occupants.length) {
@@ -2298,6 +2336,7 @@ export class GameRenderer {
       m.root.matrixWorldAutoUpdate = !same;
     }
     this.headPool?.commit(dt);
+    this.sirenLights?.commit(this.elapsed);
     cb?.commit();
     for (const [id, m] of this.vehicles) {
       if (seen.has(id)) continue;
@@ -2305,6 +2344,39 @@ export class GameRenderer {
       releaseModel(m);
       this.vehicles.delete(id);
       if (m.kind) this.releaseKind(m.kind);
+    }
+  }
+
+  private shotV = new THREE.Vector3();
+  private shotD = new THREE.Vector3();
+  /**
+   * A tank's main gun went off (a new shell tracer starting beside a crewed tank: yours or the army's):
+   * the barrel recoils (drawVehicles) and the muzzle blasts flame and smoke (emergencyFx.ts).
+   */
+  private noteTankShots(): void {
+    const sim = this.sim;
+    const tr = sim.tracers;
+    for (let i = 0; i < tr.length; i++) {
+      const t = tr[i];
+      if (t.ttl < 0.15 || this.seenShells.has(t)) continue;
+      this.seenShells.add(t);
+      for (let j = 0; j < sim.vehicles.length; j++) {
+        const v = sim.vehicles[j];
+        if (v.spec.kind !== 'tank' || v.driver === 'none' || !v.alive) continue;
+        if ((t.ax - v.x) ** 2 + (t.az - v.z) ** 2 > 64) continue;
+        this.tankShots.set(v.id, this.elapsed);
+        const d = this.shotD.set(t.bx - t.ax, t.by - t.ay, t.bz - t.az).normalize();
+        const p = this.shotV.set(t.ax, t.ay, t.az);
+        const m = this.vehicles.get(v.id);
+        if (m?.gun && m.root.visible) {
+          // From the drawn muzzle, along the drawn barrel.
+          m.gun.updateWorldMatrix(true, false);
+          p.set(0, 0, (m.gun.userData.muzzle as number | undefined) ?? 3).applyMatrix4(m.gun.matrixWorld);
+          d.set(0, 0, 1).transformDirection(m.gun.matrixWorld);
+        }
+        this.emergencyFx.muzzle(p.x, p.y, p.z, d.x, d.y, d.z);
+        break;
+      }
     }
   }
 
