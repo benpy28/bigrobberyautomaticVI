@@ -24,6 +24,8 @@ import { FRAME_SECTIONS, prof, type FrameSection } from './frameProfiler';
 import { shaderWatch } from './shaderWatch';
 import { categoryTotals, type CategoryRow } from './drawStats';
 import { boot, crumbText } from './bootTrail';
+import { gpuTally } from './gpuTally';
+import { UploadWatch, uploadCause } from './uploadWatch';
 
 const SIM_SECTIONS: SimSection[] = ['traffic', 'peds', 'police', 'vehicles', 'detection', 'player', 'spawning', 'other'];
 const STORE = 'debugScreen';
@@ -71,6 +73,8 @@ export class DebugScreen {
   private compiles = 0;
   private lastCompile = 0;
   private heapLast = 0;
+  /** GPU uploads per frame (installed while F3 is open, once the boot tally has let go of the context). */
+  private uploads = new UploadWatch();
   private size = new THREE.Vector2();
   readonly stats: Record<string, number | string> = {};
   /** Draws and triangles by group (buildings, street, cars and people by level...), one frame a second. */
@@ -148,6 +152,7 @@ export class DebugScreen {
       this.shadowAt = prof.shadowRenders;
       this.farAt = this.view.cityShadow?.farRenders ?? 0;
     } else {
+      this.uploads.stop();
       prof.stop();
       this.sim.profiler = null;
       info.autoReset = true;
@@ -218,13 +223,26 @@ export class DebugScreen {
       console.info('[perf] shader compiled in play:', names.join(' | '));
       causes.unshift(`compiled ${fresh.length} shader${fresh.length > 1 ? 's' : ''} (${names.slice(0, 3).join(', ')}${fresh.length > 3 ? ', ...' : ''})`);
     }
+    // GPU uploads this frame (three uploads a new model, room or texture the first time it is drawn,
+    // inside the scene render). Not while the boot tally still wraps the same calls.
+    if (!this.uploads.active && !gpuTally.active) this.uploads.install(this.view.renderer.getContext());
+    const up = this.uploads.take();
     const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+    let freed = 0;
     if (mem) {
       const h = mem.usedJSHeapSize;
-      if (this.heapLast - h > 24 * 1048576) causes.push(`heap -${((this.heapLast - h) / 1048576).toFixed(0)}M (GC?)`);
+      freed = this.heapLast - h;
+      if (freed > 24 * 1048576) causes.push(`heap -${(freed / 1048576).toFixed(0)}M (GC?)`);
       this.heapLast = h;
     }
     if (ms < 50) return;
+    // A slow frame: name what else was out of the ordinary in it.
+    const upText = uploadCause(up.bytes, up.calls, up.ms);
+    if (upText) causes.push(upText);
+    if (freed > 4 * 1048576 && freed <= 24 * 1048576) causes.push(`heap -${(freed / 1048576).toFixed(0)}M (GC)`);
+    const draws = this.view.renderer.info.render.calls;
+    const avg = this.frames > 1 ? this.calls / this.frames : 0;
+    if (avg > 0 && draws > avg * 1.3 + 100) causes.push(`draws ${draws} (avg ${avg.toFixed(0)})`);
     const busy = FRAME_SECTIONS.reduce((a, k) => a + (k === 'other' ? 0 : c[k]), 0);
     const split = FRAME_SECTIONS.filter((k) => k !== 'other' && c[k] >= 1).map((k) => `${k} ${c[k].toFixed(0)}`).join(' ');
     const t = new Date();
