@@ -83,7 +83,7 @@ import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
 import { addCrime, CrimeRecord, emptyRecord, markKnown, ThreatEffects, threatEffects, threatLevel } from '../systems/record';
-import { RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
+import { lostSpeed, RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre, SearchCoordinator, SearchState } from '../ai/search';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, vehicleHeat, WRECK_FLAMES, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
@@ -291,13 +291,48 @@ export const MUG_TIME = 1.2;
 /** How far away people notice a drawn gun. */
 export const BRANDISH_RANGE = 28;
 
-/** Seconds at 3 stars before roadblocks are set up ahead of you, and at 4 before barricades. */
-export const ROADBLOCK_DELAY = 45;
+/**
+ * Roadblocks (3+ stars, while they know where you are and where you're going): first ROADBLOCK_DELAY s
+ * after reaching 3 stars, then every ROADBLOCK_EVERY s (4+: ROADBLOCK_EVERY_HIGH), at a junction down the
+ * street you're heading along, from ROADBLOCK_MIN m up to ROADBLOCK_AHEAD s of your driving ahead (at most
+ * ROADBLOCK_MAX m): the nearest one a police car can get to and park across before you do. Units already
+ * out (searching, or backing up the chase) are re-tasked first, then cars from the station, then (from
+ * FIELD_UNIT_STARS) a patrol already out on the streets nearby, out of your sight.
+ */
+export const ROADBLOCK_DELAY = 25;
+export const ROADBLOCK_EVERY = 30;
+export const ROADBLOCK_EVERY_HIGH = 20;
+export const ROADBLOCK_MIN = 70;
+export const ROADBLOCK_AHEAD = 22;
+export const ROADBLOCK_MAX = 600;
+/** Police cars on the way to a block average about this (m/s) with sirens; roads run ~1.3x the straight line. */
+export const BLOCK_ETA_SPEED = 18;
+/** A roadblock or barricade you've got past (this far behind you), or that's this far off, rejoins the hunt. */
+export const BLOCK_REJOIN_BEHIND = 60;
+export const BLOCK_REJOIN_FAR = 700;
+/**
+ * From this many stars back-up can come from a patrol already out on the streets (a road out of your sight,
+ * FIELD_UNIT_MIN+ m from you), not only from a station: when the station is over FIELD_STATION_FAR m from
+ * the job, and for roadblocks / barricades no station car could reach in time.
+ */
+export const FIELD_UNIT_STARS = 3;
+export const FIELD_STATION_FAR = 450;
+export const FIELD_UNIT_MIN = 150;
 /** Speeding, red lights and phones at the wheel: off (fast driving never gets you in trouble). */
 export const MOVING_VIOLATIONS = false;
 /** Crash jolt (m/s change of speed) below which nobody in a car gets hurt. */
 export const CRASH_HURT_JOLT = 14;
-export const BARRICADE_DELAY = 40;
+/**
+ * Barricades from 4 stars: first BARRICADE_DELAY s after reaching 4, then every BARRICADE_EVERY s, at most
+ * BARRICADE_MAX blocks out at once (5+: BARRICADE_MAX_CITYWIDE), at junctions out of your sight 110-230 m
+ * from where they think you are; when you're on the move, on the streets ahead of you (up to
+ * BARRICADE_AHEAD s of your driving).
+ */
+export const BARRICADE_DELAY = 20;
+export const BARRICADE_EVERY = 20;
+export const BARRICADE_MAX = 4;
+export const BARRICADE_MAX_CITYWIDE = 6;
+export const BARRICADE_AHEAD = 15;
 /** Police see a tank as if it were this many times nearer (it's a 45-tonne tank)... */
 export const TANK_SIGHT_SCALE = 1.5;
 /** ...and hear it all round them within this (m), whichever way they face. */
@@ -556,6 +591,7 @@ export class Simulation {
     this.weatherRng = new Rng(seed ^ 0x3e77);
     this.newsRng = new Rng(seed ^ 0x6e65);
     this.armyRng = new Rng(seed ^ 0x4a52);
+    this.blockRng = new Rng(seed ^ 0xb10c);
     this.fishRng = new Rng(seed ^ 0xf15c);
     this.city = new City(seed);
     this.locations = this.city.locations;
@@ -1058,6 +1094,7 @@ export class Simulation {
       ladderZ: this.roofSeen?.z,
       surrendered: this.handsUp,
       tank: this.inTank(),
+      searchRadius: this.liveFix || this.wanted.stars === 0 ? undefined : Math.min(this.searchRadius(), 400),
     };
   }
 
@@ -6302,41 +6339,80 @@ export class Simulation {
         this.notify('Tanks are rolling out of Fort Bayview');
       }
     }
-    // Barricades: from 4 stars, cars set up across junctions you can't see, in a ring around you.
+    // Barricades: from 4 stars, cars set up across junctions you can't see, around where they think you
+    // are; on the move, on the streets ahead of you.
     this.barricadeT -= dt;
     if (stars < 4) this.fourStarSince = -1;
     else if (this.fourStarSince < 0) this.fourStarSince = this.time;
     // A stolen tank: sooner, more often, more of them, and only on the side it's heading for.
     const tank = this.inTank();
     if (stars >= 4 && this.barricadeT <= 0 && this.time - this.fourStarSince >= (tank ? TANK_BARRICADE_DELAY : BARRICADE_DELAY)) {
-      // Every 30 s (a tank: 20 s); sooner again if no car could get out to set one up.
+      // Every BARRICADE_EVERY s (a tank: 20 s); sooner again if no car could get there to set one up.
       this.barricadeT = 2;
-      const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
+      let blocking = 0;
+      for (const u of this.police.values()) if (u.mode === 'roadblock' || u.roadblockAt) blocking++;
       this.blockNote('barricade.try');
-      if (blocking >= (tank ? 6 : 4)) this.blockNote('barricade.reject.full');
-      if (blocking < (tank ? 6 : 4)) {
-        const nodes = this.city.traffic.nodes;
-        const ring = this.nodesNear('traffic', this.px, this.pz, 110, 230);
-        const tv = this.playerVehicle;
-        const tsp = tv ? Math.hypot(tv.vx, tv.vz) : 0;
-        const fx = tv ? (tsp > 2 ? tv.vx / tsp : Math.sin(tv.heading)) : 0;
-        const fz = tv ? (tsp > 2 ? tv.vz / tsp : Math.cos(tv.heading)) : 0;
-        for (let n = 0; n < 30 && ring.length; n++) {
-          const node = nodes[ring[this.rng.int(0, ring.length - 1)]];
-          const d = dist(node.x, node.z, this.px, this.pz);
-          if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
-          if (tank && ((node.x - this.px) * fx + (node.z - this.pz) * fz) / d < 0.4) continue;
-          if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
-          const bv = this.spawnPoliceUnit(undefined, { x: node.x, z: node.z });
-          if (bv) {
-            this.police.get(bv.id)!.blockKind = 'barricade';
-            this.blockNote('barricade.order');
-            this.barricadeT = tank ? 20 : 30;
-          } else this.blockNote('barricade.reject.noCar');
-          break;
+      const most = tank ? 6 : stars >= CITYWIDE_STARS ? BARRICADE_MAX_CITYWIDE : BARRICADE_MAX;
+      if (blocking >= most) this.blockNote('barricade.reject.full');
+      else if (this.placeBarricade(tank)) this.barricadeT = tank ? 20 : BARRICADE_EVERY;
+    }
+  }
+
+  /**
+   * One barricade: a junction out of your sight (no car swings across the road in front of you) 110-230 m
+   * from where the police think you are, or, when you're on the move, down the streets ahead of you (up to
+   * BARRICADE_AHEAD s of your driving) that a car can get to first. Units already out, then the station,
+   * then a patrol nearby.
+   */
+  private placeBarricade(tank: boolean): boolean {
+    const track = this.suspectTrack();
+    const tv = this.playerVehicle;
+    const sp = Math.hypot(track.vx, track.vz);
+    // (A tank barely moving: the way its nose points.)
+    const fx = sp > 2 ? track.vx / sp : tank && tv ? Math.sin(tv.heading) : 0;
+    const fz = sp > 2 ? track.vz / sp : tank && tv ? Math.cos(tv.heading) : 0;
+    const nodes = this.city.traffic.nodes;
+    const ok = (x: number, z: number, d: number): boolean =>
+      d >= 110 && dist(x, z, this.px, this.pz) >= 110 && !this.city.lineOfSight(x, z, this.px, this.pz) && !this.roadblockNear(x, z);
+    let tried = false;
+    if (!tank && sp > 8) {
+      // On the move: the street ahead first, then any junction ahead of you in reach.
+      const far = Math.max(230, Math.min(520, sp * BARRICADE_AHEAD));
+      const cands: { x: number; z: number; d: number }[] = [];
+      for (const { i, d } of this.junctionsAhead(track.x, track.z, fx, fz, far)) cands.push({ x: nodes[i].x, z: nodes[i].z, d });
+      for (const i of this.nodesNear('traffic', track.x, track.z, 110, far)) {
+        const n = nodes[i];
+        const d = dist(n.x, n.z, track.x, track.z);
+        if (((n.x - track.x) * fx + (n.z - track.z) * fz) / d > 0.6) cands.push({ x: n.x, z: n.z, d: d * 1.2 });
+      }
+      for (let k = 0; k < cands.length && k < 40; k++) {
+        // (The street ahead in order, then a random pick from the rest.)
+        const c = k < 6 || cands.length <= 6 ? cands[k] : cands[this.blockRng.int(6, cands.length - 1)];
+        if (!ok(c.x, c.z, c.d)) continue;
+        tried = true;
+        // (Down the street ahead a car already out may make it, and a new one only nearer.)
+        if (this.sendBlock(c.x, c.z, c.d / (sp * 1.1), 1, 'barricade', track, k >= 6) > 0) {
+          this.blockNote('barricade.order');
+          return true;
         }
       }
     }
+    // Stopped, hiding, or nothing ahead could be reached in time: a ring round where they think you are.
+    const ring = this.nodesNear('traffic', track.x, track.z, 110, 230);
+    for (let n = 0; n < 30 && ring.length; n++) {
+      const node = nodes[ring[this.rng.int(0, ring.length - 1)]];
+      const d = dist(node.x, node.z, track.x, track.z);
+      if (!ok(node.x, node.z, d) || d > 230) continue;
+      if (tank && ((node.x - track.x) * fx + (node.z - track.z) * fz) / d < 0.4) continue;
+      tried = true;
+      if (this.sendBlock(node.x, node.z, Infinity, 1, 'barricade', track) > 0) {
+        this.blockNote('barricade.order');
+        return true;
+      }
+      break;
+    }
+    this.blockNote(tried ? 'barricade.reject.noCar' : 'barricade.reject.noJunction');
+    return false;
   }
 
   /** Seconds till each launcher officer (ped id) can fire again. */
@@ -8754,7 +8830,8 @@ export class Simulation {
     this.stepExtraClerks();
     // Police.
     const stars = this.wanted.stars;
-    const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock');
+    // (Cars blocking a road, or on their way to, are not the response: they're replaced.)
+    const active = [...this.police.values()].filter((u) => u.mode !== 'leave' && u.mode !== 'roadblock' && !u.roadblockAt);
     // The response builds up: a first car or two, then more as the incident goes on.
     if (stars === 0) this.wantedSince = -1;
     else if (this.wantedSince < 0) this.wantedSince = this.time;
@@ -8772,17 +8849,20 @@ export class Simulation {
       if (kerb && dist(kerb.x, kerb.z, this.px, this.pz) < 70 && this.city.lineOfSight(kerb.x, kerb.z, this.px, this.pz)) this.policeSpawnTimer = 1;
       else {
         this.policeSpawnTimer = stars === 0 ? 4 : lowChase ? 2.5 : Math.max(2.5, 5 - stars * 0.5);
-        this.spawnPoliceUnit();
+        // From 3 stars, with the nearest station a long way off, a patrol already out nearby joins instead.
+        if (!(stars >= FIELD_UNIT_STARS && kerb && dist(kerb.x, kerb.z, this.knownX, this.knownZ) > FIELD_STATION_FAR && this.spawnFieldBackup())) this.spawnPoliceUnit();
       }
     }
     this.stepRoadblockSetup();
     if (stars < ROADBLOCKS_FROM_STARS) this.threeStarSince = -1;
     else if (this.threeStarSince < 0) this.threeStarSince = this.time;
     // A tank: roadblocks go up sooner and more often, further ahead (it's slow: a car can beat it there).
-    if (stars >= ROADBLOCKS_FROM_STARS && this.liveFix && this.roadblockTimer <= 0 && this.playerVehicle && this.time - this.threeStarSince >= (tankHunt ? TANK_ROADBLOCK_DELAY : ROADBLOCK_DELAY)) {
-      this.roadblockTimer = tankHunt ? TANK_ROADBLOCK_EVERY : 40;
+    // (A car chase: with a live fix, or just lost with a good idea where you're heading.)
+    const onTrail = this.liveFix || (!tankHunt && this.time - this.lastFixAt < HOT_PURSUIT + 4);
+    if (stars >= ROADBLOCKS_FROM_STARS && onTrail && this.roadblockTimer <= 0 && this.playerVehicle && this.time - this.threeStarSince >= (tankHunt ? TANK_ROADBLOCK_DELAY : ROADBLOCK_DELAY)) {
+      this.roadblockTimer = tankHunt ? TANK_ROADBLOCK_EVERY : stars >= 4 ? ROADBLOCK_EVERY_HIGH : ROADBLOCK_EVERY;
       // (None could be set up: try again soon.)
-      if (!this.spawnRoadblock() && tankHunt) this.roadblockTimer = 3;
+      if (!this.spawnRoadblock()) this.roadblockTimer = tankHunt ? 3 : 4;
     }
     // Helicopter: only ever one on you (MAX_HELIS), so none while the army's is up.
     const roofCall = stars >= 2 && this.roofSeen !== null;
@@ -9003,28 +9083,222 @@ export class Simulation {
       const pose = spawnPose(this.city, from, to, Math.max(0.1, Math.min(0.9, t + (n >= 2 ? 0.08 : 0))));
       // (A car parked at the kerb beside the lane doesn't block it.)
       if (this.vehicles.some((v) => { const d2 = dist2(v.x, v.z, pose.x, pose.z); return d2 < 64 && !(this.parked.has(v.id) && d2 > 5.5); })) continue;
-      // From five stars the National Guard always sends at least one truck.
-      const guardOut = [...this.police.keys()].some((id) => this.vehicleById(id)?.spec.kind === 'guard');
-      const r = stars >= 5 && !guardOut && this.police.size >= 2 ? 0 : this.rng.next();
-      const kind: VehicleKind =
-        stars >= 6 ? (r < 0.45 ? 'guard' : r < 0.75 ? 'swat' : 'interceptor')
-        : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
-        : stars >= 4 ? (r < 0.35 ? 'swat' : r < 0.75 ? 'interceptor' : 'cruiser')
-        : stars >= 3 && r < 0.45 ? 'interceptor'
-        // From 2 stars a fast getaway car gets a pursuit-rated car sent after it (1 star: patrol cars only).
-        : stars >= 2 && (this.playerVehicle?.spec.maxSpeed ?? 0) >= 50 && r < 0.85 ? 'interceptor' : 'cruiser';
-      const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
-      v.driver = 'police';
       const mode = respondTo || roadblockAt ? 'respond' : stars === 0 ? 'patrol' : this.liveFix ? 'pursue' : 'search';
-      const u = createPoliceUnit(v.id, mode, from, to, this.rng.chance(0.5) ? 1 : -1);
-      u.searchX = target.x;
-      u.searchZ = target.z;
-      u.home = kerb;
-      u.roadblockAt = roadblockAt;
-      this.police.set(v.id, u);
-      return v;
+      return this.newPoliceCar(pose, from, to, target, kerb, mode, roadblockAt, this.rng);
     }
     return null;
+  }
+
+  /** A police car of the kind the star level calls for, on the road at `pose`, on its way to `target`. */
+  private newPoliceCar(pose: { x: number; z: number; heading: number }, from: number, to: number, target: { x: number; z: number }, home: { x: number; z: number }, mode: PoliceUnit['mode'], roadblockAt: { x: number; z: number } | undefined, rng: Rng): VehicleState {
+    const stars = this.wanted.stars;
+    // From five stars the National Guard always sends at least one truck.
+    const guardOut = [...this.police.keys()].some((id) => this.vehicleById(id)?.spec.kind === 'guard');
+    const r = stars >= 5 && !guardOut && this.police.size >= 2 ? 0 : rng.next();
+    const kind: VehicleKind =
+      stars >= 6 ? (r < 0.45 ? 'guard' : r < 0.75 ? 'swat' : 'interceptor')
+      : stars >= 5 ? (r < 0.4 ? 'guard' : r < 0.6 ? 'swat' : r < 0.85 ? 'interceptor' : 'cruiser')
+      : stars >= 4 ? (r < 0.35 ? 'swat' : r < 0.75 ? 'interceptor' : 'cruiser')
+      : stars >= 3 && r < 0.45 ? 'interceptor'
+      // From 2 stars a fast getaway car gets a pursuit-rated car sent after it (1 star: patrol cars only).
+      : stars >= 2 && (this.playerVehicle?.spec.maxSpeed ?? 0) >= 50 && r < 0.85 ? 'interceptor' : 'cruiser';
+    const v = this.spawnVehicle(kind, pose.x, pose.z, pose.heading);
+    v.driver = 'police';
+    const u = createPoliceUnit(v.id, mode, from, to, rng.chance(0.5) ? 1 : -1);
+    u.searchX = target.x;
+    u.searchZ = target.z;
+    u.home = home;
+    u.roadblockAt = roadblockAt;
+    this.police.set(v.id, u);
+    return v;
+  }
+
+  /**
+   * Back-up from the field: a patrol already out joins, on a road out of your sight a few blocks from where
+   * they think you are (ahead of you if you're on the move).
+   */
+  private spawnFieldBackup(): boolean {
+    const track = this.suspectTrack();
+    const sp = Math.hypot(track.vx, track.vz);
+    const ahead = sp > 6 ? Math.min(200, sp * 5) : 0;
+    const cx = track.x + (sp > 6 ? (track.vx / sp) * ahead : 0);
+    const cz = track.z + (sp > 6 ? (track.vz / sp) * ahead : 0);
+    const v = this.spawnFieldUnit(cx, cz, 60, 260, { x: track.x, z: track.z });
+    if (v) this.blockNote('field.backup');
+    return !!v;
+  }
+
+  /** Own stream for back-up from the field and roadblock picks (the main stream doesn't shift). */
+  private readonly blockRng: Rng;
+
+  /**
+   * A patrol car already out on the streets joins (FIELD_UNIT_STARS+): a spot on a road rMin-rMax m from
+   * (x, z), at least FIELD_UNIT_MIN m from you, out of your view and line of sight (nothing appears in front
+   * of you). It belongs to the nearest station (and goes back there).
+   */
+  private spawnFieldUnit(x: number, z: number, rMin: number, rMax: number, target: { x: number; z: number }, roadblockAt?: { x: number; z: number }): VehicleState | null {
+    const stars = this.wanted.stars;
+    if (stars < FIELD_UNIT_STARS) return null;
+    const ring = this.nodesNear('traffic', x, z, Math.max(0, rMin - 60), rMax + 60);
+    const g = this.city.traffic;
+    for (let n = 0; n < 24 && ring.length; n++) {
+      const a = ring[this.blockRng.int(0, ring.length - 1)];
+      const nb = g.neighbours(a);
+      if (!nb.length) continue;
+      const b = nb[this.blockRng.int(0, nb.length - 1)];
+      const pose = spawnPose(this.city, a, b, this.blockRng.range(0.3, 0.7));
+      const d = dist(pose.x, pose.z, x, z);
+      if (d < rMin || d > rMax || dist(pose.x, pose.z, this.px, this.pz) < FIELD_UNIT_MIN) continue;
+      if (this.vehicles.some((v) => dist2(v.x, v.z, pose.x, pose.z) < 100)) continue;
+      if (this.inView(pose.x, pose.z) || this.city.lineOfSight(pose.x, pose.z, this.px, this.pz)) continue;
+      const st = this.nearestStation(pose.x, pose.z);
+      const home = st ? this.stationKerb(st) : { x: pose.x, z: pose.z };
+      const mode = roadblockAt ? 'respond' : this.liveFix ? 'pursue' : 'search';
+      return this.newPoliceCar(pose, a, b, target, home, mode, roadblockAt, this.blockRng);
+    }
+    return null;
+  }
+
+  /**
+   * Where the police think you are and which way you're going: with a live fix the truth, else where the
+   * last sighting (or report) puts you, carried on the way you were going (the search centre).
+   */
+  private suspectTrack(): { x: number; z: number; vx: number; vz: number } {
+    if (this.liveFix) {
+      const vel = this.playerVelocity();
+      return { x: this.px, z: this.pz, vx: vel.vx, vz: vel.vz };
+    }
+    const st = this.searchState;
+    const c = searchCentre(st);
+    return { x: c.x, z: c.z, vx: st.lastVx, vz: st.lastVz };
+  }
+
+  /**
+   * Junctions down the street ahead of (x, z) going (fx, fz) (unit vector), straight on at each junction,
+   * with the road distance to each, up to maxD m.
+   */
+  junctionsAhead(x: number, z: number, fx: number, fz: number, maxD: number): { i: number; d: number }[] {
+    const g = this.city.traffic;
+    const nodes = g.nodes;
+    const straightOn = (from: number, dx: number, dz: number, min: number): number => {
+      const c = nodes[from];
+      let best = -1;
+      let bd = min;
+      for (const nb of g.neighbours(from)) {
+        const m = nodes[nb];
+        const L = dist(m.x, m.z, c.x, c.z) || 1;
+        const dot = ((m.x - c.x) * dx + (m.z - c.z) * dz) / L;
+        if (dot > bd) {
+          bd = dot;
+          best = nb;
+        }
+      }
+      return best;
+    };
+    let cur = g.nearest(x, z);
+    // That junction is behind us (or we're in it): the next one along.
+    if ((nodes[cur].x - x) * fx + (nodes[cur].z - z) * fz < 5) cur = straightOn(cur, fx, fz, 0.5);
+    const out: { i: number; d: number }[] = [];
+    let px = x;
+    let pz = z;
+    let dx = fx;
+    let dz = fz;
+    let d = 0;
+    for (let k = 0; k < 24 && cur >= 0; k++) {
+      const c = nodes[cur];
+      d += dist(px, pz, c.x, c.z);
+      if (d > maxD) break;
+      out.push({ i: cur, d });
+      const next = straightOn(cur, dx, dz, 0.8);
+      if (next < 0) break;
+      const m = nodes[next];
+      const L = dist(m.x, m.z, c.x, c.z) || 1;
+      dx = (m.x - c.x) / L;
+      dz = (m.z - c.z) / L;
+      px = c.x;
+      pz = c.z;
+      cur = next;
+    }
+    return out;
+  }
+
+  /**
+   * Police cars out on the streets that can get to (x, z) and park across within `within` s: not the
+   * one on your tail, not a crew out of its car, not one behind you on your own street. Quickest first.
+   */
+  private blockersFor(x: number, z: number, within: number, track: { x: number; z: number; vx: number; vz: number }, max: number): PoliceUnit[] {
+    const sp = Math.hypot(track.vx, track.vz);
+    const fx = sp > 1 ? track.vx / sp : 0;
+    const fz = sp > 1 ? track.vz / sp : 0;
+    const picks: { u: PoliceUnit; eta: number }[] = [];
+    for (const [id, u] of this.police) {
+      if (u.crewOut || u.recall || u.seesPlayer || u.roadblockAt || u.taskKind === 'raid' || u.escortOf !== undefined) continue;
+      if (u.mode !== 'pursue' && u.mode !== 'search') continue;
+      const v = this.vehicleById(id);
+      if (!v || !v.alive || v.driver !== 'police' || isBoat(v) || v.spec.kind === 'tank') continue;
+      // (The lead stays on your tail; a "lead" that's only the nearest car, well off, can go.)
+      if (u.role === 'lead' && (this.inTank() || dist(v.x, v.z, track.x, track.z) < 120)) continue;
+      const eta = (dist(v.x, v.z, x, z) * 1.3) / BLOCK_ETA_SPEED + 5;
+      if (eta > within) continue;
+      const rx = v.x - track.x;
+      const rz = v.z - track.z;
+      if (rx * fx + rz * fz < 0 && Math.abs(rx * fz - rz * fx) < 12) continue;
+      picks.push({ u, eta });
+    }
+    picks.sort((a, b) => a.eta - b.eta);
+    return picks.slice(0, max).map((p) => p.u);
+  }
+
+  /** Send a unit already out to block the junction at (x, z). */
+  private retaskAsBlock(u: PoliceUnit, x: number, z: number, kind: 'roadblock' | 'barricade'): void {
+    this.search.release(u.vehicleId);
+    u.mode = 'respond';
+    u.roadblockAt = { x, z };
+    u.blockKind = kind;
+    u.searchX = x;
+    u.searchZ = z;
+    u.onScene = 0;
+    u.holdT = 0;
+    u.role = undefined;
+    u.taskKey = null;
+    u.taskKind = null;
+    u.route = null;
+  }
+
+  /**
+   * Get `want` cars to block the junction at (x, z) within `within` s (Infinity: no hurry): units already
+   * out first, then the nearest station, then a patrol out on the streets nearby. Returns how many went.
+   */
+  private sendBlock(x: number, z: number, within: number, want: number, kind: 'roadblock' | 'barricade', track: { x: number; z: number; vx: number; vz: number }, outOnly = false): number {
+    let sent = 0;
+    for (const u of this.blockersFor(x, z, within, track, want)) {
+      this.retaskAsBlock(u, x, z, kind);
+      sent++;
+    }
+    if (outOnly) return sent;
+    const at = { x, z };
+    const st = this.nearestStation(x, z);
+    if (sent < want && st) {
+      const k = this.stationKerb(st);
+      if ((dist(k.x, k.z, x, z) * 1.3) / BLOCK_ETA_SPEED + 7 <= within) {
+        for (let n = sent; n < want; n++) {
+          const v = this.spawnPoliceUnit(undefined, at);
+          if (!v) break;
+          this.police.get(v.id)!.blockKind = kind;
+          sent++;
+        }
+      }
+    }
+    for (let n = sent; n < want; n++) {
+      // Close enough to get there in time.
+      const reach = Math.min(240, ((within - 5) * BLOCK_ETA_SPEED) / 1.3);
+      if (reach < 60) break;
+      const v = this.spawnFieldUnit(x, z, 40, reach, at, at);
+      if (!v) break;
+      this.police.get(v.id)!.blockKind = kind;
+      sent++;
+    }
+    return sent;
   }
 
   /** Roadblock units park across the road once they reach their junction. */
@@ -9033,6 +9307,7 @@ export class Simulation {
     const vel = tank ? this.playerVelocity() : null;
     const sp = vel ? Math.hypot(vel.vx, vel.vz) : 0;
     const intel = vel ? this.intel() : null;
+    let track: { x: number; z: number; vx: number; vz: number } | null = null;
     for (const u of this.police.values()) {
       if (intel && vel && u.mode === 'pursue' && u.role === 'cutoff' && !u.crewOut && sp > 3 && this.liveFix) {
         // The cutoff got to the junction ahead of a tank first: it parks across it (a roadblock the
@@ -9066,6 +9341,24 @@ export class Simulation {
           }
         }
       }
+      if (!vel && this.wanted.stars > 0 && !u.crewOut && (u.mode === 'roadblock' || (u.mode === 'respond' && u.roadblockAt))) {
+        // A roadblock or barricade you've got past (or that's far off the way you went) is back on the hunt.
+        const v = this.vehicleById(u.vehicleId);
+        const at = u.roadblockAt ?? v;
+        if (v && at) {
+          track ??= this.suspectTrack();
+          const d = dist(at.x, at.z, track.x, track.z);
+          const behind = (at.x - track.x) * track.vx + (at.z - track.z) * track.vz < 0 && Math.hypot(track.vx, track.vz) > 6;
+          if ((behind && d > BLOCK_REJOIN_BEHIND) || d > BLOCK_REJOIN_FAR) {
+            u.mode = this.liveFix ? 'pursue' : 'search';
+            u.roadblockAt = undefined;
+            u.blockKind = undefined;
+            u.taskKey = null;
+            u.route = null;
+            continue;
+          }
+        }
+      }
       if (!u.roadblockAt || u.mode !== 'respond') continue;
       const v = this.vehicleById(u.vehicleId);
       if (!v) continue;
@@ -9091,41 +9384,44 @@ export class Simulation {
     v.vx = v.vz = 0;
   }
 
+  /**
+   * A roadblock ahead of a car chase: the nearest junction down the street you're heading along (from
+   * ROADBLOCK_MIN m to ROADBLOCK_AHEAD s of your driving) that two police cars can get to and park across
+   * before you do: units already out first, then the nearest station, then a patrol nearby (out of sight).
+   * Planned from what they know (a live fix, or the last one carried on), never from where you really are.
+   */
   private spawnRoadblock(): boolean {
-    const vel = this.playerVelocity();
-    const sp = Math.hypot(vel.vx, vel.vz);
-    if (this.inTank()) return this.tankRoadblock(vel.vx, vel.vz, sp);
+    if (this.inTank()) {
+      const vel = this.playerVelocity();
+      return this.tankRoadblock(vel.vx, vel.vz, Math.hypot(vel.vx, vel.vz));
+    }
     this.blockNote('roadblock.try');
+    const track = this.suspectTrack();
+    const sp = Math.hypot(track.vx, track.vz);
     if (sp < 12) {
       this.blockNote('roadblock.reject.slow');
       return false;
     }
-    const ax = this.px + (vel.vx / sp) * 130;
-    const az = this.pz + (vel.vz / sp) * 130;
-    const id = this.city.traffic.nearest(ax, az);
-    const n = this.city.traffic.nodes[id];
-    const d = dist(n.x, n.z, this.px, this.pz);
-    if (d < 70 || d > 190) {
-      this.blockNote('roadblock.reject.noJunction');
-      return false;
+    const fx = track.vx / sp;
+    const fz = track.vz / sp;
+    const ahead = this.junctionsAhead(track.x, track.z, fx, fz, Math.min(ROADBLOCK_MAX, Math.max(ROADBLOCK_MIN + 60, sp * ROADBLOCK_AHEAD)));
+    let any = false;
+    // Units already out first (anywhere down the street), then new cars to the nearest junction they can make.
+    for (const outOnly of [true, false]) {
+      for (const { i, d } of ahead) {
+        if (d < ROADBLOCK_MIN) continue;
+        const n = this.city.traffic.nodes[i];
+        if (this.roadblockNear(n.x, n.z)) continue;
+        any = true;
+        // They'd have to be there and parked before you arrive (a little faster than you're going now).
+        if (this.sendBlock(n.x, n.z, d / (sp * 1.1), 2, 'roadblock', track, outOnly) > 0) {
+          this.blockNote(outOnly ? 'roadblock.order.out' : 'roadblock.order');
+          return true;
+        }
+      }
     }
-    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) {
-      this.blockNote('roadblock.reject.behind');
-      return false;
-    }
-    // Only if a car from a station can get there before the suspect does.
-    const st = this.nearestStation(n.x, n.z);
-    // City driving with sirens averages ~18 m/s; they need a few seconds to park across it too.
-    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) {
-      this.blockNote('roadblock.reject.tooFar');
-      return false;
-    }
-    for (let k = 0; k < 2; k++) {
-      const v = this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
-      if (v) this.police.get(v.id)!.blockKind = 'roadblock';
-    }
-    this.blockNote('roadblock.order');
-    return true;
+    this.blockNote(any ? 'roadblock.reject.tooFar' : 'roadblock.reject.noJunction');
+    return false;
   }
 
   /**
@@ -9303,7 +9599,7 @@ export class Simulation {
   }
 
   searchRadius(): number {
-    return searchAreaRadius(this.wanted.stars, this.searchState.lostFor);
+    return searchAreaRadius(this.wanted.stars, this.searchState.lostFor, lostSpeed(this.searchState));
   }
 
   /** Helicopters hunting you right now (the police one unless it's stood down, the army's in the air). */

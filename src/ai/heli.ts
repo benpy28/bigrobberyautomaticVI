@@ -44,6 +44,16 @@ export const HELI_ORBIT = 38;
 /** How far the crew can make you out (slant range). */
 export const HELI_SIGHT = 190;
 
+/**
+ * From this many stars the crew also picks out the suspect's car tearing along in the open (over
+ * HELI_SPOT_SPEED m/s, within HELI_SPOT_RANGE m, a clear line from the sky) without the light on it: the
+ * light swings onto it and they call it after twice the usual dwell. (A car crawling, parked, under cover
+ * or among towers is still only found by the light.)
+ */
+export const HELI_SPOT_STARS = 3;
+export const HELI_SPOT_SPEED = 15;
+export const HELI_SPOT_RANGE = 150;
+
 export type HeliTrack = 'search' | 'acquire' | 'track';
 
 export interface Helicopter {
@@ -291,6 +301,7 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
   h.los = los;
   const lightOn = dist(h.lightX, h.lightZ, player.x, player.z);
   h.seesPlayer = false;
+  const spotted = los && h.track !== 'track' && intel.stars >= HELI_SPOT_STARS && !!intel.driving && pSpeed > HELI_SPOT_SPEED && dist(h.x, h.z, player.x, player.z) < HELI_SPOT_RANGE;
 
   if (h.track === 'track') {
     if (los && lightOn < HELI_LIGHT_RADIUS * 1.3) {
@@ -304,9 +315,9 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
         h.sweepAng = h.orbit;
       }
     }
-  } else if (los && lightOn < HELI_LIGHT_RADIUS) {
+  } else if (los && (lightOn < HELI_LIGHT_RADIUS || spotted)) {
     h.track = 'acquire';
-    h.dwell += dt;
+    h.dwell += lightOn < HELI_LIGHT_RADIUS ? dt : dt * 0.5;
     if (h.dwell >= HELI_ACQUIRE) {
       h.track = 'track';
       h.lostFor = 0;
@@ -349,6 +360,11 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
     ax = h.estX + h.estVx * 0.2 + amp * (0.65 * Math.sin(t * 1.7 + 0.4) + 0.35 * Math.sin(t * 3.3 + 1.9));
     az = h.estZ + h.estVz * 0.2 + amp * (0.65 * Math.sin(t * 1.3 + 2.2) + 0.35 * Math.sin(t * 2.9 + 0.7));
     slew = 36;
+  } else if (spotted) {
+    // A car racing along in the open: swing the light onto it.
+    ax = player.x;
+    az = player.z;
+    slew = 36;
   } else {
     let cx: number;
     let cz: number;
@@ -364,11 +380,11 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
       const drift = Math.min(since, 6) * 0.8;
       cx = h.lastX + h.lastVx * drift;
       cz = h.lastZ + h.lastVz * drift;
-      r = Math.min(14 + since * 3.5, searchRadiusFor(intel.stars) * 0.7);
+      r = Math.min(14 + since * 3.5, (intel.searchRadius ?? searchRadiusFor(intel.stars)) * 0.7);
     } else {
       cx = intel.knownX;
       cz = intel.knownZ;
-      r = searchRadiusFor(intel.stars) * 0.6;
+      r = (intel.searchRadius ?? searchRadiusFor(intel.stars)) * 0.6;
     }
     // A slow spiral in and out over the area.
     const rr = Math.max(4, r * (0.3 + 0.7 * Math.abs(Math.sin(h.sweep * 0.21))));

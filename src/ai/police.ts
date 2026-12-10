@@ -457,6 +457,8 @@ export interface PoliceIntel {
   surrendered?: boolean;
   /** The suspect is at the wheel of a tank: box it in from a distance, never ram it (TANK_STANDOFF). */
   tank?: boolean;
+  /** Radius of the search area (m), while searching. */
+  searchRadius?: number;
 }
 
 /** Against a tank the lead holds this far off (m): close enough to keep it in sight, too far to be run over. */
