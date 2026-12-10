@@ -187,7 +187,13 @@ class BoxBatch {
  * How much of the rooms' dressing (world/dressing.ts) High / Low draws: 'full' every piece with its
  * detail, 'lite' (Low, Phone, Ultra on a phone) the big pieces only, plainer.
  */
-export type DressDetail = 'full' | 'lite';
+/**
+ * How the room dressing is drawn on High / Low (Ultra has its own models in interiorsHD): 'parts' = each
+ * piece from a few boxes (its plain parts; one box where that would take more than PARTS_MAX), 'block' =
+ * one box per piece and no clutter (Low / Phone: ~50k instances instead of ~550k at full detail).
+ */
+export type DressDetail = 'parts' | 'block';
+const PARTS_MAX = 6;
 
 /**
  * High / Low: every room's dressing as boxes in the furniture batches (the same chunk meshes, so no new
@@ -195,7 +201,7 @@ export type DressDetail = 'full' | 'lite';
  * little smaller than their bounds.
  */
 function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress: DressDetail): void {
-  const lite = dress === 'lite';
+  const block = dress === 'block';
   const room = new THREE.Matrix4();
   const obj = new THREE.Matrix4();
   const part = new THREE.Matrix4();
@@ -212,11 +218,20 @@ function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress:
     e.set(0, Math.atan2(-f.uz, f.ux), 0);
     room.compose(v.set(f.ox, b.base, f.oz), q.setFromEuler(e), one);
     for (const p of pieces) {
-      if (lite && p.small) continue;
+      if (block && p.small) continue;
       e.set(0, faceYaw(p.face), 0);
       obj.multiplyMatrices(room, part.compose(v.set(p.u, 0, -p.d), q.setFromEuler(e), one));
-      for (const d of lookParts(p, lite)) {
-        if (d.m === 'glass') continue;
+      const parts = block ? null : lookParts(p, true).filter((d) => d.m !== 'glass');
+      if (!parts || parts.length > PARTS_MAX) {
+        // the piece as one box
+        part.compose(v.set(0, p.y0 + p.h / 2, 0), q.identity(), sc.set(p.w, p.h, p.dep)).premultiply(obj);
+        const glow = p.glow > 0;
+        col.setHex(p.color);
+        if (glow) col.multiplyScalar(Math.min(1.4, Math.max(0.8, p.glow)));
+        (glow ? glowFurn : furniture).addMatrix(part, col.getHex());
+        continue;
+      }
+      for (const d of parts) {
         const k = d.g === 'box' || d.g === 'rbox' ? 1 : 0.85;
         e.set(d.rx, 0, d.rz);
         part.compose(v.set(d.x, d.y, d.z), q.setFromEuler(e), sc.set(d.sx * k, d.sy, d.sz * k));
@@ -230,7 +245,7 @@ function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress:
   });
 }
 
-export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false, dress: DressDetail = 'full'): CityView {
+export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false, dress: DressDetail = 'parts'): CityView {
   const group = new THREE.Group();
   group.name = 'city';
   // Dev labels (drawStats.ts): everything added to the city is named after the section that made it.

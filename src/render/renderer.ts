@@ -388,8 +388,8 @@ export class GameRenderer {
     }
     crumb('world', { detail: 'city meshes' });
     // (High: the cheap procedural bark on the box-city trunks; Low keeps them plain)
-    // Rooms' dressing: the big pieces only on Low / Phone (and Ultra on a phone), plainer.
-    this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, this.low || budget.name === 'phone' ? 'lite' : 'full');
+    // Rooms' dressing: a box per big piece on Low / Phone (and Ultra on a phone), a few boxes each on High.
+    this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, this.low || budget.name === 'phone' ? 'block' : 'parts');
     if (this.people instanceof PeopleRendererHD && this.cityView.streamInteriors) this.roomPicker = new RoomPicker(sim.city);
     if (this.people instanceof PeopleRendererHD && this.cityView.terrain.lampUniforms) bindStreetLamps(this.cityView.terrain.lampUniforms);
     crumb('world', { detail: 'lights, effects' });
