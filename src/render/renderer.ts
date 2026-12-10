@@ -48,7 +48,7 @@ import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
 import { ROOM_SLOTS, UltraPipeline } from './ultra';
-import { CEILING } from '../world/interiors';
+import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL } from '../world/interiors';
 import { boot, crumb } from './bootTrail';
 import { gpuTally } from './gpuTally';
 import { LAMP_LIGHT_RANGE } from './water';
@@ -59,11 +59,13 @@ import { programReport, shaderWatch } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
+import { CarBatcher, noteInstancedProgram } from './carBatch';
+import { DOOR_CLEAR, PortalCull, doorDistance, doorRect } from './portalCull';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
 import { followStep } from './chaseFollow';
 import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
 import { newOwnCar, type OwnCar } from './taa';
-import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodInstancedProbes, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 
 const SIREN_RED = glow(0xff1030);
@@ -209,6 +211,16 @@ export class GameRenderer {
   private kindRefs: KindRefs | null = null;
   /** Detailed car models (vehicleHD.ts) with their merged far copies (vehicleLod.ts). */
   private readonly carsHD: boolean;
+  /** Ultra: the instanced far copies of distant cars (null: every car draws its own meshes). */
+  readonly carBatch: CarBatcher | null = null;
+  /** Dev (console: `game.view.batchCars = false`): draw every car's own meshes, to compare. */
+  batchCars = true;
+  /** Indoor culling (portalCull.ts); dev switch: `game.view.cullIndoorsOn = false`. */
+  readonly portal = new PortalCull();
+  cullIndoorsOn = true;
+  private batchSphere = new THREE.Sphere();
+  private batchFrustum = new THREE.Frustum();
+  private batchMeshes: THREE.Mesh[] = [];
 
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting } = {}) {
     this.low = quality === 'low';
@@ -217,6 +229,12 @@ export class GameRenderer {
     // Phone budget: High's car models (and no streaming of the detailed ones).
     this.carsHD = this.ultra && budget.carsHD;
     if (this.carsHD && budget.streamVehicles) this.kindRefs = new KindRefs(budget.idleKinds);
+    // Desktop Ultra: distant cars' merged copies drawn instanced (carBatch.ts). Not with the phone
+    // budget, which frees a kind's templates when its last car goes.
+    if (this.carsHD && !this.kindRefs) {
+      this.carBatch = new CarBatcher();
+      this.scene.add(this.carBatch.group);
+    }
     this.effects.ultra = this.ultra;
     canvasFreeing.enabled = this.ultra && budget.freeCanvases;
     this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
@@ -688,7 +706,15 @@ export class GameRenderer {
     const looks: THREE.Material[] = [BURNT, LIGHT_DEAD, CRACKED, HOLE_BODY, HOLE_GLASS, SIREN_RED, SIREN_BLUE, SIREN_OFF_R, SIREN_OFF_B, BRAKE_ON, BRAKE_OFF, ...LAMP_LOOKS, ...LOD_MATERIALS];
     for (const c of cracked) looks.push(c);
     // A dented car gets its own copy of the paint material with the dent field (same program for all).
-    if (paint) looks.push(dentPaint(paint));
+    const dented = paint ? dentPaint(paint) : null;
+    if (dented) looks.push(dented);
+    // The far copies drawn instanced (carBatch.ts): one probe per program they can use, so batching
+    // never brings a new program into play; the signatures compiled here are the ones it may batch.
+    const probes = this.carBatch ? lodInstancedProbes([BURNT, ...(dented ? [dented] : []), ...cracked]) : [];
+    probes.forEach((p, j) => {
+      p.position.set((j % 20) * 1.2, 3, -8 - Math.floor(j / 20) * 1.2);
+      extra.add(p);
+    });
     looks.forEach((mt, j) => {
       const b = new THREE.Mesh(BOX, mt);
       b.position.set(j * 1.2, 1, -4);
@@ -731,6 +757,7 @@ export class GameRenderer {
     }
     const tCompiled = performance.now();
     const compiled = programs();
+    for (const p of probes) noteInstancedProgram(p.userData.instSig as string);
     const objects = list.length;
 
     // Phone budget: the precompile's stand-in vehicles are done with (the warm-up only needs one object
@@ -1410,6 +1437,8 @@ export class GameRenderer {
 
   render(frameDt: number, aiming: boolean, alpha = 1): void {
     const sim = this.sim;
+    // Last frame's indoor culling is undone before anything looks at visibility (portalCull.ts).
+    this.portal.restore();
     this.alpha = Math.min(1, Math.max(0, alpha));
     this.elapsed += frameDt;
     this.frameDt = frameDt;
@@ -1468,6 +1497,7 @@ export class GameRenderer {
       const bi = sim.city.buildingAt(cp.x, cp.z);
       const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
       this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
+      if (inside) this.setupPortal(bi);
       this.roomPicker?.update(cp.x, cp.z, this.sky.night);
       const gust = w.kind === 'rain' ? w.intensity : 0;
       const windX = (2.5 + Math.sin(this.elapsed * 0.05) * 2) * gust;
@@ -1547,6 +1577,7 @@ export class GameRenderer {
       // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
       if (jump) this.cine.resetExposure();
       this.lastCamPos.copy(this.camera.position);
+      if (this.portal.active && this.cullIndoorsOn) this.cullIndoors();
       this.renderer.shadowMap.needsUpdate = true;
       this.cityShadow?.planFrame(this.camera);
       prof.mark('scene');
@@ -1967,6 +1998,65 @@ export class GameRenderer {
     pend.length = 0;
   }
 
+  /**
+   * Ultra: draw a car's merged copy (levels 1-2) through the instanced batches (carBatch.ts) instead of
+   * its own ~25 meshes: its proxy group is hidden and its visible parts are added with the root's
+   * matrix, if it is in view (a sphere with room for a shadow falling into view) and every material it
+   * shows has a precompiled instanced program (else it draws its own meshes, as before).
+   */
+  private batchCar(cb: CarBatcher, m: VehicleModel & { lod?: LodState }, v: import('../vehicle/vehicle').VehicleState): void {
+    const st = m.lod;
+    if (!st || st.level === 0 || !st.proxy || st.failed) return;
+    const list = this.batchMeshes;
+    list.length = 0;
+    for (const pm of st.proxyMeshes) list.push(pm);
+    for (const lm of st.lampMeshes) list.push(lm);
+    if (!cb.canBatch(list)) {
+      st.proxy.visible = true;
+      return;
+    }
+    st.proxy.visible = false;
+    m.root.updateMatrix();
+    const r = Math.max(v.spec.length, v.spec.height) * 0.5 + 12;
+    const sph = this.batchSphere.set(m.root.position, r);
+    if (this.batchFrustum.intersectsSphere(sph) && (!this.portal.active || !this.cullIndoorsOn || this.portal.sees(sph))) cb.addCar(list, m.root.matrix.elements);
+    list.length = 0;
+  }
+
+  /**
+   * Ultra: the camera is inside building `bi`. Indoor culling (portalCull.ts) is set up for the frame
+   * if the rooms here are built (else the walls aren't there to hide the city) and the camera is well
+   * back from the door (no pop on the way out).
+   */
+  private setupPortal(bi: number): void {
+    if (!this.cityShadow || !this.cityView.interiorsNearMissing || this.cityView.interiorsNearMissing() !== 0) return;
+    const b = this.sim.city.buildings[bi];
+    const door = doorRect(b.door, b.base, DOOR_WIDTH, DOOR_HEIGHT);
+    const cp = this.camera.position;
+    if (doorDistance(door, cp.x, cp.z) < DOOR_CLEAR + WALL) return;
+    this.portal.begin(cp, door, b.box, Math.min(b.base, b.groundMin) - 1, b.base + b.height + 1);
+  }
+
+  /**
+   * Indoors: everything outside that can't be seen through the door is left out of the main pass
+   * (casters stay in the shadow maps). Cars by their root, the batched far cars in `batchCar`, the
+   * rest of the scene mesh by mesh.
+   */
+  private cullIndoors(): void {
+    const pc = this.portal;
+    const batch = this.carBatch?.group;
+    for (const ch of this.scene.children) {
+      if (ch === batch || CAR_ROOT.test(ch.name)) continue;
+      pc.walk(ch);
+    }
+    const s = this.batchSphere;
+    for (const m of this.vehicles.values()) {
+      if (!m.root.visible) continue;
+      s.set(m.root.position, 7);
+      if (!pc.sees(s)) pc.cullTree(m.root);
+    }
+  }
+
   /** Show (or keep) a stand-in for a car in view whose model has to wait. */
   private standIn(v: import('../vehicle/vehicle').VehicleState, frameNo: number): void {
     let e = this.standIns.get(v.id);
@@ -2002,6 +2092,17 @@ export class GameRenderer {
     const cf = this.dirV;
     this.headPool?.begin();
     this.buildNewVehicles();
+    const cb = this.batchCars ? this.carBatch : null;
+    if (this.carBatch && !cb) {
+      // (dev switch off: every car draws its own proxy again, the batches empty)
+      this.carBatch.begin();
+      this.carBatch.commit();
+    }
+    if (cb) {
+      cb.begin();
+      this.camera.updateMatrixWorld();
+      this.batchFrustum.setFromProjectionMatrix(this.buildPS.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    }
     // (before the burnt look is decided: a boat that sank keeps its paint)
     this.effects.sinks.update(sim.vehicles, sim.explosions, sim.time);
     holePlaceLeft = HOLE_PLACE_BUDGET;
@@ -2180,6 +2281,8 @@ export class GameRenderer {
         for (const pm of m.paint) pm.material = BURNT;
         if (m.underglow) m.underglow.visible = false;
       }
+      if (cb) this.batchCar(cb, m, v);
+      else if (m.lod?.proxy && m.lod.level > 0) m.lod.proxy.visible = true;
       // A parked car that hasn't changed since last frame keeps last frame's matrices: three skips its
       // whole subtree (the kerbs are lined with them). Anything that moves a part changes the key first.
       const fk = (m.frozen ??= new Float64Array(8));
@@ -2196,6 +2299,7 @@ export class GameRenderer {
       m.root.matrixWorldAutoUpdate = !same;
     }
     this.headPool?.commit(dt);
+    cb?.commit();
     for (const [id, m] of this.vehicles) {
       if (seen.has(id)) continue;
       this.scene.remove(m.root);
@@ -3056,6 +3160,9 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
 
 /** A stand-in root for renderer.compile(): exactly these objects (compile walks its root with traverse). */
 /** What decides which program an object gets: its materials, its type and its geometry's attributes. */
+/** A car model's root (High: 'car'; Ultra: 'car0'..'car2' by level). */
+const CAR_ROOT = /^car[012]?$/;
+
 function programKey(o: THREE.Object3D): string {
   const m = o as THREE.Mesh;
   const mats = Array.isArray(m.material) ? m.material : [m.material];

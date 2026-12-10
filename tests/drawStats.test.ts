@@ -14,6 +14,7 @@ describe('F3 draw breakdown', () => {
     expect(drawCategory('car0/body')).toBe('cars L0');
     expect(drawCategory('car1/lod')).toBe('cars L1');
     expect(drawCategory('car2')).toBe('cars L2');
+    expect(drawCategory('carB/batch')).toBe('cars batched');
     expect(drawCategory('people/body0')).toBe('people L0');
     expect(drawCategory('people/body2')).toBe('people L2');
     expect(drawCategory('people')).toBe('people hair+gear');
