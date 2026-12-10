@@ -138,9 +138,10 @@ function liveSet(m: VehicleModel): Set<THREE.Object3D> {
   for (const oc of m.occupants) addTree(oc.group);
   addTree(m.rider);
   addTree(m.turret);
-  // Head and reversing lamps switch on and off (carLamps.ts).
+  // Head and reversing lamps switch on and off (carLamps.ts). Instanced parts (the tank's track links,
+  // which creep round as it moves) stay live too: merged, a loop of ~90 links became one link.
   m.body.traverse((c) => {
-    if (isLampMesh(c)) live.add(c);
+    if (isLampMesh(c) || (c as THREE.InstancedMesh).isInstancedMesh) live.add(c);
   });
   return live;
 }

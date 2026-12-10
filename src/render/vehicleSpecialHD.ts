@@ -609,6 +609,7 @@ interface Built {
   frontWheels: THREE.Group[];
   rider: THREE.Group | null;
   turret?: THREE.Group;
+  gun?: THREE.Group;
   wheelRadius: number;
   /** Tank track loops by mesh name (kept out of userData, which clone() deep-copies as JSON). */
   tracks?: Map<string, TrackData>;
@@ -1825,7 +1826,7 @@ function camo(base: number): THREE.MeshStandardMaterial {
       vec3 g = diffuseColor.rgb;
       vec3 brown = vec3(0.21, 0.15, 0.09);
       vec3 black = vec3(0.035, 0.038, 0.035);
-      vec3 q = vOP * 0.42 + vec3(3.1, 0.0, 7.7);
+      vec3 q = vOP * 0.6 + vec3(3.1, 0.0, 7.7);
       float n1 = sh_f(q + vec3(0.0, sh_n(q * 2.0) * 0.6, 0.0));
       float n2 = sh_f(q * 1.1 + 19.3);
       float aa = 0.025;
@@ -2010,6 +2011,12 @@ function buildTank(color: number): Built {
     return mergeGeometries(parts, false)!;
   })();
   const linkMat = pbr(0x2e2b26, 0.62, 0.7, 0.7, -0.2, 0.6);
+  // Spare links hung on the glacis (bolted in two rows) and a bar across them.
+  for (const sx of [-1, 1]) for (const k of [0, 1, 2]) {
+    const z = 2.55 + k * 0.17;
+    P.add(linkMat, linkGeo, T(sx * 0.55, 1.42 - (z - 2.1) * 0.256 + 0.04, z, 0.25));
+  }
+  P.add(dark, rbox(1.9, 0.04, 0.05, 0.01), T(0, 1.42 - (2.72 - 2.1) * 0.256 + 0.1, 2.72, 0.25));
   const loop = beltPath([[3.0, 0.62, 0.34], [roadZ[0], 0.44, 0.4], [roadZ[5], 0.44, 0.4], [-2.95, 0.62, 0.37], [0.0, 0.9, 0.06]], 600);
   const count = Math.round(loop.len / 0.155);
   for (const sx of [-1, 1]) {
@@ -2048,15 +2055,49 @@ function buildTank(color: number): Built {
   b.turret = tur;
   const TP = new Parts();
   const outline: [number, number][] = [[0.42, 1.15], [0.42, 1.95], [1.55, 0.8], [1.68, 0.3], [1.62, -1.3], [1.35, -2.35], [-1.35, -2.35], [-1.62, -1.3], [-1.68, 0.3], [-1.55, 0.8], [-0.42, 1.95], [-0.42, 1.15]];
-  TP.add(cm, prism(outline, 0.0, outline.map(([x, z]) => [x * 0.93, z * 0.95 - 0.06] as [number, number]), 0.82));
+  TP.add(cm, prism(outline, 0.0, outline.map(([x, z]) => [x * 0.9, z * 0.94 - 0.06] as [number, number]), 0.82));
+  // Add-on armour tiles on the wedge cheeks (bolted, a hand's gap between them), and a lip round the base.
+  for (const sx of [-1, 1]) {
+    const ax = 0.42, az = 1.95, bx = 1.55, bz = 0.8;
+    const len = Math.hypot(bx - ax, bz - az);
+    const nx = (az - bz) / len, nz = (bx - ax) / len;
+    // (the tile's long side along the face: local x -> (cos ry, 0, -sin ry))
+    const ry = Math.atan2(-(bz - az) / len, (sx * (bx - ax)) / len);
+    for (const t of [0.18, 0.5, 0.82]) {
+      const x = sx * (ax + (bx - ax) * t + nx * 0.05);
+      const z = az + (bz - az) * t + nz * 0.05;
+      TP.add(cm, rbox(len * 0.3, 0.58, 0.07, 0.025), T(x, 0.38, z, 0, ry));
+      for (const dy of [-0.2, 0.2]) TP.add(dark, latheY([[0.001, 0], [0.022, 0], [0.018, 0.02], [0.001, 0.022]], 6), T(x + sx * nx * 0.04, 0.38 + dy, z + nz * 0.04, 0, 0, sx * -Math.PI / 2));
+    }
+    // Stowage baskets along the turret sides: two rails on uprights, a box, a rolled net.
+    const xb = sx * 1.8;
+    for (const y of [0.22, 0.58]) TP.add(dark, bentTube([v3(sx * 1.66, y, 0.15), v3(xb, y, 0.05), v3(xb, y, -1.75), v3(sx * 1.5, y, -2.0)], 0.018, 0.08, 6));
+    for (const z of [0.0, -0.9, -1.75]) TP.add(dark, rod(v3(xb, 0.1, z), v3(xb, 0.6, z), 0.016, 6));
+    TP.add(pbr(0x3e4a2c, 0.55, 0.2), rbox(0.14, 0.32, 0.6, 0.03), T(sx * 1.72, 0.32, -0.45));
+    TP.add(pbr(0x5a5640, 0.85), latheZ([[0.001, 0], [0.12, 0], [0.13, 0.08], [0.13, 0.62], [0.12, 0.7], [0.001, 0.7]], 12), T(sx * 1.7, 0.36, -1.65));
+  }
+  TP.add(dark, latheY([[1.2, 0], [1.24, 0.02], [1.24, 0.08], [1.18, 0.1]], 40), T(0, -0.04, 0));
   TP.add(dark, latheY([[1.15, -0.06], [1.15, 0.02], [0.001, 0.02]], 32));
-  TP.add(cm, rbox(0.82, 0.64, 0.6, 0.06), T(0, 0.42, 1.35));
-  // Gun: thermal sleeve with clamp bands, fume extractor, muzzle brake.
-  const prof: [number, number][] = [[0.001, 0], [0.17, 0], [0.17, 0.3], [0.125, 0.36], [0.12, 1.2], [0.13, 1.22], [0.13, 1.28], [0.12, 1.3], [0.118, 1.85], [0.165, 1.98], [0.17, 2.6], [0.125, 2.72], [0.11, 3.4], [0.118, 3.42], [0.118, 3.47], [0.108, 3.49], [0.1, 4.3], [0.001, 4.3]];
-  TP.add(cm, latheZ(prof, 20), T(0, 0.45, 1.6));
-  TP.add(dark, rbox(0.3, 0.24, 0.42, 0.04), T(0, 0.45, 6.1));
-  for (const sx of [-1, 1]) TP.add(pbr(0x050505, 0.8), rbox(0.02, 0.14, 0.12, 0.005), T(sx * 0.15, 0.45, 6.15));
-  TP.add(dark, rbox(0.08, 0.06, 0.12, 0.01), T(0, 0.6, 5.7));
+  // The gun on its trunnions (a group of its own: it elevates with your aim and recoils when it fires).
+  // Fixed gun shield in the turret face; the mantlet, coaxial MG port and barrel move.
+  TP.add(cm, prism([[-0.5, 1.05], [0.5, 1.05], [0.46, 1.2], [-0.46, 1.2]], 0.12, [[-0.44, 1.05], [0.44, 1.05], [0.4, 1.17], [-0.4, 1.17]], 0.78));
+  const gun = new THREE.Group();
+  gun.name = 'gun';
+  gun.position.set(0, 0.45, 1.3);
+  gun.userData.muzzle = 5.02;
+  tur.add(gun);
+  const GP = new Parts();
+  GP.add(cm, body([[-0.08, 0, 0.36, 0.3, 0.28, 3.2], [0.05, 0, 0.4, 0.33, 0.31, 3.2], [0.22, 0, 0.36, 0.29, 0.27, 3.0], [0.3, 0, 0.22, 0.2, 0.19, 2.6]], 3, 3, 28));
+  for (const [x, y] of [[-0.3, 0.2], [0.3, 0.2], [-0.3, -0.2], [0.3, -0.2], [0, 0.27]]) GP.add(dark, latheZ([[0.001, 0], [0.028, 0], [0.024, 0.03], [0.001, 0.035]], 8), T(x, y, 0.26));
+  GP.add(pbr(0x050505, 0.8), latheZ([[0.04, 0], [0.04, 0.05]], 10), T(0.24, -0.08, 0.27));
+  // Barrel: thermal sleeve with clamp bands, the fume extractor's swell, muzzle brake with side ports.
+  const prof: [number, number][] = [[0.001, 0], [0.17, 0], [0.17, 0.3], [0.125, 0.36], [0.12, 1.2], [0.13, 1.22], [0.13, 1.28], [0.12, 1.3], [0.118, 1.85], [0.14, 1.9], [0.165, 1.98], [0.17, 2.55], [0.15, 2.66], [0.125, 2.72], [0.11, 3.4], [0.118, 3.42], [0.118, 3.47], [0.108, 3.49], [0.1, 4.3], [0.001, 4.3]];
+  GP.add(cm, latheZ(prof, 28), T(0, 0, 0.3));
+  for (const z of [0.9, 2.25, 3.9]) GP.add(dark, latheZ([[0.128, 0], [0.128, 0.05]], 24), T(0, 0, 0.3 + z));
+  GP.add(dark, latheZ([[0.001, 0], [0.13, 0], [0.15, 0.04], [0.15, 0.38], [0.13, 0.42], [0.001, 0.42]], 20), T(0, 0, 4.6));
+  for (const sx of [-1, 1]) for (const z of [4.72, 4.88]) GP.add(pbr(0x050505, 0.8), rbox(0.02, 0.12, 0.1, 0.005), T(sx * 0.15, 0, z));
+  GP.add(dark, rbox(0.08, 0.06, 0.12, 0.01), T(0, 0.15, 4.4));
+  GP.emit(gun);
   // Gunner's sight (front right) and commander's panoramic sight (left).
   TP.add(cm, rbox(0.45, 0.4, 0.6, 0.05), T(-0.95, 0.98, 0.85));
   TP.add(pbr(0x0b1418, 0.12, 0.6), rbox(0.32, 0.2, 0.02, 0.01), T(-0.95, 1.02, 1.16));
@@ -2094,6 +2135,7 @@ function buildTank(color: number): Built {
   P.emit(b.chassis);
   tagPaint(b.chassis, cm);
   b.wheelRadius = 0.36;
+  b.gun = gun;
   return b;
 }
 
@@ -2391,6 +2433,7 @@ export function buildSpecialHD(spec: VehicleSpec, color: number): VehicleModel {
     sirenBlue,
     rider: t.rider ? by('rider') : null,
     turret: t.turret ? by('turret') : undefined,
+    gun: t.gun ? by('gun') : undefined,
     occupants,
     underglow: null,
     color,
