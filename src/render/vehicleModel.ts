@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import type { VehicleSpec } from '../vehicle/specs';
 import { drawnSeat } from '../ai/drivers';
 import { glassLine } from '../vehicle/bodyBox';
-import { BOX, box as plainBox, CHROME, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
+import { BOX, box as plainBox, CHROME, CYL, DARK, glow, GLASS, mat, RIM, TIRE, WHEEL } from './materials';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { softGlow } from './vehicleTex';
 import { buildSpecialHD, hasSpecialHD } from './vehicleSpecialHD';
@@ -30,6 +30,8 @@ export interface VehicleModel {
   rider: THREE.Group | null;
   /** Tank turret (rotates to aim). */
   turret?: THREE.Group;
+  /** Tank gun in the turret (elevates, recoils; `userData.muzzle`: the muzzle's local z). */
+  gun?: THREE.Object3D;
   /** Seated driver and front passenger (hidden when the seat is empty). */
   occupants: { group: THREE.Group; shirt: THREE.MeshStandardMaterial }[];
   underglow: THREE.Mesh | null;
@@ -57,6 +59,231 @@ function softUnderglow(root: THREE.Group, W: number, L: number, color: number): 
   g.position.y = 0.04;
   root.add(g);
   return g;
+}
+
+// ------------------------------------------------------------------ High / Low merged dressing
+
+/** A box: centre x, y, z; size w, h, l; optional yaw / pitch (rad). */
+type BoxSpec = [number, number, number, number, number, number, number?, number?];
+const _mm = new THREE.Matrix4();
+const _mq = new THREE.Quaternion();
+const _me = new THREE.Euler();
+const _mp = new THREE.Vector3();
+const _ms = new THREE.Vector3();
+
+/**
+ * Boxes merged into one mesh: High / Low build the emergency vehicles' detail (lockers, shutter slats,
+ * the ladder, the light bars) from dozens of boxes, one draw per material instead of one per box.
+ */
+function mergedBoxes(parent: THREE.Object3D, m: THREE.Material, list: BoxSpec[], cast = true, geo: THREE.BufferGeometry = BOX): THREE.Mesh | null {
+  if (!list.length) return null;
+  const parts = list.map(([x, y, z, w, h, l, ry = 0, rx = 0]) => {
+    _mm.compose(_mp.set(x, y, z), _mq.setFromEuler(_me.set(rx, ry, 0, 'YXZ')), _ms.set(w, h, l));
+    return geo.clone().applyMatrix4(_mm);
+  });
+  const g = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  if (!g) return null;
+  const mesh = new THREE.Mesh(g, m);
+  mesh.castShadow = cast;
+  parent.add(mesh);
+  return mesh;
+}
+
+/** Collects dressing boxes per material, then merges each list (mergedBoxes). */
+class Dressing {
+  private lists = new Map<THREE.Material, BoxSpec[]>();
+  add(m: THREE.Material, ...b: BoxSpec): void {
+    let l = this.lists.get(m);
+    if (!l) this.lists.set(m, (l = []));
+    l.push(b);
+  }
+  emit(parent: THREE.Object3D, cast = true): void {
+    for (const [m, l] of this.lists) mergedBoxes(parent, m, l, cast && !(m as THREE.Material).transparent);
+    this.lists.clear();
+  }
+}
+
+/** Side lettering for the emergency vehicles (High / Low): one canvas per design, shared. */
+const sideDecals = new Map<string, THREE.MeshStandardMaterial>();
+function sideDecal(key: 'fire' | 'medic'): THREE.MeshStandardMaterial {
+  let m = sideDecals.get(key);
+  if (m) return m;
+  const c = document.createElement('canvas');
+  c.width = 1024;
+  c.height = 192;
+  const g = c.getContext('2d')!;
+  g.clearRect(0, 0, c.width, c.height);
+  if (key === 'fire') {
+    g.font = 'bold 92px "Arial Black", Arial, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 10;
+    g.strokeStyle = '#7a0a10';
+    g.strokeText('BAYVIEW FIRE', 512, 70);
+    g.fillStyle = '#f7d046';
+    g.fillText('BAYVIEW FIRE', 512, 70);
+    g.font = 'bold 46px Arial, sans-serif';
+    g.fillStyle = '#ffffff';
+    g.fillText('ENGINE 7  ·  HARBOR DIVISION', 512, 152);
+  } else {
+    // A blue / yellow chequer band, the service's name over it.
+    const sq = 32;
+    for (let x = 0, i = 0; x < c.width; x += sq, i++) for (let r = 0; r < 2; r++) {
+      g.fillStyle = (i + r) % 2 ? '#1e40af' : '#facc15';
+      g.fillRect(x, 128 + r * sq, sq, sq);
+    }
+    g.font = 'bold 84px "Arial Black", Arial, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#c81e1e';
+    g.fillText('BAYVIEW RESCUE', 512, 58);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  m = new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  sideDecals.set(key, m);
+  return m;
+}
+
+/** The decal on both sides of a body: one mesh (two planes merged). */
+function sideDecalPair(parent: THREE.Object3D, key: 'fire' | 'medic', halfW: number, y: number, z: number, w: number, h: number): void {
+  const parts = [1, -1].map((sx) => {
+    const p = new THREE.PlaneGeometry(w, h);
+    p.rotateY((sx * Math.PI) / 2);
+    p.translate(sx * halfW, y, z);
+    return p;
+  });
+  const g = mergeGeometries(parts, false)!;
+  const m = new THREE.Mesh(g, sideDecal(key));
+  m.renderOrder = 1;
+  parent.add(m);
+}
+
+const SIREN_DARK_R = mat(0x550000);
+const SIREN_DARK_W = mat(0x5a5a5a);
+const FIRE_ALU = mat(0xb9bec4, { metal: 0.85, rough: 0.35 });
+const FIRE_SLAT = mat(0x868c93, { metal: 0.8, rough: 0.45 });
+const FIRE_WHITE = mat(0xf2f2ee, { rough: 0.5 });
+const FIRE_YELLOW = mat(0xe8c21c, { rough: 0.6 });
+const FIRE_HOSE = mat(0xd9b84a, { rough: 0.85 });
+
+/**
+ * High / Low fire engine (Bayview Fire, an original livery): a red pumper body with roller-shutter
+ * lockers either side, the pump panel behind the cab, a ladder on the roof rack, a hose bed and reel,
+ * a light bar on the cab and flashers front and back (red one side, white the other). Static detail is
+ * merged per material (Dressing): ~12 draws for the whole truck.
+ */
+function fireEngineBody(body: THREE.Group, P: (x: number, y: number, z: number, w: number, h: number, l: number) => THREE.Mesh, spec: VehicleSpec, base: number, cabL: number, wheelR: number, sirenRed: THREE.Mesh[], sirenBlue: THREE.Mesh[]): void {
+  const L = spec.length;
+  const W = spec.width;
+  const H = spec.height;
+  const D = new Dressing();
+  const zb0 = L / 2 - cabL - 0.04;
+  const zb1 = -L / 2 + 0.05;
+  const y0 = base + 0.3;
+  const y1 = base + H * 0.76;
+  const yArch = wheelR * 2 + 0.1;
+  const rearArch = -spec.wheelBase / 2 + 0.2 + wheelR + 0.12;
+  // Body: the upper block full length, the skirt down low only ahead of the rear wheels.
+  P(0, (yArch + y1) / 2, (zb0 + zb1) / 2, W, y1 - yArch, zb0 - zb1);
+  P(0, (y0 + yArch) / 2, (zb0 + rearArch) / 2, W, yArch - y0, zb0 - rearArch);
+  // White cab roof, chrome front bumper, a dark grille.
+  const cabTop = base + H * 0.84;
+  D.add(FIRE_WHITE, 0, cabTop + 0.015, L / 2 - cabL / 2, W * 0.98, 0.03, cabL * 0.98);
+  D.add(CHROME, 0, base + 0.22, L / 2 + 0.08, W * 1.02, 0.26, 0.18);
+  D.add(DARK, 0, base + 0.75, L / 2 + 0.005, W * 0.6, 0.5, 0.02);
+  for (let i = 0; i < 5; i++) D.add(CHROME, 0, base + 0.55 + i * 0.1, L / 2 + 0.012, W * 0.58, 0.025, 0.02);
+  // Mirrors on arms.
+  for (const sx of [-1, 1]) {
+    D.add(DARK, sx * (W / 2 + 0.16), base + H * 0.66, L / 2 - 0.25, 0.3, 0.04, 0.04);
+    D.add(DARK, sx * (W / 2 + 0.3), base + H * 0.58, L / 2 - 0.24, 0.06, 0.45, 0.14);
+  }
+  // White band along the lower sides (cab and body ahead of the rear wheels), a yellow line under it.
+  for (const sx of [-1, 1]) {
+    D.add(FIRE_WHITE, sx * (W / 2 + 0.006), base + 0.48, (L / 2 + rearArch) / 2, 0.012, 0.13, L / 2 - rearArch);
+    D.add(FIRE_YELLOW, sx * (W / 2 + 0.006), base + 0.38, (L / 2 + rearArch) / 2, 0.012, 0.04, L / 2 - rearArch);
+  }
+  // Lockers: roller shutters (alu with slats and a lift bar); the pump panel first, behind the cab.
+  const lockTop = y1 - 0.55;
+  const lockers: [number, number, number][] = [[zb0 - 0.72, rearArch + 0.04, y0 + 0.12], [rearArch - 0.05, zb1 + 0.12, yArch + 0.06]];
+  for (const sx of [-1, 1]) {
+    const x = sx * (W / 2 + 0.008);
+    // Pump panel: chrome, gauges, valve handles.
+    const pz0 = zb0 - 0.04;
+    const pz1 = zb0 - 0.66;
+    D.add(CHROME, x, (y0 + 0.12 + lockTop) / 2, (pz0 + pz1) / 2, 0.016, lockTop - y0 - 0.12, pz0 - pz1);
+    for (let i = 0; i < 3; i++) D.add(FIRE_WHITE, x + sx * 0.012, lockTop - 0.25, pz0 - 0.12 - i * 0.18, 0.01, 0.11, 0.11);
+    for (let i = 0; i < 3; i++) D.add(i === 1 ? FIRE_YELLOW : SIREN_DARK_R, x + sx * 0.05, y0 + 0.5, pz0 - 0.14 - i * 0.17, 0.08, 0.06, 0.06);
+    for (const [za, zbb, ya] of lockers) {
+      const n = Math.max(1, Math.round((za - zbb) / 1.15));
+      const step = (za - zbb) / n;
+      for (let k = 0; k < n; k++) {
+        const z0 = za - k * step - 0.03;
+        const z1 = za - (k + 1) * step + 0.03;
+        const zc = (z0 + z1) / 2;
+        const lz = z0 - z1;
+        D.add(FIRE_ALU, x, (ya + lockTop) / 2, zc, 0.016, lockTop - ya, lz);
+        for (let y = ya + 0.08; y < lockTop - 0.04; y += 0.1) D.add(FIRE_SLAT, x + sx * 0.01, y, zc, 0.008, 0.014, lz * 0.98);
+        D.add(DARK, x + sx * 0.02, ya + 0.06, zc, 0.03, 0.04, lz * 0.8);
+      }
+    }
+    // Chrome rub rail over the lockers.
+    D.add(CHROME, sx * (W / 2 + 0.012), lockTop + 0.04, (zb0 + zb1) / 2, 0.02, 0.05, zb0 - zb1);
+  }
+  // Roof: a ladder on its rack, the hose bed at the back, the reel behind the cab.
+  const ry = y1 + 0.3;
+  const lz0 = zb0 - 0.35;
+  const lz1 = -L / 2 - 0.25;
+  for (const sx of [-1, 1]) {
+    D.add(FIRE_ALU, sx * 0.42, ry, (lz0 + lz1) / 2, 0.05, 0.09, lz0 - lz1);
+    for (const z of [lz0 - 0.2, (lz0 + lz1) / 2, lz1 + 0.6]) D.add(DARK, sx * 0.42, (y1 + ry) / 2, z, 0.06, ry - y1, 0.06);
+  }
+  for (let z = lz0 - 0.1; z > lz1; z -= 0.3) D.add(FIRE_ALU, 0, ry, z, 0.84, 0.035, 0.035);
+  D.add(DARK, 0, y1 + 0.1, (lz1 + 1.6 + -L / 2) / 2, W * 0.8, 0.2, 1.6);
+  for (let i = 0; i < 6; i++) D.add(FIRE_HOSE, -W * 0.3 + i * W * 0.12, y1 + 0.22, -L / 2 + 0.85, W * 0.1, 0.06, 1.4);
+  mergedBoxes(body, SIREN_DARK_R, [[0, y1 + 0.32, zb0 - 0.28, 0.33, W * 0.7, 0.33, Math.PI / 2, Math.PI / 2]], true, CYL);
+  mergedBoxes(body, DARK, [[0, y1 + 0.32, zb0 - 0.28, 0.1, W * 0.78, 0.1, Math.PI / 2, Math.PI / 2]], false, CYL);
+  // Rear: a chrome step and a dark tailboard.
+  D.add(CHROME, 0, base + 0.28, -L / 2 - 0.1, W * 0.96, 0.06, 0.3);
+  D.add(DARK, 0, (y0 + y1) / 2, -L / 2 + 0.03, W * 0.7, y1 - y0 - 0.3, 0.02);
+  // Light bar on the cab, flashers in the grille and on the back corners.
+  D.add(DARK, 0, cabTop + 0.06, L / 2 - 0.45, W * 0.86, 0.06, 0.3);
+  const red: BoxSpec[] = [];
+  const white: BoxSpec[] = [];
+  for (const x of [0.18, 0.5, 0.82]) {
+    red.push([x * W * 0.5, cabTop + 0.15, L / 2 - 0.45, W * 0.13, 0.13, 0.26]);
+    white.push([-x * W * 0.5, cabTop + 0.15, L / 2 - 0.45, W * 0.13, 0.13, 0.26]);
+  }
+  red.push([0.55, base + 1.05, L / 2 + 0.02, 0.22, 0.08, 0.03], [W / 2 - 0.1, y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
+  white.push([-0.55, base + 1.05, L / 2 + 0.02, 0.22, 0.08, 0.03], [-(W / 2 - 0.1), y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
+  sirenRed.push(mergedBoxes(body, SIREN_DARK_R, red, false)!);
+  sirenBlue.push(mergedBoxes(body, SIREN_DARK_W, white, false)!);
+  D.emit(body);
+  // Lettering on the band over the lockers.
+  sideDecalPair(body, 'fire', W / 2 + 0.014, (lockTop + y1) / 2 + 0.03, (zb0 + zb1) / 2, Math.min(3.4, zb0 - zb1 - 0.6), 0.5);
+}
+
+/** High / Low ambulance: a light bar and back-corner beacons, the red band and the chequered lettering. */
+function ambulanceDressing(body: THREE.Group, W: number, L: number, H: number, base: number, zt: number, sz0: number, sz1: number, sirenRed: THREE.Mesh[], sirenBlue: THREE.Mesh[]): void {
+  const D = new Dressing();
+  const top = base + H;
+  for (const sx of [-1, 1]) D.add(mat(0xd62828), sx * (W / 2 + 0.006), base + H * 0.82, (sz0 + sz1) / 2, 0.012, 0.14, sz1 - sz0);
+  D.add(DARK, 0, top + 0.03, zt - 0.32, W * 0.82, 0.05, 0.28);
+  D.emit(body, false);
+  const red: BoxSpec[] = [];
+  const white: BoxSpec[] = [];
+  for (const x of [0.15, 0.45, 0.75]) {
+    red.push([x * W * 0.45, top + 0.11, zt - 0.32, W * 0.12, 0.11, 0.24]);
+    white.push([-x * W * 0.45, top + 0.11, zt - 0.32, W * 0.12, 0.11, 0.24]);
+  }
+  red.push([W / 2 - 0.1, top + 0.06, -L / 2 + 0.12, 0.14, 0.12, 0.14], [0.5, base + 0.75, L / 2 + 0.005, 0.2, 0.07, 0.02]);
+  white.push([-(W / 2 - 0.1), top + 0.06, -L / 2 + 0.12, 0.14, 0.12, 0.14], [-0.5, base + 0.75, L / 2 + 0.005, 0.2, 0.07, 0.02]);
+  sirenRed.push(mergedBoxes(body, SIREN_DARK_R, red, false)!);
+  sirenBlue.push(mergedBoxes(body, SIREN_DARK_W, white, false)!);
+  const w = sz1 - sz0;
+  sideDecalPair(body, 'medic', W / 2 + 0.012, base + H * 0.36, (sz0 + sz1) / 2, w, w * (192 / 1024));
 }
 
 // ------------------------------------------------------------------ High / Low front doors
@@ -272,6 +499,7 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
   const sirenBlue: THREE.Mesh[] = [];
   let rider: THREE.Group | null = null;
   let turretGroup: THREE.Group | undefined;
+  let gunGroup: THREE.Group | undefined;
   // Seats: [x, y, z] of the driver (left, +x) and passenger, filled in per body below.
   let seat: { x: number; y: number; z: number; scale: number } | null = null;
   let underglow: THREE.Mesh | null = null;
@@ -469,13 +697,10 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       // Side stripes along the back, clear of the windows.
       const sz0 = -L / 2 + 0.3;
       const sz1 = Math.max(sz0 + 0.5, pz1 - 0.08);
-      box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
-      box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
-      if (spec.kind === 'ambulance') {
-        box(body, mat(0xd62828), W / 2 + 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
-        box(body, mat(0xd62828), -W / 2 - 0.02, base + H * 0.45, (sz0 + sz1) / 2, 0.01, 0.25, sz1 - sz0, false);
-        sirenRed.push(box(body, mat(0x550000), -0.4, base + H + 0.08, zt - 0.3, 0.5, 0.14, 0.25, false));
-        sirenBlue.push(box(body, mat(0x000055), 0.4, base + H + 0.08, zt - 0.3, 0.5, 0.14, 0.25, false));
+      if (spec.kind === 'ambulance') ambulanceDressing(body, W, L, H, base, zt, sz0, sz1, sirenRed, sirenBlue);
+      else {
+        box(body, glow(0xff5fb8), W / 2 + 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
+        box(body, glow(0xff5fb8), -W / 2 - 0.01, base + H * 0.3, (sz0 + sz1) / 2, 0.01, 0.3, sz1 - sz0, false);
       }
       if (spec.kind === 'icecream') {
         box(body, mat(0xf4a261), 0, base + H + 0.25, 0, 0.35, 0.5, 0.35); // cone
@@ -510,6 +735,11 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const dz1 = L / 2 - cabL + 0.15;
       const panes = [1, -1].map((sx) => box(body, GLASS, sx * (W / 2 + 0.005), (g0 + g1) / 2, (dz0 + dz1) / 2, 0.02, g1 - g0, dz0 - dz1 - 0.1));
       boxDoor = { z0: dz0, z1: dz1, yb: wheelR * 2 + 0.06, belt: g0, x: W / 2, top: g1, winX: W / 2, panes };
+      if (spec.kind === 'firetruck') {
+        fireEngineBody(body, P, spec, base, cabL, wheelR, sirenRed, sirenBlue);
+        lights(base + 0.55, L / 2 + 0.02, -L / 2 - 0.02, W);
+        break;
+      }
       const cargoMat = spec.kind === 'armored' ? mat(0x8a96a3, { metal: 0.7, rough: 0.35 }) : mat(0xf2f2f2);
       box(body, cargoMat, 0, base + H / 2 + 0.05, -cabL / 2, W, H, L - cabL - 0.1);
       if (spec.kind === 'armored') {
@@ -622,10 +852,19 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       t.castShadow = true;
       turretGroup.add(t);
       paint.push(t);
+      // The gun on its trunnion (elevates and recoils: the renderer moves `gunGroup`).
+      gunGroup = new THREE.Group();
+      gunGroup.position.set(0, 0.42, L * 0.17);
+      gunGroup.userData.muzzle = L * 0.62;
+      turretGroup.add(gunGroup);
       const gun = new THREE.Mesh(BOX, mat(0x2f3129, { metal: 0.4 }));
       gun.scale.set(0.2, 0.2, L * 0.62);
-      gun.position.set(0, 0.42, L * 0.48);
-      turretGroup.add(gun);
+      gun.position.set(0, 0, L * 0.31);
+      gunGroup.add(gun);
+      const mantlet = new THREE.Mesh(BOX, paintMat);
+      mantlet.scale.set(0.7, 0.45, 0.3);
+      mantlet.position.set(0, 0, L * 0.04);
+      gunGroup.add(mantlet);
       const hatch = new THREE.Mesh(BOX, mat(0x3b4220));
       hatch.scale.set(0.6, 0.12, 0.6);
       hatch.position.set(0.4, 0.82, -0.3);
@@ -743,5 +982,5 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
     doorR = new DoorRig(body, cut, -1, new THREE.Vector3(-(bd.x - 0.03), (bd.yb + bd.belt) / 2, bd.z0), 0, { z0: bd.z0, z1: bd.z1, y0: bd.yb, y1: bd.top }, new DoorMakerBox(bd, -1, paint[0]));
   }
 
-  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, underglow, placeHole, cracked, door, doorR, color, wheelRadius: wheelR };
+  return { root, body, paint, wheels, frontWheels, brake, sirenRed, sirenBlue, rider, occupants, turret: turretGroup, gun: gunGroup, underglow, placeHole, cracked, door, doorR, color, wheelRadius: wheelR };
 }

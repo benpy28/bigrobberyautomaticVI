@@ -19,6 +19,7 @@ import type { VehicleState } from '../vehicle/vehicle';
 import * as THREE from 'three';
 import { placeHoleOnSurface } from './carHoles';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { VehicleSpec } from '../vehicle/specs';
 import { CHROME, CYL, GLASS, glow, mat, RIM } from './materials';
 import { buildGlasshouse, buildLower, Design, glassTop, Kit, Outline, patch, section, sectionX, sideCut } from './vehicleLoft';
@@ -1289,6 +1290,23 @@ function liveryFor(spec: VehicleSpec, st: Style): LiverySpec | null {
           fitText(g, 'BAYVIEW RESCUE', px(-0.6), py(y0 + 0.55), sc * 2.6, sc * 0.2, '#d62828', '900');
         },
       };
+    case 'firetruck':
+      return {
+        ...base,
+        draw: (g, side, px, py, sc) => {
+          if (side === 'top') {
+            fitText(g, '7', px(d.zft - 0.7), py(0), sc * 0.8, sc * 0.8, '#f2f2ee', '900');
+            return;
+          }
+          // The white band and yellow line run on from the body; the engine number on the door.
+          g.fillStyle = '#f2f2ee';
+          g.fillRect(0, py(d.sill + 0.395), 2000, sc * 0.13);
+          g.fillStyle = '#e8c21c';
+          g.fillRect(0, py(d.sill + 0.25), 2000, sc * 0.04);
+          fitText(g, 'ENGINE 7', px(midDoor), py(d.belt - 0.28), sc * 1.0, sc * 0.15, '#f7d046', '900');
+          fitText(g, 'BAYVIEW FIRE', px(midDoor), py(d.belt - 0.5), sc * 1.0, sc * 0.08, '#f2f2ee', '700');
+        },
+      };
     case 'icecream':
       return {
         ...base,
@@ -2152,19 +2170,21 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const by0 = base + 0.55;
     const by1 = base + H + 0.05;
     const cm = k === 'armored' ? 'armor' : k === 'garbage' ? 'paint' : 'cargo';
-    if (k === 'garbage') {
+    const fire = k === 'firetruck';
+    if (fire) fireEngineHD(box, cyl, sirensR, sirensB, lightbar, spec, d, base, cabRear);
+    else if (k === 'garbage') {
       box(cm, '', 0, (by0 + by1) / 2 - 0.1, bz + 0.3, bw, by1 - by0 - 0.2, boxL - 0.6);
       box('steel', '', 0, (by0 + by1) / 2 - 0.05, -L / 2 + 0.35, bw * 0.96, by1 - by0 - 0.1, 0.7);
       box('under', '', 0, by0 + 0.45, -L / 2 + 0.02, bw * 0.8, 0.5, 0.06);
     } else box(cm, '', 0, (by0 + by1) / 2, bz, bw, by1 - by0, boxL);
     // Ribs, rub rail, rear doors.
     const ribs = Math.floor(boxL / 0.6);
-    if (k !== 'armored') for (let i = 0; i <= ribs; i++) {
+    if (k !== 'armored' && !fire) for (let i = 0; i <= ribs; i++) {
       const z = bz - boxL / 2 + 0.05 + (i * (boxL - 0.1)) / ribs;
       for (const sx of [-1, 1]) box('alu', '', sx * (bw / 2 + 0.008), (by0 + by1) / 2, z, 0.02, by1 - by0 - 0.04, 0.05);
     }
-    for (const sx of [-1, 1]) box('alu', '', sx * (bw / 2 + 0.01), by0 + 0.06, bz, 0.03, 0.1, boxL);
-    if (k !== 'garbage') {
+    if (!fire) for (const sx of [-1, 1]) box('alu', '', sx * (bw / 2 + 0.01), by0 + 0.06, bz, 0.03, 0.1, boxL);
+    if (k !== 'garbage' && !fire) {
       const rz = bz - boxL / 2 - 0.01;
       box('alu', '', 0, (by0 + by1) / 2, rz, bw - 0.02, by1 - by0 - 0.04, 0.02);
       box('satin', '', 0, (by0 + by1) / 2, rz - 0.012, 0.015, by1 - by0 - 0.1, 0.01);
@@ -2182,28 +2202,29 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
       box('rubber', '', sx * (W / 2 - 0.18), base + 0.3, -spec.wheelBase / 2 - 1.1 - 0.62, 0.36, 0.42, 0.015);
     }
     const tz = -L / 2 + 0.02;
+    const lampY = fire ? base + 0.55 : by0 - 0.05;
     for (const sx of [-1, 1]) {
-      box('redLens', '', sx * (W / 2 - 0.25), by0 - 0.05, tz, 0.3, 0.12, 0.05);
-      add('brake', 'brake', roundedUnit(0.24, 0.05, 0.02), xf(sx * (W / 2 - 0.25), by0 - 0.04, tz - 0.026, 0.24, 0.05, 0.02));
-      box('amber', '', sx * (W / 2 - 0.45), by0 - 0.05, tz, 0.1, 0.1, 0.05);
+      box('redLens', '', sx * (W / 2 - 0.25), lampY, tz, 0.3, 0.12, 0.05);
+      add('brake', 'brake', roundedUnit(0.24, 0.05, 0.02), xf(sx * (W / 2 - 0.25), lampY + 0.01, tz - 0.026, 0.24, 0.05, 0.02));
+      box('amber', '', sx * (W / 2 - 0.45), lampY, tz, 0.1, 0.1, 0.05);
     }
-    plateR = new THREE.Vector3(0, by0 - 0.15, tz - 0.015);
+    plateR = new THREE.Vector3(0, lampY - 0.1, tz - (fire ? 0.05 : 0.015));
     // Roof marker lamps on the cab, sun visor.
     const zc = d.zft - 0.05;
     for (const x of [-0.5, -0.25, 0, 0.25, 0.5]) sph('amberLit', '', x, roofY(zc) + 0.015, zc + 0.02, 0.035, 0.02, 0.025);
     box('gloss', '', 0, roofY(d.zft) - 0.02, d.zft + 0.12, W * 0.9, 0.025, 0.22, 0.15);
     // Fleet lettering.
-    const word = k === 'armored' ? 'VAULTLINE SECURE' : k === 'garbage' ? 'CIVIC SANITATION' : k === 'boxtruck' ? 'MOVEMASTER' : 'BOXER FREIGHT';
-    const decal = textDecal(word, k === 'armored' ? '#11331f' : k === 'garbage' ? '#e8f5e9' : k === 'boxtruck' ? '#ea580c' : '#1e3a8a');
-    const dw = Math.min(boxL * 0.85, 4.2);
+    const word = k === 'armored' ? 'VAULTLINE SECURE' : k === 'garbage' ? 'CIVIC SANITATION' : k === 'boxtruck' ? 'MOVEMASTER' : fire ? 'BAYVIEW FIRE' : 'BOXER FREIGHT';
+    const decal = textDecal(word, k === 'armored' ? '#11331f' : k === 'garbage' ? '#e8f5e9' : k === 'boxtruck' ? '#ea580c' : fire ? '#f7d046' : '#1e3a8a');
+    const dw = fire ? Math.min(3.3, cabRear + L / 2 - 1) : Math.min(boxL * 0.85, 4.2);
     const dh = dw / 5;
+    // Both sides in one mesh (one draw a car).
+    const dy = fire ? base + H * 0.76 - 0.3 : (by0 + by1) / 2 + 0.15;
+    const dzc = fire ? (cabRear - L / 2) / 2 : bz;
+    const dx = fire ? W / 2 + 0.03 : bw / 2 + 0.022;
+    const decalGeo = mergeGeometries([1, -1].map((sx) => new THREE.PlaneGeometry(dw, dh).rotateY((sx * Math.PI) / 2).translate(sx * dx, dy, dzc)), false)!;
     extraFn = (body) => {
-      for (const sx of [-1, 1]) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(dw, dh), decal);
-        m.position.set(sx * (bw / 2 + 0.022), (by0 + by1) / 2 + 0.15, bz);
-        m.rotation.y = sx * Math.PI / 2;
-        body.add(m);
-      }
+      body.add(new THREE.Mesh(decalGeo, decal));
       return { sirenRed: [], sirenBlue: [] };
     };
   }
@@ -2291,6 +2312,100 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     for (const sx of [1, -1]) box('rubber', '', sx * (W / 2 - 0.16), d.wheelR * 0.72, ra - d.ar - 0.04, 0.26, d.wheelR * 0.72, 0.012);
   }
   return { plateF, plateR, extras: extraFn, anchors };
+}
+
+type BoxFn = (m: string, role: string, x: number, y: number, z: number, w: number, h: number, l: number, rx?: number, ry?: number, rz?: number) => void;
+type CylFn = (m: string, role: string, x: number, y: number, z: number, r: number, len: number, rx?: number, ry?: number, rz?: number) => void;
+type SirenList = [number, number, number, number, number, number][];
+
+/**
+ * Ultra fire engine (Bayview Fire, an original design) behind the lofted cab: a pumper body with a
+ * skirt ahead of the rear wheels, roller-shutter lockers (alu, slatted, lift bars), the pump panel with
+ * gauges and valve caps, a chrome rub rail, the ladder on its rack, a hose bed and reel, the light bar
+ * on the cab and flashers in the grille and on the back corners (red one side, white the other: the
+ * renderer flashes them). All of it goes into the kit's per-material buckets: no extra draws but the
+ * materials it adds.
+ */
+function fireEngineHD(box: BoxFn, cyl: CylFn, sirensR: SirenList, sirensB: SirenList, lightbar: (z: number, w: number) => void, spec: VehicleSpec, d: Design, base: number, cabRear: number): void {
+  const L = spec.length;
+  const W = spec.width;
+  const H = spec.height;
+  const zb0 = cabRear - 0.06;
+  const zb1 = -L / 2 + 0.05;
+  const y0 = base + 0.3;
+  const y1 = base + H * 0.76;
+  const yArch = d.wheelR + d.ar + 0.06;
+  const rearArch = -spec.wheelBase / 2 + 0.2 + d.ar + 0.06;
+  box('paint', '', 0, (yArch + y1) / 2, (zb0 + zb1) / 2, W, y1 - yArch, zb0 - zb1);
+  box('paint', '', 0, (y0 + yArch) / 2, (zb0 + rearArch) / 2, W, yArch - y0 + 0.02, zb0 - rearArch);
+  // The underside over the rear wheels, and a gap filler behind the cab.
+  box('under', '', 0, yArch - 0.02, (rearArch + zb1) / 2, W - 0.1, 0.04, rearArch - zb1);
+  box('under', '', 0, (y0 + y1) / 2, cabRear - 0.03, W - 0.2, y1 - y0, 0.06);
+  // White band along the lower sides and a yellow line under it (the cab's is in its livery).
+  for (const sx of [-1, 1]) {
+    box('cargo', '', sx * (W / 2 + 0.006), base + 0.48, (zb0 + rearArch) / 2, 0.012, 0.13, zb0 - rearArch);
+    box('yellow', '', sx * (W / 2 + 0.006), base + 0.38, (zb0 + rearArch) / 2, 0.012, 0.04, zb0 - rearArch);
+  }
+  const lockTop = y1 - 0.55;
+  const lockers: [number, number, number][] = [[zb0 - 0.72, rearArch + 0.04, y0 + 0.12], [rearArch - 0.05, zb1 + 0.12, yArch + 0.06]];
+  for (const sx of [-1, 1]) {
+    const x = sx * (W / 2 + 0.008);
+    // Pump panel: chrome, three gauges, valve wheels and caps.
+    const pz0 = zb0 - 0.04;
+    const pz1 = zb0 - 0.66;
+    box('chrome', '', x, (y0 + 0.12 + lockTop) / 2, (pz0 + pz1) / 2, 0.016, lockTop - y0 - 0.12, pz0 - pz1);
+    for (let i = 0; i < 3; i++) {
+      cyl('chrome', '', x + sx * 0.02, lockTop - 0.25, pz0 - 0.12 - i * 0.18, 0.07, 0.03, 0, 0, Math.PI / 2);
+      cyl('gauge', 'detail', x + sx * 0.036, lockTop - 0.25, pz0 - 0.12 - i * 0.18, 0.058, 0.004, 0, 0, Math.PI / 2);
+    }
+    for (let i = 0; i < 3; i++) {
+      const z = pz0 - 0.14 - i * 0.17;
+      cyl('steel', '', x + sx * 0.05, y0 + 0.5, z, 0.035, 0.09, 0, 0, Math.PI / 2);
+      cyl(i === 1 ? 'yellow' : 'redLens', '', x + sx * 0.1, y0 + 0.5, z, 0.05, 0.03, 0, 0, Math.PI / 2);
+    }
+    for (const [za, zbb, ya] of lockers) {
+      const n = Math.max(1, Math.round((za - zbb) / 1.15));
+      const step = (za - zbb) / n;
+      for (let kk = 0; kk < n; kk++) {
+        const z0 = za - kk * step - 0.03;
+        const z1 = za - (kk + 1) * step + 0.03;
+        const zc = (z0 + z1) / 2;
+        const lz = z0 - z1;
+        // Frame, shutter, slats, lift bar.
+        box('satin', '', x, (ya + lockTop) / 2, zc, 0.02, lockTop - ya + 0.04, lz + 0.04);
+        box('alu', '', x + sx * 0.006, (ya + lockTop) / 2, zc, 0.016, lockTop - ya, lz);
+        for (let y = ya + 0.08; y < lockTop - 0.04; y += 0.085) box('steel', 'detail', x + sx * 0.016, y, zc, 0.006, 0.012, lz * 0.98);
+        box('satin', '', x + sx * 0.03, ya + 0.06, zc, 0.03, 0.035, lz * 0.8);
+      }
+    }
+    box('chrome', '', sx * (W / 2 + 0.014), lockTop + 0.04, (zb0 + zb1) / 2, 0.022, 0.05, zb0 - zb1);
+    // Grab rails by the cab doors.
+    cyl('chrome', '', sx * (W / 2 + 0.05), base + 1.4, cabRear + 0.12, 0.018, 1.0);
+  }
+  // Roof: ladder on its rack, hose bed and reel.
+  const ry = y1 + 0.3;
+  const lz0 = zb0 - 0.35;
+  const lz1 = -L / 2 - 0.25;
+  for (const sx of [-1, 1]) {
+    box('alu', '', sx * 0.42, ry, (lz0 + lz1) / 2, 0.05, 0.09, lz0 - lz1);
+    for (const z of [lz0 - 0.2, (lz0 + lz1) / 2, lz1 + 0.6]) box('satin', '', sx * 0.42, (y1 + ry) / 2, z, 0.06, ry - y1, 0.06);
+  }
+  for (let z = lz0 - 0.1; z > lz1; z -= 0.3) cyl('alu', '', 0, ry, z, 0.018, 0.84, 0, 0, Math.PI / 2);
+  box('under', '', 0, y1 + 0.1, -L / 2 + 0.85, W * 0.8, 0.2, 1.6);
+  for (let i = 0; i < 6; i++) box('yellow', '', -W * 0.3 + i * W * 0.12, y1 + 0.22, -L / 2 + 0.85, W * 0.1, 0.06, 1.4);
+  cyl('paint', '', 0, y1 + 0.33, zb0 - 0.28, 0.32, W * 0.7, 0, 0, Math.PI / 2);
+  cyl('rubber', '', 0, y1 + 0.33, zb0 - 0.28, 0.34, W * 0.55, 0, 0, Math.PI / 2);
+  cyl('steel', '', 0, y1 + 0.33, zb0 - 0.28, 0.1, W * 0.78, 0, 0, Math.PI / 2);
+  // Rear: chrome step, dark tailboard.
+  box('chrome', '', 0, base + 0.28, -L / 2 - 0.1, W * 0.96, 0.06, 0.3);
+  box('satin', '', 0, (y0 + y1) / 2, -L / 2 + 0.03, W * 0.7, y1 - y0 - 0.3, 0.02);
+  // Light bar on the cab; grille and back-corner flashers.
+  lightbar(d.zft - 0.35, W * 0.8);
+  const zF = L / 2 + 0.02;
+  sirensR.push([0.55, base + 1.05, zF, 0.22, 0.07, 0.03]);
+  sirensB.push([-0.55, base + 1.05, zF, 0.22, 0.07, 0.03]);
+  sirensR.push([W / 2 - 0.1, y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
+  sirensB.push([-(W / 2 - 0.1), y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
 }
 
 const decalCache = new Map<string, THREE.MeshStandardMaterial>();
