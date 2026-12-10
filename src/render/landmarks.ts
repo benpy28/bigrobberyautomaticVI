@@ -9,6 +9,7 @@ import { wallColor } from './wallColor';
 import * as THREE from 'three';
 import type { City } from '../world/city';
 import { SIDEWALK } from '../world/city';
+import { CEILING } from '../world/interiors';
 import { forward, right } from '../core/math';
 import { BOX, CYL, glow, litFromInside, mat, nightGlow, SPHERE, textTexture } from './materials';
 import { waterMaterial } from './water';
@@ -38,10 +39,80 @@ function prismGeometry(): THREE.BufferGeometry {
   return g;
 }
 
+/**
+ * The station's vault and ribs: the upper part of the 10-sided cylinder (`CYL`) they used to be, laid on
+ * its side (unit half-width and half-height across x / y, length 1 along z), cut flat at `y = cut`.
+ * The whole cylinder reached down through the hall to below the floor, and from inside each rib was a
+ * solid disc across the room (the view in the station was black). Cut, nothing is left below the roof's
+ * underside: the part over the roof looks the same as before.
+ */
+export function vaultGeometry(cut = VAULT_CUT, n = 10): THREE.BufferGeometry {
+  // Same corners as CylinderGeometry (x = sin t, z = cos t) turned over by +90 deg about x (z -> -y).
+  const ring: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const t = (i / n) * Math.PI * 2;
+    ring.push([Math.sin(t), -Math.cos(t)]);
+  }
+  // Clip the polygon to y >= cut (Sutherland-Hodgman against one line), corners keep their radial normal.
+  const prof: { x: number; y: number; nx: number; ny: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = ring[i];
+    const [bx, by] = ring[(i + 1) % n];
+    if (ay >= cut) prof.push({ x: ax, y: ay, nx: ax, ny: ay });
+    if ((ay >= cut) !== (by >= cut)) {
+      const k = (cut - ay) / (by - ay);
+      const x = ax + (bx - ax) * k;
+      const nl = Math.hypot(x, cut) || 1;
+      prof.push({ x, y: cut, nx: x / nl, ny: cut / nl });
+    }
+  }
+  // Order round the arch from one cut end to the other (the clipped run wraps past index 0).
+  const start = prof.findIndex((p, i) => p.y === cut && prof[(i + 1) % prof.length].y !== cut);
+  const arch = start < 0 ? prof : [...prof.slice(start), ...prof.slice(0, start)];
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const v = (x: number, y: number, z: number, nx: number, ny: number, nz: number) => {
+    pos.push(x, y, z);
+    nor.push(nx, ny, nz);
+  };
+  // The curved skin, both ends of each facet at z = -0.5 and +0.5.
+  for (let i = 0; i + 1 < arch.length; i++) {
+    const a = arch[i];
+    const b = arch[i + 1];
+    const quad = [[a, -0.5], [b, -0.5], [b, 0.5], [a, -0.5], [b, 0.5], [a, 0.5]] as const;
+    // (wound to face out: the arch runs one way round, check against the outward normal)
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const out = ey * (a.nx + b.nx) - ex * (a.ny + b.ny) > 0;
+    for (const [p, z] of out ? quad : [quad[0], quad[2], quad[1], quad[3], quad[5], quad[4]]) v(p.x, p.y, z, p.nx, p.ny, 0);
+  }
+  // The two end faces (a fan: the clipped polygon is convex).
+  for (const z of [-0.5, 0.5]) {
+    const a = arch[0];
+    for (let i = 1; i + 1 < arch.length; i++) {
+      const b = arch[i];
+      const c = arch[i + 1];
+      const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+      const fwd = (cross > 0) === (z > 0);
+      const tri = fwd ? [a, b, c] : [a, c, b];
+      for (const p of tri) v(p.x, p.y, z, 0, 0, z > 0 ? 1 : -1);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  return g;
+}
+/** Where the vault is cut (unit height): the roof is at ~0.46 of it, so the cut stays inside the upper floors. */
+export const VAULT_CUT = 0.3;
+
 class Batch {
   private m: THREE.Matrix4[] = [];
   private c: THREE.Color[] = [];
   private tmp = new THREE.Object3D();
+  get size(): number {
+    return this.m.length;
+  }
   add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0): void {
     this.tmp.position.set(x, y, z);
     this.tmp.rotation.set(rx, ry, 0, 'YXZ');
@@ -184,6 +255,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const cones = new Batch();
   const cyls = new Batch();
   const balls = new Batch();
+  const vaults = new Batch();
   for (const [bi, b] of city.buildings.entries()) {
     const bcol = fx ? wallColor(b, bi) : b.color;
     const d = b.door;
@@ -313,7 +385,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
       case 'arena':
       case 'mall':
       case 'hospital':
-        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs, boxes, glows, cones, cyls, balls, faces: fx ? faces : glows });
+        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs, boxes, glows, cones, cyls, balls, vaults, faces: fx ? faces : glows });
         break;
       default:
         break;
@@ -351,6 +423,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   group.add(boxes.build(BOX, std));
   group.add(cyls.build(CYL, std));
   group.add(balls.build(SPHERE, std));
+  if (vaults.size > 0) group.add(vaults.build(vaultGeometry(), std));
   group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
   group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
   // Ultra: villa pools are real (rippled, reflective) water.
@@ -360,7 +433,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   return group;
 }
 
-type Batches = { roofs: Batch; boxes: Batch; glows: Batch; cones: Batch; cyls: Batch; balls: Batch; faces: Batch };
+type Batches = { roofs: Batch; boxes: Batch; glows: Batch; cones: Batch; cyls: Batch; balls: Batch; vaults: Batch; faces: Batch };
 interface CivicSite {
   b: City['buildings'][number];
   bcol: number;
@@ -440,17 +513,19 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
     case 'station': {
       // A long vaulted train shed behind a brick front, a glazed lunette, a clock tower at one end.
       const vr = Math.min(fw * 0.42, 22);
-      // The vault runs back from the street (along -f): a half-buried cylinder on its side.
-      B.cyls.add(bx, top - vr * 0.35, bz, vr, fd - 1, vr * 0.75, 0x8d9aa3, h, Math.PI / 2);
+      // The vault runs back from the street (along -f): a half-buried cylinder on its side, only the
+      // part over the roof built (vaultGeometry: nothing hangs down into the hall).
+      B.vaults.add(bx, top - vr * 0.35, bz, vr, vr * 0.75, fd - 1, 0x8d9aa3, h);
       for (let k = 0; k < 7; k++) {
         const t = -fd / 2 + 2 + (k * (fd - 4)) / 6;
-        B.cyls.add(bx - f.x * t, top - vr * 0.35, bz - f.z * t, vr + 0.25, 0.5, vr * 0.75 + 0.25, 0x3b4148, h, Math.PI / 2);
+        B.vaults.add(bx - f.x * t, top - vr * 0.35, bz - f.z * t, vr + 0.25, vr * 0.75 + 0.25, 0.5, 0x3b4148, h);
       }
       const g = at(0.06, 0);
       B.faces.add(g.x, top - 3, g.z, vr * 1.2, 6, 0.1, 0xfff1cc, h);
       // Clock tower at the right-hand end of the front.
+      // (it starts at the hall's ceiling: below that it would be a box standing in the concourse you can walk through)
       const t = at(-3, fw / 2 - 4);
-      B.boxes.add(t.x, b.base + (b.height + 16) / 2, t.z, 6, b.height + 16, 6, bcol, h);
+      B.boxes.add(t.x, b.base + CEILING + (b.height + 16 - CEILING) / 2, t.z, 6, b.height + 16 - CEILING, 6, bcol, h);
       for (let k = 0; k < 4; k++) {
         const a = h + (k * Math.PI) / 2;
         B.faces.add(t.x + Math.sin(a) * 3.05, top + 11, t.z + Math.cos(a) * 3.05, 3.6, 3.6, 0.08, 0xfff4d6, a);

@@ -23,6 +23,7 @@ import { prof } from './frameProfiler';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { farGeometry } from './vehicleHD';
 import { instancedSignature, type SigMaterial } from './carBatch';
+import { bakePart, CAR_GLOW, CAR_PLAIN, glowColor, plainLook, type PlainLook } from './carPlain';
 
 export const LOD_MID = 38;
 export const LOD_FAR = 95;
@@ -34,17 +35,14 @@ export const LOD_FAR = 95;
 export const LOD_MID_PARKED = LOD_MID;
 
 /**
- * Shared materials for the baked plain parts (colour per vertex), in a few roughness steps so the
- * merged copy keeps each part's sheen (rubber stays dull, trim keeps its gloss). All one program.
+ * The shared materials of the baked parts (carPlain.ts): every plain part in one (colour, roughness,
+ * metalness, clear coat and glow per vertex), every lamp emitter in another. One program each.
  */
-const REST_MATT = [0.4, 0.62, 0.85].map((roughness) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0.05 }));
-const REST_METAL = [0.32, 0.55].map((roughness) => new THREE.MeshStandardMaterial({ vertexColors: true, roughness, metalness: 0.85 }));
-/** For the precompile pass (the renderer compiles every material before play). */
-export const LOD_MATERIALS: THREE.Material[] = [...REST_MATT, ...REST_METAL];
-/** The shared baked material for a plain part of this roughness / metalness. */
-export function restMaterial(roughness: number, metalness: number): THREE.MeshStandardMaterial {
-  if (metalness >= 0.5) return REST_METAL[roughness < 0.44 ? 0 : 1];
-  return REST_MATT[roughness < 0.5 ? 0 : roughness < 0.74 ? 1 : 2];
+export const LOD_MATERIALS: THREE.Material[] = [CAR_PLAIN, CAR_GLOW];
+/** Is there a near shadow cascade (Ultra's CityShadow)? Without one a parked car's copy casts like any other. */
+let nearCascade = true;
+export function setLodNearCascade(on: boolean): void {
+  nearCascade = on;
 }
 /** Hysteresis (m) so a car on the boundary doesn't flip every frame. */
 const HYST = 8;
@@ -64,8 +62,12 @@ interface Slot {
   /** A shared material instead (baked plain parts). */
   shared?: THREE.Material;
   cast: boolean;
-  /** Left out at the far level (small parts). */
-  small: boolean;
+  /**
+   * The far level's geometry: the same buffers drawn only up to the end of the big parts (small ones are
+   * merged after them and left out far away). `geo` itself if the slot has no small parts; null if it
+   * has nothing else (hidden far away).
+   */
+  far: THREE.BufferGeometry | null;
   /** The material of the model the template was merged from (stand-ins, `standIn`). */
   mat: THREE.Material;
   /** That material is the car's paint (a stand-in takes it in its own car's colour). */
@@ -174,9 +176,14 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
   m.root.updateMatrixWorld(true);
   const rootInv = new THREE.Matrix4().copy(m.root.matrixWorld).invert();
   const rel = new THREE.Matrix4();
-  // Group by material (+ attribute layout, + small or not).
-  const groups = new Map<string, { geos: THREE.BufferGeometry[]; src: number; cast: boolean; small: boolean; shared?: THREE.Material; mat: THREE.Material; paint: boolean }>();
+  // Group by material (+ attribute layout); small parts go after the big ones (the far level draws less of it).
+  const groups = new Map<string, { geos: THREE.BufferGeometry[]; small: THREE.BufferGeometry[]; src: number; cast: boolean; shared?: THREE.Material; mat: THREE.Material; paint: boolean }>();
   const paint = new Set<THREE.Object3D>(m.paint);
+  // The car's own colour (its paint, and on High anything else made in it, like the buggy's roll cage)
+  // is per car: never baked with the template car's colour.
+  const paintMats = new Set<THREE.Material>(m.paint.map((p) => p.material as THREE.Material));
+  const perCar = (mesh: THREE.Object3D, mt: THREE.Material) =>
+    paint.has(mesh) || paintMats.has(mt) || ((mt as THREE.MeshStandardMaterial).color?.getHex() === m.color && (mt as THREE.MeshStandardMaterial).isMeshStandardMaterial === true);
   const slotOf = new Int16Array(meshes.length).fill(-1);
   const groupIdx = new Map<string, number>();
   const order: string[] = [];
@@ -195,22 +202,25 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     if (!g.boundingSphere) g.computeBoundingSphere();
     const s = mesh.getWorldScale(new THREE.Vector3());
     const small = (g.boundingSphere?.radius ?? 1) * Math.max(s.x, s.y, s.z) < 0.2;
-    const shared = plainMaterial(mt, paint.has(mesh));
-    const layout = shared ? 'rest' : Object.keys(g.attributes).sort().map((n) => `${n}${g.attributes[n].itemSize}`).join(',') + (g.index ? 'i' : 'n');
-    const gk = `${shared ? shared.uuid : mt.uuid}|${layout}|${small ? 's' : 'b'}`;
+    // Plain parts (any stock opaque look) bake into the shared plain material, lamp emitters into the glow.
+    const look = plainLook(mt, perCar(mesh, mt));
+    const glowC = look ? null : glowColor(mt);
+    const shared = look ? CAR_PLAIN : glowC ? CAR_GLOW : null;
+    const layout = shared ? 'baked' : Object.keys(g.attributes).sort().map((n) => `${n}${g.attributes[n].itemSize}`).join(',') + (g.index ? 'i' : 'n');
+    const gk = `${shared ? shared.uuid : mt.uuid}|${layout}`;
     let grp = groups.get(gk);
     if (!grp) {
-      grp = { geos: [], src: i, cast: false, small, shared: shared ?? undefined, mat: mt, paint: paint.has(mesh) };
+      grp = { geos: [], small: [], src: i, cast: false, shared: shared ?? undefined, mat: mt, paint: perCar(mesh, mt) };
       groups.set(gk, grp);
       groupIdx.set(gk, order.length);
       order.push(gk);
     }
     rel.multiplyMatrices(rootInv, mesh.matrixWorld);
-    const c = shared ? bakePlain(g, (mt as THREE.MeshStandardMaterial).color) : g.clone();
+    const c = look ? bakePart(g, look.color, look) : glowC ? bakePart(g, glowC, null) : g.clone();
     c.applyMatrix4(rel);
     // A mirrored transform flips the winding: keep faces facing out.
     if (rel.determinant() < 0) flipWinding(c);
-    grp.geos.push(c);
+    (small ? grp.small : grp.geos).push(c);
     grp.cast ||= mesh.castShadow;
     slotOf[i] = groupIdx.get(gk)!;
   });
@@ -223,13 +233,15 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
     const dm = darkLampMaterial(m, mesh);
     const g = mesh.geometry;
     if (!dm || !g.attributes.position || g.morphAttributes.position) return;
-    const lk = `${dm.uuid}|${mesh.receiveShadow}`;
+    // Every dark look that is a plain material goes into one mesh (the plain material, look per vertex).
+    const look: PlainLook | null = plainLook(dm);
+    const lk = `${look ? 'plain' : dm.uuid}|${mesh.receiveShadow}`;
     let grp = lampGroups.get(lk);
-    if (!grp) lampGroups.set(lk, (grp = { material: dm, receive: mesh.receiveShadow, geos: [], idx: [] }));
+    if (!grp) lampGroups.set(lk, (grp = { material: look ? CAR_PLAIN : dm, receive: mesh.receiveShadow, geos: [], idx: [] }));
     rel.multiplyMatrices(rootInv, mesh.matrixWorld);
-    // Position and normal only, unindexed: lamps of different shapes merge.
-    const c = bakePlain(g, WHITE);
-    c.deleteAttribute('color');
+    // Unindexed, the look baked per vertex (or position and normal only): lamps of different shapes merge.
+    const c = bakePart(g, look ? look.color : WHITE, look);
+    if (!look) c.deleteAttribute('color');
     c.applyMatrix4(rel);
     if (rel.determinant() < 0) flipWinding(c);
     grp.geos.push(c);
@@ -246,18 +258,35 @@ function buildTemplate(m: VehicleModel, meshes: THREE.Mesh[]): Template | null {
   const slots: Slot[] = [];
   for (const gk of order) {
     const grp = groups.get(gk)!;
-    const merged = grp.geos.length === 1 ? grp.geos[0] : mergeGeometries(grp.geos, false);
+    const parts = [...grp.geos, ...grp.small];
+    // Where the big parts end (indices if indexed, else vertices): the far level draws that much.
+    let bigEnd = 0;
+    for (const g of grp.geos) bigEnd += g.index ? g.index.count : g.attributes.position.count;
+    const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
     if (!merged) return null;
-    if (merged !== grp.geos[0]) for (const g of grp.geos) g.dispose();
+    if (merged !== parts[0]) for (const g of parts) g.dispose();
     merged.computeBoundingSphere();
+    let far: THREE.BufferGeometry | null = merged;
+    if (!grp.geos.length) far = null;
+    else if (grp.small.length) far = prefixOf(merged, bigEnd);
     // Nothing reads the merged arrays again once they're on the GPU: free the JS copy.
     for (const a of [...Object.values(merged.attributes), merged.index]) {
       if (!a || (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) continue;
       (a as THREE.BufferAttribute).onUpload(freeArray);
     }
-    slots.push({ geo: merged, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, small: grp.small, shared: grp.shared, mat: grp.mat, paint: grp.paint });
+    slots.push({ geo: merged, far, count: merged.attributes.position.count, gcar: !!merged.attributes.gcar, src: grp.src, cast: grp.cast, shared: grp.shared, mat: grp.mat, paint: grp.paint });
   }
   return { meshCount: meshes.length, slotOf, slots, lamps };
+}
+
+/** The same buffers as `g`, drawn up to `end` (indices or vertices). */
+function prefixOf(g: THREE.BufferGeometry, end: number): THREE.BufferGeometry {
+  const p = new THREE.BufferGeometry();
+  for (const [name, a] of Object.entries(g.attributes)) p.setAttribute(name, a);
+  if (g.index) p.setIndex(g.index);
+  p.setDrawRange(0, end);
+  p.boundingSphere = g.boundingSphere;
+  return p;
 }
 
 /**
@@ -269,35 +298,7 @@ function freeArray(this: THREE.BufferAttribute): void {
   (this as { array: THREE.TypedArray }).array = new Ctor(0);
 }
 
-/**
- * A part with a plain, opaque, untextured stock material (not the paint, glass, a lamp or a custom
- * shader) can be baked into a shared vertex-coloured mesh: the matt or the metallic one. Else null.
- */
-function plainMaterial(mt: THREE.Material, isPaint: boolean): THREE.Material | null {
-  const sm = mt as THREE.MeshStandardMaterial;
-  if (isPaint || !sm.isMeshStandardMaterial || (mt as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) return null;
-  if (mt.transparent || mt.vertexColors || sm.map || sm.emissiveMap || sm.alphaMap || mt.side !== THREE.FrontSide) return null;
-  if (sm.emissive && sm.emissive.getHex() !== 0) return null;
-  if (mt.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return null;
-  return restMaterial(sm.roughness, sm.metalness);
-}
-
 const WHITE = new THREE.Color(1, 1, 1);
-
-/** Position + normal + the material's colour per vertex, unindexed (so any parts merge). */
-function bakePlain(g: THREE.BufferGeometry, color: THREE.Color): THREE.BufferGeometry {
-  const src = g.index ? g.toNonIndexed() : g;
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', (src.attributes.position as THREE.BufferAttribute).clone());
-  if (src.attributes.normal) out.setAttribute('normal', (src.attributes.normal as THREE.BufferAttribute).clone());
-  else out.computeVertexNormals();
-  const n = out.attributes.position.count;
-  const col = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) col.set([color.r, color.g, color.b], i * 3);
-  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  if (src !== g) src.dispose();
-  return out;
-}
 
 /** Reverse every triangle (indexed: swap two indices; otherwise swap two vertices' data). */
 function flipWinding(g: THREE.BufferGeometry): void {
@@ -366,7 +367,7 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     st.proxy = new THREE.Group();
     st.proxy.name = 'lod';
     for (const s of t.slots) {
-      const pm = new THREE.Mesh(slotGeometry(s, st.meshes[s.src]), s.shared ?? st.meshes[s.src].material);
+      const pm = new THREE.Mesh(slotGeometry(s, st.meshes[s.src], false), s.shared ?? st.meshes[s.src].material);
       pm.name = 'lod-part';
       // (carBatch.ts: the shared geometry these instances draw, and this car's pane dirt / tint)
       pm.userData.lodBase = s.geo;
@@ -393,8 +394,17 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     pm.material = s.shared ?? st.meshes[s.src].material;
     pm.castShadow = s.cast && level === 1;
     // A parked car's copy casts into the near cascade only (past ~60 m its shadow is a few texels under it).
-    pm.layers.set(nearShadow ? NEAR_SHADOW_LAYER : 0);
-    pm.visible = !(s.small && level === 2);
+    pm.layers.set(nearShadow && nearCascade ? NEAR_SHADOW_LAYER : 0);
+    // Far away: the big parts only (the same buffers, a shorter draw).
+    const far = level === 2 && s.far !== s.geo;
+    pm.visible = !(level === 2 && !s.far);
+    if (pm.visible) {
+      const base = far ? s.far! : s.geo;
+      if (pm.userData.lodBase !== base) {
+        pm.geometry = slotGeometry(s, st.meshes[s.src], far);
+        pm.userData.lodBase = base;
+      }
+    }
   });
   st.proxy.visible = true;
   // Hide the merged parts of the live model (a mesh with a slot is in the proxy).
@@ -443,26 +453,36 @@ function gcarOf(src: THREE.Mesh): [number, number] {
   return own && own.array.length ? [own.array[0], own.array[1]] : [0, 0];
 }
 
-/** The slot's merged geometry for this car: window panes with the car's own dirt and tint (`gcar`). */
-function slotGeometry(s: Slot, src: THREE.Mesh): THREE.BufferGeometry {
-  if (!s.gcar) return s.geo;
+/** The slot's merged geometry for this car (`far`: its far level): window panes with the car's own dirt and tint (`gcar`). */
+function slotGeometry(s: Slot, src: THREE.Mesh, far: boolean): THREE.BufferGeometry {
+  const prefix = far && s.far && s.far !== s.geo ? s.far : null;
+  if (!s.gcar) return prefix ?? s.geo;
   const [dirt, tint] = gcarOf(src);
   const key = `${dirt}|${tint}`;
   s.variants ??= new Map();
   let g = s.variants.get(key);
-  if (g) return g;
-  g = new THREE.BufferGeometry();
-  for (const [name, a] of Object.entries(s.geo.attributes)) if (name !== 'gcar') g.setAttribute(name, a);
-  if (s.geo.index) g.setIndex(s.geo.index);
-  const arr = new Float32Array(s.count * 2);
-  for (let i = 0; i < s.count; i++) {
-    arr[i * 2] = dirt;
-    arr[i * 2 + 1] = tint;
+  if (!g) {
+    g = new THREE.BufferGeometry();
+    for (const [name, a] of Object.entries(s.geo.attributes)) if (name !== 'gcar') g.setAttribute(name, a);
+    if (s.geo.index) g.setIndex(s.geo.index);
+    const arr = new Float32Array(s.count * 2);
+    for (let i = 0; i < s.count; i++) {
+      arr[i * 2] = dirt;
+      arr[i * 2 + 1] = tint;
+    }
+    g.setAttribute('gcar', new THREE.BufferAttribute(arr, 2));
+    g.boundingSphere = s.geo.boundingSphere;
+    s.variants.set(key, g);
   }
-  g.setAttribute('gcar', new THREE.BufferAttribute(arr, 2));
-  g.boundingSphere = s.geo.boundingSphere;
-  s.variants.set(key, g);
-  return g;
+  if (!prefix) return g;
+  // the far level: the same buffers (this car's panes included), a shorter draw
+  const fk = `${key}|far`;
+  let f = s.variants.get(fk);
+  if (!f) {
+    f = prefixOf(g, prefix.drawRange.count);
+    s.variants.set(fk, f);
+  }
+  return f;
 }
 
 /** Time (ms) per frame for building the models of cars that just appeared. */
@@ -584,6 +604,7 @@ export function releaseLodKind(kind: string): void {
     if (!t) continue;
     for (const s of t.slots) {
       for (const g of s.variants?.values() ?? []) g.dispose();
+      if (s.far && s.far !== s.geo) s.far.dispose();
       s.geo.dispose();
     }
     for (const l of t.lamps) l.geo.dispose();
@@ -645,7 +666,7 @@ export function lodTemplateMeshes(kind?: string): THREE.Mesh[] {
   for (const [k, t] of templates) {
     if (!t || (kind !== undefined && kindOf(k) !== kind)) continue;
     for (const s of t.slots) {
-      const mesh = new THREE.Mesh(s.geo, s.shared ?? REST_MATT[1]);
+      const mesh = new THREE.Mesh(s.geo, s.shared ?? CAR_PLAIN);
       mesh.castShadow = s.cast;
       out.push(mesh);
     }

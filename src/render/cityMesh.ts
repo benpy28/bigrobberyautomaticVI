@@ -67,6 +67,20 @@ const FLOOR_COLORS: Record<InteriorKind, number> = {
   store: 0xe8e4da, bank: 0xd9cfb8, gunstore: 0x5a524a, dealership: 0xf4f4f4, hospital: 0xeaf6f6, police: 0x9aa3ad,
   diner: 0xf2d0d8, club: 0x1a1024, office: 0xc8ccd2, apartment: 0xb08a64, warehouse: 0x6b6b66, boutique: 0xf6eadf,
 };
+/**
+ * The civic halls' floors (High / Low). They borrow a furnishing kind (roadPlan.ts LANDMARK_INTERIOR), but
+ * not its floor: the arena is furnished like a club and its hall was a near-black club floor.
+ */
+const LANDMARK_FLOORS: Record<string, number> = {
+  cityhall: 0xd8d2c4, courthouse: 0xcfc6b2, station: 0xc9c3b6, arena: 0x8e9196, mall: 0xeae4d8, hospital: 0xeaf6f6,
+};
+/** Top of the High / Low ground-floor slab above the building's base. */
+const FLOOR_TOP = 0.1;
+/** The floor colour of a building's ground-floor room. */
+function floorColor(city: City, b: Building): number {
+  if (b.landmark !== undefined) return LANDMARK_FLOORS[city.landmarks[b.landmark].kind] ?? FLOOR_COLORS[b.interior];
+  return FLOOR_COLORS[b.interior];
+}
 
 /** One instance of a street prop inside an instanced batch. */
 export interface PropInstance {
@@ -224,7 +238,9 @@ function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress:
       const parts = block ? null : lookParts(p, true).filter((d) => d.m !== 'glass');
       if (!parts || parts.length > PARTS_MAX) {
         // the piece as one box
-        part.compose(v.set(0, p.y0 + p.h / 2, 0), q.identity(), sc.set(p.w, p.h, p.dep)).premultiply(obj);
+        // (a floor decal or rug lies on the High / Low floor slab, not under it)
+        const cy = p.y0 < FLOOR_TOP && p.h < 0.02 ? FLOOR_TOP + 0.004 + p.h / 2 : p.y0 + p.h / 2;
+        part.compose(v.set(0, cy, 0), q.identity(), sc.set(p.w, p.h, p.dep)).premultiply(obj);
         const glow = p.glow > 0;
         col.setHex(p.color);
         if (glow) col.multiplyScalar(Math.min(1.4, Math.max(0.8, p.glow)));
@@ -234,7 +250,9 @@ function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress:
       for (const d of parts) {
         const k = d.g === 'box' || d.g === 'rbox' ? 1 : 0.85;
         e.set(d.rx, 0, d.rz);
-        part.compose(v.set(d.x, d.y, d.z), q.setFromEuler(e), sc.set(d.sx * k, d.sy, d.sz * k));
+        // (rugs and floor decals lie on top of the High / Low floor slab, not buried under it)
+        const lift = d.y < FLOOR_TOP && d.sy < 0.02 ? FLOOR_TOP - 0.02 : 0;
+        part.compose(v.set(d.x, d.y + lift, d.z), q.setFromEuler(e), sc.set(d.sx * k, d.sy, d.sz * k));
         part.premultiply(obj);
         const glow = GLOW_MATS.has(d.m);
         col.setHex(d.c);
@@ -396,7 +414,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const bd = b.box.maxZ - b.box.minZ;
     const by = b.base;
     if (!hd) {
-      floors.add(bx, by + 0.09, bz, bw - 1.2, 0.02, bd - 1.2, FLOOR_COLORS[b.interior]);
+      floors.add(bx, by + FLOOR_TOP - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, floorColor(city, b));
       floors.add(bx, by + CEILING - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2); // ceiling underside
     }
     if (b.height <= CEILING) floors.add(bx, by + b.height + 0.05, bz, bw, 0.1, bd, 0x555060);

@@ -84,6 +84,13 @@ Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, sho
 (extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
 spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
+Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
+instanced across cars (`carBatch.ts`, only programs the precompile built). Every plain part of a copy (any opaque,
+untextured stock Standard / Physical look: trim, rubber, chrome, clear-coated black trim, lamp lenses, screens,
+two-sided cabin trim) shares ONE material, `CAR_PLAIN` (`carPlain.ts`: colour, roughness, metalness, clear coat and
+glow per vertex), the opaque lamp emitters one `CAR_GLOW`, a parked car's dark lamps one mesh; small parts sit at the
+end of each slot and the far level draws a prefix (`Slot.far`), not a slot of their own. Anything in the car's own
+colour stays per car. High keeps a damaged car (dents, parts, glass, holes, flats) on its own model.
 Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from the renderer, 3 ms a frame (8 when a chunk
 within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
 chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.
@@ -189,7 +196,10 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     safes, beds, handlers and the room points; a flood fill from the door drops any piece that cuts
     off a place reachable before (`tests/interiorDressing.test.ts`). Drawn from `render/decorLooks.ts`
     (High: a few boxes per piece, Low/Phone: one box per big piece, both in the per-chunk furniture
-    batches, no new draws; Ultra: `interiorsHD` builders and materials, no new programs).
+    batches, no new draws; rugs and floor decals lie on the floor slab (`FLOOR_TOP`), civic halls have their
+    own floor colours (`LANDMARK_FLOORS`); Ultra: `interiorsHD` builders and materials, no new programs).
+    Nothing drawn outside may reach into a hall: the station's vault is built cut at the roof
+    (`vaultGeometry`; the whole cylinder's ribs were solid discs across the concourse, a black view).
   - `locations.ts` — picks buildings for stores, the bank, gun stores, dealerships, hospital and
     police station; CCTV cameras mounted inside.
   - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids).
@@ -371,8 +381,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   water jets, spray, steam, sinking-car bubbles / rings and the tank's muzzle flash and smoke; up to 4 pooled hose
   lines from the engine's pump panel; pure maths in `emergencyLook.ts`, `tests/emergencylook.test.ts`). Fire engine
   ("Bayview Fire, Engine 7") and ambulance ("Bayview Rescue") have their own models on every setting. Light bars
-  flash per service (`sirenFlash`: police red/blue, fire and ambulance red/white); on Ultra two pooled point lights
-  (`SirenLights`, always in the scene, intensity 0 when unused) light the street round the nearest two. Siren audio
+  flash per service (`sirenFlash`: police red/blue, fire and ambulance red/white); on Ultra two point lights
+  (`SirenLights`: the last two of the street-lamp pool, lent while a light bar is near; no lights of their own, as
+  two more would cost every lit pixel) light the street round the nearest two. Siren audio
   follows the nearest vehicle with `v.siren` (tone by service: `sirenTone`). Tank guns are a `gun` group (elevation,
   recoil on each shot); `vehicleLod` keeps instanced children (the track loop) live past `LOD_MID`.
 - Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:

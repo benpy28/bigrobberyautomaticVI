@@ -157,15 +157,58 @@ describe('level by distance', () => {
     expect(lodLevel(1, LOD_FAR + 1, true)).toBe(2);
   });
 
-  it('plain parts keep their sheen in steps (rubber dull, trim glossy), all on shared materials', () => {
-    const { restMaterial, LOD_MATERIALS } = L;
-    const tyre = restMaterial(0.82, 0);
-    const trim = restMaterial(0.35, 0.1);
-    const chrome = restMaterial(0.2, 0.9);
-    expect(tyre.roughness).toBeGreaterThan(0.8);
-    expect(trim.roughness).toBeLessThan(0.45);
-    expect(chrome.metalness).toBeGreaterThan(0.8);
-    for (const m of [tyre, trim, chrome]) expect(LOD_MATERIALS).toContain(m);
+  it('plain parts keep their own sheen per vertex, all on one shared material (one draw a template)', () => {
+    const { LOD_MATERIALS } = L;
+    const spec = SPECS.sedan;
+    const m = buildVehicle(spec, spec.colors[0], true);
+    const st = L.newLodState();
+    L.lodFrame();
+    L.applyLod(spec, m, st, 1, false, false);
+    const plain = st.proxyMeshes.filter((p) => p.material === LOD_MATERIALS[0]);
+    // one slot for the big plain parts, one for the small ones (left out far away)
+    expect(plain.length).toBeLessThanOrEqual(2);
+    expect(plain.length).toBeGreaterThan(0);
+    const rough = new Set<number>();
+    const metal = new Set<number>();
+    for (const p of plain) {
+      const a = p.geometry.attributes.carPbr;
+      expect(a.count).toBe(p.geometry.attributes.position.count);
+      for (let i = 0; i < a.count; i += 7) {
+        rough.add(a.array[i * 4]);
+        metal.add(a.array[i * 4 + 1]);
+      }
+    }
+    // rubber, trim and chrome keep different roughness and metalness
+    expect(rough.size).toBeGreaterThan(2);
+    expect(metal.size).toBeGreaterThan(1);
+    // far fewer slots than materials the live model draws with
+    const mats = new Set<unknown>();
+    m.root.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) mats.add((o as THREE.Mesh).material);
+    });
+    expect(st.proxyMeshes.length).toBeLessThan(18);
+    expect(mats.size).toBeGreaterThan(st.proxyMeshes.length);
+  });
+
+  it('far away the same slots draw only their big parts (a prefix of the same buffers, no extra draws)', () => {
+    const spec = SPECS.sedan;
+    const m = buildVehicle(spec, spec.colors[0], true);
+    const st = L.newLodState();
+    L.lodFrame();
+    L.applyLod(spec, m, st, 1, false, false);
+    const near = st.proxyMeshes.map((p) => ({ geo: p.geometry, n: p.geometry.index ? p.geometry.index.count : p.geometry.attributes.position.count }));
+    L.applyLod(spec, m, st, 2, false, false);
+    let shorter = 0;
+    st.proxyMeshes.forEach((p, i) => {
+      if (!p.visible) return;
+      const r = p.geometry.drawRange;
+      expect(p.geometry.attributes.position).toBe(near[i].geo.attributes.position);
+      if (r.count < near[i].n) shorter++;
+    });
+    expect(shorter).toBeGreaterThan(0);
+    // back near: the whole slot again
+    L.applyLod(spec, m, st, 1, false, false);
+    st.proxyMeshes.forEach((p, i) => expect(p.geometry).toBe(near[i].geo));
   });
 
   it('the merged copy of a parked car casts into the near shadow cascade only', () => {

@@ -307,6 +307,8 @@ export class CarBatcher {
       gattr.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('gcar', gattr);
       geo.boundingSphere = base.boundingSphere;
+      // (a far copy draws only its big parts: a prefix of the same buffers)
+      geo.setDrawRange(base.drawRange.start, base.drawRange.count);
     }
     const mesh = new THREE.InstancedMesh(geo, instancedView(mt), START_CAP);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);

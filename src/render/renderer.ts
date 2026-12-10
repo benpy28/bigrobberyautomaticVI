@@ -66,7 +66,7 @@ import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST,
 import { followStep } from './chaseFollow';
 import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
 import { newOwnCar, type OwnCar } from './taa';
-import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodInstancedProbes, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, type LodState } from './vehicleLod';
+import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodInstancedProbes, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, setLodNearCascade, type LodState } from './vehicleLod';
 import { boostGlows, BOX, CYL, GLASS as GLASS_MAT, glow, mat, SPHERE } from './materials';
 import { EmergencyFx, SirenLights } from './emergencyFx';
 import { recoilOffset, sirenFlash, sirenKind } from './emergencyLook';
@@ -227,6 +227,11 @@ export class GameRenderer {
   private kindRefs: KindRefs | null = null;
   /** Detailed car models (vehicleHD.ts) with their merged far copies (vehicleLod.ts). */
   private readonly carsHD: boolean;
+  /**
+   * Distant cars drawn from their kind's merged copy (vehicleLod.ts) and, on the desktop, instanced
+   * (carBatch.ts): Ultra's detailed models, and High's (a High car is ~20 meshes; a busy street ~100 cars).
+   */
+  private readonly carLod: boolean;
   /** Ultra: the instanced far copies of distant cars (null: every car draws its own meshes). */
   readonly carBatch: CarBatcher | null = null;
   /** Dev (console: `game.view.batchCars = false`): draw every car's own meshes, to compare. */
@@ -243,10 +248,13 @@ export class GameRenderer {
     this.budget = budget;
     // Phone budget: High's car models (and no streaming of the detailed ones).
     this.carsHD = this.ultra && budget.carsHD;
+    this.carLod = this.carsHD || quality === 'high';
+    // (High has one plain sun shadow map, no near cascade: a parked car's merged copy casts into it)
+    setLodNearCascade(this.ultra);
     if (this.carsHD && budget.streamVehicles) this.kindRefs = new KindRefs(budget.idleKinds);
-    // Desktop Ultra: distant cars' merged copies drawn instanced (carBatch.ts). Not with the phone
-    // budget, which frees a kind's templates when its last car goes.
-    if (this.carsHD && !this.kindRefs) {
+    // Desktop Ultra and High: distant cars' merged copies drawn instanced (carBatch.ts). Not with the
+    // phone budget, which frees a kind's templates when its last car goes.
+    if (this.carLod && !this.kindRefs) {
       this.carBatch = new CarBatcher();
       this.scene.add(this.carBatch.group);
     }
@@ -408,7 +416,7 @@ export class GameRenderer {
     crumb('world', { detail: 'lights, effects' });
     if (this.ultra) {
       this.setupLampLights();
-      this.sirenLights = new SirenLights(this.scene);
+      this.sirenLights = new SirenLights(this.lampLights.slice(-2));
     }
     this.emergencyFx = new EmergencyFx(this.ultra);
     this.emergencyFx.group.name = 'emergencyFx';
@@ -677,7 +685,7 @@ export class GameRenderer {
       const spec = SPECS[k];
       const m = buildVehicle(spec, spec.colors[0] ?? 0x888888, carHD);
       // The far-detail merged copy of each kind is built now, not on the road.
-      if (carHD) prepareTemplate(spec, m);
+      if (this.carLod) prepareTemplate(spec, m);
       if (m.cracked) cracked.add(m.cracked);
       if (carHD && !paint) {
         m.root.traverse((o) => {
@@ -1593,6 +1601,8 @@ export class GameRenderer {
       this.bars = damp(this.bars, this.cinematic ? 1 : 0, 3, frameDt);
       this.psky!.prepare(this.renderer);
       this.updateLampLights(this.sky.night, frameDt);
+      // After the lamps: the light bars near take two of their lights.
+      this.sirenLights?.commit(this.elapsed);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       if (w.kind === 'rain') this.nearRooms();
       const pv = sim.playerVehicle;
@@ -1721,6 +1731,11 @@ export class GameRenderer {
     for (let i = 0; i < n; i++) {
       const f = this.lampFade[i];
       this.lampLights[i].intensity = this.lampSlot[i] >= 0 ? 60 * on * f * f * (3 - 2 * f) : 0;
+    }
+    // The last two are lent to the light bars (SirenLights) while one is near: put them back each frame.
+    for (let i = n - 2; i < n; i++) {
+      this.lampLights[i].distance = LAMP_LIGHT_RANGE;
+      if (this.lampSlot[i] >= 0) this.lampPicked(i, this.lampSlot[i]);
     }
   }
   private lampV: LampView = { cx: 0, cz: 0, lx: 0, lz: 1, px: 0, pz: 0 };
@@ -2146,8 +2161,9 @@ export class GameRenderer {
       m.root.matrixWorldAutoUpdate = m.root.visible;
       if (!m.root.visible) continue;
       const parked = this.untouchedParked(v, m);
-      // Ultra: past ~70 m a car is drawn from a merged copy of its model (vehicleLod.ts).
-      if (this.carsHD) {
+      // Ultra and High: past LOD_MID a car is drawn from a merged copy of its model (vehicleLod.ts).
+      // (High: a damaged car keeps its own model: its panels are moved about in applyDamage)
+      if (this.carLod) {
         const st = (m.lod ??= newLodState());
         if (st.failed && !m.root.userData.farCast) {
           // No merged copy for this model: it stays in full detail at any distance, so it casts far too.
@@ -2158,7 +2174,7 @@ export class GameRenderer {
           // An untouched parked car is the same picture merged: from closer, and shadows near only.
           // (full detail while a door swings, or near one torn off: the merged copy has its doors shut)
           const doorLive = m.door?.shown || m.doorR?.shown || ((m.door?.open || m.doorR?.open) && camD < 120);
-          const lv = lodLevel(st.level, doorLive ? 0 : camD, parked);
+          const lv = lodLevel(st.level, doorLive || (!this.carsHD && (!pristine(v) || (m.body.userData.holes as unknown[] | undefined)?.length)) ? 0 : camD, parked);
           if (lv !== st.level || m.burnt !== st.burnt || parked !== st.nearShadow) applyLod(v.spec, m, st, lv, m.burnt, parked);
           // (dev: the draw census files each car under its level)
           m.root.name = st.level === 0 ? 'car0' : st.level === 1 ? 'car1' : 'car2';
@@ -2337,7 +2353,6 @@ export class GameRenderer {
       m.root.matrixWorldAutoUpdate = !same;
     }
     this.headPool?.commit(dt);
-    this.sirenLights?.commit(this.elapsed);
     cb?.commit();
     for (const [id, m] of this.vehicles) {
       if (seen.has(id)) continue;
@@ -2896,6 +2911,17 @@ export class GameRenderer {
  * anything with `geometry.userData.keepArrays` are left alone. Returns the bytes that will be freed.
  */
 /** Parts of 0.5 m and up cast into both cascades again (smaller ones stay near only). */
+/**
+ * High: nothing about the car shows damage (applyDamage moves and squashes High's panels, which the
+ * merged copy can't show): it may be drawn from its kind's merged copy.
+ */
+function pristine(v: import('../vehicle/vehicle').VehicleState): boolean {
+  const d = v.damage;
+  if (d.front !== 0 || d.rear !== 0 || d.left !== 0 || d.right !== 0 || v.glass !== 0 || v.flats !== 0 || v.tip !== 0) return false;
+  for (let i = 0; i < v.parts.length; i++) if (v.parts[i] !== 0) return false;
+  return true;
+}
+
 function bigCastersFar(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
   const s = new THREE.Vector3();

@@ -10,8 +10,8 @@
  *  - The hoses (`sim.services.hoses()`): a thin tube from the fire engine's pump panel to the nozzle in
  *    each firefighter's hands, lying on the ground between (emergencyLook.ts hosePoints), drawn as one
  *    instanced mesh of short segments.
- *  - Ultra: `SirenLights`, a fixed pair of point lights (the light count never changes, so no shader
- *    recompiles) that follow the nearest flashing light bars and take their colour.
+ *  - Ultra: `SirenLights`, two of the street lamps' pooled point lights borrowed while a light bar is near
+ *    (no lights of its own: the light count never changes) that follow the nearest flashing light bars.
  * Math.random is fine here: nothing in this file feeds back into the simulation.
  */
 import * as THREE from 'three';
@@ -417,9 +417,11 @@ const BLUE = new THREE.Color(0.12, 0.25, 1);
 const WHITE = new THREE.Color(1, 0.95, 0.9);
 
 /**
- * Ultra: a fixed pair of point lights for the nearest flashing light bars (offered each frame while
- * the cars are drawn); they take the flash's colour and throw it on the street and the walls round
- * the car. Never more, never fewer lights: the shaders never recompile for them.
+ * Ultra: two point lights for the nearest flashing light bars (offered each frame while the cars are
+ * drawn); they take the flash's colour and throw it on the street and the walls round the car. They are
+ * two of the street lamps' pooled lights, borrowed only while a light bar is near (`commit` runs after
+ * the lamps set theirs, and the lamps put them back each frame): two lights of their own made every lit
+ * program loop over two more point lights on every pixel, siren or not. The light count never changes.
  */
 export class SirenLights {
   readonly lights: THREE.PointLight[] = [];
@@ -431,14 +433,9 @@ export class SirenLights {
   private kinds: SirenKind[] = ['police', 'police'];
   private o = { a: 0, b: 0 };
 
-  constructor(scene: THREE.Object3D) {
-    for (let i = 0; i < 2; i++) {
-      const l = new THREE.PointLight(0xffffff, 0, 22, 2);
-      l.castShadow = false;
-      l.name = 'sirenLight';
-      this.lights.push(l);
-      scene.add(l);
-    }
+  /** `lights`: the two borrowed lamp lights. */
+  constructor(lights: THREE.PointLight[]) {
+    for (let i = 0; i < 2; i++) this.lights.push(lights[i]);
   }
 
   begin(): void {
@@ -461,12 +458,11 @@ export class SirenLights {
   commit(time: number): void {
     for (let i = 0; i < 2; i++) {
       const l = this.lights[i];
-      if (this.ids[i] < 0 || this.d[i] > 90) {
-        l.intensity = 0;
-        continue;
-      }
+      // No light bar near: the light stays its lamp's.
+      if (this.ids[i] < 0 || this.d[i] > 90) continue;
       sirenFlash(time, this.ids[i], this.kinds[i], this.o);
       l.position.set(this.x[i], this.y[i], this.z[i]);
+      l.distance = 22;
       if (this.o.a) l.color.copy(RED);
       else if (this.o.b) l.color.copy(this.kinds[i] === 'police' ? BLUE : WHITE);
       l.intensity = this.o.a || this.o.b ? 55 : 0;
