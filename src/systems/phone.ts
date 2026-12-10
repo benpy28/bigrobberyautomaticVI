@@ -21,6 +21,7 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
+import { refOfAction } from './tracking';
 import { distanceText, GUIDE_GROUPS, guideList, nearestPlaces, type GuideEntry, type NearPlace } from './guide';
 
 type AppId = 'guide' | 'home' | 'record' | 'stats' | 'loopr' | 'rail' | 'jobs' | 'bank' | 'homes' | 'news' | 'settings' | 'bag' | 'contacts' | 'plans';
@@ -350,9 +351,14 @@ export class Phone {
       case 'plans': {
         const plans = this.app === 'plans';
         const rows = plans ? this.sim.planRows() : this.sim.contactRows();
-        const verb = (a: string | null) => (!a ? '' : a.startsWith('mark') ? 'Enter: mark it' : a.startsWith('drop') ? 'Enter: give it up' : a.startsWith('buy') || a.startsWith('getaway') ? 'Enter: buy' : 'Enter');
+        // The row being tracked (tracking.ts) says so; Enter on it stops tracking.
+        const tracked = (a: string | null) => {
+          const ref = refOfAction(a);
+          return !!ref && this.sim.waypoint?.ref === ref;
+        };
+        const verb = (a: string | null) => (!a ? '' : tracked(a) ? 'Enter: stop tracking' : a.startsWith('mark') ? 'Enter: track it' : a.startsWith('drop') ? 'Enter: give it up' : a.startsWith('buy') || a.startsWith('getaway') ? 'Enter: buy' : 'Enter');
         this.screen.innerHTML = `<div class="ph-title">${plans ? 'Plans' : 'Contacts'}</div><div class="jobs">${rows
-          .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''}" data-i="${i}"><em>${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
+          .map((r, i) => `<div class="job ${i === this.scroll ? 'sel' : ''} ${r.shady ? 'shady' : ''} ${tracked(r.action) ? 'tracking' : ''}" data-i="${i}"><em>${tracked(r.action) ? 'TRACKING ✓ · ' : ''}${r.tag}</em><b>${r.title}</b><span>${r.detail}</span>${i === this.scroll && r.action ? `<i>${verb(r.action)}</i>` : ''}</div>`)
           .join('') || `<div class="ph-empty">${plans ? 'Nothing planned.' : 'Nobody to call.'}</div>`}</div>`;
         hint.textContent = '↑↓ choose · Enter · ⌫ back';
         break;
@@ -401,10 +407,13 @@ export class Phone {
       if (k === 'ArrowUp') this.scroll = Math.max(0, this.scroll - 1);
       const p = this.guidePlaces[this.scroll];
       if (k === 'Enter' && p) {
-        const w = this.sim.waypoint;
-        // The waypoint is UI state (simulation.ts setWaypoint): set straight away, like the map does.
-        if (w && w.x === p.x && w.z === p.z) this.sim.clearWaypoint();
-        else this.sim.setWaypoint(p.x, p.z, p.label);
+        // The waypoint is UI state (simulation.ts track / clearWaypoint): set straight away, like the map does.
+        const e = this.guideOpen;
+        if (this.guideTracking(e, p)) this.sim.clearWaypoint();
+        else {
+          this.sim.clearWaypoint();
+          this.sim.track(p.ref ?? `guide:${e.id}`, p.x, p.z, p.label);
+        }
       }
       return;
     }
@@ -421,6 +430,14 @@ export class Phone {
     }
   }
 
+  /** Is this Guide place the one being tracked? */
+  private guideTracking(e: GuideEntry, p: NearPlace): boolean {
+    const w = this.sim.waypoint;
+    if (!w) return false;
+    // An activity's place (a heist, a den...) moves with its steps: the ref says it; else the same place.
+    return p.ref ? w.ref === p.ref : w.ref === `guide:${e.id}` && w.label === p.label;
+  }
+
   /** The Guide's screen: the grouped list, or one entry with its nearest places. */
   private guideScreen(): string {
     const sim = this.sim;
@@ -433,11 +450,10 @@ export class Phone {
     const esc = (t: string) => t.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]!);
     const e = this.guideOpen;
     if (e) {
-      const w = sim.waypoint;
       const places = this.guidePlaces
         .map((p, i) => {
-          const on = !!w && w.x === p.x && w.z === p.z;
-          const act = i === this.scroll ? (on ? 'Enter: clear' : 'Enter: waypoint') : on ? '⚑' : '';
+          const on = this.guideTracking(e, p);
+          const act = i === this.scroll ? (on ? 'Enter: stop tracking' : 'Enter: track') : on ? 'TRACKING ✓' : '';
           return `<div class="job gd-place ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${distanceText(p.dist)}${p.note ? ` · ${esc(p.note)}` : ''}</em><b>${esc(p.label)}</b>${act ? `<i>${act}</i>` : ''}</div>`;
         })
         .join('');

@@ -29,6 +29,8 @@ export interface MapPlace {
   dim?: boolean;
   /** Its name (a waypoint set on it is called this). */
   name?: string;
+  /** An activity's place (tracking.ts ref): picking it on the map tracks the activity. */
+  ref?: string;
 }
 
 export interface ShownPlace extends MapPlace {

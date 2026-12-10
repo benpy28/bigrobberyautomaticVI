@@ -32,6 +32,8 @@ export interface GuidePlace {
   label: string;
   /** A short state note ("open now", "opens 22:00", "cased"). */
   note?: string;
+  /** The activity it belongs to (tracking.ts ref: `heist:2`...): tracking it follows the activity's steps. */
+  ref?: string;
 }
 
 export interface GuideEntry {
@@ -44,6 +46,8 @@ export interface GuideEntry {
   where?: (sim: Simulation) => GuidePlace[];
   /** Where it lives when it has no place on the map. */
   noPlace?: string;
+  /** The objective line's next step while you track one of its places ("Case it: ..."). */
+  step?: string;
 }
 
 const district = (sim: Simulation, x: number, z: number) => sim.city.districtAt(x, z).name;
@@ -106,12 +110,12 @@ export const GUIDE: readonly GuideEntry[] = [
     noPlace: 'Phone > Jobs',
   },
   {
-    id: 'storeRobbery', group: 'money', title: 'Rob a store',
+    id: 'storeRobbery', group: 'money', title: 'Rob a store', step: 'Gun out, hold E at the counter',
     how: ['Gun out, stand at the counter and hold E: the clerk empties the till (cash at once).', 'CCTV and anyone inside can report you: about 2 stars. Shoot the camera first.', 'The same store can be hit again after a couple of minutes.'],
     where: (s) => locs(s, 'store'),
   },
   {
-    id: 'bankJob', group: 'money', title: 'Rob the bank',
+    id: 'bankJob', group: 'money', title: 'Rob the bank', step: 'Gun out, hold E at the counter (12 s)',
     how: ['Gun out, hold E at the counter for 12 s: $7,000-9,000.', 'Almost 3 stars at once. The take is hot money: it is only yours once you lose the stars.', 'Arrested or killed first and it is gone.'],
     where: (s) => locs(s, 'bank'),
   },
@@ -126,7 +130,7 @@ export const GUIDE: readonly GuideEntry[] = [
     noPlace: 'Anyone walking or standing about',
   },
   {
-    id: 'looting', group: 'money', title: 'Tills & safes',
+    id: 'looting', group: 'money', title: 'Tills & safes', step: 'Hold E at the safe',
     how: ['Hold E at a till behind a shop counter or at a safe: robbery if anyone sees, burglary in a flat (someone is sometimes home).', 'Armoured vans (green dots on the minimap) carry a lot, and armed guards.'],
     where: (s) => s.city.loot.filter((t) => t.kind === 'safe').map((t) => ({ x: t.x, z: t.z, label: 'Safe', note: district(s, t.x, t.z) })),
   },
@@ -136,43 +140,43 @@ export const GUIDE: readonly GuideEntry[] = [
     noPlace: 'Phone > Contacts (call to set up a meet)',
   },
   {
-    id: 'pawn', group: 'money', title: 'Pawn shops',
+    id: 'pawn', group: 'money', title: 'Pawn shops', step: 'T at the counter to sell',
     how: ['T at the counter: they buy any catch or valuable in your bag (fish 40%, valuables 60%).', 'Six cheap second-hand things for sale, a new lot every day.'],
     where: (s) => locs(s, 'pawn'),
   },
   {
-    id: 'bank', group: 'money', title: 'Bank & ATMs',
+    id: 'bank', group: 'money', title: 'Bank & ATMs', step: 'Hold E at the ATM',
     how: ['Money in the bank is safe if you are arrested or killed; cash on you is not.', 'Hold E at an ATM to bank all your cash, or use Phone > Bank while standing at one.', 'ATMs are inside stores and the bank.'],
     where: (s) => s.city.machines.filter((m) => m.kind === 'atm').map((m) => ({ x: m.x, z: m.z, label: 'ATM', note: district(s, m.x, m.z) })),
   },
   // ------------------------------------------------------------------ activities
   {
-    id: 'contracts', group: 'activities', title: 'Hit contracts',
+    id: 'contracts', group: 'activities', title: 'Hit contracts', step: 'Ask the handler for work (T)',
     how: ['Three handlers in three dens. T at the handler twice to take a contract.', 'Better tiers open as you finish contracts. The target is marked once you have seen them.', 'Paid only back at the same den, with no stars.'],
-    where: (s) => s.contracts.dens.map((d) => ({ x: d.x, z: d.z, label: `${d.name} (${d.handler})`, note: `tier ${d.tier}` })),
+    where: (s) => s.contracts.dens.map((d, i) => ({ x: d.x, z: d.z, label: `${d.name} (${d.handler})`, note: `tier ${d.tier}`, ref: `den:${i}` })),
   },
   {
-    id: 'carOrders', group: 'activities', title: 'Car orders & chop shops',
+    id: 'carOrders', group: 'activities', title: 'Car orders & chop shops', step: 'In the car, stop at the door and hold E',
     how: ['Orders (a kind of car in a colour) come by text: find one, bring it in clean.', 'Stop in front of the chop shop door in it and hold E. Hot plates pay half.', 'Any other car strips for a little. Shut while you are wanted.'],
-    where: (s) => s.chop.shops.map((c) => ({ x: c.x, z: c.z, label: c.name, note: district(s, c.x, c.z) })),
+    where: (s) => s.chop.shops.map((c, i) => ({ x: c.x, z: c.z, label: c.name, note: district(s, c.x, c.z), ref: `chop:${i}` })),
   },
   {
-    id: 'races', group: 'activities', title: 'Street races',
+    id: 'races', group: 'activities', title: 'Street races', step: 'Pull up in a car, hold E (22:00-04:00)',
     how: ['22:00 to 04:00 at two meets. Pull up in a car and hold E to pay in.', 'Follow the flares through the checkpoints; the winner takes the pot.', 'A patrol that spots the crowd breaks it up: your entry is lost.'],
-    where: (s) => s.races.meets.map((m) => ({ x: m.x, z: m.z, label: m.name, note: isRaceHour(Math.floor(s.hour)) ? 'open now' : `opens ${hourText(22)}` })),
+    where: (s) => s.races.meets.map((m, i) => ({ x: m.x, z: m.z, label: m.name, note: isRaceHour(Math.floor(s.hour)) ? 'open now' : `opens ${hourText(22)}`, ref: `race:${i}` })),
   },
   {
-    id: 'heists', group: 'activities', title: 'Heists',
+    id: 'heists', group: 'activities', title: 'Heists', step: 'Case it: hang by the door, gun away',
     how: ['Case the place first: stand by the door or inside, gun away, no stars, for about 25 s.', 'Phone > Plans then shows the plan and prep (drill, thermal charge, a getaway car).', 'Blind: three guards and the alarm at once. The take is hot money; bank-job stars.'],
-    where: (s) => s.heists.targets.map((t) => ({ x: t.doorX, z: t.doorZ, label: t.name, note: s.heists.cased.has(t.kind) ? 'cased' : 'not cased yet' })),
+    where: (s) => s.heists.targets.map((t, i) => ({ x: t.doorX, z: t.doorZ, label: t.name, note: s.heists.cased.has(t.kind) ? 'cased' : 'not cased yet', ref: `heist:${i}` })),
   },
   {
-    id: 'fishing', group: 'activities', title: 'Fishing',
+    id: 'fishing', group: 'activities', title: 'Fishing', step: 'Face the water, gun away, hold E to cast',
     how: ['Buy a rod and bait at a bait & tackle shop. Gun away, face the water from a quay, bank, the pier or the beach, hold E to cast.', 'When it bites, press E quickly. Worms for fresh water, lures for the bay.', 'Eat the catch, or sell it at the fish market (full price) or a pawn shop.'],
     where: (s) => [...locs(s, 'tackle', (n) => `${n} (bait & tackle)`), ...fishingSpots(s, s.px, s.pz)],
   },
   {
-    id: 'fishmarket', group: 'activities', title: 'Fish market',
+    id: 'fishmarket', group: 'activities', title: 'Fish market', step: 'T at the counter to sell your catch',
     how: ['T at the counter: pays full price for every fish in your bag.'],
     where: (s) => locs(s, 'fishmarket'),
   },
@@ -192,33 +196,33 @@ export const GUIDE: readonly GuideEntry[] = [
     where: (s) => (s.city.base ? [{ x: (s.city.base.yard.minX + s.city.base.yard.maxX) / 2, z: s.city.base.yard.minZ - 8, label: 'Fort Bayview', note: 'no entry' }] : []),
   },
   {
-    id: 'fun', group: 'activities', title: 'Arcade & jukebox',
+    id: 'fun', group: 'activities', title: 'Arcade & jukebox', step: 'Hold E to play ($1)',
     how: ['Hold E at an arcade cabinet ($1) to play Rail Dash, or at a jukebox ($1) for music.', 'Found in diners and clubs.'],
     where: (s) => s.city.machines.filter((m) => m.kind === 'arcade' || m.kind === 'jukebox').map((m) => ({ x: m.x, z: m.z, label: m.kind === 'arcade' ? 'Arcade cabinet' : 'Jukebox', note: district(s, m.x, m.z) })),
   },
   // ------------------------------------------------------------------ shops & services
   {
-    id: 'stores', group: 'shops', title: 'Corner shops',
+    id: 'stores', group: 'shops', title: 'Corner shops', step: 'T at the counter to shop',
     how: ['T at the counter (gun away) to shop: food, drink, first aid, the disguise kit, the police scanner, repair kits.', 'Buys go in your bag. A pump at the kerb outside: stop by it and hold E for fuel.'],
     where: (s) => locs(s, 'store'),
   },
   {
-    id: 'gunstores', group: 'shops', title: 'Gun stores',
+    id: 'gunstores', group: 'shops', title: 'Gun stores', step: 'T at the counter to shop',
     how: ['T at the counter for guns, ammo and armour. A new gun goes on the first free key (1-9).', 'Your locker is in every gun store (T at the locker); guns you do not carry wait there.'],
     where: (s) => locs(s, 'gunstore'),
   },
   {
-    id: 'dealers', group: 'shops', title: 'Car dealers & body shop',
+    id: 'dealers', group: 'shops', title: 'Car dealers & body shop', step: 'T to buy; in a car, stop outside and hold E to fix it',
     how: ['T at the counter to buy a car.', 'Body shop: drive up to the dealer, stop and hold E ($400): repair, respray and new plates (a reported car is off the list).', "They won't touch a police car."],
     where: (s) => locs(s, 'dealership'),
   },
   {
-    id: 'food', group: 'shops', title: 'Food & rest',
+    id: 'food', group: 'shops', title: 'Food & rest', step: 'Hold E at the counter for a meal',
     how: ['Hunger and tiredness only slow you (no damage). Eat from your bag, or hold E at a diner counter for a hot meal ($18).', 'Coffee and snack machines in stores ($3). Sleep in your own bed to rest.'],
     where: (s) => s.diners.map((d) => ({ x: d.x, z: d.z, label: 'Diner', note: district(s, d.x, d.z) })),
   },
   {
-    id: 'homes', group: 'shops', title: 'Homes, sleep & saving',
+    id: 'homes', group: 'shops', title: 'Homes, sleep & saving', step: 'Buy it in Phone > Homes',
     how: ['Phone > Homes to buy a flat. Hold E beside your bed: sleep 8 hours, heal and save (not while wanted).', 'Every home you own shares one stash (I, inside).'],
     where: (s) => s.homeListings().map((l) => {
       const b = s.city.buildings[l.building];
@@ -231,18 +235,18 @@ export const GUIDE: readonly GuideEntry[] = [
     noPlace: 'I / Tab, or Phone > Bag',
   },
   {
-    id: 'hospital', group: 'shops', title: 'Hospital',
+    id: 'hospital', group: 'shops', title: 'Hospital', step: 'Hold E at the entrance',
     how: ['Hurt? Hold E at the entrance to see a doctor ($150, full health; not while wanted).', 'Killed, you wake up at the hospital.'],
     where: (s) => locs(s, 'hospital'),
   },
   // ------------------------------------------------------------------ getting around
   {
-    id: 'cars', group: 'around', title: 'Cars',
+    id: 'cars', group: 'around', title: 'Cars', step: 'Stop by the pump, hold E',
     how: ['F at a car to get in. Parked cars need hot-wiring (a few seconds); someone driving must be nearly stopped and gets dragged out.', 'Stealing in sight of anyone is reported. Driving fast is never a crime; running people over is.', 'Out of fuel? A pump outside any corner shop.'],
     where: (s) => s.pumps.map((p) => ({ x: p.x, z: p.z, label: 'Fuel pump', note: district(s, p.x, p.z) })),
   },
   {
-    id: 'bus', group: 'around', title: 'Buses & the cable car',
+    id: 'bus', group: 'around', title: 'Buses & the cable car', step: 'Wait, F to board a stopped bus',
     how: ['Wait at a stop; F boards a stopped bus ($3) or the cable car ($8), gun away. F again to get off when it stops.', 'Wanted at 3+ stars, drivers may refuse you; police who see you aboard have it stopped.'],
     where: (s) => {
       const cr = s.city.roadsX[CABLE_CAR_ROAD];
@@ -251,12 +255,12 @@ export const GUIDE: readonly GuideEntry[] = [
     },
   },
   {
-    id: 'metro', group: 'around', title: 'Metro',
+    id: 'metro', group: 'around', title: 'Metro', step: 'F at the entrance',
     how: ['F at a station entrance rides to the next station ($3).', 'Underground nobody sees you, but police who watched you go down search there.'],
     where: (s) => s.metroStations.map((m) => ({ x: m.x, z: m.z, label: `${m.name} station`, note: district(s, m.x, m.z) })),
   },
   {
-    id: 'boats', group: 'around', title: 'Boats',
+    id: 'boats', group: 'around', title: 'Boats', step: 'F to take it',
     how: ['Jet skis and speedboats are moored on every canal, the river, the lakes and off the beach. F to take one (theft if seen).', 'Get off with F by a quay or bank. Boats pass under the bridges; at 3+ stars the water police come out.'],
     where: (s) => {
       const out: GuidePlace[] = [];
@@ -268,12 +272,12 @@ export const GUIDE: readonly GuideEntry[] = [
     },
   },
   {
-    id: 'swimming', group: 'around', title: 'Swimming',
+    id: 'swimming', group: 'around', title: 'Swimming', step: 'Walk in to swim',
     how: ['Walk into the water to swim; Shift for a faster crawl. Nobody drowns, but you cannot use a gun.', 'E or Space by a quay or bank climbs out. Officers cannot cuff a swimmer.'],
     where: (s) => fishingSpots(s, s.px, s.pz).map((p) => ({ ...p, note: 'way in' })),
   },
   {
-    id: 'roofs', group: 'around', title: 'Roofs',
+    id: 'roofs', group: 'around', title: 'Roofs', step: 'Hold E to climb',
     how: ['Hold E at a fire escape to climb; roofs are walkable. Falling off hurts.', 'A good place to lie low, but a helicopter sees you up there, and police wait at the ladder.'],
     where: (s) => s.fireEscapes.map((e) => ({ x: e.x, z: e.z, label: 'Fire escape', note: district(s, e.x, e.z) })),
   },

@@ -116,7 +116,7 @@ export class ChopRun {
       if (this.nextOrder <= 0 && s.wanted.stars === 0 && !s.death) {
         this.order = makeOrder(this.rng, s.curbSpotList(), { x: s.px, z: s.pz }, (x, z) => s.city.districtAt(x, z).name);
         this.seen = false;
-        if (this.order) s.notify(`Text from ${this.shops[0]?.name ?? 'the chop shop'}: "Need a ${orderText(this.order)}. One's parked in ${this.order.district}. Bring it in clean."`);
+        if (this.order) s.notify(`Text from ${this.shops[0]?.name ?? 'the chop shop'}: "Need a ${orderText(this.order)}. One's parked in ${this.order.district}. Bring it in clean." Track it: Phone > Contacts.`);
         else this.nextOrder = 30;
       }
       return;

@@ -55,6 +55,7 @@ import {
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
 import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
+import { activityObjective as trackedObjective, type Objective, trackedStep, waypointDone } from '../systems/tracking';
 import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, hotwireTime, breakInHasGlass, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext, Hazard } from '../ai/context';
 import { createTrafficBrain, spawnPose, stepTraffic, TrafficBrain } from '../ai/traffic';
@@ -271,7 +272,7 @@ export interface SaveData {
   /** Stolen goods still too hot for a pawn shop: item id -> seconds left. */
   hotGoods?: Record<string, number>;
   /** The waypoint you set (map / Guide). */
-  waypoint?: { x: number; z: number; label: string } | null;
+  waypoint?: { x: number; z: number; label: string; ref?: string } | null;
 }
 
 /** What each machine does (HUD prompt). */
@@ -7387,7 +7388,8 @@ export class Simulation {
     this.heists.load(d.heists);
     for (const [id, left] of Object.entries(d.hotGoods ?? {})) if (typeof left === 'number' && left > 0) this.hotGoods.set(id, this.time + left);
     const w = d.waypoint;
-    if (w && typeof w.x === 'number' && typeof w.z === 'number') this.setWaypoint(w.x, w.z, String(w.label ?? ''));
+    if (w && typeof w.x === 'number' && typeof w.z === 'number') this.setWaypoint(w.x, w.z, String(w.label ?? ''), typeof w.ref === 'string' ? w.ref : undefined);
+    this.lastContract = this.contracts.contract;
     this.ensureSidearm();
   }
 
@@ -7791,34 +7793,68 @@ export class Simulation {
     return this.activityObjective()?.label ?? '';
   }
 
-  /** The active activity's objective (contracts first), else a place you marked in the phone. */
-  activityObjective(): { label: string; x: number; z: number; marker: boolean; subtle: boolean } | null {
-    const c = this.contracts.objective() ?? this.races.objective() ?? this.heists.objective() ?? this.streetEvents.objective() ?? this.fence.objective() ?? this.chop.objective();
-    if (c) return c;
-    const w = this.waypoint;
-    if (w) return { label: `${w.label} (${Math.round(dist(w.x, w.z, this.px, this.pz))} m)`, x: w.x, z: w.z, marker: true, subtle: false };
-    return null;
+  /**
+   * The activity objective: what you're doing right now, else what you picked last (the waypoint, as its
+   * next step), else any other activity (tracking.ts has the order and the step lines).
+   */
+  activityObjective(): Objective | null {
+    return trackedObjective(this);
   }
 
   /**
-   * The one waypoint: a place picked in the phone (Contacts, the Guide) or on the full map (M); cleared
-   * when you get within 10 m. UI state only (nothing in the game reads it), so the phone and the map set it
-   * directly with setWaypoint / clearWaypoint, even while the game is paused.
+   * The one waypoint: what you picked last in the phone (Contacts, Plans, the Guide), a ping on the full
+   * map (M), or a contract you just took. `ref` ties it to an activity (tracking.ts: `heist:2`, `den:0`...):
+   * the line shows its next step and the marker follows it. Places let go within 10 m, activities when
+   * they move on. UI state only (nothing in the game reads it), so the phone and the paused map set it
+   * directly with setWaypoint / clearWaypoint.
    */
-  waypoint: { x: number; z: number; label: string } | null = null;
+  waypoint: { x: number; z: number; label: string; ref?: string } | null = null;
 
-  setWaypoint(x: number, z: number, label: string): void {
+  setWaypoint(x: number, z: number, label: string, ref?: string): void {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    this.waypoint = { x, z, label: label || 'Waypoint' };
+    this.waypoint = { x, z, label: label || 'Waypoint', ...(ref ? { ref } : {}) };
   }
 
   clearWaypoint(): void {
     this.waypoint = null;
   }
 
+  /** Track a phone row's thing (`heist:2`...): again on the same one stops tracking it. */
+  track(ref: string, x: number, z: number, label: string): void {
+    if (this.waypoint?.ref === ref) {
+      this.waypoint = null;
+      this.notify(`Stopped tracking ${label}`);
+      return;
+    }
+    this.setWaypoint(x, z, label, ref);
+    const step = trackedStep(this, ref);
+    this.notify(`Tracking: ${step ? step.label : label}`);
+  }
+
+  private lastContract: unknown = null;
+
   private stepWaypoint(): void {
+    // A contract you've just taken is what you're on now.
+    const c = this.contracts.contract;
+    if (c && c !== this.lastContract) {
+      const o = this.contracts.objective();
+      if (o) this.setWaypoint(o.x, o.z, c.name, 'contract');
+    }
+    this.lastContract = c;
     const w = this.waypoint;
-    if (w && dist(w.x, w.z, this.px, this.pz) < 10) this.waypoint = null;
+    if (!w) return;
+    if (waypointDone(this)) {
+      this.waypoint = null;
+      return;
+    }
+    // The marker follows the activity's next step (the heist's door, then its safe...).
+    if (w.ref) {
+      const t = trackedStep(this, w.ref);
+      if (t) {
+        w.x = t.x;
+        w.z = t.z;
+      }
+    }
   }
 
   /** The phone's Contacts app: one row per contact / place (activities add theirs). */
@@ -7830,8 +7866,9 @@ export class Simulation {
       rows.push({
         tag: c.done ? 'CONTRACT · DONE' : `CONTRACT · TIER ${c.tier}`, title: c.name,
         detail: c.done ? `Collect from ${den.handler} at ${den.name} (${den.district}) with no stars` : describeContract(c),
-        action: c.done ? `mark:den:${c.den}` : 'drop:contract', shady: true,
+        action: c.done ? `mark:den:${c.den}` : 'mark:contract', shady: true,
       });
+      if (!c.done) rows.push({ tag: 'CONTRACT', title: 'Give up the contract', detail: 'The handler will find someone else.', action: 'drop:contract', shady: true });
     }
     const goods = this.player.pack.filter((x) => STOLEN.has(x.id)).reduce((a, x) => a + x.n, 0);
     rows.push({
@@ -7840,7 +7877,8 @@ export class Simulation {
       action: 'call:fence', shady: true,
     });
     const o = this.chop.order;
-    if (o) rows.push({ tag: 'ORDER', title: `A ${orderText(o)}`, detail: `One's parked in ${o.district}. Any ${orderText(o)} will do: bring it in clean. Hot plates pay half.`, action: 'drop:order', shady: true });
+    if (o) rows.push({ tag: 'ORDER', title: `A ${orderText(o)}`, detail: `One's parked in ${o.district}. Any ${orderText(o)} will do: bring it in clean. Hot plates pay half.`, action: 'mark:order', shady: true });
+    if (o) rows.push({ tag: 'ORDER', title: 'Give up the order', detail: 'Another one will come by text later.', action: 'drop:order', shady: true });
     this.chop.shops.forEach((sh, i) => {
       const busy = this.chop.strip[i] > 0;
       rows.push({ tag: 'CHOP SHOP', title: sh.name, detail: `${this.city.districtAt(sh.x, sh.z).name}. Orders by text; strips any car for parts${busy ? ` (full for ${Math.ceil(this.chop.strip[i] / 60)} min)` : ''}. Not while you're wanted.`, action: `mark:chop:${i}`, shady: true });
@@ -7864,35 +7902,29 @@ export class Simulation {
     return this.heists.planRows();
   }
 
-  /** A Contacts row was picked (phone): `mark:den:N` marks a place, `drop:contract` gives the contract up. */
+  /**
+   * A Contacts / Plans row was picked (phone): `mark:<ref>` tracks it (tracking.ts; again: stops),
+   * `drop:contract` / `drop:order` give it up, `call:fence`, and the heist prep.
+   */
   private activityAction(id: string): void {
     const [verb, what, n] = id.split(':');
-    if (verb === 'mark' && what === 'den') {
-      const den = this.contracts.dens[Number(n)];
-      if (den) {
-        this.waypoint = { x: den.x, z: den.z, label: `${den.name}, ${den.handler}` };
-        this.notify(`${den.name} marked`);
-      }
-    } else if (verb === 'mark' && what === 'chop') {
-      const sh = this.chop.shops[Number(n)];
-      if (sh) {
-        this.waypoint = { x: sh.x, z: sh.z, label: sh.name };
-        this.notify(`${sh.name} marked`);
-      }
-    } else if (verb === 'mark' && what === 'heist') {
-      const t = this.heists.targets[Number(n)];
-      if (t) {
-        this.waypoint = { x: t.doorX, z: t.doorZ, label: t.name };
-        this.notify(`${t.name} marked`);
-      }
+    const i = Number(n);
+    if (verb === 'mark') {
+      const ref = n === undefined ? what : `${what}:${n}`;
+      const den = what === 'den' ? this.contracts.dens[i] : undefined;
+      const sh = what === 'chop' ? this.chop.shops[i] : undefined;
+      const t = what === 'heist' ? this.heists.targets[i] : undefined;
+      const m = what === 'race' ? this.races.meets[i] : undefined;
+      const at = den ? { x: den.x, z: den.z, label: `${den.name}, ${den.handler}` }
+        : sh ? { x: sh.x, z: sh.z, label: sh.name }
+        : t ? { x: t.doorX, z: t.doorZ, label: t.name }
+        : m ? { x: m.x, z: m.z, label: m.name }
+        : what === 'contract' && this.contracts.contract ? { ...this.contracts.objective()!, label: this.contracts.contract.name }
+        : what === 'order' && this.chop.order ? { ...this.chop.objective()!, label: `the ${orderText(this.chop.order)}` }
+        : null;
+      if (at) this.track(ref, at.x, at.z, at.label);
     } else if (this.heists.action(verb, what)) {
       // Prep bought (Plans app).
-    } else if (verb === 'mark' && what === 'race') {
-      const m = this.races.meets[Number(n)];
-      if (m) {
-        this.waypoint = { x: m.x, z: m.z, label: m.name };
-        this.notify(`${m.name} marked`);
-      }
     } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
     else if (verb === 'drop' && what === 'order') this.chop.drop();
     else if (verb === 'call' && what === 'fence') this.fence.call();

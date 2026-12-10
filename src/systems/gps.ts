@@ -1,6 +1,7 @@
 /**
  * GPS route to the waypoint along the traffic graph (pure; tests/guide.test.ts). The minimap draws it
- * while you drive. A* over a few hundred junctions: `GpsRoute` recomputes at most every REROUTE seconds.
+ * to whatever the maps point at. A* over a few hundred junctions: `GpsRoute` recomputes at most every REROUTE
+ * seconds (at once for a new target).
  */
 import type { WaypointGraph } from '../world/graph';
 
@@ -41,7 +42,8 @@ export class GpsRoute {
       this.wx = NaN;
       return this.pts;
     }
-    if (w.x !== this.wx || w.z !== this.wz || now - this.at >= REROUTE) {
+    // A new target (moved over 30 m: a walking contract target only re-routes on the clock).
+    if (!(Math.hypot(w.x - this.wx, w.z - this.wz) <= 30) || now - this.at >= REROUTE) {
       this.pts = gpsRoute(graph, px, pz, w.x, w.z);
       this.at = now;
       this.wx = w.x;
@@ -49,4 +51,12 @@ export class GpsRoute {
     } else if (this.pts.length) this.pts[0] = { x: px, z: pz };
     return this.pts;
   }
+}
+
+/** No route once you're this close (m), or well inside the target's zone. */
+export const GPS_DONE = 25;
+
+export function routeWanted(px: number, pz: number, t: { x: number; z: number; area?: number } | null): boolean {
+  if (!t) return false;
+  return Math.hypot(t.x - px, t.z - pz) > Math.max(GPS_DONE, (t.area ?? 0) * 0.6);
 }
