@@ -297,7 +297,8 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
   h.sweep += dt;
   const py = intel.playerY ?? city.groundHeight(player.x, player.z);
   const pSpeed = Math.hypot(player.vx, player.vz);
-  const los = heliCanSee(h, city, player.x, py, player.z, player.onFoot, pSpeed, !!intel.hidden || !player.alive);
+  const los = heliCanSee(h, city, player.x, py, player.z, player.onFoot, pSpeed, !!intel.hidden || !player.alive)
+    && !(intel.smoke?.(h.x, h.y - 1.5, h.z, player.x, py + 1.2, player.z) ?? false);
   h.los = los;
   const lightOn = dist(h.lightX, h.lightZ, player.x, player.z);
   h.seesPlayer = false;

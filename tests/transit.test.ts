@@ -75,5 +75,5 @@ describe('riding the bus', () => {
     sim.step({ ...emptyInput(), interact: true }, DT);
     expect(sim.riding).toBeNull();
     expect(dist(sim.player.x, sim.player.z, bus.x, bus.z)).toBeGreaterThan(1.5);
-  }, 30000);
+  }, 180000); // ~23 s alone; past 30 s in a full parallel run
 });

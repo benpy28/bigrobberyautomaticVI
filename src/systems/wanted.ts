@@ -41,7 +41,11 @@ export type Crime =
   | 'disorderly'
   | 'trespass'
   | 'burglary'
-  | 'vandalism';
+  | 'vandalism'
+  /** A grenade, sticky bomb, firebomb or flashbang (throwables.ts): seen or heard going off. */
+  | 'explosives'
+  /** Smoke thrown in front of the police, seen (throwables.ts). */
+  | 'obstruction';
 
 export const CRIME_HEAT: Record<Crime, number> = {
   gunfire: 6,
@@ -84,6 +88,10 @@ export const CRIME_HEAT: Record<Crime, number> = {
   burglary: 18,
   /** Shooting out a CCTV camera, smashing a parked car's windows: not a star on its own. */
   vandalism: 5,
+  /** A thrown explosive or firebomb going off: more than a shot, still a chase crime (its victims count on their own). */
+  explosives: 12,
+  /** Smoke laid in front of officers. */
+  obstruction: 6,
 };
 
 /** Heat needed for each star: index = stars. */
@@ -115,6 +123,7 @@ export const HIGH_STAR_RAISE_GAP = 30;
 export const CHASE_CRIMES: ReadonlySet<Crime> = new Set<Crime>([
   'policeRammed', 'recklessCollision', 'evadingPolice', 'stolenVehicle', 'pedHit', 'carTheft', 'carjack',
   'brandishing', 'gunfire', 'trafficViolation', 'theft', 'mugging', 'assault', 'disorderly', 'trespass', 'vandalism',
+  'explosives', 'obstruction',
 ]);
 
 /**

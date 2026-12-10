@@ -9,6 +9,7 @@
  */
 import { Matrix4, OrthographicCamera, PerspectiveCamera, Vector3, Light, type Object3D, type Frustum } from 'three';
 import { SunLightShadow } from 'three/examples/jsm/lights/SunLightShadow.js';
+import { SHADOW_ONLY_LAYER, SHADOW_ONLY_NEAR_LAYER } from './portalCull';
 
 const orient = new Matrix4();
 const viewToLight = new Matrix4();
@@ -67,11 +68,20 @@ export class CityShadow extends SunLightShadow {
     // the same Layers object for every cascade: getFrustum (asked once per cascade, just before it is
     // drawn) switches the mask so the far cascade leaves the near-only layer out.
     this.camera.layers.enable(NEAR_SHADOW_LAYER);
+    // Indoors (portalCull.ts) a mesh the camera can't see but whose shadow might fall in through the
+    // door sits on a shadow-only layer for the frame: drawn here, not in the main pass.
+    this.camera.layers.enable(SHADOW_ONLY_LAYER);
+    this.camera.layers.enable(SHADOW_ONLY_NEAR_LAYER);
   }
 
   override getFrustum(cascadeIndex = 0): Frustum {
-    if (cascadeIndex === 0) this.camera.layers.enable(NEAR_SHADOW_LAYER);
-    else this.camera.layers.disable(NEAR_SHADOW_LAYER);
+    if (cascadeIndex === 0) {
+      this.camera.layers.enable(NEAR_SHADOW_LAYER);
+      this.camera.layers.enable(SHADOW_ONLY_NEAR_LAYER);
+    } else {
+      this.camera.layers.disable(NEAR_SHADOW_LAYER);
+      this.camera.layers.disable(SHADOW_ONLY_NEAR_LAYER);
+    }
     return super.getFrustum(cascadeIndex);
   }
 
@@ -115,6 +125,7 @@ export class CityShadow extends SunLightShadow {
     this.inShadowRender = false;
     // (three reads the layers right after this: the near-only bit must be on then; see getFrustum.)
     this.camera.layers.enable(NEAR_SHADOW_LAYER);
+    this.camera.layers.enable(SHADOW_ONLY_NEAR_LAYER);
     if (viewCamera === undefined) return;
     const self = this as unknown as Internals;
     const n = this.skipFar ? 1 : 2;

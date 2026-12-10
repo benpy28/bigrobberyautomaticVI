@@ -151,7 +151,9 @@ export function promptActions(html: string): PromptAction[] {
 export type TouchButton =
   | 'fire' | 'jump' | 'aim' | 'weapon' | 'reload' | 'handsup'
   | 'gas' | 'brake' | 'handbrake' | 'horn' | 'radio'
-  | 'F' | 'E' | 'T' | 'G';
+  | 'F' | 'E' | 'T' | 'G'
+  /** Set off the sticky bombs you placed (X). */
+  | 'X';
 
 export interface TouchContext {
   driving: boolean;
@@ -171,6 +173,12 @@ export interface TouchContext {
   wanted?: boolean;
   /** Keys in the current HUD prompt. */
   keys: string[];
+  /** A throwable is readied (FIRE throws it; at the wheel too: it drops out of the window). */
+  throwReady?: boolean;
+  /** Throwables on keys (WEAPON cycles to them; at the wheel too). */
+  throwables?: boolean;
+  /** Sticky bombs placed (X: DETONATE shows). */
+  stickies?: boolean;
 }
 
 /** Which buttons the right thumb gets right now. Nothing that does nothing. */
@@ -180,8 +188,10 @@ export function touchButtons(c: TouchContext): TouchButton[] {
   const has = (k: string) => c.keys.includes(k);
   if (c.driving) {
     out.push('gas', 'brake', 'handbrake', 'horn', 'radio', 'F');
-    if (c.tank) out.push('fire');
+    if (c.tank || c.throwReady) out.push('fire');
+    if (!c.tank && c.throwables) out.push('weapon');
     if (has('E')) out.push('E');
+    if (c.stickies) out.push('X');
     return out;
   }
   if (c.busy) {
@@ -191,9 +201,10 @@ export function touchButtons(c: TouchContext): TouchButton[] {
   out.push('fire', 'jump');
   if (c.armed) out.push('aim');
   else if (c.wanted && !c.menu) out.push('handsup');
-  if (c.carried > 1 && !c.menu) out.push('weapon');
+  if ((c.carried > 1 || c.throwables) && !c.menu) out.push('weapon');
   if (c.armed && c.reloadable && !c.menu) out.push('reload');
   for (const k of ['F', 'E', 'T', 'G'] as const) if (has(k)) out.push(k);
+  if (c.stickies) out.push('X');
   return out;
 }
 

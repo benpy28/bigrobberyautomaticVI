@@ -22,6 +22,7 @@ import { darkLampMaterial, isLampMesh } from './carLamps';
 import { prof } from './frameProfiler';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { farGeometry } from './vehicleHD';
+import { instancedSignature, type SigMaterial } from './carBatch';
 
 export const LOD_MID = 38;
 export const LOD_FAR = 95;
@@ -366,6 +367,9 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     for (const s of t.slots) {
       const pm = new THREE.Mesh(slotGeometry(s, st.meshes[s.src]), s.shared ?? st.meshes[s.src].material);
       pm.name = 'lod-part';
+      // (carBatch.ts: the shared geometry these instances draw, and this car's pane dirt / tint)
+      pm.userData.lodBase = s.geo;
+      if (s.gcar) pm.userData.gcar = gcarOf(st.meshes[s.src]);
       pm.receiveShadow = true;
       pm.matrixAutoUpdate = false;
       st.proxy.add(pm);
@@ -374,6 +378,7 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
     for (const l of t.lamps) {
       const lm = new THREE.Mesh(l.geo, l.material);
       lm.name = 'lod-part';
+      lm.userData.lodBase = l.geo;
       lm.receiveShadow = l.receive;
       lm.matrixAutoUpdate = false;
       st.proxy.add(lm);
@@ -431,12 +436,16 @@ export function applyLod(spec: { kind: string }, m: VehicleModel, st: LodState, 
   return true;
 }
 
+/** A pane mesh's constant dirt and tint (`gcar`, the same on every vertex). */
+function gcarOf(src: THREE.Mesh): [number, number] {
+  const own = src.geometry.attributes.gcar as THREE.BufferAttribute | undefined;
+  return own && own.array.length ? [own.array[0], own.array[1]] : [0, 0];
+}
+
 /** The slot's merged geometry for this car: window panes with the car's own dirt and tint (`gcar`). */
 function slotGeometry(s: Slot, src: THREE.Mesh): THREE.BufferGeometry {
   if (!s.gcar) return s.geo;
-  const own = src.geometry.attributes.gcar as THREE.BufferAttribute | undefined;
-  const dirt = own && own.array.length ? own.array[0] : 0;
-  const tint = own && own.array.length ? own.array[1] : 0;
+  const [dirt, tint] = gcarOf(src);
   const key = `${dirt}|${tint}`;
   s.variants ??= new Map();
   let g = s.variants.get(key);
@@ -583,6 +592,45 @@ export function releaseLodKind(kind: string): void {
 /** Number of kinds with a merged template (for the perf overlay). */
 export function lodTemplates(): number {
   return templates.size;
+}
+
+/**
+ * Ultra (carBatch.ts): one instanced probe per program the batched far copies can use — every
+ * template slot's and merged lamp's material, and the looks a slot can take on later (`looks`: burnt
+ * and dented paint, cracked glass) — for the precompile, which compiles them (shadow depth included)
+ * and records their signatures so only those are batched in play.
+ */
+export function lodInstancedProbes(looks: THREE.Material[]): THREE.InstancedMesh[] {
+  const out: THREE.InstancedMesh[] = [];
+  const seen = new Set<string>();
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, receive: boolean, gcar: boolean) => {
+    const sig = instancedSignature(mat as unknown as SigMaterial, !!geo.attributes.color, receive);
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    let g = geo;
+    if (gcar) {
+      g = new THREE.BufferGeometry();
+      for (const [name, a] of Object.entries(geo.attributes)) if (name !== 'gcar') g.setAttribute(name, a);
+      if (geo.index) g.setIndex(geo.index);
+      g.setAttribute('gcar', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
+      g.boundingSphere = geo.boundingSphere;
+    }
+    const im = new THREE.InstancedMesh(g, mat, 1);
+    im.castShadow = true;
+    im.receiveShadow = receive;
+    im.userData.instSig = sig;
+    im.name = 'batch-probe';
+    out.push(im);
+  };
+  for (const t of templates.values()) {
+    if (!t) continue;
+    for (const s of t.slots) {
+      add(s.geo, s.shared ?? s.mat, true, s.gcar);
+      if (s.paint || s.gcar) for (const l of looks) add(s.geo, l, true, s.gcar);
+    }
+    for (const l of t.lamps) add(l.geo, l.material, l.receive, false);
+  }
+  return out;
 }
 
 /**

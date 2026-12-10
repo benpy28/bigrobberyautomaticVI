@@ -595,6 +595,45 @@ old `service` action `eat:<id>`). Pawn shops (`pawn`) buy any catch in the backp
 six used things that change daily (`pawnStock`: cheaper second-hand guns, worn armour, a used scanner...); the
 Wharf Fish Market (`fishmarket`) pays full price for fish only. Sell rows are `ShopEntry.sell`.
 
+## Throwables (`src/systems/throwables.ts` pure, `src/game/throwRun.ts` = `sim.throws`, `src/render/throwView.ts`)
+
+Gun stores sell them (one each, into the backpack; kind `throwable`, use `throw`): Frag Grenade $250 (0.4 kg),
+Sticky Bomb $450, Firebomb $90, Smoke Grenade $120, Spike Strip $300 (3.5 kg), Flashbang $180.
+- **Ready one**: its key (1-9), Q (fists -> gun keys -> throwable keys -> fists), or Ready in the inventory screen.
+  It replaces the fists (no punching); drawing a gun or key 0 puts it away. The HUD weapon line shows it and the count.
+- **On foot**: hold fire (LMB / J / touch FIRE "THROW") to aim: a dotted arc and a landing ring (`throws.arc`, the
+  same physics `predictArc` runs), let go to throw towards the crosshair with a loft (`THROW_LOFT`). A frag's pin is
+  out while you hold it (3 s `FRAG_FUSE`, it cooks; held too long it goes off in your hand). A spike strip is laid
+  across your path 1.6 m ahead. **At the wheel** (not a tank): the keys / Q ready one, fire (touch "DROP") tosses it
+  out of the window behind the car; a spike strip is laid across the lane behind you.
+- **X** (touch DETONATE, shown while any are out) sets off every sticky bomb you placed (`STICKY_STAGGER` ripple, at
+  most `STICKY_MAX` out). **E** on foot by your spike strip picks it back up.
+- Physics (`stepProjectile`): gravity, each step's segment traced with `sim.traceRound` (buildings, furniture,
+  props, hedges, vehicles at their drawn heights, people), the blocked axes bounce (`bounce`), the ground bounces
+  then rolls (`ROLL_DECEL`) to a stop, water sinks it (only a frag / sticky still goes off, weaker).
+  A sticky sticks to the first thing (a car or person: rides along in its frame; on a car it goes off against the
+  body: a police car or any ordinary car is wrecked); a firebomb shatters into a `FIRE_PATCH_R` patch for 10 s,
+  added to the fire sources (`addFires`: burns people as a car fire does, your fire), and a car hit or standing in it
+  `FIRE_IGNITE_TIME` catches (`sim.igniteVehicle`: on its fuse, goes up 7 s later). Frag / sticky go through
+  `explode()` with the 3D blast rules (`FRAG_RADIUS` / `STICKY_RADIUS`).
+- **Smoke** (`SMOKE_R` 8 m, `SMOKE_TIME` 20 s, grows over 3 s, thins over the last 4): `throws.blocks(a, b)` is in
+  every sight test (police cars and officers, witnesses, CCTV, soldiers, the patrol boat, the helicopter through
+  `PoliceIntel.smoke`): a line through more than `SMOKE_SEE` (2 m) of cloud is blocked, so someone right beside you
+  in it still sees you. Unseen in smoke the live fix drops like breaking LOS. A list of spheres: free with none out.
+- **Spike strip** (`SPIKE_LEN` 4 m, 2 min or until picked up, at most 4): any tyre rolling over it bursts
+  (`wheelsOnStrip`, `sim.spikeTyres`; tanks, boats, the cable car ignore it). Your own car too if you reverse onto it.
+- **Flashbang** (1.5 s fuse): everyone within `FLASH_R` who can see it is dazed `FLASH_DAZE` s (`throws.dazed`:
+  they stand, see nothing, can't shoot, chase or cuff). Officers who see a live frag / flashbang within `SCATTER_R`
+  (a stuck sticky within half that) get away from it for `SCATTER_TIME` s (`holdPed` in stepAi); civilians run.
+- **Crimes**: a frag, sticky, firebomb or flashbang going off is `explosives` (heat 12, a chase crime, heard within
+  EARSHOT like gunfire; makes you dangerous); its kills and wrecks are your blast / your fire as ever. Smoke is
+  `obstruction` (heat 6) only if officers are within 45 m of it and see you at the time. A police car's tyre burst
+  on your strip or a police car you set alight is assaulting police (`shotAtPolice`), reported like any crime.
+- **Arrest confiscates every throwable you carry** (they're weapons; `throws.confiscate`) and clears the ones out
+  there; death keeps them. Not saved while out in the world (only the backpack).
+- Tests: `tests/throwables.test.ts`. Chase measure: `THROWS=10 STARS='[3,4]' npx vitest run tests/throwchase.measure.test.ts`
+  (`tests/helpers/throwBot.ts`: drops spikes and smoke when a pursuer is on its tail; chaseBot `setup` / `act` hooks).
+
 ## Machines and customers
 
 `furnish()` puts machines by the front wall of rooms (either side of the door, clear of the doorway):

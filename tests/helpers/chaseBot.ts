@@ -3,7 +3,7 @@
  * Simulation, with measurements of how the police behave.
  */
 import { Simulation } from '../../src/game/simulation';
-import { emptyInput } from '../../src/core/input';
+import { emptyInput, type InputFrame } from '../../src/core/input';
 import { driveRoute, planRoute, Route } from '../../src/ai/navigation';
 import { spawnPose } from '../../src/ai/traffic';
 import { Rng } from '../../src/core/rng';
@@ -114,7 +114,7 @@ function farGoal(sim: Simulation, rng: Rng, fromX: number, fromZ: number, headin
   return { x: nodes[0].x, z: nodes[0].z };
 }
 
-export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void; traceEvery?: number; onStep?: (sim: Simulation, t: number) => void } = {}): ChaseResult {
+export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void; setup?: (sim: Simulation) => void; act?: (sim: Simulation, frame: InputFrame, t: number) => InputFrame; traceEvery?: number; onStep?: (sim: Simulation, t: number) => void } = {}): ChaseResult {
   const { sim, rng } = setupChase(seed, opts.car);
   if (opts.tail) {
     // Caught in the act: a patrol car right behind you.
@@ -140,6 +140,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     pedsHitByPolice: {}, copCopHits: 0, copCivHits: 0, heliUp: 0, heliSees: 0, heliSeesBlocked: 0, maxPile: 0, roles: [],
     copTop: 0, playerTop: 0, near60: 0, blocks: {}, blockFirst: {}, firstBlockSet: -1,
   };
+  opts.setup?.(sim);
   const roles = new Set<string>();
   const pedHp = new Map<number, number>();
   const pedsHit = new Set<number>();
@@ -235,6 +236,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     if (!opts.civilians) sim.peds = sim.peds.filter((p) => p.role === 'cop');
     pedHp.clear();
     for (const p of sim.peds) if (p.alive) pedHp.set(p.id, p.health);
+    if (opts.act) frame = opts.act(sim, frame, t);
     const starsBefore = sim.wanted.stars;
     sim.step(frame, DT);
     // Pedestrians run down by a police car this step.

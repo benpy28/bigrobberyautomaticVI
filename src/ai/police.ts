@@ -461,6 +461,8 @@ export interface PoliceIntel {
   tank?: boolean;
   /** Radius of the search area (m), while searching. */
   searchRadius?: number;
+  /** Smoke between two points blocks the view (throwables: the helicopter can't see through a cloud). */
+  smoke?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
 }
 
 /** Against a tank the lead holds this far off (m): close enough to keep it in sight, too far to be run over. */
