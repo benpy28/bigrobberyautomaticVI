@@ -114,7 +114,7 @@ function farGoal(sim: Simulation, rng: Rng, fromX: number, fromZ: number, headin
   return { x: nodes[0].x, z: nodes[0].z };
 }
 
-export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void; traceEvery?: number } = {}): ChaseResult {
+export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void; traceEvery?: number; onStep?: (sim: Simulation, t: number) => void } = {}): ChaseResult {
   const { sim, rng } = setupChase(seed, opts.car);
   if (opts.tail) {
     // Caught in the act: a patrol car right behind you.
@@ -260,6 +260,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
         if (!sim.clearShot(heli.x, heli.y - 1.5, heli.z, sim.px, sim.player.y + 1.2, sim.pz)) r.heliSeesBlocked += DT;
       }
     }
+    opts.onStep?.(sim, t);
     if (opts.trace && i % (opts.traceEvery ?? 300) === 0) {
       const near = [...sim.police].map(([id, u]) => ({ u, v: sim.vehicleById(id)! })).filter((q) => q.v && q.v.alive).sort((a, b) => Math.hypot(a.v.x - sim.px, a.v.z - sim.pz) - Math.hypot(b.v.x - sim.px, b.v.z - sim.pz))[0];
       opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s at ${car.x.toFixed(0)},${car.z.toFixed(0)} goal ${Math.hypot(goal.x - car.x, goal.z - car.z).toFixed(0)} in=${frame.moveZ.toFixed(2)}${why} hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer} role=${(near.u as { role?: string }).role ?? '-'} crew=${near.u.crewOut}/${near.u.recall ?? false} rev=${near.u.reverse.toFixed(1)} thr=${(sim as unknown as { inputs: Map<number, { throttle: number }> }).inputs.get(near.v.id)?.throttle.toFixed(2)} kind=${near.v.spec.kind}` : '')

@@ -299,6 +299,9 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
   const nearCorner = dist(v.x, v.z, pts[route.idx].x, pts[route.idx].z) < 12;
   let lane = route.idx >= pts.length - 1 || nearCorner ? 0 : roadLane;
   const scan = 12 + Math.max(0, vf) * 0.8;
+  // Where the car already is across the road (the lane offset is from the road's centre line, `ld` from the car).
+  const segR = right(Math.atan2(sdx, sdz));
+  const own = sl2 > 1e-6 ? (v.x - segA.x) * segR.x + (v.z - segA.z) * segR.z : 0;
   for (const o of opt.others) {
     if (o === v) continue;
     const rx = o.x - v.x;
@@ -306,7 +309,9 @@ export function driveRoute(v: VehicleState, route: Route, opt: DriveOptions): Ve
     const fd = rx * f.x + rz * f.z;
     if (fd <= 0 || fd > scan) continue;
     const ld = rx * r.x + rz * r.z;
-    if (Math.abs(ld - lane) > 2.6) continue;
+    // A wreck can't be overtaken: it only counts if it's really on the line the car is driving
+    // (one at the kerb beside the lane held a police car still for 20 s).
+    if (o.alive ? Math.abs(ld - lane) > 2.6 : Math.abs(ld - (lane - own)) > (v.spec.width + o.spec.width) / 2 + 0.5) continue;
     const gap = fd - (v.spec.length + o.spec.length) / 2 - 2;
     const theirs = o.vx * f.x + o.vz * f.z;
     if (opt.overtake && o.alive) {
