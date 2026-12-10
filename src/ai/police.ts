@@ -455,6 +455,8 @@ export interface PoliceIntel {
   surrendered?: boolean;
   /** The suspect is at the wheel of a tank: box it in from a distance, never ram it (TANK_STANDOFF). */
   tank?: boolean;
+  /** Smoke between two points blocks the view (throwables: the helicopter can't see through a cloud). */
+  smoke?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
 }
 
 /** Against a tank the lead holds this far off (m): close enough to keep it in sight, too far to be run over. */

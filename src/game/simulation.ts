@@ -79,6 +79,7 @@ import { distToBody, needsRepair, REPAIR_REACH, repairVehicle } from '../vehicle
 import { RaceRun } from './raceRun';
 import type { HeistSave } from '../systems/heists';
 import { HeistRun } from './heistRun';
+import { ThrowRun } from './throwRun';
 import { pawnEach, pawnTakes, STOLEN } from '../systems/fence';
 import { orderText } from '../systems/chopShop';
 import { describeContract, tierUnlocked, TIER_UNLOCK } from '../systems/contracts';
@@ -658,7 +659,11 @@ export class Simulation {
     this.races = new RaceRun(this);
     this.services = new ServiceRun(this);
     this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
+    this.throws = new ThrowRun(this);
   }
+
+  /** Grenades, sticky bombs, firebombs, smoke, spike strips, flashbangs (throwRun.ts). */
+  readonly throws: ThrowRun;
 
   /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
   readonly streetEvents: StreetEventRun;
@@ -1047,6 +1052,7 @@ export class Simulation {
       ladderZ: this.roofSeen?.z,
       surrendered: this.handsUp,
       tank: this.inTank(),
+      smoke: this.throws.smoke.length ? this.throws.smokeTest : undefined,
     };
   }
 
@@ -1129,24 +1135,25 @@ export class Simulation {
     const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > CAR_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private copSees(p: PedState): boolean {
     if (!p.alive) return false;
     // The garrison: their own cones and ranges (army.ts); calm, only you inside the wire matters to them.
     if (p.soldier) return this.soldierSees(p) >= 0;
+    if (this.throws.isDazed(p.id)) return false;
     const tank = this.inTank();
     const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > FOOT_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
-    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   private cameraSees(c: Camera): boolean {
     if (!c.alive || this.metro) return false;
     if (!inViewCone(c.x, c.z, c.heading, c.fov, c.range, this.px, this.pz)) return false;
-    return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
+    return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
   }
 
   /** Disguised players look further away to witnesses (slower ID, shorter range). */
@@ -1159,6 +1166,7 @@ export class Simulation {
     const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / visibility(this.weather);
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
+    if (this.throws.isDazed(p.id) || this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) return -1;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
   }
 
@@ -1189,7 +1197,7 @@ export class Simulation {
     if (this.heli?.alive && this.heli.seesPlayer) any = true;
     for (const h of this.milHelis) if (h.alive && !h.parked && h.seesPlayer) any = true;
     const pb = this.vehicleById(this.patrolBoat);
-    if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
+    if (pb && pb.alive && dist(pb.x, pb.z, this.px, this.pz) < 90 && this.clearShot(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(pb.x, pb.y + 1.8, pb.z, this.px, this.player.y + 1.2, this.pz)) any = true;
     return any;
   }
 
@@ -1210,7 +1218,7 @@ export class Simulation {
         }
       }
     }
-    const audible = c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
+    const audible = c === 'gunfire' || c === 'explosives' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || !!extra.loud;
     const cameras = this.cameras.filter((cam) => this.cameraSees(cam)).map((cam) => cam.id);
     if (extra.alarm) cameras.push(ALARM_CAMERA);
     const peds: { id: number; dist: number; instant?: boolean; heard?: boolean }[] = [];
@@ -1238,7 +1246,7 @@ export class Simulation {
       }
     }
     // Out of sight but within earshot: they heard it and phone it in, but can't say who.
-    if (c === 'gunfire' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || extra.loud) {
+    if (c === 'gunfire' || c === 'explosives' || c === 'pedKilled' || c === 'policeKilled' || c === 'vehicleDestroyed' || c === 'policeVehicleDestroyed' || extra.loud) {
       const ears = this.peds
         .filter((p) => p.role === 'civ' && p.alive && p.gang === undefined && !peds.some((q) => q.id === p.id))
         .map((p) => ({ p, d: dist(p.x, p.z, x, z) }))
@@ -1257,7 +1265,7 @@ export class Simulation {
     this.bus.emit('crime', { crime: c, x, z });
     // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
     // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).
-    if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire') && !extra.byCar) this.violentAt = this.time;
+    if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire' || c === 'explosives') && !extra.byCar) this.violentAt = this.time;
     addCrime(this.record, c, false);
     if (c === 'pedKilled' || c === 'policeKilled' || c === 'vehicularManslaughter') {
       // Someone will find the body eventually, unless they already saw it happen.
@@ -1378,6 +1386,7 @@ export class Simulation {
     } else {
       this.stepPlayer(input, dt);
     }
+    this.throws.step(input, dt);
     this.lap('player');
 
     this.hornEdge = input.horn && !this.hornWas;
@@ -1646,7 +1655,7 @@ export class Simulation {
             else if (input.digit < SLOT_COUNT) selectSlot(p, input.digit);
             else selectWeapon(p, 0); // 0: holster
           }
-          if (input.cycleWeapon) selectWeapon(p, -2);
+          if (input.cycleWeapon) this.throws.cycle(false);
         }
         const wasSwimming = p.swimming;
         // Vehicles where they are now (spawned / moved since the last contacts pass included).
@@ -1672,7 +1681,7 @@ export class Simulation {
         }
         if (p.swimming && !wasSwimming) this.notify('In the water: swim to a quay, bank or the beach, E to climb out');
         if (p.swimming) this.keepOffPoles(p, PLAYER_RADIUS);
-        const shots = updateWeapon(p, this.crosshairAim(input), () => this.rng.next(), dt, this.onGun);
+        const shots = updateWeapon(p, this.crosshairAim(this.throws.weaponInput(input)), () => this.rng.next(), dt, this.onGun);
         if (shots.length) this.resolvePlayerAttack(shots);
         this.updateIntimidation(input);
         break;
@@ -3445,6 +3454,8 @@ export class Simulation {
       const since = this.wreckedAt.get(v.id);
       if (vehicleFire(v, since === undefined ? undefined : this.time - since, this.fireBy.get(v.id) ?? false, this.fires[n])) n++;
     }
+    // Firebomb patches burn like a car's flames (throwRun.ts).
+    n = this.throws.addFires(this.fires, n);
     this.fireCount = n;
     // What traffic and people keep clear of: the flames (body plus their reach), and fresh blast sites.
     while (this.blastSites.length && this.time - this.blastSites[0].t > BLAST_HAZARD_TIME) this.blastSites.shift();
@@ -3773,6 +3784,8 @@ export class Simulation {
     for (const p of this.peds) {
       // Knocked off their feet: nothing but lying there till they're up (peds.ts stepDownPed).
       if (p.down && p.alive && stepDownPed(p, dt, this.city)) continue;
+      // Dazed by a flashbang, or diving away from a live grenade (throwRun.ts).
+      if (this.throws.holdPed(p, dt)) continue;
       const sol = p.soldier;
       if (sol && this.city.base) {
         if (sol.role === 'tower' && !p.alive) {
@@ -6140,7 +6153,7 @@ export class Simulation {
     const s = p.soldier;
     if (!s || !p.alive || this.metro || this.death) return -1;
     const d = soldierCanSee(s, p.x, p.z, p.heading, this.px, this.pz, dark, lit, vis);
-    if (d < 0) return -1;
+    if (d < 0 || this.throws.isDazed(p.id) || this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) return -1;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) ? d : -1;
   }
 
@@ -7886,9 +7899,9 @@ export class Simulation {
    */
   activityPrompt(): string | null {
     if (this.death) return null;
-    if (this.mode.mode === 'driving') return this.races.prompt() ?? this.chop.prompt();
+    if (this.mode.mode === 'driving') return this.throws.prompt() ?? this.races.prompt() ?? this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.throws.prompt() ?? this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
@@ -8419,6 +8432,11 @@ export class Simulation {
     const p = this.player;
     const spec = itemSpec(id);
     if (!spec || countOf(p.pack, id) <= 0) return false;
+    if (spec.use === 'throw') {
+      // A throwable isn't used up from the menu: it goes in your hand (throwRun.ts).
+      this.throws.select(id);
+      return false;
+    }
     if (spec.use === 'none') {
       this.notify(spec.kind === 'tool' || spec.kind === 'gear' ? `${spec.label}: works from your backpack` : `Nothing to do with the ${spec.label}`);
       return false;
@@ -9245,7 +9263,11 @@ export class Simulation {
       energy: Math.max(40, this.player.energy),
     };
     this.player.health = PLAYER_MAX_HEALTH;
-    if (kind === 'cuffed') confiscateGuns(this.player);
+    if (kind === 'cuffed') {
+      confiscateGuns(this.player);
+      // Grenades, bombs and the rest go with the guns (throwRun.ts confiscate).
+      this.throws.confiscate();
+    }
     this.ensureSidearm();
     this.addCash(-fee, kind === 'flatlined' ? 'Hospital bill' : 'Bail');
     this.wanted.clear();
@@ -9293,6 +9315,37 @@ export class Simulation {
     for (const p of this.peds) if (p.role === 'cop' && p.alive && dist(p.x, p.z, c.x, c.z) < r) return true;
     return false;
   }
+  // ------------------------------------------------------------ throwables hooks (throwRun.ts)
+
+  /** Does any officer / police car / helicopter see you right now? */
+  policeSeesNow(): boolean {
+    return !this.death && this.computePoliceSight();
+  }
+
+  /**
+   * Tyres burst on a spike strip you laid: as a round in a tyre (hitTyre), a police car's is assaulting
+   * police (if anyone sees you at the time, like any crime).
+   */
+  spikeTyres(v: VehicleState, bits: number): void {
+    v.flats |= bits;
+    this.lastPlayerHit.set(v.id, this.time);
+    this.sparks.push({ x: v.x, y: v.y + 0.35, z: v.z, t: 0.2, big: false });
+    this.bus.emit('vehicleHit', { vehicleId: v.id, amount: 0, part: 'tyre', health: v.health, maxHealth: v.spec.maxHealth, x: v.x, y: v.y + 0.35, z: v.z });
+    if (v.driver === 'npc') {
+      const b = this.traffic.get(v.id);
+      if (b) b.panic = 8;
+    }
+    this.shotAtPolice(v);
+  }
+
+  /** Your firebomb sets a car alight: it burns down its fuse and goes up (your fire; a police car: assault). */
+  igniteVehicle(v: VehicleState): void {
+    if (!v.alive || v.burning > 0) return;
+    v.health = Math.min(v.health, v.spec.maxHealth * 0.15);
+    this.lastPlayerHit.set(v.id, this.time);
+    this.fireBy.set(v.id, true);
+    this.shotAtPolice(v);
+  }
 }
 
 export const CRIME_LABEL: Record<Crime, string> = {
@@ -9324,6 +9377,8 @@ export const CRIME_LABEL: Record<Crime, string> = {
   trespass: 'trespassing',
   burglary: 'burglary',
   vandalism: 'vandalism',
+  explosives: 'an explosion',
+  obstruction: 'obstructing police',
 };
 
 
