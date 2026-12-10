@@ -507,6 +507,17 @@ export class Simulation {
   private spawnTimer = 0;
   private policeSpawnTimer = 0;
   private roadblockTimer = 10;
+  /**
+   * Roadblock / barricade bookkeeping for tuning (tests/helpers/chaseBot.ts): counts by event
+   * ('roadblock.try', 'roadblock.order', 'roadblock.reject.<why>', 'roadblock.set', same for 'barricade')
+   * and the time each first happened. Counters only: nothing reads them back.
+   */
+  readonly blockStats: Record<string, number> = {};
+  readonly blockFirst: Record<string, number> = {};
+  private blockNote(key: string): void {
+    this.blockStats[key] = (this.blockStats[key] ?? 0) + 1;
+    if (this.blockFirst[key] === undefined) this.blockFirst[key] = this.time;
+  }
   private gunfireTimer = 0;
   private arrestTimer = 0;
   /** Hands up (H held on foot, no gun out): officers come and cuff you rather than shoot. */
@@ -6301,6 +6312,8 @@ export class Simulation {
       // Every 30 s (a tank: 20 s); sooner again if no car could get out to set one up.
       this.barricadeT = 2;
       const blocking = [...this.police.values()].filter((u) => u.mode === 'roadblock' || u.roadblockAt).length;
+      this.blockNote('barricade.try');
+      if (blocking >= (tank ? 6 : 4)) this.blockNote('barricade.reject.full');
       if (blocking < (tank ? 6 : 4)) {
         const nodes = this.city.traffic.nodes;
         const ring = this.nodesNear('traffic', this.px, this.pz, 110, 230);
@@ -6314,7 +6327,12 @@ export class Simulation {
           if (d < 110 || d > 230 || this.city.lineOfSight(node.x, node.z, this.px, this.pz)) continue;
           if (tank && ((node.x - this.px) * fx + (node.z - this.pz) * fz) / d < 0.4) continue;
           if ([...this.police.values()].some((u) => u.roadblockAt && dist(u.roadblockAt.x, u.roadblockAt.z, node.x, node.z) < 20)) continue;
-          if (this.spawnPoliceUnit(undefined, { x: node.x, z: node.z })) this.barricadeT = tank ? 20 : 30;
+          const bv = this.spawnPoliceUnit(undefined, { x: node.x, z: node.z });
+          if (bv) {
+            this.police.get(bv.id)!.blockKind = 'barricade';
+            this.blockNote('barricade.order');
+            this.barricadeT = tank ? 20 : 30;
+          } else this.blockNote('barricade.reject.noCar');
           break;
         }
       }
@@ -9057,6 +9075,7 @@ export class Simulation {
         continue;
       }
       if (dist(v.x, v.z, u.roadblockAt.x, u.roadblockAt.z) < 14) {
+        this.blockNote(`${u.blockKind ?? 'roadblock'}.set`);
         this.parkAcross(v, u.roadblockAt.x, u.roadblockAt.z);
         u.mode = 'roadblock';
         u.roadblockAt = undefined;
@@ -9076,19 +9095,36 @@ export class Simulation {
     const vel = this.playerVelocity();
     const sp = Math.hypot(vel.vx, vel.vz);
     if (this.inTank()) return this.tankRoadblock(vel.vx, vel.vz, sp);
-    if (sp < 12) return false;
+    this.blockNote('roadblock.try');
+    if (sp < 12) {
+      this.blockNote('roadblock.reject.slow');
+      return false;
+    }
     const ax = this.px + (vel.vx / sp) * 130;
     const az = this.pz + (vel.vz / sp) * 130;
     const id = this.city.traffic.nearest(ax, az);
     const n = this.city.traffic.nodes[id];
     const d = dist(n.x, n.z, this.px, this.pz);
-    if (d < 70 || d > 190) return false;
-    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) return false;
+    if (d < 70 || d > 190) {
+      this.blockNote('roadblock.reject.noJunction');
+      return false;
+    }
+    if ((n.x - this.px) * vel.vx + (n.z - this.pz) * vel.vz <= 0) {
+      this.blockNote('roadblock.reject.behind');
+      return false;
+    }
     // Only if a car from a station can get there before the suspect does.
     const st = this.nearestStation(n.x, n.z);
     // City driving with sirens averages ~18 m/s; they need a few seconds to park across it too.
-    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) return false;
-    for (let k = 0; k < 2; k++) this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
+    if (!st || dist(st.x, st.z, n.x, n.z) / 18 + 6 > d / sp) {
+      this.blockNote('roadblock.reject.tooFar');
+      return false;
+    }
+    for (let k = 0; k < 2; k++) {
+      const v = this.spawnPoliceUnit(undefined, { x: n.x, z: n.z });
+      if (v) this.police.get(v.id)!.blockKind = 'roadblock';
+    }
+    this.blockNote('roadblock.order');
     return true;
   }
 

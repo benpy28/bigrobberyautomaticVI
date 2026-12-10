@@ -14,7 +14,8 @@ import { PED_RADIUS } from '../../src/ai/peds';
 
 export const DT = 1 / 60;
 
-export type DriveStyle = 'flee' | 'evade' | 'slow' | 'park';
+/** flat = flat out (the car's top speed), long straight-ish runs away from where you started. */
+export type DriveStyle = 'flee' | 'evade' | 'slow' | 'park' | 'flat';
 
 export interface ChaseResult {
   seed: number;
@@ -64,6 +65,16 @@ export interface ChaseResult {
   maxPile: number;
   /** Distinct roles seen among pursuing units. */
   roles: string[];
+  /** Fastest any police car went (m/s), and the getaway car. */
+  copTop: number;
+  playerTop: number;
+  /** Seconds (whole run, fix or not) with a police car within 60 m. */
+  near60: number;
+  /** sim.blockStats / blockFirst at the end (roadblocks and barricades ordered, rejected, set up). */
+  blocks: Record<string, number>;
+  blockFirst: Record<string, number>;
+  /** Seconds until the first roadblock or barricade was parked across a road (-1 = never). */
+  firstBlockSet: number;
 }
 
 /** Put the player in a sedan on a street near the middle of the map. */
@@ -88,20 +99,22 @@ export function setupChase(seed: number, kind: VehicleKind = 'sedan'): { sim: Si
   return { sim, rng };
 }
 
-/** Pick a road junction 250-600 m away, in the city. */
-function farGoal(sim: Simulation, rng: Rng, fromX: number, fromZ: number, heading?: number): { x: number; z: number } {
+/** Pick a road junction 250-600 m away, in the city (flat out: 500-1000 m, nearly straight ahead). */
+function farGoal(sim: Simulation, rng: Rng, fromX: number, fromZ: number, heading?: number, far = false): { x: number; z: number } {
   const nodes = sim.city.traffic.nodes;
   for (let k = 0; k < 200; k++) {
     const n = nodes[rng.int(0, nodes.length - 1)];
     const d = Math.hypot(n.x - fromX, n.z - fromZ);
     // Ahead of us (no U-turns), well off to one side so the route has turns in it.
-    if (heading !== undefined && k < 150 && ((n.x - fromX) * Math.sin(heading) + (n.z - fromZ) * Math.cos(heading)) / d < 0.2) continue;
-    if (d > 250 && d < 600) return { x: n.x, z: n.z };
+    if (heading !== undefined && k < 150 && ((n.x - fromX) * Math.sin(heading) + (n.z - fromZ) * Math.cos(heading)) / d < (far ? 0.7 : 0.2)) continue;
+    // Flat out: down the street we're on if it goes far enough (a long straight run).
+    if (far && heading !== undefined && k < 120 && Math.abs((n.x - fromX) * Math.cos(heading) - (n.z - fromZ) * Math.sin(heading)) > 15) continue;
+    if (far ? d > 500 && d < 1000 && !sim.city.waterAt(n.x, n.z) : d > 250 && d < 600) return { x: n.x, z: n.z };
   }
   return { x: nodes[0].x, z: nodes[0].z };
 }
 
-export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void } = {}): ChaseResult {
+export function runChase(seed: number, stars: number, style: DriveStyle, seconds: number, opts: { described?: boolean; tail?: boolean; car?: VehicleKind; civilians?: boolean; trace?: (s: string) => void; traceEvery?: number } = {}): ChaseResult {
   const { sim, rng } = setupChase(seed, opts.car);
   if (opts.tail) {
     // Caught in the act: a patrol car right behind you.
@@ -125,6 +138,7 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     seed, stars, style, firstSight: -1, escapedAt: -1, busted: false, wrecked: false, wasted: false, maxUnits: 0, unitsAt20: 0, tailTime: 0, fixTime: 0,
     maxStuck: 0, wallCrashes: 0, visibleSpawns: 0, hurt: 0, meanGap: 0, seconds: 0, causes: {}, maxStars: 0, playerStuck: 0,
     pedsHitByPolice: {}, copCopHits: 0, copCivHits: 0, heliUp: 0, heliSees: 0, heliSeesBlocked: 0, maxPile: 0, roles: [],
+    copTop: 0, playerTop: 0, near60: 0, blocks: {}, blockFirst: {}, firstBlockSet: -1,
   };
   const roles = new Set<string>();
   const pedHp = new Map<number, number>();
@@ -139,7 +153,8 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     orig(amount);
   };
   let route: Route | null = null;
-  let goal = farGoal(sim, rng, sim.px, sim.pz);
+  const flat = style === 'flat';
+  let goal = farGoal(sim, rng, sim.px, sim.pz, flat ? sim.playerVehicle!.heading : undefined, flat);
   let changeAt = 0;
   const stuck = new Map<number, number>();
   const seen = new Set<number>(sim.police.keys());
@@ -154,21 +169,44 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
     const t = i * DT;
     const car = sim.playerVehicle;
     if (!car || sim.death || r.busted || r.wasted) break;
+    // Flat-out runs measure the police, not the bot's driving: its car doesn't wear out.
+    if (flat) {
+      car.health = car.spec.maxHealth;
+      car.burning = 0;
+    }
     if (car.burning > 0) {
       r.wrecked = true;
       break;
     }
     let frame = emptyInput();
+    let why = "";
     if (style !== 'park') {
       // Evading drivers change direction whenever they've lost sight of the police.
       const replan = !route || Math.hypot(car.x - goal.x, car.z - goal.z) < 30 || (style === 'evade' && t > changeAt);
       if (replan) {
-        if (!route || Math.hypot(car.x - goal.x, car.z - goal.z) < 30 || style === 'evade') goal = farGoal(sim, rng, car.x, car.z, Math.hypot(car.vx, car.vz) > 3 ? car.heading : undefined);
+        if (!route || Math.hypot(car.x - goal.x, car.z - goal.z) < 30 || style === 'evade') goal = farGoal(sim, rng, car.x, car.z, Math.hypot(car.vx, car.vz) > 3 ? car.heading : undefined, flat);
         route = planRoute(sim.city, car, goal.x, goal.z, 3.5);
         changeAt = t + (style === 'evade' ? 10 : 12);
       }
-      const cruise = style === 'slow' ? 11 : car.spec.maxSpeed * 0.8;
-      const vi = driveRoute(car, route!, { city: sim.city, cruise, overtake: true, others: sim.vehicles });
+      const cruise = style === 'slow' ? 11 : flat ? car.spec.maxSpeed : car.spec.maxSpeed * 0.8;
+      let vi = driveRoute(car, route!, { city: sim.city, cruise, overtake: true, others: sim.vehicles });
+      if (flat) {
+        // Flat out like a player would: ignore traffic that isn't right in the way (weave past at speed),
+        // brake / pass carefully only for a car in our lane within braking distance.
+        const sp0 = Math.hypot(car.vx, car.vz);
+        const fx0 = Math.sin(car.heading);
+        const fz0 = Math.cos(car.heading);
+        const blocked = sim.vehicles.some((o) => {
+          if (o === car) return false;
+          const ax = (o.x - car.x) * fx0 + (o.z - car.z) * fz0;
+          const lat = Math.abs((o.x - car.x) * fz0 - (o.z - car.z) * fx0);
+          return ax > 0 && lat < 2.4 && ax < 10 + (sp0 * sp0) / 30 && (o.vx * fx0 + o.vz * fz0) < sp0 - 3;
+        });
+        why = blocked ? "blk" : route!.kturn ? "kt" : "";
+        if (!blocked && !route!.kturn) {
+          vi = driveRoute(car, route!, { city: sim.city, cruise, overtake: true, others: [] });
+        }
+      }
       frame = { ...frame, moveZ: vi.throttle, moveX: vi.steer, handbrake: vi.handbrake };
       // Like a person would: brake for anyone standing in the road ahead.
       const fx = Math.sin(car.heading);
@@ -222,9 +260,9 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
         if (!sim.clearShot(heli.x, heli.y - 1.5, heli.z, sim.px, sim.player.y + 1.2, sim.pz)) r.heliSeesBlocked += DT;
       }
     }
-    if (opts.trace && i % 300 === 0) {
+    if (opts.trace && i % (opts.traceEvery ?? 300) === 0) {
       const near = [...sim.police].map(([id, u]) => ({ u, v: sim.vehicleById(id)! })).filter((q) => q.v && q.v.alive).sort((a, b) => Math.hypot(a.v.x - sim.px, a.v.z - sim.pz) - Math.hypot(b.v.x - sim.px, b.v.z - sim.pz))[0];
-      opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer} role=${(near.u as { role?: string }).role ?? '-'} crew=${near.u.crewOut}/${near.u.recall ?? false} rev=${near.u.reverse.toFixed(1)} thr=${(sim as unknown as { inputs: Map<number, { throttle: number }> }).inputs.get(near.v.id)?.throttle.toFixed(2)} kind=${near.v.spec.kind}` : ''));
+      opts.trace(`${t.toFixed(0)}s ★${sim.wanted.stars} fix=${sim.liveFix} me=${Math.hypot(car.vx, car.vz).toFixed(0)}m/s at ${car.x.toFixed(0)},${car.z.toFixed(0)} goal ${Math.hypot(goal.x - car.x, goal.z - car.z).toFixed(0)} in=${frame.moveZ.toFixed(2)}${why} hp=${car.health.toFixed(0)} ` + (near ? `cop ${Math.hypot(near.v.x - sim.px, near.v.z - sim.pz).toFixed(0)}m ${Math.hypot(near.v.vx, near.v.vz).toFixed(0)}m/s ${near.u.mode} sees=${near.u.seesPlayer} role=${(near.u as { role?: string }).role ?? '-'} crew=${near.u.crewOut}/${near.u.recall ?? false} rev=${near.u.reverse.toFixed(1)} thr=${(sim as unknown as { inputs: Map<number, { throttle: number }> }).inputs.get(near.v.id)?.throttle.toFixed(2)} kind=${near.v.spec.kind}` : ''));
     }
     r.maxStars = Math.max(r.maxStars, sim.wanted.stars);
     pStuck = Math.hypot(car.vx, car.vz) < 1 && style !== 'park' ? pStuck + DT : 0;
@@ -269,6 +307,14 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
       }
     }
     r.maxUnits = Math.max(r.maxUnits, active);
+    if (nearest < 60) r.near60 += DT;
+    r.playerTop = Math.max(r.playerTop, speed(car));
+    for (const [id, u] of sim.police) {
+      const v = sim.vehicleById(id);
+      if (!v || !v.alive) continue;
+      if (u.mode === 'pursue' || u.mode === 'search') r.copTop = Math.max(r.copTop, speed(v));
+      if (u.mode === 'roadblock' && r.firstBlockSet < 0) r.firstBlockSet = t;
+    }
     {
       const fx = Math.sin(car.heading);
       const fz = Math.cos(car.heading);
@@ -300,6 +346,8 @@ export function runChase(seed: number, stars: number, style: DriveStyle, seconds
   }
   r.hurt = health0 - sim.player.health;
   r.roles = [...roles].sort();
+  r.blocks = { ...sim.blockStats };
+  r.blockFirst = { ...sim.blockFirst };
   r.meanGap = gapN ? gapSum / gapN : -1;
   return r;
 }
@@ -323,5 +371,25 @@ export function summarise(rs: ChaseResult[]): string {
     `copCop ${rs.reduce((s, r) => s + r.copCopHits, 0)} copCiv ${rs.reduce((s, r) => s + r.copCivHits, 0)} pile max ${Math.max(...rs.map((r) => r.maxPile))} avg ${avg((r) => r.maxPile)}`,
     `heli up ${avg((r) => r.heliUp)}s sees ${avg((r) => r.heliSees)}s blocked ${avg((r) => r.heliSeesBlocked)}s`,
     `causes ${JSON.stringify(rs.reduce((acc, r) => { for (const [k, v] of Object.entries(r.causes)) acc[k] = Math.round((acc[k] ?? 0) + v); return acc; }, {} as Record<string, number>))}`,
+  ].join(' | ');
+}
+
+/** High-star getaway summary: speeds, time with a pursuer close, roadblocks / barricades, escapes. */
+export function blockSummary(rs: ChaseResult[]): string {
+  const avg = (f: (r: ChaseResult) => number) => rs.reduce((s, r) => s + f(r), 0) / rs.length;
+  const sum: Record<string, number> = {};
+  for (const r of rs) for (const [k, v] of Object.entries(r.blocks)) sum[k] = (sum[k] ?? 0) + v;
+  const firsts = rs.map((r) => r.firstBlockSet).filter((t) => t >= 0);
+  const esc = rs.filter((r) => r.escapedAt >= 0);
+  const kmh = (ms: number) => (ms * 3.6).toFixed(0);
+  return [
+    `n=${rs.length}`,
+    `you ${kmh(avg((r) => r.playerTop))} km/h cops ${kmh(avg((r) => r.copTop))} km/h`,
+    `cop<60m ${((100 * avg((r) => r.near60)) / Math.max(1, avg((r) => r.seconds))).toFixed(0)}%`,
+    `block set in ${firsts.length}/${rs.length} runs, first@${firsts.length ? (firsts.reduce((a, b) => a + b, 0) / firsts.length).toFixed(0) : '-'}s`,
+    `escaped ${esc.length}/${rs.length} avg ${esc.length ? (esc.reduce((a, r) => a + r.escapedAt, 0) / esc.length).toFixed(0) : '-'}s`,
+    `busted ${rs.filter((r) => r.busted).length} wrecked ${rs.filter((r) => r.wrecked || r.wasted).length}`,
+    `walls ${rs.reduce((s, r) => s + r.wallCrashes, 0)} visibleSpawns ${rs.reduce((s, r) => s + r.visibleSpawns, 0)} stars ${rs.map((r) => r.maxStars).join('')}`,
+    `blocks ${JSON.stringify(sum)}`,
   ].join(' | ');
 }
