@@ -327,8 +327,8 @@ export class SearchCoordinator {
       if (!fresh) continue;
       const toC = dist(p.x, p.z, c.x, c.z);
       const ahead = ((p.x - s.lastX) * dx + (p.z - s.lastZ) * dz) / Math.max(1, dist(p.x, p.z, s.lastX, s.lastZ));
-      // (A fast car is more likely still going the way it went: ahead counts for more.)
-      let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * (40 + (forFoot ? 0 : Math.min(30, sp)));
+      // (From 3 stars a fast car is more likely still going the way it went: ahead counts for more.)
+      let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * (40 + (forFoot || stars < FAST_AREA_STARS ? 0 : Math.min(30, sp)));
       // Clear the building they ran into before anything else.
       if (forFoot && s.building !== undefined && s.building >= 0 && p.key.startsWith(`b${s.building}:`)) score += 400 - dist(ux, uz, p.x, p.z);
       if (forFoot && s.roof !== undefined && s.roof >= 0 && p.key.startsWith('l')) score += 450 - dist(ux, uz, p.x, p.z);
