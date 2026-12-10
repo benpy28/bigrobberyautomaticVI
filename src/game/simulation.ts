@@ -270,6 +270,8 @@ export interface SaveData {
   heists?: HeistSave;
   /** Stolen goods still too hot for a pawn shop: item id -> seconds left. */
   hotGoods?: Record<string, number>;
+  /** The waypoint you set (map / Guide). */
+  waypoint?: { x: number; z: number; label: string } | null;
 }
 
 /** What each machine does (HUD prompt). */
@@ -7321,6 +7323,7 @@ export class Simulation {
       chop: this.chop.save(),
       heists: this.heists.save(),
       hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
+      waypoint: this.waypoint ? { ...this.waypoint } : null,
     };
   }
 
@@ -7383,6 +7386,8 @@ export class Simulation {
     this.chop.load(d.chop);
     this.heists.load(d.heists);
     for (const [id, left] of Object.entries(d.hotGoods ?? {})) if (typeof left === 'number' && left > 0) this.hotGoods.set(id, this.time + left);
+    const w = d.waypoint;
+    if (w && typeof w.x === 'number' && typeof w.z === 'number') this.setWaypoint(w.x, w.z, String(w.label ?? ''));
     this.ensureSidearm();
   }
 
@@ -7795,8 +7800,21 @@ export class Simulation {
     return null;
   }
 
-  /** A place picked in the phone's Contacts app (a den, a garage...): cleared when you get there. */
+  /**
+   * The one waypoint: a place picked in the phone (Contacts, the Guide) or on the full map (M); cleared
+   * when you get within 10 m. UI state only (nothing in the game reads it), so the phone and the map set it
+   * directly with setWaypoint / clearWaypoint, even while the game is paused.
+   */
   waypoint: { x: number; z: number; label: string } | null = null;
+
+  setWaypoint(x: number, z: number, label: string): void {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    this.waypoint = { x, z, label: label || 'Waypoint' };
+  }
+
+  clearWaypoint(): void {
+    this.waypoint = null;
+  }
 
   private stepWaypoint(): void {
     const w = this.waypoint;
