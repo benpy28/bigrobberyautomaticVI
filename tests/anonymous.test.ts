@@ -175,6 +175,7 @@ describe('five stars and up', () => {
     while (w4.stars > 0 && t4 < 1000) { w4.update(1, false, true, true); t4++; }
     let t5 = 0;
     while (w5.stars > 0 && t5 < 1000) { w5.update(1, false, true, false); t5++; }
-    expect(t5).toBeGreaterThan(t4 * 3);
+    // (Four stars out of the area: 75 s (OUTSIDE_AREA_RATE_HIGH); it was 47 s when getting out still sped the clock up.)
+    expect(t5).toBeGreaterThan(t4 * 2.2);
   });
 });

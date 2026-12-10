@@ -157,12 +157,18 @@ export function starsForHeat(heat: number): number {
 
 /**
  * Base search time: 30 s at one star, +10 s per star. Out of the search area
- * the clock runs 1.3x as fast (two stars gone in ~30 s); hiding inside the
+ * the clock runs 1.3x as fast (two stars gone in ~30 s; from 3 stars 0.8x); hiding inside the
  * area while officers comb it, it runs at 0.6x (~65 s); while units are still
  * on their way, 0.35x.
  */
 /** How much faster the escape clock runs once you're out of the search area. */
 export const OUTSIDE_AREA_RATE = 1.3;
+/**
+ * From 3 stars getting out of the area isn't a free pass: the search follows a fast car (search.ts
+ * FAST_AREA_*), roadblocks and the helicopter are out, and the clock runs at this out of the area.
+ */
+export const OUTSIDE_AREA_HIGH_STARS = 3;
+export const OUTSIDE_AREA_RATE_HIGH = 0.8;
 /** Hiding in a building inside the raid ring while police go door to door: the clock barely runs. */
 export const HOLED_UP_RATE = 0.2;
 
@@ -284,7 +290,7 @@ export class WantedSystem {
       return;
     }
     this.pursuitTime = Math.max(0, this.pursuitTime - dt * PURSUIT_COOL_RATE);
-    this.unseenTime += dt * (outsideArea ? OUTSIDE_AREA_RATE : holedUp ? HOLED_UP_RATE : searching ? 0.6 : 0.35);
+    this.unseenTime += dt * (outsideArea ? (this.stars >= OUTSIDE_AREA_HIGH_STARS ? OUTSIDE_AREA_RATE_HIGH : OUTSIDE_AREA_RATE) : holedUp ? HOLED_UP_RATE : searching ? 0.6 : 0.35);
     if (this.unseenTime >= cooldownFor(this.stars) + this.extraCooldown) {
       const stars = this.stars;
       this.clear();

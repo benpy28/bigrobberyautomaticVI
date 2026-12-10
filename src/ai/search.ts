@@ -77,10 +77,31 @@ export interface Raid {
   startedAt: number;
 }
 
-export function searchAreaRadius(stars: number, lostFor: number): number {
+/**
+ * From this many stars the search area grows with how fast you were going when they lost you: a car doing
+ * 100 km/h isn't still round the corner. They reckon you kept going at FAST_AREA_SHARE of that speed
+ * (turns, traffic), out to FAST_AREA_MAX m. (Below it, and on foot, the area grows at a walk as before.)
+ */
+export const FAST_AREA_STARS = 3;
+export const FAST_AREA_SHARE = 0.5;
+export const FAST_AREA_MAX = 650;
+
+/** How far from the search centre the suspect could plausibly be (`lastSpeed`: how fast they were going when lost). */
+export function searchFocus(stars: number, lostFor: number, lastSpeed = 0): number {
+  const base = Math.min(45 + stars * 18 + lostFor * 2.5, 220);
+  if (stars < FAST_AREA_STARS || lastSpeed < 8) return base;
+  return Math.min(FAST_AREA_MAX, Math.max(base, 45 + stars * 18 + lostFor * lastSpeed * FAST_AREA_SHARE));
+}
+
+export function searchAreaRadius(stars: number, lostFor: number, lastSpeed = 0): number {
   // Five stars and up: the whole city (well, everything within a long drive of where you were seen).
   if (stars >= 5) return 750;
-  return Math.min(45 + stars * 18 + lostFor * 2.5, 220);
+  return searchFocus(stars, lostFor, lastSpeed);
+}
+
+/** Speed the suspect was doing when the police lost them. */
+export function lostSpeed(s: SearchState): number {
+  return Math.hypot(s.lastVx, s.lastVz);
 }
 
 export class SearchCoordinator {
@@ -261,7 +282,10 @@ export class SearchCoordinator {
   /** Points worth checking right now. */
   points(s: SearchState, stars: number, forFoot: boolean): SearchPoint[] {
     const c = searchCentre(s);
-    const r = searchAreaRadius(stars, s.lostFor);
+    const r = searchAreaRadius(stars, s.lostFor, lostSpeed(s));
+    // The ring to contain: where they could plausibly have got to (at 5+ the whole city is searched, but
+    // the cordon is still thrown round the likely area, not round the edge of the map).
+    const ring = searchFocus(stars, s.lostFor, lostSpeed(s));
     const out: SearchPoint[] = [];
     if (forFoot) {
       // The building they were last seen going into comes first.
@@ -277,7 +301,7 @@ export class SearchCoordinator {
       if (!this.city.traffic.edges[n.id].length) continue;
       const d = dist(n.x, n.z, c.x, c.z);
       if (d > r * 1.15) continue;
-      out.push({ key: `n${n.id}`, kind: d > r * 0.7 ? 'perimeter' : 'interior', x: n.x, z: n.z });
+      out.push({ key: `n${n.id}`, kind: d > ring * 0.7 && d < ring * 1.15 ? 'perimeter' : 'interior', x: n.x, z: n.z });
     }
     return out;
   }
@@ -289,8 +313,8 @@ export class SearchCoordinator {
    */
   assign(owner: number, ux: number, uz: number, s: SearchState, stars: number, forFoot: boolean, time: number): SearchPoint | null {
     const c = searchCentre(s);
-    const r = searchAreaRadius(stars, s.lostFor);
     const sp = Math.hypot(s.lastVx, s.lastVz);
+    const r = searchFocus(stars, s.lostFor, sp);
     const dx = sp > 1 ? s.lastVx / sp : 0;
     const dz = sp > 1 ? s.lastVz / sp : 0;
     let best: SearchPoint | null = null;
@@ -303,7 +327,8 @@ export class SearchCoordinator {
       if (!fresh) continue;
       const toC = dist(p.x, p.z, c.x, c.z);
       const ahead = ((p.x - s.lastX) * dx + (p.z - s.lastZ) * dz) / Math.max(1, dist(p.x, p.z, s.lastX, s.lastZ));
-      let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * 40;
+      // (A fast car is more likely still going the way it went: ahead counts for more.)
+      let score = 100 - toC * (forFoot ? 1.2 : 0.4) - dist(ux, uz, p.x, p.z) * 0.2 + ahead * (40 + (forFoot ? 0 : Math.min(30, sp)));
       // Clear the building they ran into before anything else.
       if (forFoot && s.building !== undefined && s.building >= 0 && p.key.startsWith(`b${s.building}:`)) score += 400 - dist(ux, uz, p.x, p.z);
       if (forFoot && s.roof !== undefined && s.roof >= 0 && p.key.startsWith('l')) score += 450 - dist(ux, uz, p.x, p.z);
