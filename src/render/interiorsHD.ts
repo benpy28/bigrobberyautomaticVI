@@ -25,6 +25,8 @@ import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { prof } from './frameProfiler';
 import { FrameBudget, planStream, type StreamChunk } from './streamPlan';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
+import { faceYaw, type Piece } from '../world/dressing';
+import { lookParts } from './decorLooks';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
@@ -2328,7 +2330,7 @@ const piece = { kind: 0, color: 0 };
  * the shelf rows of coolers and gondolas. The random draws come in the same order, so the room is the same
  * however it's split.
  */
-function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Parts, group: THREE.Group, cars: Map<string, THREE.Object3D>): Generator<void> {
+function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Parts, group: THREE.Group, cars: Map<string, THREE.Object3D>, dressing: () => Piece[]): Generator<void> {
   const kind = KINDS[r.kind];
   const rnd = r.rnd;
   // Footprints of the machines (drawn from city.machines, not from their boxes).
@@ -2468,6 +2470,100 @@ function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Par
     piece.color = -1;
     machine(r, P, m);
   }
+  // The lived-in dressing (world/dressing.ts): worked out when the room is built, one piece a step.
+  yield;
+  for (const pc of dressing()) {
+    yield;
+    piece.color = pc.color;
+    dressPiece(r, P, pc);
+  }
+}
+
+/**
+ * One piece of room dressing: the detailed builders above where there is one, else its parts from
+ * decorLooks.ts (the same shapes High draws as boxes) in the interior materials.
+ */
+function dressPiece(r: Room, P: Parts, p: Piece): void {
+  const ry = faceYaw(p.face);
+  const o = new Obj(P, r.M, p.u, p.d, ry, p.w, p.dep, p.h, p.y0);
+  const rnd = r.rnd;
+  switch (p.look) {
+    case 'plant':
+    case 'tree':
+      plant(o, rnd);
+      return;
+    case 'sofa':
+    case 'armchair':
+      sofa(o, p.color, rnd);
+      return;
+    case 'workstation': {
+      desk(o, rnd);
+      // The monitor at the back of the desk.
+      const z = -p.dep / 2 + 0.2;
+      o.p('satin', 'box', 0, p.h + 0.01, z, 0.22, 0.02, 0.16, 0x1d1e20);
+      o.p('metal', 'box', 0, p.h + 0.12, z, 0.04, 0.2, 0.03, 0x2a2b2d);
+      o.p('satin', 'box', 0, p.h + 0.4, z + 0.02, 0.6, 0.36, 0.025, 0x16171a);
+      o.p('screen', 'box', 0, p.h + 0.4, z + 0.036, 0.56, 0.32, 0.004, 0x3a72c8);
+      return;
+    }
+    case 'bed':
+      bed(o, rnd);
+      return;
+    case 'bookshelf':
+      bookshelf(o, rnd);
+      return;
+    case 'kitchen':
+      kitchenBase(o, rnd);
+      return;
+    case 'wallCab':
+      wallCabinets(o, rnd);
+      return;
+    case 'chairRow':
+      waitingChairs(o, p.color);
+      return;
+    case 'booth':
+      boothTable(o, rnd);
+      return;
+    case 'coffeeTable':
+      coffeeTable(o, rnd);
+      return;
+    case 'floorLamp':
+      floorLamp(o);
+      return;
+    case 'tv':
+      tv(new Obj(P, r.M, p.u, p.d, ry, p.w, p.dep, p.h - 0.6, p.y0 + 0.6));
+      return;
+    case 'picture':
+      picture(o, p.color);
+      return;
+    case 'rack':
+      warehouseRack(o, rnd);
+      return;
+    case 'pallets':
+      crateStack(o, rnd);
+      return;
+    case 'lockers':
+      lockerSteel(o, p.color, Math.max(2, Math.round(p.w / 0.4)));
+      return;
+    case 'rail':
+      rail(new Obj(P, r.M, p.u, p.d, ry, p.w, p.dep, 0.1, Math.min(p.h, 1.5) - 0.05), rnd);
+      return;
+    case 'sign':
+      if (p.y0 < 2.5) {
+        sign(o, p.color, rnd);
+        return;
+      }
+      break;
+    case 'stool':
+      if (p.w < 0.6) {
+        stool(o, p.color);
+        return;
+      }
+      break;
+    default:
+      break;
+  }
+  for (const d of lookParts(p, false)) o.p(d.m, d.g, d.x, d.y, d.z, d.sx, d.sy, d.sz, d.c, d.rx, 0, d.rz);
 }
 
 /** Muted, believable upholstery instead of the bright design colours. */
@@ -2554,7 +2650,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
 
   const furn = new Map<number, Solid[]>();
   for (const s of city.solids) {
-    if (s.kind !== 'furniture' || s.building < 0) continue;
+    if (s.kind !== 'furniture' || s.building < 0 || city.dressed.has(s)) continue;
     let l = furn.get(s.building);
     if (!l) furn.set(s.building, (l = []));
     l.push(s);
@@ -2622,7 +2718,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
         P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
         P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
         shell(r, P);
-        c.room = furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars);
+        c.room = furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars, () => city.dressing(bi).pieces);
         const tr = performance.now() - tb;
         if (tr > 2.5) prof.note(`interior shell ${KINDS[r.kind]} ${tr.toFixed(1)} ms`);
       }

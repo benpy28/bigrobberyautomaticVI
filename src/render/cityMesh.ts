@@ -26,6 +26,8 @@ import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightG
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 import { buildInteriorsHD } from './interiorsHD';
+import { GLOW_MATS, lookParts } from './decorLooks';
+import { faceYaw } from '../world/dressing';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { fencePieces } from '../world/military';
 
@@ -106,6 +108,12 @@ class BoxBatch {
     this.cols.push(new THREE.Color(color));
     this.tags.push(this.tag);
   }
+  /** An instance from a full transform (the rooms' dressing). */
+  addMatrix(m: THREE.Matrix4, color: number): void {
+    this.mats.push(m.clone());
+    this.cols.push(new THREE.Color(color));
+    this.tags.push(this.tag);
+  }
   get count(): number {
     return this.mats.length;
   }
@@ -175,7 +183,69 @@ class BoxBatch {
   }
 }
 
-export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false): CityView {
+/**
+ * How much of the rooms' dressing (world/dressing.ts) High / Low draws: 'full' every piece with its
+ * detail, 'lite' (Low, Phone, Ultra on a phone) the big pieces only, plainer.
+ */
+/**
+ * How the room dressing is drawn on High / Low (Ultra has its own models in interiorsHD): 'parts' = each
+ * piece from a few boxes (its plain parts; one box where that would take more than PARTS_MAX), 'block' =
+ * one box per piece and no clutter (Low / Phone: ~50k instances instead of ~550k at full detail).
+ */
+export type DressDetail = 'parts' | 'block';
+const PARTS_MAX = 6;
+
+/**
+ * High / Low: every room's dressing as boxes in the furniture batches (the same chunk meshes, so no new
+ * draw calls). Glass is left out; lit parts go in the glow batch; cylinders and spheres are boxes a
+ * little smaller than their bounds.
+ */
+function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress: DressDetail): void {
+  const block = dress === 'block';
+  const room = new THREE.Matrix4();
+  const obj = new THREE.Matrix4();
+  const part = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const v = new THREE.Vector3();
+  const one = new THREE.Vector3(1, 1, 1);
+  const sc = new THREE.Vector3();
+  const col = new THREE.Color();
+  city.buildings.forEach((b, i) => {
+    const pieces = city.dressing(i).pieces;
+    if (!pieces.length) return;
+    const f = b.frame;
+    e.set(0, Math.atan2(-f.uz, f.ux), 0);
+    room.compose(v.set(f.ox, b.base, f.oz), q.setFromEuler(e), one);
+    for (const p of pieces) {
+      if (block && p.small) continue;
+      e.set(0, faceYaw(p.face), 0);
+      obj.multiplyMatrices(room, part.compose(v.set(p.u, 0, -p.d), q.setFromEuler(e), one));
+      const parts = block ? null : lookParts(p, true).filter((d) => d.m !== 'glass');
+      if (!parts || parts.length > PARTS_MAX) {
+        // the piece as one box
+        part.compose(v.set(0, p.y0 + p.h / 2, 0), q.identity(), sc.set(p.w, p.h, p.dep)).premultiply(obj);
+        const glow = p.glow > 0;
+        col.setHex(p.color);
+        if (glow) col.multiplyScalar(Math.min(1.4, Math.max(0.8, p.glow)));
+        (glow ? glowFurn : furniture).addMatrix(part, col.getHex());
+        continue;
+      }
+      for (const d of parts) {
+        const k = d.g === 'box' || d.g === 'rbox' ? 1 : 0.85;
+        e.set(d.rx, 0, d.rz);
+        part.compose(v.set(d.x, d.y, d.z), q.setFromEuler(e), sc.set(d.sx * k, d.sy, d.sz * k));
+        part.premultiply(obj);
+        const glow = GLOW_MATS.has(d.m);
+        col.setHex(d.c);
+        if (glow) col.multiplyScalar(Math.min(1.4, Math.max(0.8, p.glow || 1)));
+        (glow ? glowFurn : furniture).addMatrix(part, col.getHex());
+      }
+    }
+  });
+}
+
+export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false, dress: DressDetail = 'parts'): CityView {
   const group = new THREE.Group();
   group.name = 'city';
   // Dev labels (drawStats.ts): everything added to the city is named after the section that made it.
@@ -213,7 +283,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const z = (s.box.minZ + s.box.maxZ) / 2;
     const y = (s.minY + s.maxY) / 2;
     if (s.kind === 'doorway' || s.building < 0) continue;
-    if (s.kind === 'furniture') { if (!hd) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
+    if (s.kind === 'furniture') { if (!hd && !city.dressed.has(s)) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
     else {
       const b = city.buildings[s.building];
       // Ultra: weathered, believable wall colours instead of the bold design palette.
@@ -240,6 +310,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     rBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
   };
   section = 'furniture';
+  if (!hd) addDressing(city, furniture, glowFurn, dress);
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);
