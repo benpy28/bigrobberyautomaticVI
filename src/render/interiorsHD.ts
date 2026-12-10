@@ -1073,8 +1073,13 @@ function freeBakedMesh(im: THREE.InstancedMesh): void {
   const g = im.geometry;
   for (const name of Object.keys(g.attributes)) if (name !== 'aRoomA' && name !== 'aRoomB') g.deleteAttribute(name);
   g.setIndex(null);
+  // The instance buffers are freed with the geometry (three.js frees every attribute a disposed geometry
+  // holds, and its vertex-array states with it). Not im.dispose(): three.js's InstancedMesh dispose walks
+  // every geometry it has ever drawn (thousands on Ultra) to find this mesh's states: up to ~200 KB of
+  // garbage and several ms per mesh (the "interior drop 32 ms (1 freed)" hitches).
+  g.setAttribute('instanceMatrix', im.instanceMatrix);
+  if (im.instanceColor) g.setAttribute('instanceColor', im.instanceColor);
   g.dispose();
-  im.dispose();
 }
 
 // ---------------------------------------------------------------------------------------------
