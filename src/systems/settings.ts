@@ -43,6 +43,7 @@ export interface Settings {
   // HUD
   minimap: number;
   subtitles: boolean;
+  hints: boolean;
   // content
   blood: Blood;
 }
@@ -107,6 +108,7 @@ export const SETTINGS_SCHEMA: readonly Row[] = [
 
   { key: 'minimap', section: 'hud', label: 'Minimap size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x' },
   { key: 'subtitles', section: 'hud', label: 'Subtitles', hint: 'What people say to you', kind: 'toggle' },
+  { key: 'hints', section: 'hud', label: 'Place hints', hint: 'A line the first time you pass a bait shop, a den...', kind: 'toggle' },
 
   { key: 'blood', section: 'content', label: 'Blood', hint: 'Off also hides wounds on people', kind: 'choice', options: [['full', 'Full'], ['reduced', 'Reduced'], ['off', 'Off']] },
 ];
@@ -135,6 +137,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   ambience: 1,
   minimap: 1,
   subtitles: true,
+  hints: true,
   blood: 'full',
 });
 
