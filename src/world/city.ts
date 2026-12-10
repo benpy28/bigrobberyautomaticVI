@@ -19,6 +19,7 @@ import { StaticGrid } from './spatial';
 import { GraphNode, WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
+import { dressRoom, type DressVariant, type Dressing } from './dressing';
 import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
@@ -450,6 +451,8 @@ export class City {
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
   readonly solids: Solid[] = [];
   readonly grid: StaticGrid<Solid>;
+  /** The furniture solids the lived-in dressing pass added (dressing.ts): the renderers draw them from `dressing(i)`. */
+  readonly dressed = new Set<Solid>();
   readonly locations: GameLocation[];
   readonly cameras: Camera[];
   readonly loot: LootSpot[] = [];
@@ -607,6 +610,7 @@ export class City {
       }
     }
     this.placeLoot();
+    this.dressRooms();
     this.buildWater();
     // Nothing standing in the water (lamps on a lake shore, palms on the river mouth...).
     for (let i = this.props.length - 1; i >= 0; i--) {
@@ -626,6 +630,43 @@ export class City {
       }
     }
     this.grid = new StaticGrid(this.solids, 24);
+  }
+
+  /** Dress every room (dressing.ts, its own Rng streams): the big pieces become furniture solids. */
+  private dressRooms(): void {
+    const existing: Solid[][] = this.buildings.map(() => []);
+    for (const s of this.solids) if (s.kind === 'furniture' && s.building >= 0) existing[s.building].push(s);
+    this.buildings.forEach((_b, i) => {
+      const res = dressRoom(this.dressInput(i, existing[i]));
+      for (const s of res.solids) {
+        this.solids.push(s);
+        this.dressed.add(s);
+      }
+    });
+  }
+
+  private dressInput(i: number, existing: Solid[]): Parameters<typeof dressRoom>[0] {
+    const b = this.buildings[i];
+    let variant: DressVariant | undefined;
+    if (b.landmark !== undefined) variant = this.landmarks[b.landmark].kind;
+    else {
+      const loc = this.locations.find((l) => l.building === b);
+      if (loc && (loc.kind === 'tackle' || loc.kind === 'pawn' || loc.kind === 'fishmarket')) variant = loc.kind;
+    }
+    return { kind: b.interior, frame: b.frame, base: b.base, building: i, seed: this.seed, existing, variant };
+  }
+
+  /**
+   * A room's dressing (every piece, the render-only ones too), worked out again on demand for the
+   * renderers: the same pass over the same furniture as at construction, so the solids match.
+   */
+  dressing(i: number): Dressing {
+    const b = this.buildings[i];
+    const existing: Solid[] = [];
+    this.grid.forEachIn(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ, (s) => {
+      if (s.building === i && s.kind === 'furniture' && !this.dressed.has(s)) existing.push(s);
+    });
+    return dressRoom(this.dressInput(i, existing));
   }
 
   private placeLoot(): void {
