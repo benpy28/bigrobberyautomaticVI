@@ -410,6 +410,7 @@ export class ThrowRun implements ThrowWorld {
       if (q.stuckTo === 'vehicle' || q.stuckTo === 'ped') this.follow(q);
       const hit = stepProjectile(q, this, dt, this.imp);
       if (hit && this.imp.kind !== 'none') this.impact(q, this.imp);
+      else if (q.kind === 'sticky' && q.rest && q.stuckTo === 'none') q.stuckTo = 'world';
       else if (q.kind === 'firebomb' && q.rest && q.age >= 0) {
         // Rolled to a stop without breaking (dropped softly): it breaks where it lies.
         const im = this.imp;
