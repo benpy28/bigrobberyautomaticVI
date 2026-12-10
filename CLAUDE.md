@@ -288,7 +288,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 
 - Every unit is dispatched from one of three police stations: it pulls out onto the street in front
   of the station nearest the job and drives back to park when done. The helicopter takes off from and
-  lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there.
+  lands on a station roof. Roadblocks are cars sent ahead, only if they can beat the suspect there. From 3 stars
+  (`FIELD_UNIT_STARS`) a patrol already out on the streets can join instead (`spawnFieldUnit`: a road out of your
+  view and line of sight, at least `FIELD_UNIT_MIN` 150 m from you; it belongs to the nearest station): back-up when
+  the station is over `FIELD_STATION_FAR` (450 m) from the job, and blocks no station car could reach in time.
 - The response builds up: one car first, one more every ~7 s up to the star level's number (spawns at
   least 2.5 s apart). Two killings plus gunfire is two stars even with a record. A car chase at 1-2 stars builds up
   faster (every ~4 s) and gets one extra car once it has run 30 s; a fast getaway car (sports class) mostly gets
@@ -379,6 +382,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   says if ground units have you) -> `acquire` (light on you with clear sight for `HELI_ACQUIRE` s) -> `track`. It flies
   a stand-off orbit (`HELI_ORBIT`) at ~72 m above the roofs with max speed/accel/turn rate, so fast cars weaving between
   towers lose it; in the open (parks, avenues, water, roofs) it is still a real threat. Never sees through roofs.
+  From `HELI_SPOT_STARS` (3) the crew also picks out your car tearing along in the open (over `HELI_SPOT_SPEED`
+  15 m/s, within `HELI_SPOT_RANGE` 150 m, a clear line from the sky) without the light on it: the light swings
+  onto it and they call it after twice the dwell. While searching it sweeps the sim's search area (`intel.searchRadius`).
   Helicopters are unarmed spotters (police and army): no gunfire from the air. At most `MAX_HELIS` (1) is on you at
   once (`helisOnPlayer`): no police one is sent while an army one is up, and an army scramble (5+ stars) stands the
   police one down (`standDown`: it sees nothing and flies home), so there is one light in the sky.
@@ -388,7 +394,10 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   `tests/policefun.test.ts` runs 10 seeded chases with fairness/fun checks; `N=25 npx vitest run
   tests/chase.measure.test.ts` is the big batch (`CIV=1` keeps pedestrians).
 - The search clock only runs while officers are actually in the search area (45 s at 1 star, +15 s
-  per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`). You can't escape a search that hasn't started.
+  per star); outside the area it runs 1.3x (`OUTSIDE_AREA_RATE`) below 3 stars, 0.8x from 3
+  (`OUTSIDE_AREA_RATE_HIGH`). You can't escape a search that hasn't started. From 3 stars (`FAST_AREA_STARS`) the
+  area grows with the speed you were doing when they lost you (`searchFocus`: half that speed, out to 650 m), and
+  search units favour the way a fast car was heading; at 5+ the cordon goes round that likely area, not the map edge.
 - Building raids (`search.ts` `updateRaids`, `tests/raids.test.ts`): from 3 stars (`RAID_STARS`), lost on foot, the
   police raid the buildings you could plausibly be in: every door within a brisk walk of the last sighting
   (`raidReach`: 30 m + 2 m per second lost), nearest first (the one you were seen going into first), 1 at a time at
@@ -422,8 +431,17 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   off. Crews are only recalled once it is 90 m off and moving. Units on their way to a wanted job despawn only past
   `DISPATCHED_DESPAWN` (2.5 km; the far stations used to lose their cars at 500 m before they arrived), and a unit
   on its way to a roadblock is not turned into a pursuer by a live fix.
-- Roadblocks ahead of you only after 45 s at 3 stars (then every 40 s, and only if a car from the
-  station can really beat you there); barricades only after 40 s at 4 stars (every 30 s, at most 4). Repeated hits on one officer count as one assault (6 s window);
+- Roadblocks (`spawnRoadblock`, `tests/highstars.test.ts`): from `ROADBLOCK_DELAY` (25 s) at 3 stars, then every
+  30 s (20 s from 4 stars; 4 s retry when none could be set up), with a live fix or within ~10 s of losing it, at a
+  junction down the street you're heading along (`junctionsAhead`, from `ROADBLOCK_MIN` 70 m to `ROADBLOCK_AHEAD`
+  22 s of your driving, at most 600 m), planned from what they know (`suspectTrack`), never your true position.
+  Two cars, only if they can park across before you get there (`BLOCK_ETA_SPEED` 18 m/s x1.3 road factor): units
+  already out first (not the one on your tail or one that sees you), then the station, then a patrol nearby.
+  Barricades (`placeBarricade`) from `BARRICADE_DELAY` (20 s) at 4 stars, every 20 s, at most 4 out at once (6 at 5+),
+  out of your sight 110 m+ from you: on the move, on the streets ahead of you (up to 15 s of your driving); stopped
+  or hiding, a ring 110-230 m round where they think you are. A roadblock or barricade you've got past
+  (`BLOCK_REJOIN_BEHIND` 60 m), that's 700 m off, or that has sat `BLOCK_HOLD` (75 s) with no fix rejoins the hunt. Counters: `sim.blockStats`; flat-out getaways are
+  measured by `HS=10 npx vitest run tests/highstar.measure.test.ts`. Repeated hits on one officer count as one assault (6 s window);
   police ramming you is never your crime; crash injuries are capped so one hit rarely kills.
 - 5+ stars (`CITYWIDE_STARS`): much harder to reach (thresholds 650 / 1200 heat: a dozen-plus dead
   officers or wrecked police cars), never anonymous, and city-wide: no search area or ring, search
