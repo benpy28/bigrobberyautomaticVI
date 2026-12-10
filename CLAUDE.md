@@ -360,7 +360,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   and hoses it out (`sim.putOut`, `sim.extinguished`), an ambulance to the badly hurt lying down (tended back up; it
   leaves if they get up first) and to bodies the police know of. One of each at a time, own Rng stream. They pull up
   short of junction boxes, are `v.standing` at the job (traffic goes round them like a parked car) and leave into
-  traffic. Renderer: `sim.services.hoses()`.
+  traffic. Renderer: `sim.services.hoses()`, drawn by `src/render/emergencyFx.ts` (one instanced particle batch for
+  water jets, spray, steam, sinking-car bubbles / rings and the tank's muzzle flash and smoke; up to 4 pooled hose
+  lines from the engine's pump panel; pure maths in `emergencyLook.ts`, `tests/emergencylook.test.ts`). Fire engine
+  ("Bayview Fire, Engine 7") and ambulance ("Bayview Rescue") have their own models on every setting. Light bars
+  flash per service (`sirenFlash`: police red/blue, fire and ambulance red/white); on Ultra two pooled point lights
+  (`SirenLights`, always in the scene, intensity 0 when unused) light the street round the nearest two. Siren audio
+  follows the nearest vehicle with `v.siren` (tone by service: `sirenTone`). Tank guns are a `gun` group (elevation,
+  recoil on each shot); `vehicleLod` keeps instanced children (the track loop) live past `LOD_MID`.
 - Teamwork (`assignPursuitRoles`, `tests/policeteam.test.ts`): pursuing cars get roles, not one queue in your lane:
   `lead` (closest unit with eyes on you: shadows / PITs), `cutoff` (junction ahead on your predicted route; it waits
   there, it never parks across: that's the roadblock rules), `flank` (parallel street, one each side), `trail` (back-up

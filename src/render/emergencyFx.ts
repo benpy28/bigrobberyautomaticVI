@@ -207,7 +207,7 @@ export class EmergencyFx {
   }
 
   update(sim: Simulation, dt: number, cam: THREE.Vector3, night: number, time: number): void {
-    this.mat.uniforms.uLight.value = 1 - night * 0.75;
+    this.mat.uniforms.uLight.value = 1 - night * 0.6;
     this.updateHoses(sim, dt, cam);
     this.frameSim = sim;
     this.frameDt = dt;
