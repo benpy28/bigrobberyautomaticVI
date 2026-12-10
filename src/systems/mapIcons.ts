@@ -6,11 +6,19 @@
  *    and only the nearest of each kind, so the rim never fills up.
  *  - Everything further away is hidden: the full map (M) shows the whole city.
  */
-export type MapIconKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military';
+export type MapIconKind =
+  | 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military'
+  | 'tackle' | 'pawn' | 'fishmarket' | 'den' | 'chop' | 'race' | 'heist';
 
-/** The map symbol for a location: the smaller counter shops (tackle, pawn, fish market) share the shop symbol. */
+/** Every kind, in legend order. */
+export const ICON_KINDS: readonly MapIconKind[] = [
+  'store', 'bank', 'gunstore', 'dealership', 'tackle', 'pawn', 'fishmarket', 'hospital', 'police', 'home', 'metro',
+  'den', 'chop', 'race', 'heist', 'military',
+];
+
+/** The map symbol for a location kind (every location kind has its own). */
 export function iconFor(kind: string): MapIconKind {
-  return kind === 'tackle' || kind === 'pawn' || kind === 'fishmarket' ? 'store' : (kind as MapIconKind);
+  return kind as MapIconKind;
 }
 
 export interface MapPlace {
@@ -19,6 +27,8 @@ export interface MapPlace {
   z: number;
   /** Greyed out (e.g. a store that was just robbed). */
   dim?: boolean;
+  /** Its name (a waypoint set on it is called this). */
+  name?: string;
 }
 
 export interface ShownPlace extends MapPlace {
@@ -40,6 +50,13 @@ export const ICON_COLOR: Record<MapIconKind, string> = {
   home: '#7cff6b',
   metro: '#18f0ff',
   military: '#c9d36a',
+  tackle: '#4ea8de',
+  pawn: '#b5838d',
+  fishmarket: '#90e0ef',
+  den: '#9b5de5',
+  chop: '#8d99ae',
+  race: '#e9ecef',
+  heist: '#06d6a0',
 };
 
 export const ICON_LABEL: Record<MapIconKind, string> = {
@@ -52,7 +69,34 @@ export const ICON_LABEL: Record<MapIconKind, string> = {
   home: 'Your home',
   metro: 'Metro',
   military: 'Army base (no entry)',
+  tackle: 'Bait & tackle',
+  pawn: 'Pawn shop',
+  fishmarket: 'Fish market',
+  den: 'Contract den',
+  chop: 'Chop shop',
+  race: 'Race meet (night)',
+  heist: 'Heist target',
 };
+
+/** Screen-space hit test for the full map: the place nearest (sx, sy) within `r` pixels, or null. */
+export function pickPlace<T extends { x: number; y: number }>(items: readonly T[], sx: number, sy: number, r: number): T | null {
+  let best: T | null = null;
+  let bd = r;
+  for (const p of items) {
+    const d = Math.hypot(p.x - sx, p.y - sy);
+    if (d <= bd) {
+      bd = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/** Full-map legend layout: rows per column so the legend fits `height` pixels. */
+export function legendColumns(count: number, height: number, row: number): { perCol: number; cols: number } {
+  const perCol = Math.max(1, Math.min(count, Math.floor(height / row)));
+  return { perCol, cols: Math.ceil(count / perCol) };
+}
 
 /** The places to draw on a minimap of radius `range` metres around (px, pz). */
 export function nearbyPlaces(places: readonly MapPlace[], px: number, pz: number, range: number, rimRange = RIM_RANGE): ShownPlace[] {

@@ -158,6 +158,13 @@ export class InputManager {
     this.pressed.add(code);
   }
 
+  /** A left click (pointer-locked) not yet sampled by the game: taken here (the full map's click). */
+  consumeMousePress(): boolean {
+    const was = this.mousePressed;
+    this.mousePressed = false;
+    return was;
+  }
+
   isDown(code: string): boolean {
     return this.down.has(code);
   }

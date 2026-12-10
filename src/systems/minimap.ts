@@ -13,7 +13,8 @@ import { CORE, CORE_Z, DISTRICTS } from '../world/city';
 import { CAR_FOV, CAR_SIGHT, FOOT_FOV, FOOT_SIGHT, HELI_LIGHT_RADIUS } from '../ai/police';
 
 import { iconFor, MapPlace, nearbyPlaces } from './mapIcons';
-import { drawMapIcon } from './mapDraw';
+import { drawMapIcon, drawWaypointPin } from './mapDraw';
+import { GpsRoute } from './gps';
 
 import { detectTouch } from '../render/mobilePreset';
 /**
@@ -23,16 +24,24 @@ import { detectTouch } from '../render/mobilePreset';
  */
 export const SCALE = detectTouch() ? 1 : 2;
 
-/** Every place with a map symbol: shops, the bank, hospital, police, your homes and metro stations. */
+/**
+ * Every place with a map symbol: shops (each counter kind its own), the bank, hospital, police, your
+ * homes, metro stations, the fort, and the activity places (contract dens, chop shops, race meets,
+ * heist targets).
+ */
 export function mapPlaces(sim: Simulation): MapPlace[] {
-  const out: MapPlace[] = sim.locations.map((l) => ({ kind: iconFor(l.kind), x: l.x, z: l.z, dim: l.cooldown > 0 }));
+  const out: MapPlace[] = sim.locations.map((l) => ({ kind: iconFor(l.kind), x: l.x, z: l.z, dim: l.cooldown > 0, name: l.name }));
   for (const h of sim.homes) {
     const b = sim.city.buildings[h];
-    if (b) out.push({ kind: 'home', x: b.door.x, z: b.door.z });
+    if (b) out.push({ kind: 'home', x: b.door.x, z: b.door.z, name: 'Home' });
   }
-  for (const st of metroStations(sim.city)) out.push({ kind: 'metro', x: st.x, z: st.z });
+  for (const st of metroStations(sim.city)) out.push({ kind: 'metro', x: st.x, z: st.z, name: `${st.name} station` });
   const fort = sim.city.base;
-  if (fort) out.push({ kind: 'military', x: (fort.yard.minX + fort.yard.maxX) / 2, z: (fort.yard.minZ + fort.yard.maxZ) / 2 });
+  if (fort) out.push({ kind: 'military', x: (fort.yard.minX + fort.yard.maxX) / 2, z: (fort.yard.minZ + fort.yard.maxZ) / 2, name: 'Fort Bayview' });
+  for (const d of sim.contracts.dens) out.push({ kind: 'den', x: d.x, z: d.z, name: d.name });
+  for (const c of sim.chop.shops) out.push({ kind: 'chop', x: c.x, z: c.z, name: c.name });
+  for (const m of sim.races.meets) out.push({ kind: 'race', x: m.x, z: m.z, name: m.name });
+  for (const t of sim.heists.targets) out.push({ kind: 'heist', x: t.doorX, z: t.doorZ, name: t.name });
   return out;
 }
 
@@ -45,6 +54,8 @@ export class Minimap {
   readonly oz: number;
   /** Metres from centre to edge. */
   range = 120;
+  /** The GPS line to the waypoint while you drive. */
+  private gps = new GpsRoute();
 
   constructor(private readonly sim: Simulation, size = 220) {
     this.canvas = document.createElement('canvas');
@@ -303,6 +314,23 @@ export class Minimap {
       g.fill();
       g.stroke();
     }
+    // GPS: the road route to the waypoint while you drive (recomputed every REROUTE s).
+    const route = this.gps.update(sim.city.traffic, sim.time, px, pz, sim.playerVehicle ? sim.waypoint : null);
+    if (route.length >= 2) {
+      g.lineJoin = 'round';
+      g.lineCap = 'round';
+      for (const [w, col] of [[7, 'rgba(11,6,24,0.7)'], [4, '#ffd23f']] as const) {
+        g.strokeStyle = col;
+        g.lineWidth = w / k;
+        g.beginPath();
+        route.forEach((q, i) => {
+          const [rx, ry] = P(q.x, q.z);
+          if (i) g.lineTo(rx, ry);
+          else g.moveTo(rx, ry);
+        });
+        g.stroke();
+      }
+    }
     const flash = Math.floor(performance.now() / 200) % 2 === 0;
     // Vision cones: police cars + foot cops (always shown - fair warning), CCTV with the scanner.
     const cone = (x: number, z: number, heading: number, fov: number, range: number, color: string) => {
@@ -358,9 +386,10 @@ export class Minimap {
     if (sim.heli?.alive) dot(sim.heli.x, sim.heli.z, 5, flash ? '#ff2a4a' : '#3a6bff');
     g.restore();
 
-    // Job marker.
+    // Job marker (the waypoint has its own pin, below).
     const jm = sim.jobMarker();
-    if (jm) {
+    const wp = sim.waypoint;
+    if (jm && !(wp && jm.x === wp.x && jm.z === wp.z)) {
       g.save();
       const rot2 = cameraYaw;
       const dx = -(jm.x - px) * k;
@@ -403,6 +432,11 @@ export class Minimap {
       drawMapIcon(g, p.kind, ix, iy, p.onRim ? 6.5 : 9, p.dim);
     }
     g.globalAlpha = 1;
+    // The waypoint: a pin, held on the rim when it's off the circle.
+    if (wp) {
+      const [wx, wy] = toScreen(wp.x, wp.z);
+      drawWaypointPin(g, wx, wy + 4, 20);
+    }
 
     // Player arrow (always centre, pointing along the player's facing relative to camera).
     const v = sim.playerVehicle;
