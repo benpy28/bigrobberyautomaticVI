@@ -460,9 +460,9 @@ export class AudioFx {
   }
 
   /** Schedule the next bit of music ahead of time (generative: chords, bass, a wandering melody, drums). */
-  private scheduleRadio(): void {
+  private scheduleRadio(track: number): void {
     const ctx = this.ctx!;
-    const st = AudioFx.STATIONS[this.station];
+    const st = AudioFx.STATIONS[track];
     const sixteenth = 60 / st.bpm / 4;
     if (this.nextBeat < ctx.currentTime) this.nextBeat = ctx.currentTime + 0.05;
     while (this.nextBeat < ctx.currentTime + 0.25) {
@@ -783,9 +783,9 @@ export class AudioFx {
     const jbd = jb ? Math.hypot(jb.x - sim.px, jb.z - sim.pz) : Infinity;
     const radioOn = !!v && v.alive && this.station >= 0 && !this.muted;
     const jukeOn = !radioOn && jbd < 25 && !this.muted;
-    if (jukeOn && jb && this.station !== jb.track) this.station = jb.track;
+    // The jukebox plays its own song and leaves your car radio's station (or "off") as you set it.
     this.radioGain.gain.setTargetAtTime((radioOn ? (sim.mode.mode === 'driving' ? 0.55 : 0.2) : jukeOn ? 0.5 * (1 - jbd / 25) : 0) * this.vol.music, t, 0.15);
-    if (radioOn || jukeOn) this.scheduleRadio();
+    if (radioOn || (jukeOn && jb)) this.scheduleRadio(radioOn ? this.station : jb!.track);
     let wail = sirenTone(siren ? sirenKind(siren.spec.kind) : 'police', performance.now() / 1000);
     let sirenG = 0;
     if (siren) {
