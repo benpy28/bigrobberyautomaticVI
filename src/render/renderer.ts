@@ -45,7 +45,8 @@ import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
 import { DESKTOP_ULTRA, KindRefs, ultraShadowSize, uploadStages, type RenderBudget } from './budget';
-import { canvasFreeing, freeUploadedCanvases } from './canvasFree';
+import { SAFE_MODE } from './mobilePreset';
+import { canvasFreeing, freeCanvasesOnUpload, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
 import { PhysicalSky } from './skyPhysical';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
@@ -252,7 +253,7 @@ export class GameRenderer {
   private batchSphere = new THREE.Sphere();
   private batchFrustum = new THREE.Frustum();
 
-  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting } = {}) {
+  constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting; safe?: boolean } = {}) {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
     this.budget = budget;
@@ -270,7 +271,8 @@ export class GameRenderer {
     }
     this.nearMerge = this.carLod && !this.kindRefs;
     this.effects.ultra = this.ultra;
-    canvasFreeing.enabled = this.ultra && budget.freeCanvases;
+    // Phones and tablets (the phone budget, any preset): a canvas texture's pixels go once it's uploaded.
+    canvasFreeing.enabled = budget.freeCanvases;
     this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
     // (Ultra: past ~150 m a shop window is a few pixels tall; the rooms behind it are ~150 draw calls.)
     this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
@@ -349,6 +351,13 @@ export class GameRenderer {
         this.sky.sun.shadow.mapSize.set(n, n);
       }
     }
+    if (opts.safe) {
+      // Safe mode (mobilePreset.ts SAFE_MODE: a start on this device crashed): a shorter view.
+      this.camera.far *= SAFE_MODE.view;
+      this.carDraw *= SAFE_MODE.view;
+      this.interiorDraw *= SAFE_MODE.view;
+      this.sky.dome.scale.multiplyScalar(SAFE_MODE.view);
+    }
     this.baseFar = this.camera.far;
     this.baseCarDraw = this.carDraw;
     this.baseDome = this.sky.dome.scale.x;
@@ -421,7 +430,9 @@ export class GameRenderer {
     crumb('world', { detail: 'city meshes' });
     // (High: the cheap procedural bark on the box-city trunks; Low keeps them plain)
     // Rooms' dressing: a box per big piece on Low / Phone (and Ultra on a phone), a few boxes each on High.
-    this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, this.low || budget.name === 'phone' ? 'block' : 'parts');
+    // (safe mode: none, the counters, shelves and machines stay)
+    const dress = opts.safe && !SAFE_MODE.dressing ? 'none' : this.low || budget.name === 'phone' ? 'block' : 'parts';
+    this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, dress);
     if (this.people instanceof PeopleRendererHD && this.cityView.streamInteriors) this.roomPicker = new RoomPicker(sim.city);
     if (this.people instanceof PeopleRendererHD && this.cityView.terrain.lampUniforms) bindStreetLamps(this.cityView.terrain.lampUniforms);
     crumb('world', { detail: 'lights, effects' });
@@ -445,6 +456,9 @@ export class GameRenderer {
     this.debrisView.group.name ||= 'debris';
     this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group, this.debrisView.group, this.throwView.group);
     this.cpuArraysFreed = releaseStaticArrays(this.cityView.group);
+    // Phones: the city's canvas textures (shop signs, posters: 98 of them at 512 x 128, ~22 MB on Phone)
+    // let their canvases go as each is uploaded, however late that is.
+    if (canvasFreeing.enabled) freeCanvasesOnUpload(this.cityView.group);
     for (const g of [this.people.group, this.effects.group, ...(this.gunWall ? [this.gunWall] : [])]) keepGeometries(g);
     freezeStatic(this.cityView.group);
     if (this.ultra) this.effects.enableHD(this.camera);
@@ -644,6 +658,30 @@ export class GameRenderer {
    */
   async precompile(onProgress?: (text: string) => void): Promise<void> {
     if (this.low) {
+      // Low compiles in its first frame. On a phone (the phone budget) the city still goes to the GPU in
+      // stages first, with a breather for the garbage collector after each (the city's JS copies are
+      // dropped as they go up), not all ~60 MB in that one frame; then the canvases' pixels go.
+      if (this.budget.uploadStageMB > 0) {
+        try {
+          onProgress?.('Warming up…');
+          // Rooms past their draw distance from the spawn are hidden first (as the first frame would).
+          const cam = this.camera.position.clone();
+          const p = this.sim.player;
+          this.camera.position.set(p.x, p.y + 2, p.z);
+          this.cullInteriors();
+          this.camera.position.copy(cam);
+          const up = await this.uploadInStages(this.budget.uploadStageMB, onProgress, { x: p.x, z: p.z, r: this.camera.far });
+          console.info(`[mem] staged upload: ${(up / 1048576).toFixed(0)} MB before the first frame`);
+          crumb('frames', { step: [1, 1] });
+          this.render(1 / 60, false, 1);
+          if (canvasFreeing.enabled) {
+            const freed = freeUploadedCanvases(this.renderer, this.scene);
+            console.info(`[mem] canvases freed after upload: ${(freed / 1048576).toFixed(1)} MB`);
+          }
+        } catch (err) {
+          console.warn('precompile (low)', err);
+        }
+      }
       shaderWatch.phase = 'play';
       return;
     }
@@ -812,7 +850,7 @@ export class GameRenderer {
       extra.clear();
       lods.clear();
     }
-    if (this.budget.uploadStageMB > 0 && this.ultra) {
+    if (this.budget.uploadStageMB > 0) {
       const up = await this.uploadInStages(this.budget.uploadStageMB, onProgress);
       console.info(`[mem] staged upload: ${(up / 1048576).toFixed(0)} MB before the warm-up frame`);
     }
@@ -1044,15 +1082,28 @@ export class GameRenderer {
    * then waits a moment, so the JS copies the uploads free (city geometry drops its arrays once on the
    * GPU) can be collected before the next stage, and the warm-up frame is left with little to upload.
    */
-  private async uploadInStages(stageMB: number, onProgress?: (msg: string) => void): Promise<number> {
+  private async uploadInStages(stageMB: number, onProgress?: (msg: string) => void, around?: { x: number; z: number; r: number }): Promise<number> {
     const objs: THREE.Object3D[] = [];
     const sizes: number[] = [];
     const seen = new Set<THREE.BufferGeometry>();
+    // `around`: only what can be drawn from there (Low: the rest uploads if and when it comes into view,
+    // as before; uploaded up front it would sit on the GPU for the whole session).
+    const sphere = new THREE.Sphere();
+    const outOfReach = (o: THREE.Object3D): boolean => {
+      if (!around) return false;
+      const m = o as THREE.InstancedMesh;
+      const bs = m.isInstancedMesh ? m.boundingSphere : m.geometry?.boundingSphere;
+      if (!bs) return false;
+      sphere.copy(bs);
+      if (!m.isInstancedMesh) sphere.applyMatrix4(o.matrixWorld);
+      return Math.hypot(sphere.center.x - around.x, sphere.center.z - around.z) - sphere.radius > around.r;
+    };
     const bytesOf = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined) =>
       a && !(a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute ? (a as THREE.BufferAttribute).array.byteLength : 0;
     this.scene.traverseVisible((o) => {
       const m = o as THREE.Mesh;
       if (!(m.isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine) || !m.material || !m.geometry) return;
+      if (outOfReach(o)) return;
       let b = 0;
       const g = m.geometry;
       if (!seen.has(g)) {
@@ -3096,10 +3147,10 @@ function releaseStaticArrays(root: THREE.Object3D): number {
   const MIN = 128 * 1024;
   let bytes = 0;
   const done = new Set<THREE.BufferGeometry>();
-  const release = (attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined) => {
+  const release = (attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined, any = false) => {
     if (!attr || (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute) return;
     const a = attr as THREE.BufferAttribute;
-    if (a.usage !== THREE.StaticDrawUsage || a.array.byteLength < MIN) return;
+    if (a.usage !== THREE.StaticDrawUsage || (!any && a.array.byteLength < MIN)) return;
     bytes += a.array.byteLength;
     // `count` is kept (it's a field, not derived from the array), so draws still know their size.
     a.onUpload(dropArray);
@@ -3109,14 +3160,26 @@ function releaseStaticArrays(root: THREE.Object3D): number {
     if (!mesh.isMesh || (mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) return;
     const g = mesh.geometry;
     if (g) g.userData.noDispose = true;
+    if ((mesh as THREE.InstancedMesh).isInstancedMesh && g && !g.morphAttributes.position) {
+      const im = mesh as THREE.InstancedMesh;
+      if (!im.boundingSphere) im.computeBoundingSphere();
+      // Chunked static batches (cityMesh.ts BoxBatch.buildChunked: furniture, floors, facades, quay
+      // walls...: ~15-20 MB of matrices and colours on Low / Phone) never change after the build: their
+      // JS copies go once uploaded (each mesh has its own; the box geometry they share is handled below).
+      if (im.userData.staticInstances) {
+        if (!im.boundingBox) im.computeBoundingBox();
+        im.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+        release(im.instanceMatrix, true);
+        if (im.instanceColor) {
+          im.instanceColor.setUsage(THREE.StaticDrawUsage);
+          release(im.instanceColor, true);
+        }
+      }
+    }
     if (!g || done.has(g) || g.userData.keepArrays || g.morphAttributes.position) return;
     done.add(g);
     if (!g.boundingSphere) g.computeBoundingSphere();
     if (!g.boundingBox) g.computeBoundingBox();
-    if ((mesh as THREE.InstancedMesh).isInstancedMesh) {
-      const im = mesh as THREE.InstancedMesh;
-      if (!im.boundingSphere) im.computeBoundingSphere();
-    }
     for (const name of Object.keys(g.attributes)) release(g.attributes[name]);
     release(g.index);
   });

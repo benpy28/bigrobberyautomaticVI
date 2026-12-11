@@ -67,9 +67,47 @@ function area(poly: V[]): number {
   return Math.abs(s) / 2;
 }
 
+/** A Float32Array / Uint32Array that grows by doubling (no JS number arrays: those cost 8+ bytes a value). */
+class Grow<T extends Float32Array | Uint32Array> {
+  n = 0;
+  constructor(public a: T) {}
+  push3(x: number, y: number, z: number): void {
+    if (this.n + 3 > this.a.length) this.grow();
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+    this.a[this.n++] = z;
+  }
+  push2(x: number, y: number): void {
+    if (this.n + 2 > this.a.length) this.grow();
+    this.a[this.n++] = x;
+    this.a[this.n++] = y;
+  }
+  private grow(): void {
+    const b = new (this.a.constructor as new (n: number) => T)(Math.max(64, this.a.length * 2));
+    b.set(this.a);
+    this.a = b;
+  }
+  /** The filled part, in an array of exactly that size. */
+  done(): T {
+    return this.n === this.a.length ? this.a : (this.a.slice(0, this.n) as T);
+  }
+}
+
+/** Dedupe key for a new vertex: x and z to the millimetre (within +-8 km), as one exact integer. */
+const QOFF = 1 << 23;
+function vkey(x: number, z: number): number {
+  return (Math.round(x * 1000) + QOFF) * (1 << 24) + (Math.round(z * 1000) + QOFF);
+}
+
 /**
  * Split the triangles of an indexed mesh that reach into a room (rooms must not overlap); the parts
  * inside are pushed down to the room's `below`. Triangles clear of every room keep their vertices.
+ *
+ * Memory (this runs while the city is built, on phones too): the output is written straight into
+ * growing typed arrays, and the pieces share vertices: an original grid vertex a piece keeps is reused
+ * as it is, and new vertices (split points on the walls, lowered copies inside a room) are merged by
+ * position (same x, z to the millimetre and the same height), so the six triangles round a lowered
+ * grid vertex share one copy instead of six. Same surface as splitting every triangle on its own.
  */
 export function cutRooms(mesh: CutMesh, rooms: readonly Room[]): CutMesh {
   const { position: P, normal: N, uv: UV, index: I } = mesh;
@@ -87,21 +125,59 @@ export function cutRooms(mesh: CutMesh, rooms: readonly Room[]): CutMesh {
       }
     }
   });
-  const pos: number[] = [];
-  const nor: number[] = [];
-  const uvs: number[] = [];
-  const idx: number[] = [];
   const vertexCount = P.length / 3;
-  const addV = (v: V): number => {
-    pos.push(v[0], v[1], v[2]);
-    nor.push(v[3], v[4], v[5]);
-    uvs.push(v[6], v[7]);
-    return vertexCount + pos.length / 3 - 1;
+  const extra = Math.max(64, Math.ceil(vertexCount * 0.25));
+  const pos = new Grow(new Float32Array(P.length + extra * 3));
+  pos.a.set(P);
+  pos.n = P.length;
+  const nor = new Grow(new Float32Array(N.length + extra * 3));
+  nor.a.set(N);
+  nor.n = N.length;
+  const uvs = new Grow(new Float32Array(UV.length + extra * 2));
+  uvs.a.set(UV);
+  uvs.n = UV.length;
+  const idx = new Grow(new Uint32Array(Math.ceil(I.length * 1.2) + 64));
+  // New vertices by position: first index, then a chain through `next` for other heights at the same x, z.
+  const first = new Map<number, number>();
+  let next = new Int32Array(extra);
+  const newVertex = (v: V, y: number): number => {
+    const k = vkey(v[0], v[2]);
+    const f = first.get(k);
+    for (let i = f ?? -1; i >= 0; i = next[i - vertexCount]) if (Math.abs(pos.a[i * 3 + 1] - y) < 1e-4) return i;
+    const id = pos.n / 3;
+    pos.push3(v[0], y, v[2]);
+    nor.push3(v[3], v[4], v[5]);
+    uvs.push2(v[6], v[7]);
+    const slot = id - vertexCount;
+    if (slot >= next.length) {
+      const b = new Int32Array(next.length * 2);
+      b.set(next);
+      next = b;
+    }
+    next[slot] = f ?? -1;
+    first.set(k, id);
+    return id;
   };
-  const emit = (poly: V[]) => {
+  // The triangle being cut: its corners (as `vert` made them) and their indices.
+  const corner: V[] = [[], [], []];
+  const cornerId = [0, 0, 0];
+  const ids: number[] = [];
+  const vertexId = (v: V, below: number): number => {
+    const y = Math.min(v[1], below);
+    for (let k = 0; k < 3; k++) {
+      const c = corner[k];
+      if (v === c || (v[0] === c[0] && v[2] === c[2] && v[1] === c[1])) {
+        if (y === c[1]) return cornerId[k];
+        break;
+      }
+    }
+    return newVertex(v, y);
+  };
+  const emit = (poly: V[], below = Infinity) => {
     if (poly.length < 3 || area(poly) < 1e-6) return;
-    const ids = poly.map(addV);
-    for (let k = 1; k + 1 < ids.length; k++) idx.push(ids[0], ids[k], ids[k + 1]);
+    ids.length = 0;
+    for (const v of poly) ids.push(vertexId(v, below));
+    for (let k = 1; k + 1 < ids.length; k++) idx.push3(ids[0], ids[k], ids[k + 1]);
   };
   const vert = (i: number): V => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2], N[i * 3], N[i * 3 + 1], N[i * 3 + 2], UV[i * 2], UV[i * 2 + 1]];
   const near: number[] = [];
@@ -126,37 +202,31 @@ export function cutRooms(mesh: CutMesh, rooms: readonly Room[]): CutMesh {
       }
     }
     if (!near.length) {
-      idx.push(a, b, c);
+      idx.push3(a, b, c);
       continue;
     }
+    corner[0] = vert(a);
+    corner[1] = vert(b);
+    corner[2] = vert(c);
+    cornerId[0] = a;
+    cornerId[1] = b;
+    cornerId[2] = c;
     // Peel each room off the polygon: what's outside goes on to the next room, what's inside is lowered.
-    let outside: V[][] = [[vert(a), vert(b), vert(c)]];
+    let outside: V[][] = [[corner[0], corner[1], corner[2]]];
     for (const ri of near) {
       const r = rooms[ri];
-      const next: V[][] = [];
+      const nextOut: V[][] = [];
       for (const poly of outside) {
         const [left, rest0] = split(poly, 0, r.minX);
         const [rest1, right] = split(rest0, 0, r.maxX);
         const [front, rest2] = split(rest1, 2, r.minZ);
         const [inside, back] = split(rest2, 2, r.maxZ);
-        for (const o of [left, right, front, back]) if (o.length) next.push(o);
-        if (inside.length) {
-          // (Copies: a vertex on the wall line is shared with the piece outside.)
-          emit(inside.map((v) => [v[0], Math.min(v[1], r.below), ...v.slice(2)]));
-        }
+        for (const o of [left, right, front, back]) if (o.length) nextOut.push(o);
+        if (inside.length) emit(inside, r.below);
       }
-      outside = next;
+      outside = nextOut;
     }
     for (const o of outside) emit(o);
   }
-  const position = new Float32Array(P.length + pos.length);
-  position.set(P);
-  position.set(pos, P.length);
-  const normal = new Float32Array(N.length + nor.length);
-  normal.set(N);
-  normal.set(nor, N.length);
-  const uv = new Float32Array(UV.length + uvs.length);
-  uv.set(UV);
-  uv.set(uvs, UV.length);
-  return { position, normal, uv, index: Uint32Array.from(idx) };
+  return { position: pos.done(), normal: nor.done(), uv: uvs.done(), index: idx.done() };
 }

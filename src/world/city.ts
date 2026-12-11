@@ -1438,7 +1438,8 @@ export class City {
    */
   private streetFurniture(rng: Rng): void {
     const doors = this.buildings.map((b) => b.door);
-    const clear = (x: number, z: number) => !doors.some((d) => Math.hypot(d.x - x, d.z - z) < 3.5);
+    // (the box test first: the same answer, without a hypot per door per spot while the city is built)
+    const clear = (x: number, z: number) => !doors.some((d) => Math.abs(d.x - x) < 3.5 && Math.abs(d.z - z) < 3.5 && Math.hypot(d.x - x, d.z - z) < 3.5);
     const kinds: Prop['kind'][] = ['bin', 'bin', 'newsbox', 'mailbox', 'planter', 'planter', 'bikerack'];
     for (const b of this.blocks) {
       if (b.park) continue;

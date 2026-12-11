@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addCrumb, BootTrail, BOOT_STAGES, crashSkip, CRASH_KEY, crumbText, parseSkips, PASS_LABEL, POST_PASSES, SKIP_KEY, SKIPPABLE, stoppedAtLine, TRAIL_KEY, TRAIL_MAX, type Trail,
+  addCrumb, BootTrail, BOOT_STAGES, crashSkip, CRASH_KEY, crumbText, parseSkips, PASS_LABEL, POST_PASSES, SKIP_KEY, SKIPPABLE, stoppedAt, stoppedAtLine, TRAIL_KEY, TRAIL_MAX, type Trail,
 } from '../src/render/bootTrail';
 import { storageBytes, texelBytes } from '../src/render/gpuTally';
-import { ultraBootGuard } from '../src/render/mobilePreset';
+import { bootGuard } from '../src/render/mobilePreset';
 import { DESKTOP_ULTRA, fixedGpuMB, PHONE_ULTRA } from '../src/render/budget';
 
 class FakeStore {
@@ -26,7 +26,7 @@ describe('boot breadcrumbs', () => {
     for (const p of SKIPPABLE) expect(PASS_LABEL[p]).toBeTruthy();
     // The passes that carry the image itself can never be switched off.
     for (const p of ['scene', 'normals', 'meter', 'light', 'camera'] as const) expect(SKIPPABLE).not.toContain(p);
-    expect(Object.keys(BOOT_STAGES)).toEqual(['start', 'gl', 'world', 'pmrem', 'post', 'compile', 'upload', 'warm', 'frames', 'settle', 'play', 'ok']);
+    expect(Object.keys(BOOT_STAGES)).toEqual(['start', 'sim', 'gl', 'world', 'pmrem', 'post', 'compile', 'upload', 'warm', 'frames', 'settle', 'play', 'ok']);
   });
 
   it('formats one short line', () => {
@@ -73,7 +73,7 @@ describe('boot breadcrumbs', () => {
     expect(saved.crumbs[1].heap).toBeUndefined();
 
     // ...the page dies here. Next start: the guard fires (the Ultra mark was left behind).
-    const guard = ultraBootGuard('ultra', true, false, true);
+    const guard = bootGuard('ultra', true, false, false, true);
     expect(guard).toMatchObject({ preset: 'phone', fellBack: true });
     const b = new BootTrail(store, guard.preset, () => now);
     const r = b.noteCrash();
@@ -90,6 +90,32 @@ describe('boot breadcrumbs', () => {
     const c = new BootTrail(store, 'ultra', () => now);
     expect(c.skips).toEqual(['gi']);
     expect(c.crash?.crumbs.length).toBe(2);
+  });
+
+  it('a Phone start killed while the simulation builds the city: named on the next start, no Ultra pass switched off', () => {
+    const store = new FakeStore();
+    let now = 0;
+    const a = new BootTrail(store, 'phone', () => now);
+    a.gauge = () => ({ heap: 150 });
+    a.mark('start', { detail: 'phone touch 852x393@3' });
+    now += 40;
+    a.mark('sim', { detail: 'seed 1337' });
+    // ...killed. The guard: Phone -> Phone in safe mode.
+    const guard = bootGuard('phone', true, false, false, true);
+    expect(guard).toMatchObject({ preset: 'phone', safe: true, fellBack: true });
+    const b = new BootTrail(store, guard.preset, () => now);
+    const r = b.noteCrash();
+    expect(r.skipped).toBeNull();
+    expect(r.line).toBe('Stopped at: city (simulation), seed 1337 (JS 150 MB).');
+    expect(stoppedAt(r.last)).toBe('city (simulation), seed 1337 (JS 150 MB)');
+    expect(store.getItem(SKIP_KEY)).toBeNull();
+  });
+
+  it('a Phone trail that happens to end on a post crumb switches nothing off (only Ultra has the passes)', () => {
+    const store = new FakeStore();
+    const a = new BootTrail(store, 'phone');
+    a.mark('post', { step: [3, 10], pass: 'gtao' });
+    expect(new BootTrail(store, 'phone').noteCrash().skipped).toBeNull();
   });
 
   it('after "running" the play crumbs stop, a lost context is still written', () => {

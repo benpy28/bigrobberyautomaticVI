@@ -81,6 +81,29 @@ describe('ground under building floors (terrainCut)', () => {
     expect(Array.from(cut.index.slice(0, 6))).toEqual(Array.from(src.index.slice(0, 6)));
   });
 
+  it('pieces share vertices: no vertex is made twice, and kept grid vertices are reused', () => {
+    // (each piece used to get its own copies: the city's ground was 1.27M vertices, 49 MB; shared, ~0.62M)
+    const src = grid(0, 0, 10, slope);
+    const cut = cutRooms(src, [room]);
+    const n0 = src.position.length / 3;
+    const n = cut.position.length / 3;
+    const seen = new Set<string>();
+    const at = (i: number) => `${cut.position[i * 3].toFixed(3)},${cut.position[i * 3 + 1].toFixed(3)},${cut.position[i * 3 + 2].toFixed(3)}`;
+    for (let i = 0; i < n0; i++) seen.add(at(i));
+    for (let i = n0; i < n; i++) {
+      expect(seen.has(at(i))).toBe(false);
+      seen.add(at(i));
+    }
+    // Every new vertex is used, and the triangles are typed arrays of exactly their size.
+    const used = new Set(cut.index);
+    for (let i = n0; i < n; i++) expect(used.has(i)).toBe(true);
+    expect(cut.index.length % 3).toBe(0);
+    expect(cut.normal.length).toBe(cut.position.length);
+    expect(cut.uv.length).toBe((cut.position.length / 3) * 2);
+    // About one lowered copy per grid vertex inside the room plus the points on its walls.
+    expect(n - n0).toBeLessThan(60);
+  });
+
   it('on the real city: every room on a hillside is clear of the ground', () => {
     const city = new City(1337);
     // The steepest lots (diners by the shore rise 5-8 m behind their doors). Picked by measuring, not by index:

@@ -15,14 +15,14 @@ import { GuideHints } from './systems/guideHints';
 import { InventoryScreen } from './systems/inventoryUi';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
-import { applyPhonePreset, applyUltraTouch, ultraBootGuard, ULTRA_BOOT_OK_AFTER, ULTRA_CRASH_NOTICE, ULTRA_PHONE_WARNING, detectTouch, loadPreset, PRESET_LABEL, presetQuality, savePreset } from './render/mobilePreset';
+import { applyPhonePreset, applyUltraTouch, bootGuard, BOOT_KEY, BOOT_OK_AFTER, crashNotice, fallbackNotice, ULTRA_PHONE_WARNING, detectTouch, loadPreset, loadSafe, PRESET_LABEL, presetQuality, savePreset, saveSafe } from './render/mobilePreset';
 import type { Preset } from './render/mobilePreset';
 import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
 import { shaderWatch } from './render/shaderWatch';
 import { ultraBudget } from './render/budget';
-import { crumb, PASS_LABEL, startBootTrail } from './render/bootTrail';
+import { crumb, PASS_LABEL, startBootTrail, stoppedAt } from './render/bootTrail';
 import { gpuTally } from './render/gpuTally';
 import { parseSettings, sanitizeSettings, serializeSettings, SETTINGS_KEY } from './systems/settings';
 import type { Settings } from './systems/settings';
@@ -43,7 +43,6 @@ const overlay = document.getElementById('overlay')!;
 const playBtn = document.getElementById('play')!;
 const statsEl = document.getElementById('stats')!;
 
-const sim = new Simulation(seed);
 const touchDevice = detectTouch();
 // Player settings (systems/settings.ts): view, feel and sound only, never the simulation.
 let settings: Settings = (() => {
@@ -53,40 +52,48 @@ let settings: Settings = (() => {
     return parseSettings(null);
   }
 })();
-// Crash guard (mobilePreset.ts `ultraBootGuard`): an Ultra start that never got going (iOS killed the
-// tab for memory, or the GPU died, while building, compiling or in the first seconds of play) would
-// otherwise crash again on every reload, with no way to reach the menu. The mark is set here, before
-// the renderer builds anything, and cleared only after ULTRA_BOOT_OK_AFTER s of play (or a normal page
-// close); if it is still there next time, start on Phone (touch) / High and say why.
-const BOOT_KEY = 'bra6-ultra-boot';
+// Crash guard (mobilePreset.ts `bootGuard`; every preset on a phone / tablet, Ultra on a desktop): a start
+// that never got going (iOS killed the tab for memory, or the GPU died, while building the city, compiling
+// or in the first seconds of play) would otherwise crash again on every reload, with no way to reach the menu and no word on why. The mark
+// is set here, before anything is built (the simulation's city included), and cleared only after
+// BOOT_OK_AFTER s of play; if it is still there next time, this start goes one step lighter (Ultra ->
+// Phone / High, High -> Phone, Low / Phone -> Phone in safe mode) and the start screen says where it stopped.
+// No pagehide clear: iOS can fire pagehide as it sends an out-of-memory web app to the background just
+// before killing it. A page closed normally while loading falls back once too; that's the safe side.
 let preset = loadPreset(touchDevice);
-let ultraFellBack = false;
+const presetFromUrl = ['low', 'high', 'ultra', 'phone'].some((k) => params.has(k));
+const crashedPreset = preset;
+let guard = bootGuard(preset, false, loadSafe(), presetFromUrl, touchDevice);
 try {
-  const boot = ultraBootGuard(preset, localStorage.getItem(BOOT_KEY) === 'pending', params.has('ultra'), touchDevice);
-  if (boot.mark === 'set') localStorage.setItem(BOOT_KEY, 'pending');
-  if (boot.mark === 'clear') localStorage.removeItem(BOOT_KEY);
-  if (boot.fellBack) {
-    preset = boot.preset;
+  guard = bootGuard(preset, localStorage.getItem(BOOT_KEY) === 'pending', loadSafe(), presetFromUrl, touchDevice);
+  if (guard.mark === 'set') localStorage.setItem(BOOT_KEY, 'pending');
+  if (guard.mark === 'clear') localStorage.removeItem(BOOT_KEY);
+  if (guard.fellBack) {
+    preset = guard.preset;
     savePreset(preset);
-    ultraFellBack = true;
+    saveSafe(guard.safe);
   }
 } catch {
   /* storage blocked: no guard */
 }
+const safeMode = guard.safe && (preset === 'phone' || preset === 'low');
 // Boot breadcrumbs (render/bootTrail.ts): every startup step is written to localStorage before it runs,
-// so after a kill the next start can say where it stopped. If the guard just fired, keep that trail,
-// switch off the post pass it died in (if it can go) and say so on the start screen.
+// so after a kill the next start can say where it stopped. If the last start crashed, keep that trail,
+// switch off the Ultra post pass it died in (if it can go) and say so on the start screen.
 const trail = startBootTrail(preset);
 trail.gauge = () => {
   const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
   return { heap: mem ? mem.usedJSHeapSize / 1048576 : undefined, gpu: gpuTally.active ? gpuTally.mb : undefined };
 };
-const crashLine = ultraFellBack ? trail.noteCrash().line : '';
-crumb('start', { detail: `${preset}${touchDevice ? ' touch' : ''} ${innerWidth}x${innerHeight}@${devicePixelRatio}` });
+const crashLine = guard.crashed ? crashNotice(guard, crashedPreset, stoppedAt(trail.noteCrash().last)) : '';
+crumb('start', { detail: `${preset}${safeMode ? ' safe' : ''}${touchDevice ? ' touch' : ''} ${innerWidth}x${innerHeight}@${devicePixelRatio}` });
+// The simulation builds the whole city (props, rooms' dressing, parking, graphs): the first big step.
+crumb('sim', { detail: `seed ${seed}` });
+const sim = new Simulation(seed);
 const quality = presetQuality(preset);
 // Ultra on a phone / tablet gets the phone memory budget (render/budget.ts): same look, models streamed.
-const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice), { antialias: settings.antialias, shadows: settings.shadows });
-const dynRes = preset === 'phone' ? applyPhonePreset(view) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
+const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice), { antialias: settings.antialias, shadows: settings.shadows, safe: safeMode });
+const dynRes = preset === 'phone' ? applyPhonePreset(view, safeMode) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
 view.dynamicRes = !!dynRes;
 view.applySettings(settings);
 // Matches the renderer's car draw distance (view distance setting included): nothing ambient pops in
@@ -189,19 +196,16 @@ const onTouch = touchDevice || touch.enabled;
 const warn = document.createElement('p');
 warn.className = 'gfx-warn';
 warn.textContent = ULTRA_PHONE_WARNING;
-if (ultraFellBack) {
-  // Said on the start screen too: the in-game notice can come and go behind the menu.
-  warn.textContent = ULTRA_CRASH_NOTICE;
-  warn.hidden = false;
-}
 // Ultra running without a pass the kill switch took out on this device: say which (one line).
-if (!ultraFellBack && preset === 'ultra' && trail.skips.length) {
+if (preset === 'ultra' && trail.skips.length) {
   warn.textContent = `${onTouch ? ULTRA_PHONE_WARNING + ' ' : ''}Left out on this device after a crash: ${trail.skips.map((p) => PASS_LABEL[p]).join(', ')}.`;
 }
-warn.hidden = !(ultraFellBack || (onTouch && preset === 'ultra') || (preset === 'ultra' && trail.skips.length > 0));
+warn.hidden = !((onTouch && preset === 'ultra') || (preset === 'ultra' && trail.skips.length > 0));
 settingsBtn?.parentElement?.after(warn);
 if (crashLine) {
-  // Where the crashed start stopped (the full trail: game.bootTrail.text(), F3).
+  // The last start crashed: what this one does about it and where that one stopped, in one line (the
+  // full trail: game.bootTrail.text(), F3). Said on the start screen: the in-game notice can come and go
+  // behind the menu.
   const line = document.createElement('p');
   line.className = 'gfx-warn boot-line';
   line.textContent = crashLine;
@@ -245,8 +249,9 @@ const settingsMenu = new SettingsMenu(overlay, {
   ctx: { ultra: quality === 'ultra', low: quality === 'low', touch: onTouch },
   get: () => settings,
   set: (s) => settingsMenuSet(s),
-  presets: presetIds.map((id) => ({ id, label: PRESET_LABEL[id] })),
-  preset,
+  // Safe mode (after a crashed start) shows as its own choice; picking any preset (the same one too) leaves it.
+  presets: [...(safeMode ? [{ id: 'safe', label: `${PRESET_LABEL[preset]} (safe)` }] : []), ...presetIds.map((id) => ({ id, label: PRESET_LABEL[id] }))],
+  preset: safeMode ? 'safe' : preset,
   autoScale: !!dynRes,
   choosePreset: (id) => {
     const next = id as Preset;
@@ -256,6 +261,7 @@ const settingsMenu = new SettingsMenu(overlay, {
       return `${ULTRA_PHONE_WARNING} Tap Ultra again to switch.`;
     }
     savePreset(next);
+    saveSafe(false);
     showLoading(`Switching to ${PRESET_LABEL[next]} graphics…`);
     reloadClean();
     return undefined;
@@ -407,7 +413,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   if (!loaderHidden) {
     loaderHidden = true;
     crumb('play', { detail: 'first frame' });
-    if (ultraFellBack) sim.notify(ULTRA_CRASH_NOTICE);
+    if (guard.fellBack) sim.notify(fallbackNotice(guard, crashedPreset));
     // The first frame has been drawn (shaders compiled, the scene settled behind the loading screen:
     // GameRenderer.precompile): fade the loading screen out (~0.3 s) rather than cut.
     requestAnimationFrame(() => {
@@ -420,10 +426,10 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
       }, 320);
     });
   }
-  if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= ULTRA_BOOT_OK_AFTER) {
+  if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= BOOT_OK_AFTER) {
     // Played for a while: this setting works here.
     bootCleared = true;
-    crumb('ok', { detail: `${ULTRA_BOOT_OK_AFTER} s played` });
+    crumb('ok', { detail: `${BOOT_OK_AFTER} s played` });
     gpuTally.stop();
     try {
       localStorage.removeItem(BOOT_KEY);

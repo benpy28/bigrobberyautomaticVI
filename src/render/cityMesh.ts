@@ -92,10 +92,16 @@ export interface PropInstance {
   hide: boolean;
 }
 
-/** Instanced helper: collects box transforms + colours, then builds one InstancedMesh. */
+/**
+ * Instanced helper: collects box transforms + colours, then builds one InstancedMesh.
+ * Kept as flat arrays (16 floats and a hex colour an instance), not a Matrix4 and a Color object each:
+ * the city has a few hundred thousand of these, ~55 MB of small objects alive at once while it was built
+ * (the instance matrices end up as 32-bit floats either way).
+ */
 class BoxBatch {
-  private mats: THREE.Matrix4[] = [];
-  private cols: THREE.Color[] = [];
+  private mats = new Float32Array(16 * 64);
+  private cols = new Uint32Array(64);
+  private n = 0;
   /** Which street prop each instance belongs to (-1: none). */
   private tags: number[] = [];
   /** The prop being added right now (set around a prop's add() calls). */
@@ -114,22 +120,35 @@ class BoxBatch {
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private e = new THREE.Euler();
+  private p = new THREE.Vector3();
+  private s = new THREE.Vector3();
   add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0, rz = 0): void {
     this.e.set(rx, ry, rz);
     this.q.setFromEuler(this.e);
-    this.m.compose(new THREE.Vector3(x, y, z), this.q, new THREE.Vector3(sx, sy, sz));
-    this.mats.push(this.m.clone());
-    this.cols.push(new THREE.Color(color));
-    this.tags.push(this.tag);
+    this.m.compose(this.p.set(x, y, z), this.q, this.s.set(sx, sy, sz));
+    this.push(this.m.elements, 0, color, this.tag);
   }
   /** An instance from a full transform (the rooms' dressing). */
   addMatrix(m: THREE.Matrix4, color: number): void {
-    this.mats.push(m.clone());
-    this.cols.push(new THREE.Color(color));
-    this.tags.push(this.tag);
+    this.push(m.elements, 0, color, this.tag);
+  }
+  private push(el: ArrayLike<number>, off: number, color: number, tag: number): void {
+    if (this.n >= this.cols.length) {
+      const m = new Float32Array(this.mats.length * 2);
+      m.set(this.mats);
+      this.mats = m;
+      const c = new Uint32Array(this.cols.length * 2);
+      c.set(this.cols);
+      this.cols = c;
+    }
+    const o = this.n * 16;
+    for (let k = 0; k < 16; k++) this.mats[o + k] = el[off + k];
+    this.cols[this.n] = color;
+    this.tags.push(tag);
+    this.n++;
   }
   get count(): number {
-    return this.mats.length;
+    return this.n;
   }
 
   /**
@@ -138,50 +157,49 @@ class BoxBatch {
    */
   buildChunked(geo: THREE.BufferGeometry, material: THREE.Material, shadows: { cast: boolean; receive: boolean }, cell = 180): THREE.Group {
     const group = new THREE.Group();
-    const buckets = new Map<string, number[]>();
-    const p = new THREE.Vector3();
-    this.mats.forEach((m, i) => {
-      p.setFromMatrixPosition(m);
-      const key = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
+    const buckets = new Map<number, number[]>();
+    for (let i = 0; i < this.n; i++) {
+      const key = (Math.floor(this.mats[i * 16 + 12] / cell) + 4096) * 8192 + (Math.floor(this.mats[i * 16 + 14] / cell) + 4096);
       let list = buckets.get(key);
       if (!list) buckets.set(key, (list = []));
       list.push(i);
-    });
+    }
     for (const idx of buckets.values()) {
       const sub = new BoxBatch();
       sub.registry = this.registry;
       sub.hideTagged = this.hideTagged;
-      const subAttrs = this.attrs.filter((a) => a.data.length === a.size * this.mats.length).map((a) => ({ src: a, dst: sub.attr(a.name, a.size) }));
+      const subAttrs = this.attrs.filter((a) => a.data.length === a.size * this.n).map((a) => ({ src: a, dst: sub.attr(a.name, a.size) }));
       for (const i of idx) {
-        sub.mats.push(this.mats[i]);
-        sub.cols.push(this.cols[i]);
-        sub.tags.push(this.tags[i]);
+        sub.push(this.mats, i * 16, this.cols[i], this.tags[i]);
         for (const { src, dst } of subAttrs) for (let k = 0; k < src.size; k++) dst.push(src.data[i * src.size + k]);
       }
       const mesh = sub.build(geo, material, shadows);
       mesh.frustumCulled = true;
+      // Nothing moves or recolours these instances after the build (props that can be knocked over carry a
+      // registry): the renderer may drop the JS copies of the instance data once it's on the GPU.
+      if (!this.registry) mesh.userData.staticInstances = true;
       group.add(mesh);
     }
     return group;
   }
   build(geoIn: THREE.BufferGeometry, material: THREE.Material, shadows: { cast: boolean; receive: boolean }): THREE.InstancedMesh {
     let geo = geoIn;
-    const mesh = new THREE.InstancedMesh(geo, material, Math.max(1, this.mats.length));
-    this.mats.forEach((m, i) => {
-      mesh.setMatrixAt(i, m);
-      mesh.setColorAt(i, this.cols[i]);
-    });
-    mesh.count = this.mats.length;
+    const n = this.n;
+    const mesh = new THREE.InstancedMesh(geo, material, Math.max(1, n));
+    (mesh.instanceMatrix.array as Float32Array).set(this.mats.subarray(0, n * 16));
+    const c = new THREE.Color();
+    for (let i = 0; i < n; i++) mesh.setColorAt(i, c.setHex(this.cols[i]));
+    mesh.count = n;
     if (this.registry) {
       this.tags.forEach((t, i) => {
         if (t < 0) return;
         let list = this.registry!.get(t);
         if (!list) this.registry!.set(t, (list = []));
-        list.push({ mesh, index: i, matrix: this.mats[i], hide: this.hideTagged });
+        list.push({ mesh, index: i, matrix: new THREE.Matrix4().fromArray(this.mats, i * 16), hide: this.hideTagged });
       });
       // Fallen props reach further than they stand: pad the culling sphere.
     }
-    const attrs = this.attrs.filter((a) => a.data.length > 0 && a.data.length === a.size * this.mats.length);
+    const attrs = this.attrs.filter((a) => a.data.length > 0 && a.data.length === a.size * n);
     if (attrs.length > 0) {
       geo = geo.clone();
       mesh.geometry = geo;
@@ -193,6 +211,10 @@ class BoxBatch {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.computeBoundingSphere();
     if (this.registry && mesh.boundingSphere) mesh.boundingSphere.radius += 20;
+    // (the batch's arrays aren't needed past this point)
+    this.mats = new Float32Array(0);
+    this.cols = new Uint32Array(0);
+    this.n = 0;
     return mesh;
   }
 }
@@ -204,9 +226,10 @@ class BoxBatch {
 /**
  * How the room dressing is drawn on High / Low (Ultra has its own models in interiorsHD): 'parts' = each
  * piece from a few boxes (its plain parts; one box where that would take more than PARTS_MAX), 'block' =
- * one box per piece and no clutter (Low / Phone: ~50k instances instead of ~550k at full detail).
+ * one box per piece and no clutter (Low / Phone: ~50k instances instead of ~550k at full detail), 'none' =
+ * only the solid pieces, one plain box each (safe mode after a crashed start on a phone: mobilePreset.ts SAFE_MODE).
  */
-export type DressDetail = 'parts' | 'block';
+export type DressDetail = 'parts' | 'block' | 'none';
 const PARTS_MAX = 6;
 
 /**
@@ -301,7 +324,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const z = (s.box.minZ + s.box.maxZ) / 2;
     const y = (s.minY + s.maxY) / 2;
     if (s.kind === 'doorway' || s.building < 0) continue;
-    if (s.kind === 'furniture') { if (!hd && !city.dressed.has(s)) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
+    // (a dressed piece's solid is drawn by the dressing; with the dressing left out, as a plain box)
+    if (s.kind === 'furniture') { if (!hd && (dress === 'none' || !city.dressed.has(s))) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
     else {
       const b = city.buildings[s.building];
       // Ultra: weathered, believable wall colours instead of the bold design palette.
@@ -328,7 +352,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     rBox.push(b.box.minX, b.box.minZ, b.box.maxX, b.box.maxZ);
   };
   section = 'furniture';
-  if (!hd) addDressing(city, furniture, glowFurn, dress);
+  if (!hd && dress !== 'none') addDressing(city, furniture, glowFurn, dress);
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);

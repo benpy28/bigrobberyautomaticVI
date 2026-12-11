@@ -9,10 +9,10 @@
  * leaves the crumb of the step it died in as the last one. localStorage writes are handed to WebKit's
  * storage process as they happen, so they outlive the web-content process.
  *
- * When the Ultra crash guard fires (mobilePreset.ts `ultraBootGuard`), the last crumb is shown on the
- * start screen in one line, the whole trail is kept (`game.bootTrail`, F3), and if the crash stopped
+ * When the crash guard fires (mobilePreset.ts `bootGuard`, every preset), the last crumb is shown on the
+ * start screen in one line, the whole trail is kept (`game.bootTrail`, F3), and if an Ultra start stopped
  * inside a post pass that can be left out, that pass is switched off for the next Ultra attempt on
- * this device (`crashSkip`, persisted).
+ * this device (`crashSkip`, persisted). The trail starts before the simulation builds the city.
  *
  * Pure apart from the `Storage` it is given (tests pass a fake). No Three.js.
  */
@@ -26,6 +26,7 @@ export const SKIP_KEY = 'bra6-ultra-skip';
 /** Startup stages in order (labels are what the start-screen line says). */
 export const BOOT_STAGES = {
   start: 'start',
+  sim: 'city (simulation)',
   gl: 'graphics context',
   world: 'building',
   pmrem: 'reflection map',
@@ -102,18 +103,23 @@ export function crumbText(c: Crumb): string {
   return s;
 }
 
-/** The start-screen line after a crash. */
-export function stoppedAtLine(c: Crumb | null | undefined, skipped: PassId | null): string {
+/** Where a start stopped, with the memory numbers: "upload 1/1, textures (GPU ~59 MB, JS 180 MB)". */
+export function stoppedAt(c: Crumb | null | undefined): string {
   if (!c) return '';
-  let s = `Stopped at: ${crumbText(c)}`;
+  let s = crumbText(c);
   if (c.gpu !== undefined || c.heap !== undefined) {
     const m: string[] = [];
     if (c.gpu !== undefined) m.push(`GPU ~${Math.round(c.gpu)} MB`);
     if (c.heap !== undefined) m.push(`JS ${Math.round(c.heap)} MB`);
     s += ` (${m.join(', ')})`;
   }
-  s += skipped ? '; next Ultra skips it.' : '.';
   return s;
+}
+
+/** The start-screen line after a crash. */
+export function stoppedAtLine(c: Crumb | null | undefined, skipped: PassId | null): string {
+  if (!c) return '';
+  return `Stopped at: ${stoppedAt(c)}${skipped ? '; next Ultra skips it.' : '.'}`;
 }
 
 /** The pass to switch off after a crash whose last crumb was `last` (null: not one we can leave out). */
@@ -197,13 +203,14 @@ export class BootTrail {
   }
 
   /**
-   * The crash guard fired: keep the previous trail as the crash trail and, if it stopped inside a pass
-   * that can go, switch that pass off for the next Ultra start. Returns the start-screen line.
+   * The crash guard fired: keep the previous trail as the crash trail and, if an Ultra start stopped
+   * inside a pass that can go, switch that pass off for the next Ultra start. Returns the start-screen line.
    */
   noteCrash(): { line: string; skipped: PassId | null; last: Crumb | null } {
     const prev = this.previous;
     const last = prev?.crumbs[prev.crumbs.length - 1] ?? null;
-    const skipped = crashSkip(last, this.skips);
+    // (only an Ultra start has post passes to leave out)
+    const skipped = prev?.preset === 'ultra' ? crashSkip(last, this.skips) : null;
     if (skipped) {
       this.skips = [...this.skips, skipped];
       this.write(SKIP_KEY, JSON.stringify(this.skips));

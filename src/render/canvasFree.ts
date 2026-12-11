@@ -52,3 +52,30 @@ export function freeUploadedCanvases(renderer: THREE.WebGLRenderer, root: THREE.
   });
   return bytes;
 }
+
+/**
+ * Every canvas texture under `root` that has no upload hook yet frees its canvas whenever it is first
+ * uploaded (a shop sign across town only goes up when it comes into view: freeUploadedCanvases, after
+ * the loading screen, only catches what was drawn by then). For the static city only: nothing redraws
+ * those canvases. Returns how many textures were hooked.
+ */
+export function freeCanvasesOnUpload(root: THREE.Object3D): number {
+  const seen = new Set<THREE.Texture>();
+  const visit = (v: unknown) => {
+    const t = v as THREE.Texture | null;
+    if (!t || !t.isTexture || seen.has(t) || t.onUpdate) return;
+    seen.add(t);
+    const c = t.image as { getContext?: unknown } | null;
+    if (c && typeof c.getContext === 'function') t.onUpdate = shrinkCanvasOnUpload;
+  };
+  root.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (!m) return;
+    for (const mt of Array.isArray(m) ? m : [m]) {
+      for (const v of Object.values(mt)) visit(v);
+      const u = (mt as THREE.ShaderMaterial).uniforms;
+      if (u) for (const k in u) visit(u[k]?.value);
+    }
+  });
+  return seen.size;
+}

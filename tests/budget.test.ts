@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DESKTOP_ULTRA, fixedGpuMB, KindRefs, kindsToRelease, PHONE_ULTRA, ultraBudget, ultraShadowSize, uploadStages } from '../src/render/budget';
-import { ULTRA_BOOT_OK_AFTER, ULTRA_TOUCH_RATIO, ultraBootGuard } from '../src/render/mobilePreset';
+import { BOOT_OK_AFTER, bootGuard, crashNotice, fallbackNotice, PHONE_RATIO, SAFE_MODE, ULTRA_TOUCH_RATIO } from '../src/render/mobilePreset';
 
 describe('Ultra memory budgets', () => {
   it('desktop keeps the original Ultra settings', () => {
@@ -103,17 +103,53 @@ describe('vehicle kinds released when no car uses them', () => {
   });
 });
 
-describe('Ultra crash guard', () => {
-  it('marks an Ultra start, and falls back (phone on touch, high on desktop) if the mark survived', () => {
-    expect(ultraBootGuard('ultra', false, false, true)).toEqual({ preset: 'ultra', fellBack: false, mark: 'set' });
-    expect(ultraBootGuard('ultra', true, false, true)).toEqual({ preset: 'phone', fellBack: true, mark: 'clear' });
-    expect(ultraBootGuard('ultra', true, false, false)).toEqual({ preset: 'high', fellBack: true, mark: 'clear' });
+describe('crash guard (every preset)', () => {
+  it('marks every start on a touch device, and Ultra on a desktop; a mark that survived means the last start never got going', () => {
+    expect(bootGuard('ultra', false, false, false, true)).toEqual({ preset: 'ultra', safe: false, fellBack: false, crashed: false, mark: 'set' });
+    expect(bootGuard('phone', false, false, false, true)).toEqual({ preset: 'phone', safe: false, fellBack: false, crashed: false, mark: 'set' });
+    expect(bootGuard('ultra', false, false, false, false)).toMatchObject({ preset: 'ultra', mark: 'set' });
+    // A desktop on Low / High isn't guarded (closing the tab from the menu would read as a crash): stale marks go.
+    expect(bootGuard('high', true, false, false, false)).toEqual({ preset: 'high', safe: false, fellBack: false, crashed: false, mark: 'clear' });
+    expect(bootGuard('low', false, true, false, false)).toMatchObject({ preset: 'low', safe: true, mark: 'clear' });
   });
-  it('leaves other presets and an explicit ?ultra alone', () => {
-    expect(ultraBootGuard('phone', true, false, true)).toEqual({ preset: 'phone', fellBack: false, mark: 'keep' });
-    expect(ultraBootGuard('ultra', true, true, true)).toEqual({ preset: 'ultra', fellBack: false, mark: 'keep' });
+  it('goes one step lighter after a crash: Ultra -> Phone / High, High -> Phone, Low / Phone -> Phone in safe mode', () => {
+    expect(bootGuard('ultra', true, false, false, true)).toEqual({ preset: 'phone', safe: false, fellBack: true, crashed: true, mark: 'set' });
+    // (desktop: High isn't guarded, so the mark goes)
+    expect(bootGuard('ultra', true, false, false, false)).toEqual({ preset: 'high', safe: false, fellBack: true, crashed: true, mark: 'clear' });
+    expect(bootGuard('high', true, false, false, true)).toMatchObject({ preset: 'phone', safe: false, fellBack: true, mark: 'set' });
+    expect(bootGuard('phone', true, false, false, true)).toMatchObject({ preset: 'phone', safe: true, fellBack: true, mark: 'set' });
+    expect(bootGuard('low', true, false, false, true)).toMatchObject({ preset: 'phone', safe: true, fellBack: true });
   });
-  it('a kill after loading but early in play still counts as a crash', () => {
-    expect(ULTRA_BOOT_OK_AFTER).toBeGreaterThanOrEqual(10);
+  it('safe mode that crashes again stays put (nothing lighter), but still says where it stopped', () => {
+    const d = bootGuard('phone', true, true, false, true);
+    expect(d).toMatchObject({ preset: 'phone', safe: true, fellBack: false, crashed: true, mark: 'set' });
+    expect(crashNotice(d, 'phone', 'building, city meshes')).toBe('Crashed again in safe mode at building, city meshes.');
+    expect(fallbackNotice(d, 'phone')).toBe('');
+  });
+  it('an explicit ?phone / ?ultra is left alone (dev and testing): no mark, no fallback', () => {
+    expect(bootGuard('ultra', true, false, true, true)).toEqual({ preset: 'ultra', safe: false, fellBack: false, crashed: true, mark: 'keep' });
+    expect(bootGuard('phone', false, false, true, true)).toMatchObject({ preset: 'phone', fellBack: false, crashed: false, mark: 'keep' });
+  });
+  it('one short start-screen line: where the last start stopped and what this one does; the in-game notice says how to undo it', () => {
+    const d = bootGuard('phone', true, false, false, true);
+    const line = crashNotice(d, 'phone', 'upload 1/1, textures (GPU ~59 MB)');
+    expect(line).toBe('Crashed last time at upload 1/1, textures (GPU ~59 MB): safe mode now.');
+    expect(line.length).toBeLessThan(80); // one line on a phone's start panel
+    expect(fallbackNotice(d, 'phone')).toBe(
+      'The last start crashed on Phone, so this one uses Phone in safe mode (lower resolution, shorter view, plainer rooms). Settings > Graphics to change it.',
+    );
+    const u = bootGuard('ultra', true, false, false, true);
+    expect(crashNotice(u, 'ultra', 'post chain 5/10, SSGI pass')).toBe('Crashed last time on Ultra at post chain 5/10, SSGI pass: Phone now.');
+    expect(fallbackNotice(u, 'ultra')).toBe('The last start crashed on Ultra, so this one uses Phone. Settings > Graphics to change it.');
+    expect(crashNotice(bootGuard('phone', false, false, false, true), 'phone', 'x')).toBe('');
+    expect(crashNotice(bootGuard('phone', true, false, true, true), 'phone', 'shaders 3/7')).toBe('Last start stopped at shaders 3/7.');
+    expect(crashNotice(d, 'phone', '')).toBe('Crashed last time: safe mode now.');
+  });
+  it('safe mode is lighter than Phone, and a kill after loading but early in play still counts as a crash', () => {
+    expect(SAFE_MODE.ratio.start).toBeLessThan(PHONE_RATIO.start);
+    expect(SAFE_MODE.ratio.max).toBeLessThan(PHONE_RATIO.max);
+    expect(SAFE_MODE.ratio.min).toBeLessThanOrEqual(PHONE_RATIO.min);
+    expect(SAFE_MODE.view).toBeLessThan(1);
+    expect(BOOT_OK_AFTER).toBeGreaterThanOrEqual(10);
   });
 });

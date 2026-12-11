@@ -124,11 +124,12 @@ export class DynamicResolution {
 }
 
 /** Apply the phone preset on top of a Low renderer. */
-export function applyPhonePreset(view: ResolutionTarget): DynamicResolution {
+export function applyPhonePreset(view: ResolutionTarget, safe = false): DynamicResolution {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  view.renderer.setPixelRatio(Math.min(dpr, PHONE_RATIO.start));
+  const r = safe ? SAFE_MODE.ratio : PHONE_RATIO;
+  view.renderer.setPixelRatio(Math.min(dpr, r.start));
   view.resize();
-  return new DynamicResolution(view, Math.min(dpr, PHONE_RATIO.min), Math.min(dpr, PHONE_RATIO.max));
+  return new DynamicResolution(view, Math.min(dpr, r.min), Math.min(dpr, r.max));
 }
 
 /**
@@ -152,29 +153,96 @@ export const ULTRA_PHONE_WARNING =
   'and Safari may reload the page if it runs out of memory. The resolution drops automatically to keep it playable.';
 
 /**
- * Crash guard for Ultra. A tab that iOS kills for memory (or a GPU that dies) while Ultra builds,
- * compiles or starts playing would crash again on every reload with no way back to the menu. Each
- * Ultra start leaves a mark before anything is built; play clears it once it has run
- * `ULTRA_BOOT_OK_AFTER` seconds unpaused (a normal page close clears it too). A mark still there at the
- * next start means the last one never got that far: start on Phone (touch) or High instead, and say so.
+ * Crash guard: every preset on a phone or tablet, Ultra on a desktop. A tab that iOS kills for memory (or a GPU that dies) while the game builds,
+ * compiles or starts playing would crash again on every reload with no way back to the menu and no word
+ * on why. Each start leaves a mark before anything is built (the city included); play clears it once it
+ * has run `BOOT_OK_AFTER` seconds unpaused. A mark still there at the next start means the last one never
+ * got that far: the start screen says where it stopped (bootTrail.ts) and this start goes one step
+ * lighter (`bootGuard`): Ultra -> Phone (touch) / High (desktop); High -> Phone; Low / Phone -> Phone
+ * in safe mode (`SAFE_MODE`: lower resolution, shorter view, plainer rooms).
+ * Picking a preset under Graphics leaves safe mode.
  */
-/** Shown on the start screen and in game after the crash guard switched a device off Ultra. */
-export const ULTRA_CRASH_NOTICE =
-  'Ultra crashed last time on this device, so the game switched back. You can pick Ultra again under Graphics.';
+export const BOOT_OK_AFTER = 15;
 
-export const ULTRA_BOOT_OK_AFTER = 15;
+/** localStorage: the start mark ('pending' until play has run a while) and safe mode ('1'). */
+export const BOOT_KEY = 'bra6-ultra-boot';
+export const SAFE_KEY = 'bra6-safe-gfx';
+
+/**
+ * Safe mode (after a crashed start on Low / Phone): what is turned down. Render-only, like every preset.
+ * `ratio`: the Phone pixel-ratio range (it was 1.3 / 0.75-1.5); `view`: camera far plane and car / room
+ * draw distances scaled by this; `dressing`: false = the rooms' dressing (~51k boxes on Phone) is left
+ * out and only its solid pieces are drawn, one plain box each (~32k).
+ */
+export const SAFE_MODE = { ratio: { start: 1, min: 0.6, max: 1.1 }, view: 0.8, dressing: false } as const;
 
 export interface BootDecision {
   preset: Preset;
-  /** Ultra was abandoned this start (show the notice and save the new preset). */
+  /** Start in safe mode. */
+  safe: boolean;
+  /** The last start crashed and this one was made lighter (save the new preset / safe flag, say so). */
   fellBack: boolean;
+  /** The last start never got going (a crash, or a page closed while loading): show where it stopped. */
+  crashed: boolean;
   /** What to do with the stored mark. */
   mark: 'set' | 'clear' | 'keep';
 }
 
-/** `pending`: the mark was found; `fromUrl`: ?ultra was asked for explicitly (dev / testing: no guard). */
-export function ultraBootGuard(preset: Preset, pending: boolean, fromUrl: boolean, touch: boolean): BootDecision {
-  if (preset !== 'ultra' || fromUrl) return { preset, fellBack: false, mark: 'keep' };
-  if (pending) return { preset: touch ? 'phone' : 'high', fellBack: true, mark: 'clear' };
-  return { preset, fellBack: false, mark: 'set' };
+/**
+ * `pending`: the last start's mark was found; `safe`: safe mode is on; `fromUrl`: the preset came from the
+ * URL (?ultra, ?phone...: dev / testing, no fallback and no mark).
+ */
+export function bootGuard(preset: Preset, pending: boolean, safe: boolean, fromUrl: boolean, touch: boolean): BootDecision {
+  if (fromUrl) return { preset, safe, fellBack: false, crashed: pending, mark: 'keep' };
+  // Guarded: every start on a phone / tablet, Ultra on a desktop. (A desktop on Low / High is left alone: a
+  // page closed from the menu would read as a crash next time and drop the setting for nothing.)
+  const guarded = (p: Preset) => touch || p === 'ultra';
+  if (!guarded(preset)) return { preset, safe, fellBack: false, crashed: false, mark: 'clear' };
+  if (!pending) return { preset, safe, fellBack: false, crashed: false, mark: 'set' };
+  let next: Preset = preset;
+  let nextSafe = safe;
+  if (preset === 'ultra') next = touch ? 'phone' : 'high';
+  else if (preset === 'high') next = 'phone';
+  else nextSafe = true; // low / phone: nothing lighter, so the same preset in safe mode
+  if (next === 'low') next = 'phone'; // (a touch device on Low: the same city with the phone budget)
+  return { preset: next, safe: nextSafe, fellBack: next !== preset || nextSafe !== safe, crashed: true, mark: guarded(next) ? 'set' : 'clear' };
+}
+
+const presetName = (p: Preset) => (p === 'ultra' ? 'Ultra' : PRESET_LABEL[p]);
+
+/**
+ * The start-screen line after a crashed start, short enough for one line on a phone: where it stopped
+ * (`where`: bootTrail.ts `stoppedAt`, "upload 1/1, textures (GPU ~59 MB)") and what this start does.
+ */
+export function crashNotice(d: BootDecision, from: Preset, where: string): string {
+  if (!d.crashed) return '';
+  const at = where ? ` at ${where}` : '';
+  if (!d.fellBack) return d.safe ? `Crashed again in safe mode${at}.` : `Last start stopped${at}.`;
+  if (d.preset === from) return `Crashed last time${at}: safe mode now.`;
+  return `Crashed last time on ${presetName(from)}${at}: ${presetName(d.preset)}${d.safe ? ' (safe)' : ''} now.`;
+}
+
+/** The in-game notice after a fallback (what changed and how to undo it). */
+export function fallbackNotice(d: BootDecision, from: Preset): string {
+  if (!d.fellBack) return '';
+  const to = d.safe && d.preset === from ? `${presetName(d.preset)} in safe mode (lower resolution, shorter view, plainer rooms)` : `${presetName(d.preset)}${d.safe ? ' in safe mode' : ''}`;
+  return `The last start crashed on ${presetName(from)}, so this one uses ${to}. Settings > Graphics to change it.`;
+}
+
+/** Safe mode on? (storage blocked: no) */
+export function loadSafe(): boolean {
+  try {
+    return window.localStorage.getItem(SAFE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSafe(on: boolean): void {
+  try {
+    if (on) window.localStorage.setItem(SAFE_KEY, '1');
+    else window.localStorage.removeItem(SAFE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
 }

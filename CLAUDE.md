@@ -127,12 +127,26 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
 - Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
   Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables.
 - Boot breadcrumbs (`src/render/bootTrail.ts`, pure + tested; GPU tally `gpuTally.ts` while starting): every startup step
-  (context caps, city build, each shader batch, each post pass, reflection map, uploads, warm-up, first seconds) is
-  written to localStorage before it runs. When the Ultra crash guard fires, the start screen says where it stopped in
-  one line, the trail is in `game.bootTrail.text()` / F3, and a crash inside a pass that can go (GTAO, SSGI, TAA, film,
-  bloom, reflection map) switches it off for later Ultra starts on that device (`bra6-ultra-skip`). Ultra on touch: no
-  MSAA (TAA), half-float exposure target, the post chain built one pass a frame (`budget.progressivePost`). City build on Low/Phone: ~22 MB
-  of geometry, ~130-140 MB JS heap (well under iOS Safari's tab limit).
+  (the simulation's city build, context caps, city meshes, each shader batch, each post pass, reflection map, uploads,
+  warm-up, first seconds) is written to localStorage before it runs; the trail starts before `new Simulation`.
+  Crash guard (`bootGuard` in `mobilePreset.ts`, tested): every start on a touch device (Ultra on a desktop) leaves a
+  mark cleared after `BOOT_OK_AFTER` s of play; a mark found at the next start = it crashed: the start screen says in one
+  line what this start does and where the last one stopped (`crashNotice`), and it goes one step lighter: Ultra ->
+  Phone / High, High -> Phone, Low / Phone -> Phone in safe mode (`SAFE_MODE`: pixel ratio 1.0 (0.6-1.1), view and
+  car / room draw distances x0.8, rooms' dressing left out (solid pieces as plain boxes); stored `bra6-safe-gfx`, shown
+  as "Phone (safe)" in Settings, picking any preset leaves it). The trail is in `game.bootTrail.text()` / F3; a crash
+  inside an Ultra pass that can go (GTAO, SSGI, TAA, film, bloom, reflection map) switches it off for later Ultra
+  starts on that device (`bra6-ultra-skip`). Ultra on touch: no MSAA (TAA), half-float exposure target, the post chain
+  built one pass a frame (`budget.progressivePost`).
+- Memory on touch (any preset gets the phone budget, `ultraBudget(touch)`): the city goes to the GPU in 24 MB stages
+  behind the loader (Low / Phone too: `precompile`'s Low path, only what can be drawn from the spawn), canvas textures
+  free their pixels once uploaded (`canvasFree.ts`: the city's signs whenever they first upload), and static chunked
+  batches (furniture, floors, facades: `userData.staticInstances`) drop their JS instance arrays once uploaded. Load
+  peaks to keep down: the ground (`terrainCut.ts` shares vertices and writes typed arrays: 1.27M -> 0.62M vertices,
+  49 -> 29 MB; `groundPlane` replaces PlaneGeometry's JS arrays) and `BoxBatch` (flat Float32 / hex arrays, no Matrix4 /
+  Color per instance). Measured in headless Chromium at 852x393 @3x (Phone): renderer process peak ~850 -> ~630 MB,
+  GPU tally ~82 -> ~64 MB; JS heap after load ~90 MB (the simulation ~55 of it). City build on Low/Phone: ~22 MB
+  of geometry. Probe scripts: drive a car across districts and step into buildings, sample `ps` RSS + CDP heap.
 
 ## Source layout
 

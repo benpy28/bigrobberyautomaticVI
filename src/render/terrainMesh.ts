@@ -60,9 +60,7 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
   const step = 4;
   const nx = Math.round(W / step);
   const nz = Math.round(D / step);
-  const geo = new THREE.PlaneGeometry(W, D, nx, nz);
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(minX + W / 2, 0, minZ + D / 2);
+  const geo = groundPlane(minX, minZ, W, D, nx, nz);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -89,7 +87,8 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
         position: pos.array as Float32Array,
         normal: geo.attributes.normal.array as Float32Array,
         uv: geo.attributes.uv.array as Float32Array,
-        index: Uint32Array.from(geo.index!.array),
+        // (a plane this size is indexed with 32-bit indices already: no copy)
+        index: geo.index!.array instanceof Uint32Array ? geo.index!.array : Uint32Array.from(geo.index!.array),
       },
       [
         ...city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
@@ -134,6 +133,49 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
       wetU.value = wet;
     },
   };
+}
+
+/**
+ * The flat ground grid, laid out like `new PlaneGeometry(W, D, nx, nz)` turned to lie on the ground and
+ * moved to (minX, minZ) (rows along +x from minZ, the same uvs and winding), written straight into typed
+ * arrays: PlaneGeometry builds plain JS arrays first (~330k vertices here: ~90 MB of garbage and a
+ * short spike while the city is built, on phones too).
+ */
+export function groundPlane(minX: number, minZ: number, W: number, D: number, nx: number, nz: number): THREE.BufferGeometry {
+  const nv = (nx + 1) * (nz + 1);
+  const position = new Float32Array(nv * 3);
+  const normal = new Float32Array(nv * 3);
+  const uv = new Float32Array(nv * 2);
+  for (let iz = 0, v = 0; iz <= nz; iz++) {
+    for (let ix = 0; ix <= nx; ix++, v++) {
+      position[v * 3] = minX + (ix * W) / nx;
+      position[v * 3 + 2] = minZ + (iz * D) / nz;
+      normal[v * 3 + 1] = 1;
+      uv[v * 2] = ix / nx;
+      uv[v * 2 + 1] = 1 - iz / nz;
+    }
+  }
+  const index = new Uint32Array(nx * nz * 6);
+  for (let iz = 0, k = 0; iz < nz; iz++) {
+    for (let ix = 0; ix < nx; ix++) {
+      const a = ix + (nx + 1) * iz;
+      const b = ix + (nx + 1) * (iz + 1);
+      const c = ix + 1 + (nx + 1) * (iz + 1);
+      const d = ix + 1 + (nx + 1) * iz;
+      index[k++] = a;
+      index[k++] = b;
+      index[k++] = d;
+      index[k++] = b;
+      index[k++] = c;
+      index[k++] = d;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
 }
 
 /**
