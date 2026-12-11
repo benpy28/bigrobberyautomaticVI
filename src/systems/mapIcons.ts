@@ -8,11 +8,11 @@
  */
 export type MapIconKind =
   | 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military'
-  | 'tackle' | 'pawn' | 'fishmarket' | 'den' | 'chop' | 'race' | 'heist';
+  | 'tackle' | 'pawn' | 'fishmarket' | 'boutique' | 'den' | 'chop' | 'race' | 'heist';
 
 /** Every kind, in legend order. */
 export const ICON_KINDS: readonly MapIconKind[] = [
-  'store', 'bank', 'gunstore', 'dealership', 'tackle', 'pawn', 'fishmarket', 'hospital', 'police', 'home', 'metro',
+  'store', 'bank', 'gunstore', 'dealership', 'boutique', 'tackle', 'pawn', 'fishmarket', 'hospital', 'police', 'home', 'metro',
   'den', 'chop', 'race', 'heist', 'military',
 ];
 
@@ -55,6 +55,7 @@ export const ICON_COLOR: Record<MapIconKind, string> = {
   tackle: '#4ea8de',
   pawn: '#b5838d',
   fishmarket: '#90e0ef',
+  boutique: '#f4a7ff',
   den: '#9b5de5',
   chop: '#8d99ae',
   race: '#e9ecef',
@@ -74,6 +75,7 @@ export const ICON_LABEL: Record<MapIconKind, string> = {
   tackle: 'Bait & tackle',
   pawn: 'Pawn shop',
   fishmarket: 'Fish market',
+  boutique: 'Clothes shop',
   den: 'Contract den',
   chop: 'Chop shop',
   race: 'Race meet (night)',

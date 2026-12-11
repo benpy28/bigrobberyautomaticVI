@@ -30,6 +30,7 @@ import {
   collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { BOUTIQUE_NAMES, DEFAULT_OUTFIT, OUTFITS, outfitById } from '../systems/outfits';
 import { garageRefusal, garageSpaces, homePremium, loadCars, type OwnedCar, type OwnedCarSave, pickGarage, saveCars } from '../systems/garage';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
@@ -283,6 +284,8 @@ export interface SaveData {
   waypoint?: { x: number; z: number; label: string; ref?: string } | null;
   /** Cars you own (garage.ts) and where you were (on foot; `bed`: asleep in that home). */
   cars?: OwnedCarSave[];
+  /** What you wear (outfits.ts). */
+  outfit?: string;
   pos?: { x: number; y: number; z: number; heading: number; bed?: number };
 }
 
@@ -298,6 +301,9 @@ export const MACHINE_LABEL: Record<Interactable['kind'], string> = {
 
 /** What an old save's nitro canister is refunded at (the item was withdrawn: real cars, no nitro). */
 export const NITRO_REFUND = 200;
+
+/** Clothes shops are at least this far apart (m). */
+const BOUTIQUE_SPACING = 380;
 
 /** Length of a full in-game day in real seconds. */
 export const DAY_LENGTH = 16 * 60;
@@ -725,7 +731,25 @@ export class Simulation {
     this.services = new ServiceRun(this);
     this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
     this.throws = new ThrowRun(this);
+    // Clothes shops: the city's boutiques (not a den, chop shop or heist target, not a landmark hall) sell
+    // outfits. Added last, so nothing picked above moves; their clerks come and go like the added shops'.
+    const busy = new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building), ...this.heists.targets.map((t) => t.building)]);
+    const taken = new Set(this.locations.map((l) => l.building));
+    // One every BOUTIQUE_SPACING m at most (there are dozens of boutiques; the map shows a few shops).
+    let nb = 0;
+    this.city.buildings.forEach((b, i) => {
+      if (b.interior !== 'boutique' || b.landmark !== undefined || busy.has(i) || taken.has(b) || !b.clerk || nb >= BOUTIQUE_NAMES.length) return;
+      if (this.locations.some((l) => l.kind === 'boutique' && dist(l.x, l.z, b.marker.x, b.marker.z) < BOUTIQUE_SPACING)) return;
+      this.locations.push({
+        id: this.locations.length, kind: 'boutique', name: BOUTIQUE_NAMES[nb++ % BOUTIQUE_NAMES.length], x: b.marker.x, z: b.marker.z, facing: b.door.facing,
+        radius: 1.8, building: b, cameras: [], cooldown: 0, progress: 0, extra: true,
+      });
+    });
+    this.stepExtraClerks();
   }
+
+  /** What you're wearing (outfits.ts): drawn on you, saved. */
+  outfit = DEFAULT_OUTFIT;
 
   /** Grenades, sticky bombs, firebombs, smoke, spike strips, flashbangs (throwRun.ts). */
   readonly throws: ThrowRun;
@@ -5173,13 +5197,14 @@ export class Simulation {
 
   /** Places with a clerk who sells things. */
   sellsHere(l: GameLocation | null): boolean {
-    return !!l && (l.kind === 'store' || l.kind === 'gunstore' || l.kind === 'dealership' || l.kind === 'tackle' || l.kind === 'pawn' || l.kind === 'fishmarket');
+    return !!l && (l.kind === 'store' || l.kind === 'gunstore' || l.kind === 'dealership' || l.kind === 'tackle' || l.kind === 'pawn' || l.kind === 'fishmarket' || l.kind === 'boutique');
   }
 
   shopEntries(): ShopEntry[] {
     const l = this.nearLocation;
     if (!l || !this.shopOpen || this.mode.mode !== 'onFoot' || !this.isOpen(l.kind)) return [];
     if (l.kind === 'pawn') return [...this.sellEntries('pawn'), ...pawnStock(this.city.buildings.indexOf(l.building), Math.floor(this.time / DAY_LENGTH))];
+    if (l.kind === 'boutique') return OUTFITS.map((o) => ({ id: `outfit:${o.id}`, label: `${o.label}${o.id === this.outfit ? ' (wearing)' : ''}`, price: o.price, detail: o.detail }));
     if (l.kind === 'fishmarket') {
       const sell = this.sellEntries('fishmonger');
       return sell.length ? sell : [{ id: 'none', label: 'Nothing to sell', price: 0, detail: 'Bring fish: rods and bait at any bait & tackle shop', sell: true }];
@@ -7499,6 +7524,7 @@ export class Simulation {
       hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
       waypoint: this.waypoint ? { ...this.waypoint } : null,
       cars: saveCars(this.ownedCars),
+      outfit: this.outfit,
       pos: this.savePos(),
     };
   }
@@ -7574,6 +7600,7 @@ export class Simulation {
     // Your cars (back in their garages) and where you were (same city only: another seed, another map).
     this.ownedCars = loadCars(d.cars, (k) => k in SPECS, this.city.buildings.length).filter((c) => this.homes.has(c.garage) || this.city.locations.some((l) => l.kind === 'dealership' && this.city.buildings.indexOf(l.building) === c.garage));
     this.garageSpotCache.clear();
+    if (typeof d.outfit === 'string' && OUTFITS.some((o) => o.id === d.outfit)) this.outfit = d.outfit;
     const pos = d.pos;
     if (pos && d.seed === this.city.seed && [pos.x, pos.y, pos.z, pos.heading].every((n) => typeof n === 'number' && Number.isFinite(n)) && pos.x >= this.city.bounds.minX && pos.x <= this.city.bounds.maxX && pos.z >= this.city.bounds.minZ && pos.z <= this.city.bounds.maxZ) {
       p.x = pos.x;
@@ -8986,6 +9013,25 @@ export class Simulation {
       : kind === 'bait' ? { id: arg === 'worms' ? 'worms' : 'lures', n: Number(n) || (arg === 'worms' ? 10 : 5) }
       : null;
     if (got && !isItemId(got.id)) return;
+    if (kind === 'outfit') {
+      const o = outfitById(arg);
+      if (o.id !== arg) return;
+      if (o.id === this.outfit) {
+        this.notify(`You're already wearing the ${o.label}`);
+        return;
+      }
+      if (this.cash < item.price) {
+        this.notify(`Need $${item.price.toLocaleString()} for the ${o.label}`);
+        return;
+      }
+      this.addCash(-item.price, `Bought the ${o.label}`);
+      this.outfit = o.id;
+      // A new look: the description the police kept after a chase doesn't fit you any more.
+      const had = this.description !== null;
+      this.description = null;
+      this.notify(`You're wearing the ${o.label} now${had ? ': the description the police have is of someone else' : ''}`);
+      return;
+    }
     if (got && (got.id === 'rod' || got.id === 'scanner') && this.ownsAnywhere(got.id)) {
       this.notify(`You already have a ${got.id === 'rod' ? 'fishing rod' : 'scanner'}`);
       return;

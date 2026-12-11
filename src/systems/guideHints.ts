@@ -20,6 +20,7 @@ export const HINT_TEXT: Partial<Record<HintKind, string>> = {
   tackle: 'A bait & tackle shop: a rod and bait for fishing.',
   pawn: 'A pawn shop: they buy your catches and valuables, and sell cheap used gear.',
   fishmarket: 'The fish market pays full price for your catch.',
+  boutique: 'A clothes shop: a new outfit changes how you look.',
   store: 'A corner shop: food, first aid, disguise kits. Fuel pump at the kerb.',
   gunstore: 'A gun store: guns, ammo, armour, and your locker.',
   dealership: 'A car dealer. Stop outside in a car and hold E for the body shop.',

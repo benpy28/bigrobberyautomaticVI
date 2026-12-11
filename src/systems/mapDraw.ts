@@ -186,6 +186,18 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
       g.stroke();
       break;
     }
+    case 'boutique': {
+      // A coat hanger: the hook and the shoulders.
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.arc(0, -3.6, 1.4, Math.PI, Math.PI * 2.4);
+      g.moveTo(0, -2.2);
+      g.lineTo(-5.4, 3);
+      g.lineTo(5.4, 3);
+      g.closePath();
+      g.stroke();
+      break;
+    }
     case 'pawn': {
       // The pawnbroker's three balls hanging from a bar.
       g.lineWidth = 1.2;

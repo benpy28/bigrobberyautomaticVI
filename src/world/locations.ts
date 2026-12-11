@@ -7,7 +7,7 @@ import { Rng } from '../core/rng';
 import type { Building, City, DistrictId } from './city';
 import type { InteriorKind } from './interiors';
 
-export type LocationKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'tackle' | 'pawn' | 'fishmarket';
+export type LocationKind = 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'tackle' | 'pawn' | 'fishmarket' | 'boutique';
 
 export interface GameLocation {
   id: number;
@@ -57,6 +57,8 @@ const INTERIOR_FOR: Record<LocationKind, InteriorKind> = {
   store: 'store', bank: 'bank', gunstore: 'gunstore', dealership: 'dealership', hospital: 'hospital', police: 'police',
   // Counter shops: a clerk, shelves and a till.
   tackle: 'store', pawn: 'store', fishmarket: 'store',
+  // Clothes shops are boutiques the sim turns into shops (sim constructor), never placed here.
+  boutique: 'boutique',
 };
 
 /**

@@ -217,6 +217,11 @@ export const GUIDE: readonly GuideEntry[] = [
     where: (s) => locs(s, 'dealership'),
   },
   {
+    id: 'boutique', group: 'shops', title: 'Clothes shops', step: 'T at the counter to shop',
+    how: ['T at the counter (gun away): eight outfits. What you wear is what people see, and it is saved.', 'A change of clothes after a chase: the description the police keep is of someone else (not mid-search: that takes a disguise kit).'],
+    where: (s) => locs(s, 'boutique'),
+  },
+  {
     id: 'food', group: 'shops', title: 'Food & rest', step: 'Hold E at the counter for a meal',
     how: ['Hunger and tiredness only slow you (no damage). Eat from your bag, or hold E at a diner counter for a hot meal ($18).', 'Coffee and snack machines in stores ($3). Sleep in your own bed to rest.'],
     where: (s) => s.diners.map((d) => ({ x: d.x, z: d.z, label: 'Diner', note: district(s, d.x, d.z) })),

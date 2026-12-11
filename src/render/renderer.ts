@@ -3,6 +3,7 @@
  * gameplay state. Owns the scene, lighting/day cycle, entity models, effects
  * and the third-person / chase camera rig with a wall-collision spring arm.
  */
+import { outfitById } from '../systems/outfits';
 import { hasItem } from '../systems/inventory';
 import * as THREE from 'three';
 import type { Quality } from './quality';
@@ -2295,7 +2296,7 @@ export class GameRenderer {
         d0.visible = (npc || dead || me) && !sim.cableCars.has(v.id);
         // Slumped over the wheel.
         d0.rotation.set(dead ? 0.55 : 0, 0, dead ? 0.35 : 0);
-        m.occupants[0].shirt.color.setHex(me ? 0xff2fa8 : v.driver === 'police' || v.deadDriver === 'cop' ? uniform : SHIRTS[v.id % SHIRTS.length]);
+        m.occupants[0].shirt.color.setHex(me ? outfitById(sim.outfit).shirt : v.driver === 'police' || v.deadDriver === 'cop' ? uniform : SHIRTS[v.id % SHIRTS.length]);
         if (m.occupants[1]) {
           m.occupants[1].group.visible = npc && (unit ? !unit.crewOut : v.id % 3 === 0);
           m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);
@@ -2639,7 +2640,7 @@ export class GameRenderer {
       this.handsUpT += (up - this.handsUpT) * (1 - Math.exp(-this.frameDt / 0.1));
       pr.add({
         x: pp[0], y: pp[1], z: pp[2], heading: kn ? kn.heading : pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
-        shirt: 0xff2fa8, pants: 0x1e293b, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
+        shirt: outfitById(sim.outfit).shirt, pants: outfitById(sim.outfit).pants, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
         health: p.health, mugged: up, handsUp: this.handsUpT, limp: Math.min(0.6, (p.limp ?? 0) * 1.5),
