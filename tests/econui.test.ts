@@ -7,6 +7,9 @@ import { STORE_ITEMS } from '../src/systems/shop';
 import { isItemId, itemUseless } from '../src/systems/inventory';
 import { SPECS } from '../src/vehicle/specs';
 import { Rng } from '../src/core/rng';
+import { daylightSight, NIGHT_SIGHT, visibility, waterRoughness } from '../src/world/weather';
+import { heliCanSee, HELI_SIGHT } from '../src/ai/heli';
+import { stepBoat } from '../src/vehicle/boat';
 
 const DT = 1 / 60;
 const step = (sim: Simulation, f: Partial<InputFrame> = {}) => sim.step({ ...emptyInput(), ...f }, DT);
@@ -168,5 +171,60 @@ describe('jobs and stars, passenger rules', () => {
     sim.mode = { mode: 'driving', vehicleId: other.id, timer: 0, jacking: false };
     step(sim);
     expect(sim.activeJob).toBeNull();
+  });
+});
+
+describe('night and weather', () => {
+  it('night takes a quarter off how far people see you; dusk eases; day is full', () => {
+    expect(daylightSight(0.5)).toBe(1);
+    expect(daylightSight(0)).toBe(NIGHT_SIGHT);
+    expect(daylightSight(23 / 24)).toBe(NIGHT_SIGHT);
+    const dusk = daylightSight(20 / 24);
+    expect(dusk).toBeGreaterThan(NIGHT_SIGHT);
+    expect(dusk).toBeLessThan(1);
+    const sim = quiet();
+    sim.clock = 0.5;
+    const day = sim.streetSight();
+    sim.clock = 0.0;
+    expect(sim.streetSight()).toBeCloseTo(day * NIGHT_SIGHT, 5);
+  });
+
+  it('a witness 34 m off sees you by day, not at night (witness range 40 m)', () => {
+    const sim = quiet();
+    const civSees = (sim as unknown as { civSees(p: unknown, c: boolean): number }).civSees.bind(sim);
+    const p = sim.spawnPed(sim.player.x + 34, sim.player.z);
+    sim.clock = 0.5;
+    const day = civSees(p, true);
+    sim.clock = 0;
+    const night = civSees(p, true);
+    expect(day).toBeGreaterThan(0);
+    expect(night).toBe(-1);
+  });
+
+  it('fog cuts the helicopter crew\'s range', () => {
+    const sim = quiet();
+    const h = { x: sim.player.x, y: sim.player.y + 150, z: sim.player.z } as Parameters<typeof heliCanSee>[0];
+    const clear = heliCanSee(h, sim.city, sim.player.x, sim.player.y, sim.player.z, true, 0, false, 1);
+    const fog = heliCanSee(h, sim.city, sim.player.x, sim.player.y, sim.player.z, true, 0, false, visibility({ kind: 'fog', intensity: 1, timer: 1, wetness: 0 }));
+    expect(HELI_SIGHT * 0.6).toBeLessThan(150);
+    expect(clear).toBe(true);
+    expect(fog).toBe(false);
+  });
+
+  it('rain on the bay: a slower, rougher boat', () => {
+    expect(waterRoughness({ kind: 'rain', intensity: 1, timer: 1, wetness: 1 })).toBe(1);
+    expect(waterRoughness({ kind: 'clear', intensity: 0, timer: 1, wetness: 0 })).toBe(0);
+    const sim = quiet();
+    const boat = sim.vehicles.find((v) => v.spec.kind === 'speedboat' && sim.moored.has(v.id))!;
+    const top = (rough: number) => {
+      const b = { ...boat, x: boat.x + 40, vx: 0, vz: 0 };
+      for (let i = 0; i < 60 * 20; i++) {
+        stepBoat(b, { throttle: 1, steer: 0, handbrake: false, boost: false }, DT, sim.city, i * DT, rough);
+        b.x = boat.x + 40;
+        b.z = boat.z;
+      }
+      return Math.hypot(b.vx, b.vz);
+    };
+    expect(top(1)).toBeLessThan(top(0) * 0.9);
   });
 });

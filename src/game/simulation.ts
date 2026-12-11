@@ -57,7 +57,7 @@ import {
 } from '../ai/drivers';
 import { BUS_DWELL, BUS_FARE, BusStop, busStops, CABLE_CAR_FARE } from '../world/transit';
 import { CREW_SIZE, GANG_HOSTILE, GANGS, Turf, turfAt, turfOf } from '../world/gangs';
-import { crowdFactor, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, WeatherState } from '../world/weather';
+import { crowdFactor, daylightSight, initialWeather, isOpen, opensAt, roadGrip, stepWeather, visibility, waterRoughness, WeatherState } from '../world/weather';
 import { activityObjective as trackedObjective, type Objective, trackedStep, waypointDone } from '../systems/tracking';
 import { BEATER_CHANCE, CurbSpot, curbSpots, FUEL_PRICE, PARKED_KINDS, hotwireTime, breakInHasGlass, PUMP_RATE, pumpSpot, usesFuel } from '../vehicle/fuel';
 import type { AiContext, Hazard } from '../ai/context';
@@ -1143,6 +1143,8 @@ export class Simulation {
       tank: this.inTank(),
       searchRadius: this.liveFix || this.wanted.stars === 0 ? undefined : Math.min(this.searchRadius(), 400),
       smoke: this.throws.smoke.length ? this.throws.smokeTest : undefined,
+      // Fog and rain cut how far the helicopter crew can make you out (their light works by night).
+      skySight: visibility(this.weather),
     };
   }
 
@@ -1222,7 +1224,7 @@ export class Simulation {
     if (!v.alive || u.crewOut) return false;
     // A 45-tonne tank is seen (and heard) a long way off: it looks nearer than it is.
     const tank = this.inTank();
-    const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
+    const d = (dist(v.x, v.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / this.streetSight() / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > CAR_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(v.x, v.z, v.heading, CAR_FOV, CAR_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(v.x, v.y + 1.4, v.z, this.px, this.player.y + 1.2, this.pz);
@@ -1234,7 +1236,7 @@ export class Simulation {
     if (p.soldier) return this.soldierSees(p) >= 0;
     if (this.throws.isDazed(p.id)) return false;
     const tank = this.inTank();
-    const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / visibility(this.weather) / (tank ? TANK_SIGHT_SCALE : 1);
+    const d = (dist(p.x, p.z, this.px, this.pz) * (this.liveFix ? 1 : this.disguiseScale())) / this.streetSight() / (tank ? TANK_SIGHT_SCALE : 1);
     if (d > FOOT_SIGHT) return false;
     if (d > (tank ? TANK_SENSE : CLOSE_SENSE) && !inViewCone(p.x, p.z, p.heading, FOOT_FOV, FOOT_SIGHT, this.px, this.pz)) return false;
     return this.clearShot(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz);
@@ -1246,6 +1248,14 @@ export class Simulation {
     return this.clearShot(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz) && !this.throws.blocks(c.x, c.y, c.z, this.px, this.player.y + 1.2, this.pz);
   }
 
+  /**
+   * How far officers and witnesses make you out, relative to a clear day: the weather (fog, rain) and the
+   * time of day (night takes a quarter off: the streets are lit). A car's headlights or a tank don't care.
+   */
+  streetSight(): number {
+    return visibility(this.weather) * daylightSight(this.clock);
+  }
+
   /** Disguised players look further away to witnesses (slower ID, shorter range). */
   private disguiseScale(): number {
     return this.player.buffs.disguise > 0 ? 1.7 : 1;
@@ -1253,7 +1263,7 @@ export class Simulation {
 
   private civSees(p: PedState, ignoreCone: boolean): number {
     if (!p.alive || p.role !== 'civ' || this.metro) return -1;
-    const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / visibility(this.weather);
+    const d = (dist(p.x, p.z, this.px, this.pz) * this.disguiseScale()) / this.streetSight();
     if (d > WITNESS_RANGE) return -1;
     if (!ignoreCone && !inViewCone(p.x, p.z, p.heading, WITNESS_FOV, WITNESS_RANGE, this.px, this.pz)) return -1;
     if (this.throws.isDazed(p.id) || this.throws.blocks(p.x, p.y + 1.6, p.z, this.px, this.player.y + 1.2, this.pz)) return -1;
@@ -4373,7 +4383,7 @@ export class Simulation {
       const parked = this.parked.has(v.id) && v.driver === 'none' && v.alive && v.burning === 0;
       if (parked && v.vx === 0 && v.vz === 0 && v.yawRate === 0 && !v.airborne) continue;
       if (isBoat(v)) {
-        stepBoat(v, input, dt, this.city, this.time);
+        stepBoat(v, input, dt, this.city, this.time, waterRoughness(this.weather));
         // Smashed on a quay: it sinks (no fireball), and whoever's aboard is in the water.
         if (wasAlive && !v.alive) {
           this.boatSunk(v);

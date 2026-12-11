@@ -35,7 +35,7 @@ export function holeHull(v: VehicleState, amount: number): boolean {
   return true;
 }
 
-export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city: City, time: number): void {
+export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city: City, time: number, rough = 0): void {
   v.impact = 0;
   v.jolt = 0;
   const s = v.spec;
@@ -53,7 +53,10 @@ export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city:
   let vF = v.vx * f.x + v.vz * f.z;
   let vR = v.vx * r.x + v.vz * r.z;
   // Thrust and drag along the hull, strong drag sideways.
-  const thrust = v.throttle > 0 ? s.accel * v.throttle * (1 - Math.max(0, vF) / s.maxSpeed) : v.throttle * (vF > 0 ? s.brake + 2 : s.accel * 0.5);
+  // Rough water (rain on the bay: `waterRoughness`) slows you: up to a fifth off the top speed out there.
+  const open = (city.waterLevelAt(v.x, v.z) ?? WATER_Y) === WATER_Y;
+  const top = s.maxSpeed * (1 - (open ? 0.2 : 0.05) * rough);
+  const thrust = v.throttle > 0 ? s.accel * v.throttle * (1 - Math.max(0, vF) / top) : v.throttle * (vF > 0 ? s.brake + 2 : s.accel * 0.5);
   if (!(v.fuel <= 0)) vF += thrust * dt;
   vF -= vF * 0.18 * dt;
   if (v.throttle < 0 && vF < -s.reverseMax) vF = -s.reverseMax;
@@ -103,7 +106,7 @@ export function stepBoat(v: VehicleState, input: VehicleInput, dt: number, city:
   }
   // Riding the swell (calmer on the canals).
   const level = city.waterLevelAt(v.x, v.z) ?? WATER_Y;
-  const swell = level === WATER_Y ? 0.12 : 0.03;
+  const swell = (level === WATER_Y ? 0.12 : 0.03) * (1 + (level === WATER_Y ? 2.5 : 0.5) * rough);
   v.y = level + Math.sin(time * 1.3 + v.x * 0.05) * swell;
   v.pitch = Math.sin(time * 1.1 + v.z * 0.07) * 0.04 - clamp(vF / s.maxSpeed, -0.2, 1) * 0.08;
   v.roll = Math.sin(time * 0.9 + v.x * 0.03) * 0.05 + clamp(v.yawRate * vF * 0.02, -0.15, 0.15);

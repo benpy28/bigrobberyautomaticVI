@@ -33,6 +33,24 @@ export function stepWeather(w: WeatherState, dt: number, rng: Rng): void {
   else w.wetness = Math.max(0, w.wetness - dt * 0.004);
 }
 
+/**
+ * How far people on the street make you out at this time of day, relative to daylight: the city is lit
+ * (street lamps, shop fronts), so night only takes a quarter off; dusk and dawn ease between.
+ * (CCTV and the army have their own rules: cameras see in the dark, soldiers use `darkAt` / floodlights.)
+ */
+export const NIGHT_SIGHT = 0.75;
+export function daylightSight(clock: number): number {
+  // Full dark 21:00-05:00, full day 07:00-19:00, linear between.
+  const h = (((clock % 1) + 1) % 1) * 24;
+  const k = h < 5 || h >= 21 ? 0 : h < 7 ? (h - 5) / 2 : h < 19 ? 1 : (21 - h) / 2;
+  return NIGHT_SIGHT + (1 - NIGHT_SIGHT) * k;
+}
+
+/** How rough open water is, 0..1: rain on the bay whips it up, fog a little (boats: swell, top speed). */
+export function waterRoughness(w: WeatherState): number {
+  return (w.kind === 'rain' ? 1 : w.kind === 'fog' ? 0.3 : 0) * w.intensity;
+}
+
 /** How far people can see, relative to a clear day (fog and rain cut it). */
 export function visibility(w: WeatherState): number {
   return 1 - (w.kind === 'fog' ? 0.4 : w.kind === 'rain' ? 0.18 : 0) * w.intensity;

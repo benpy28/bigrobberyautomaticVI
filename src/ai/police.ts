@@ -463,6 +463,8 @@ export interface PoliceIntel {
   searchRadius?: number;
   /** Smoke between two points blocks the view (throwables: the helicopter can't see through a cloud). */
   smoke?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean;
+  /** The helicopter's sight range factor, 0..1 (fog and rain: `visibility`). */
+  skySight?: number;
 }
 
 /** Against a tank the lead holds this far off (m): close enough to keep it in sight, too far to be run over. */

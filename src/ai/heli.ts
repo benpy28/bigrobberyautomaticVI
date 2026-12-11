@@ -239,9 +239,10 @@ export function coveredFromAbove(city: City, x: number, z: number, y: number, on
 }
 
 /** Can the helicopter crew make you out right now (wherever the light is pointing)? */
-export function heliCanSee(h: Helicopter, city: City, px: number, py: number, pz: number, onFoot: boolean, speed: number, hidden = false): boolean {
+export function heliCanSee(h: Helicopter, city: City, px: number, py: number, pz: number, onFoot: boolean, speed: number, hidden = false, sight = 1): boolean {
   if (hidden) return false;
-  if (Math.hypot(h.x - px, h.y - py, h.z - pz) > HELI_SIGHT) return false;
+  // Fog and rain cut the slant range (`sight`: the weather's visibility).
+  if (Math.hypot(h.x - px, h.y - py, h.z - pz) > HELI_SIGHT * sight) return false;
   if (coveredFromAbove(city, px, pz, py, onFoot, speed)) return false;
   return skyLineClear(city, h.x, h.y - 1.5, h.z, px, py + 1.2, pz);
 }
@@ -297,7 +298,7 @@ export function stepHelicopter(h: Helicopter, ctx: AiContext, intel: PoliceIntel
   h.sweep += dt;
   const py = intel.playerY ?? city.groundHeight(player.x, player.z);
   const pSpeed = Math.hypot(player.vx, player.vz);
-  const los = heliCanSee(h, city, player.x, py, player.z, player.onFoot, pSpeed, !!intel.hidden || !player.alive)
+  const los = heliCanSee(h, city, player.x, py, player.z, player.onFoot, pSpeed, !!intel.hidden || !player.alive, intel.skySight ?? 1)
     && !(intel.smoke?.(h.x, h.y - 1.5, h.z, player.x, py + 1.2, player.z) ?? false);
   h.los = los;
   const lightOn = dist(h.lightX, h.lightZ, player.x, player.z);
