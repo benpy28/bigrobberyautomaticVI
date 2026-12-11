@@ -143,6 +143,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 .settings .st-ctl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 .settings .st-seg { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 #overlay .settings .st-toggle { min-width: 64px; }
+#overlay .settings .st-key { min-width: 96px; }
 .settings output { min-width: 52px; text-align: right; font: 700 13px var(--font); color: var(--gold); }
 .settings input[type='range'] { -webkit-appearance: none; appearance: none; width: 190px; height: 32px; background: transparent; touch-action: none; }
 .settings input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--cyan)); }

@@ -496,11 +496,17 @@ export class AudioFx {
   }
 
   /** Settings volumes (0..1 each): master, effects, radio / music, city ambience. */
-  setVolumes(v: { master: number; effects: number; music: number; ambience: number }): void {
+  setVolumes(v: { master: number; effects: number; music: number; ambience: number; muted?: boolean }): void {
+    if (v.muted !== undefined) this.muted = v.muted;
     this.vol = { master: v.master, effects: v.effects, music: v.music, ambience: v.ambience };
     if (!this.ctx) return;
     this.master.gain.value = this.muted ? 0 : 0.5 * v.master;
     this.fx.gain.value = v.effects;
+  }
+
+  setMuted(m: boolean): void {
+    this.muted = m;
+    if (this.ctx) this.master.gain.value = this.muted ? 0 : 0.5 * this.vol.master;
   }
 
   toggleMute(): void {

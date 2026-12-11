@@ -37,6 +37,8 @@ export interface Settings {
   touchStick: number;
   // audio
   master: number;
+  /** N toggles it; remembered. */
+  muted: boolean;
   effects: number;
   music: number;
   ambience: number;
@@ -48,7 +50,7 @@ export interface Settings {
   blood: Blood;
 }
 
-export type SectionId = 'graphics' | 'controls' | 'audio' | 'hud' | 'content';
+export type SectionId = 'graphics' | 'controls' | 'keys' | 'audio' | 'hud' | 'content';
 
 /** Where a row applies: every preset, Ultra only, or every preset but Ultra; touch screens only. */
 export interface Row {
@@ -76,6 +78,7 @@ export interface Row {
 export const SECTIONS: readonly (readonly [SectionId, string])[] = [
   ['graphics', 'Graphics'],
   ['controls', 'Camera & controls'],
+  ['keys', 'Keys'],
   ['audio', 'Audio'],
   ['hud', 'HUD'],
   ['content', 'Content'],
@@ -101,6 +104,7 @@ export const SETTINGS_SCHEMA: readonly Row[] = [
   { key: 'shake', section: 'controls', label: 'Camera shake', kind: 'range', min: 0, max: 1.5, step: 0.05, unit: '%' },
   { key: 'touchStick', section: 'controls', label: 'Stick size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x', touchOnly: true },
 
+  { key: 'muted', section: 'audio', label: 'Mute', hint: 'N in game', kind: 'toggle' },
   { key: 'master', section: 'audio', label: 'Master volume', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
   { key: 'effects', section: 'audio', label: 'Effects', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
   { key: 'music', section: 'audio', label: 'Radio & music', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
@@ -132,6 +136,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   shake: 1,
   touchStick: 1,
   master: 1,
+  muted: false,
   effects: 1,
   music: 1,
   ambience: 1,
@@ -199,6 +204,11 @@ export interface MenuContext {
 }
 
 /** The rows to show for this preset / device. */
+/** The tabs to show: key bindings only with a keyboard (not on touch screens). */
+export function visibleSections(c: MenuContext): (readonly [SectionId, string])[] {
+  return SECTIONS.filter(([id]) => id !== 'keys' || !c.touch);
+}
+
 export function visibleRows(section: SectionId, c: MenuContext): Row[] {
   return SETTINGS_SCHEMA.filter((r) => r.section === section && (!r.ultraOnly || c.ultra) && (!r.notLow || !c.low) && (!r.touchOnly || c.touch));
 }

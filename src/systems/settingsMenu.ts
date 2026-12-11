@@ -5,7 +5,8 @@
  * Every change is applied and saved at once; rows that need a reload say so, and a Reload button
  * appears once one has changed.
  */
-import { formatValue, needsReload, SECTIONS, validValue, visibleRows } from './settings';
+import { formatValue, needsReload, validValue, visibleRows, visibleSections } from './settings';
+import { BINDABLE, bindableCode, bindKey, keyLabel, physicalOf, type Bindings } from '../core/keymap';
 import type { MenuContext, Row, SectionId, Settings } from './settings';
 
 export interface PresetChoice {
@@ -25,6 +26,8 @@ export interface SettingsMenuDeps {
   /** Render scale is run by the frame-rate governor on this preset. */
   autoScale: boolean;
   reload: () => void;
+  /** Key bindings (the Keys tab). */
+  keys?: { get: () => Bindings; set: (b: Bindings) => void };
 }
 
 export class SettingsMenu {
@@ -35,6 +38,8 @@ export class SettingsMenu {
   private section: SectionId = 'graphics';
   private pending = new Set<string>();
   private note: HTMLElement;
+  /** The Keys tab is waiting for a key for this action. */
+  private capturing: string | null = null;
   open = false;
   /** Called when the menu closes (main shows the start / pause panel again). */
   onClose: (() => void) | null = null;
@@ -46,7 +51,7 @@ export class SettingsMenu {
     this.el.innerHTML = '<div class="st-head"><h2>SETTINGS</h2><button class="st-x" aria-label="Back">✕</button></div>';
     this.tabs = document.createElement('div');
     this.tabs.className = 'st-tabs';
-    for (const [id, label] of SECTIONS) {
+    for (const [id, label] of visibleSections(d.ctx)) {
       const b = document.createElement('button');
       b.className = 'st-tab';
       b.dataset.s = id;
@@ -69,6 +74,17 @@ export class SettingsMenu {
       this.render();
     });
     window.addEventListener('keydown', (e) => {
+      if (this.open && this.capturing) {
+        e.preventDefault();
+        const id = this.capturing;
+        this.capturing = null;
+        if (e.code !== 'Escape' && this.d.keys) {
+          if (bindableCode(e.code)) this.d.keys.set(bindKey(this.d.keys.get(), id, e.code));
+          else this.note.textContent = `${keyLabel(e.code)} can't be bound (Esc, Tab, number and F keys are fixed).`;
+        }
+        this.render();
+        return;
+      }
       if (!this.open || e.code !== 'Escape') return;
       e.preventDefault();
       this.close();
@@ -84,6 +100,7 @@ export class SettingsMenu {
   close(): void {
     if (!this.open) return;
     this.open = false;
+    this.capturing = null;
     this.el.hidden = true;
     this.onClose?.();
   }
@@ -92,8 +109,43 @@ export class SettingsMenu {
     for (const t of this.tabs.children) (t as HTMLElement).classList.toggle('on', (t as HTMLElement).dataset.s === this.section);
     this.body.textContent = '';
     if (this.section === 'graphics') this.body.appendChild(this.presetRow());
+    if (this.section === 'keys') this.keyRows();
     for (const r of visibleRows(this.section, this.d.ctx)) this.body.appendChild(this.row(r));
     this.renderFoot();
+  }
+
+  /** Keys tab: one row per action, click its key then press the new one (a key in use swaps). */
+  private keyRows(): void {
+    const k = this.d.keys;
+    if (!k) return;
+    const b = k.get();
+    for (const a of BINDABLE) {
+      const { row, ctl } = this.shell(a.label);
+      const btn = document.createElement('button');
+      btn.className = 'st-key';
+      const waiting = this.capturing === a.id;
+      btn.textContent = waiting ? 'Press a key…' : keyLabel(physicalOf(b, a.id));
+      btn.classList.toggle('on', waiting || physicalOf(b, a.id) !== a.code);
+      btn.addEventListener('click', () => {
+        this.capturing = waiting ? null : a.id;
+        this.note.textContent = this.capturing ? 'Press the new key (Esc cancels). A key already in use swaps over.' : '';
+        this.render();
+      });
+      ctl.appendChild(btn);
+      this.body.appendChild(row);
+    }
+    if (Object.keys(b).length) {
+      const { row, ctl } = this.shell('All keys');
+      const reset = document.createElement('button');
+      reset.className = 'st-key';
+      reset.textContent = 'Reset to defaults';
+      reset.addEventListener('click', () => {
+        k.set({});
+        this.render();
+      });
+      ctl.appendChild(reset);
+      this.body.appendChild(row);
+    }
   }
 
   private renderFoot(): void {

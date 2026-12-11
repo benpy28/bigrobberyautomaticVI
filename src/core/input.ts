@@ -3,6 +3,7 @@
  * tests can drive the game without a browser. `InputManager` is the browser
  * implementation (keyboard + mouse + pointer lock).
  */
+import { remapTable, type Bindings } from './keymap';
 import { acceptMouse, mouseResync, newMouseFilter } from './mouseFilter';
 import type { InvOp } from '../systems/inventory';
 
@@ -82,6 +83,16 @@ const DIGITS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Dig
 
 export class InputManager {
   private down = new Set<string>();
+  /** Rebound keys: physical code -> the code the game reads ('' = does nothing). Null = none rebound. */
+  private remap: Map<string, string> | null = null;
+  setBindings(b: Bindings): void {
+    this.remap = remapTable(b);
+    this.down.clear();
+    this.pressed.clear();
+  }
+  private logical(code: string): string {
+    return this.remap ? (this.remap.get(code) ?? code) : code;
+  }
   private pressed = new Set<string>();
   private mouseDown = false;
   rightDown = false;
@@ -104,10 +115,15 @@ export class InputManager {
   constructor(readonly target: HTMLElement) {
     window.addEventListener('keydown', (e) => {
       if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
-      if (!this.down.has(e.code)) this.pressed.add(e.code);
-      this.down.add(e.code);
+      const c = this.logical(e.code);
+      if (!c) return;
+      if (!this.down.has(c)) this.pressed.add(c);
+      this.down.add(c);
     });
-    window.addEventListener('keyup', (e) => this.down.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      const c = this.logical(e.code);
+      if (c) this.down.delete(c);
+    });
     window.addEventListener('blur', () => {
       this.down.clear();
       this.mouseDown = false;

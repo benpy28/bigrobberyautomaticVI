@@ -4,6 +4,7 @@
  * menus, notifications, death screens, district toasts and world-space
  * witness icons.
  */
+import { activeKeys, promptKey } from '../core/keymap';
 import { countOf, hasItem } from './inventory';
 import { MACHINE_LABEL } from '../game/simulation';
 import type { Simulation } from '../game/simulation';
@@ -287,7 +288,7 @@ export class Hud {
       this.subtitle.style.opacity = String(Math.min(1, sp.t * 2));
     }
     // Context prompt.
-    const promptHtml = this.promptText();
+    const promptHtml = rebindPrompt(this.promptText());
     setHtml(this.prompt, promptHtml);
     this.prompt.style.display = promptHtml ? 'block' : 'none';
 
@@ -472,4 +473,11 @@ export function iconClear(x: number, y: number, boxes: readonly { left: number; 
 
 function esc(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** Prompts name the default keys (<kbd>F</kbd>); with keys rebound they show the key you press now. */
+export function rebindPrompt(html: string): string {
+  const b = activeKeys.b;
+  if (!html || !Object.keys(b).length) return html;
+  return html.replace(/<kbd>([^<]+)<\/kbd>/g, (_m, k: string) => `<kbd>${promptKey(b, k)}</kbd>`);
 }

@@ -2,6 +2,7 @@
  * Browser entry point: wires the pure Simulation to input, the Three.js
  * renderer, the HUD and audio, using a fixed-timestep loop.
  */
+import { activeKeys, KEYS_KEY, sanitizeBindings, type Bindings } from './core/keymap';
 import './style.css';
 import { Simulation } from './game/simulation';
 import { InputManager } from './core/input';
@@ -212,6 +213,23 @@ const reloadClean = () => {
   for (const k of ['low', 'high', 'ultra', 'phone']) url.searchParams.delete(k);
   requestAnimationFrame(() => requestAnimationFrame(() => location.replace(url.toString())));
 };
+// Rebound keys (Settings > Keys): the InputManager turns a rebound key into the one the game reads,
+// the HUD's prompts show the key you press now.
+function setBindings(b: Bindings, store: boolean): void {
+  activeKeys.b = sanitizeBindings(b);
+  input.setBindings(activeKeys.b);
+  if (!store) return;
+  try {
+    localStorage.setItem(KEYS_KEY, JSON.stringify(activeKeys.b));
+  } catch {
+    /* storage blocked: this session only */
+  }
+}
+try {
+  setBindings(JSON.parse(localStorage.getItem(KEYS_KEY) ?? '{}'), false);
+} catch {
+  /* bad or blocked storage: defaults */
+}
 function settingsMenuSet(s: Settings): void {
   settings = sanitizeSettings(s);
   applySettings(settings);
@@ -246,6 +264,7 @@ const settingsMenu = new SettingsMenu(overlay, {
     showLoading('Applying settings…');
     reloadClean();
   },
+  keys: { get: () => activeKeys.b, set: (b) => setBindings(b, true) },
 });
 settingsMenu.onClose = () => {
   mainPanel.hidden = false;
@@ -441,7 +460,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     input.consumePressed('KeyP');
   } else if (!paused) {
     view.look(m.dx, m.dy);
-    if (input.consumePressed('KeyN')) audio.toggleMute();
+    if (input.consumePressed('KeyN')) settingsMenuSet({ ...settings, muted: !settings.muted });
     if (input.consumePressed('KeyP')) phone.toggle();
     if (sim.playerVehicle && input.consumePressed('KeyR')) hud.notice(audio.cycleStation(), 'radio');
     input.phoneOpen = phone.open;
