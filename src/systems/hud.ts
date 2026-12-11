@@ -354,7 +354,7 @@ export class Hud {
       return sim.machineProgress > 0 && sim.machineProgress < 1 ? `${label}…` : `Hold ${key('E')}: ${label}`;
     }
     const sv = sim.nearService;
-    if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label} ($${sv.price})`;
+    if (sv) return sv.progress > 0 ? `${sv.label}… ${Math.round(sv.progress * 100)}%` : `Hold ${key('E')}: ${sv.label}${sv.price > 0 ? ` ($${sv.price})` : ''}`;
     if (sim.hotwire) return `Hot-wiring… ${Math.round((sim.hotwire.t / sim.hotwire.need) * 100)}%`;
     if (sim.nearPump) return `Hold ${key('E')} to fill up · ${key('F')} Exit`;
     // An activity's prompt (a handler, a garage door...): keys in [brackets].

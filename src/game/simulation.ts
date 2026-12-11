@@ -30,6 +30,7 @@ import {
   collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
 } from '../vehicle/vehicle';
 import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/specs';
+import { garageRefusal, garageSpaces, homePremium, loadCars, type OwnedCar, type OwnedCarSave, pickGarage, saveCars } from '../systems/garage';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
@@ -280,6 +281,9 @@ export interface SaveData {
   hotGoods?: Record<string, number>;
   /** The waypoint you set (map / Guide). */
   waypoint?: { x: number; z: number; label: string; ref?: string } | null;
+  /** Cars you own (garage.ts) and where you were (on foot; `bed`: asleep in that home). */
+  cars?: OwnedCarSave[];
+  pos?: { x: number; y: number; z: number; heading: number; bed?: number };
 }
 
 /** What each machine does (HUD prompt). */
@@ -1509,6 +1513,7 @@ export class Simulation {
     this.city.wetness = this.weather.wetness;
     this.stepFuel(input, dt);
     this.stepParking(dt);
+    this.stepGarage(dt);
     this.stepJobs(input, dt);
     if (input.action?.type === 'service' && input.action.id.startsWith('act:')) this.activityAction(input.action.id.slice(4));
     this.contracts.step(dt);
@@ -7095,7 +7100,7 @@ export class Simulation {
   // ------------------------------------------------------------ services
 
   /** A service you can use right here (for the HUD prompt). */
-  nearService: { kind: 'meal' | 'clinic' | 'respray'; label: string; price: number; progress: number } | null = null;
+  nearService: { kind: 'meal' | 'clinic' | 'respray' | 'garage'; label: string; price: number; progress: number } | null = null;
   private serviceT = 0;
   private refusedRespray = -99;
   private dinerSpots: { x: number; z: number; y: number }[] | null = null;
@@ -7136,7 +7141,16 @@ export class Simulation {
       }
     } else if (v && this.mode.mode === 'driving' && speed(v) < 1) {
       const shop = this.isOpen('dealership') ? this.locations.find((l) => l.kind === 'dealership' && dist(l.building.door.x, l.building.door.z, v.x, v.z) < 14) : undefined;
-      if (shop && isPoliceVehicle(v)) {
+      const home = this.garageHere(v);
+      if (home >= 0 && !shop) {
+        const why = this.ownedCars.some((c) => c.vehicleId === v.id) ? null : garageRefusal(v.spec, isPoliceVehicle(v), this.hotVehicles.has(v.id));
+        if (!why) {
+          if (!this.ownedCars.some((c) => c.vehicleId === v.id)) this.nearService = { kind: 'garage', label: 'Keep it in your garage', price: 0, progress: 0 };
+        } else if (this.time - this.refusedRespray > 20) {
+          this.notify(why);
+          this.refusedRespray = this.time;
+        }
+      } else if (shop && isPoliceVehicle(v)) {
         if (this.time - this.refusedRespray > 20) this.notify("The body shop won't touch a police car");
         this.refusedRespray = this.time;
       } else if (shop) this.nearService = { kind: 'respray', label: 'Repair, respray and new plates', price: 400, progress: 0 };
@@ -7152,6 +7166,10 @@ export class Simulation {
     this.serviceT = -999; // once per hold
     if (this.cash < s.price) {
       this.notify(`That's $${s.price}. You don't have it on you.`);
+      return;
+    }
+    if (s.kind === 'garage' && v) {
+      this.keepInGarage(v);
       return;
     }
     this.addCash(-s.price, s.label);
@@ -7480,6 +7498,8 @@ export class Simulation {
       heists: this.heists.save(),
       hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
       waypoint: this.waypoint ? { ...this.waypoint } : null,
+      cars: saveCars(this.ownedCars),
+      pos: this.savePos(),
     };
   }
 
@@ -7551,6 +7571,20 @@ export class Simulation {
     const w = d.waypoint;
     if (w && typeof w.x === 'number' && typeof w.z === 'number') this.setWaypoint(w.x, w.z, String(w.label ?? ''), typeof w.ref === 'string' ? w.ref : undefined);
     this.lastContract = this.contracts.contract;
+    // Your cars (back in their garages) and where you were (same city only: another seed, another map).
+    this.ownedCars = loadCars(d.cars, (k) => k in SPECS, this.city.buildings.length).filter((c) => this.homes.has(c.garage) || this.city.locations.some((l) => l.kind === 'dealership' && this.city.buildings.indexOf(l.building) === c.garage));
+    this.garageSpotCache.clear();
+    const pos = d.pos;
+    if (pos && d.seed === this.city.seed && [pos.x, pos.y, pos.z, pos.heading].every((n) => typeof n === 'number' && Number.isFinite(n)) && pos.x >= this.city.bounds.minX && pos.x <= this.city.bounds.maxX && pos.z >= this.city.bounds.minZ && pos.z <= this.city.bounds.maxZ) {
+      p.x = pos.x;
+      p.y = pos.y;
+      p.z = pos.z;
+      p.heading = pos.heading;
+      p.vx = p.vz = 0;
+      this.knownX = p.x;
+      this.knownZ = p.z;
+      if (typeof pos.bed === 'number' && this.homes.has(pos.bed)) this.sleptIn = pos.bed;
+    }
     this.ensureSidearm();
   }
 
@@ -7563,15 +7597,169 @@ export class Simulation {
   private sleepT = 0;
 
   /** Apartments for sale, with prices (deterministic per city). */
-  homeListings(): { building: number; name: string; price: number; district: string }[] {
-    const out: { building: number; name: string; price: number; district: string }[] = [];
+  homeListings(): { building: number; name: string; price: number; district: string; spaces: number }[] {
+    const out: { building: number; name: string; price: number; district: string; spaces: number }[] = [];
     const names = ['Studio', 'Loft', 'Flat', 'Penthouse', 'Garden unit', 'Victorian walk-up'];
     this.city.buildings.forEach((b, i) => {
       if (b.interior !== 'apartment' || out.length >= 8) return;
-      const prem = b.district === 'heights' ? 1.6 : b.district === 'strip' ? 1.4 : b.district === 'downtown' ? 2 : 1;
-      out.push({ building: i, name: `${names[i % names.length]}, ${this.city.districtAt(b.door.x, b.door.z).name}`, price: Math.round((12000 + (i % 7) * 4000) * prem / 500) * 500, district: b.district });
+      const prem = homePremium(b.district);
+      out.push({ building: i, name: `${names[i % names.length]}, ${this.city.districtAt(b.door.x, b.door.z).name}`, price: Math.round((12000 + (i % 7) * 4000) * prem / 500) * 500, district: b.district, spaces: garageSpaces(prem) });
     });
     return out;
+  }
+
+  // ------------------------------------------------------------ cars you own (garage.ts)
+
+  /** Cars you own: kept at a home's garage (kerb spaces out front) or a dealer's lot. Saved. */
+  ownedCars: OwnedCar[] = [];
+  private garageT = 0;
+  /** Each garage's spaces (building -> kerb spots, nearest the door first); curb indices reserved from parking. */
+  private readonly garageSpotCache = new Map<number, { x: number; z: number; heading: number; si: number }[]>();
+  private readonly reservedCurb = new Set<number>();
+  /** The home you last slept in (-1: none): a save made then wakes you at its bed. */
+  private sleptIn = -1;
+
+  /** Homes you own with their garage spaces and door (for `pickGarage`). */
+  private homeGarages(): { building: number; spaces: number; x: number; z: number }[] {
+    return [...this.homes].map((h) => {
+      const b = this.city.buildings[h];
+      return { building: h, spaces: garageSpaces(homePremium(b.district)), x: b.door.x, z: b.door.z };
+    });
+  }
+
+  /**
+   * A garage's spaces: the kerb spots nearest its door (within 60 m, one per car it holds), else in front of
+   * the door. Those kerb spots are kept free of the street's parked cars.
+   */
+  garageSpots(building: number): { x: number; z: number; heading: number; si: number }[] {
+    let out = this.garageSpotCache.get(building);
+    if (out) return out;
+    const b = this.city.buildings[building];
+    const n = this.homes.has(building) ? garageSpaces(homePremium(b.district)) : Math.max(1, this.ownedCars.filter((c) => c.garage === building).length);
+    const curb = this.curb ?? [];
+    const near = curb
+      .map((c, si) => ({ x: c.x, z: c.z, heading: c.heading, si, d: dist(c.x, c.z, b.door.x, b.door.z) }))
+      .filter((c) => c.d < 60)
+      .sort((a, c) => a.d - c.d);
+    out = [];
+    for (const c of near) {
+      if (out.length >= n) break;
+      if (out.some((o) => dist(o.x, o.z, c.x, c.z) < 6)) continue;
+      out.push({ x: c.x, z: c.z, heading: c.heading, si: c.si });
+    }
+    const f = forward(b.door.facing);
+    for (let k = out.length; k < n; k++) out.push({ x: b.door.x + f.x * 8 + Math.sin(b.door.facing + Math.PI / 2) * 6.5 * k, z: b.door.z + f.z * 8 + Math.cos(b.door.facing + Math.PI / 2) * 6.5 * k, heading: b.door.facing + Math.PI / 2, si: -1 });
+    this.garageSpotCache.set(building, out);
+    this.reservedCurb.clear();
+    for (const h of this.homes) for (const sp of this.garageSpots(h)) if (sp.si >= 0) this.reservedCurb.add(sp.si);
+    return out;
+  }
+
+  /** Stopped in a car at one of your homes' garage spaces: that home, else -1. */
+  private garageHere(v: VehicleState): number {
+    for (const h of this.homes) for (const sp of this.garageSpots(h)) if (dist(sp.x, sp.z, v.x, v.z) < 7) return h;
+    return -1;
+  }
+
+  /** Put the car you're in into this home's garage (if there's a free space). */
+  private keepInGarage(v: VehicleState): void {
+    const h = this.garageHere(v);
+    if (h < 0) return;
+    const spaces = garageSpaces(homePremium(this.city.buildings[h].district));
+    if (this.ownedCars.filter((c) => c.garage === h).length >= spaces) {
+      this.notify(`Your garage here is full (${spaces} ${spaces > 1 ? 'cars' : 'car'})`);
+      return;
+    }
+    this.ownedCars.push({ kind: v.spec.kind, color: v.color, garage: h, health: v.health / v.spec.maxHealth, fuel: v.fuel, vehicleId: v.id });
+    this.keyed.add(v.id);
+    this.parked.delete(v.id);
+    this.owners.delete(v.id);
+    this.notify(`${v.spec.label} kept in your garage. It's yours now.`);
+  }
+
+  /**
+   * Cars you own: while one is out, its record follows it (health, fuel); gone from the world, it's back
+   * in its garage; wrecked or sunk, it's written off. A garaged car is put at its space once you're
+   * near (out of sight, the space clear), like the street's parked cars.
+   */
+  private stepGarage(dt: number): void {
+    this.garageT -= dt;
+    if (this.garageT > 0 || !this.ownedCars.length) return;
+    this.garageT = 0.5;
+    this.ownedCars = this.ownedCars.filter((c) => {
+      if (c.vehicleId < 0) return true;
+      const v = this.vehicleById(c.vehicleId);
+      if (!v) {
+        c.vehicleId = -1; // back in its garage
+        return true;
+      }
+      if (!v.alive || this.sinkingCars.has(v.id)) {
+        this.notify(`Your ${v.spec.label} is a write-off`);
+        return false;
+      }
+      c.health = Math.max(0.05, v.health / v.spec.maxHealth);
+      c.fuel = v.fuel;
+      return true;
+    });
+    if (this.death) return;
+    const byGarage = new Map<number, number>();
+    for (const c of this.ownedCars) {
+      const k = byGarage.get(c.garage) ?? 0;
+      byGarage.set(c.garage, k + 1);
+      if (c.vehicleId >= 0) continue;
+      const spots = this.garageSpots(c.garage);
+      const sp = spots[k % spots.length];
+      const d = dist(sp.x, sp.z, this.px, this.pz);
+      if (d > 150 || (d > 8 && this.inView(sp.x, sp.z)) || this.vehicles.some((v) => dist2(v.x, v.z, sp.x, sp.z) < 16)) continue;
+      const v = this.spawnVehicleFrom(c.kind, sp.x, sp.z, sp.heading, c.color);
+      v.driver = 'none';
+      v.health = c.health * v.spec.maxHealth;
+      v.fuel = c.fuel;
+      this.keyed.add(v.id);
+      c.vehicleId = v.id;
+    }
+  }
+
+  /** A cars-you-own vehicle (not despawned while you're about: see the despawn pass). */
+  isOwnedCar(id: number): boolean {
+    return this.ownedCars.some((c) => c.vehicleId === id);
+  }
+
+  /**
+   * Time passes all at once (sleeping): the clock is moved by the caller; here the sim's own time, the
+   * weather, every till and safe, the chop shops and the heists' cool-downs, and your buffs move on with it.
+   */
+  passTime(sec: number): void {
+    if (!(sec > 0)) return;
+    this.time += sec;
+    for (let t = sec; t > 0; t -= 1) stepWeather(this.weather, Math.min(1, t), this.weatherRng);
+    for (const l of this.locations) l.cooldown = Math.max(0, l.cooldown - sec);
+    for (const t of this.city.loot) t.cooldown = Math.max(0, t.cooldown - sec);
+    this.chop.passTime(sec);
+    const b = this.player.buffs;
+    b.speed = Math.max(0, b.speed - sec);
+    b.jump = Math.max(0, b.jump - sec);
+    b.disguise = Math.max(0, b.disguise - sec);
+    b.damage = Math.max(0, b.damage - sec);
+  }
+
+  /** May the game be saved now? Not while wanted, dead or in cuffs, or holding hot money. */
+  canSave(): boolean {
+    return this.wanted.stars === 0 && !this.death && this.hotCash.amount <= 0;
+  }
+
+  /** Where a save puts you: on foot where you stand (a bed you just slept in), else the nearest pavement. */
+  private savePos(): SaveData['pos'] {
+    const p = this.player;
+    if (this.sleptIn >= 0 && this.homes.has(this.sleptIn) && dist(this.bedOf(this.sleptIn).x, this.bedOf(this.sleptIn).z, this.px, this.pz) < 3) {
+      const bed = this.bedOf(this.sleptIn);
+      return { x: bed.x, y: this.city.buildings[this.sleptIn].base, z: bed.z, heading: p.heading, bed: this.sleptIn };
+    }
+    const free = this.mode.mode === 'onFoot' && !this.riding && !this.metro && !this.climbing && !p.swimming && p.onGround;
+    if (free) return { x: p.x, y: p.y, z: p.z, heading: p.heading };
+    const n = this.city.peds.nearest(this.px, this.pz);
+    const node = this.city.peds.nodes[n];
+    return { x: node.x, y: this.city.groundHeight(node.x, node.z), z: node.z, heading: p.heading };
   }
 
   /** Where your bed is in a home you own. */
@@ -7636,7 +7824,15 @@ export class Simulation {
           this.bank -= fromBank;
           this.cash -= listing.price - fromBank;
           this.homes.add(b);
-          this.notify(`You bought: ${listing.name}. Sleep in your bed to save and rest.`);
+          this.garageSpotCache.clear();
+          // Cars waiting on a dealer's lot move into the new garage's spaces.
+          let moved = 0;
+          for (const c of this.ownedCars) {
+            if (this.homes.has(c.garage) || this.ownedCars.filter((o) => o.garage === b).length >= listing.spaces) continue;
+            c.garage = b;
+            moved++;
+          }
+          this.notify(`You bought: ${listing.name} (garage for ${listing.spaces}). Sleep in your bed to save and rest.${moved ? ` ${moved > 1 ? `${moved} of your cars are` : 'Your car is'} parked out front.` : ''}`);
         }
       }
     }
@@ -7658,6 +7854,8 @@ export class Simulation {
       if (this.sleepT > 1.2) {
         this.sleepT = 0;
         this.clock = (this.clock + 8 / 24) % 1;
+        this.passTime((8 / 24) * DAY_LENGTH);
+        this.sleptIn = [...this.homes].find((h) => dist(this.bedOf(h).x, this.bedOf(h).z, this.px, this.pz) < 2) ?? -1;
         p.energy = 100;
         p.hunger = Math.max(0, p.hunger - 25);
         p.health = PLAYER_MAX_HEALTH;
@@ -7871,7 +8069,7 @@ export class Simulation {
     let n = 0;
     for (let si = 0; si < curb.length; si++) {
       const s = curb[si];
-      if (!s.taken || this.curbCar.has(si) || this.curbGone.has(si)) continue;
+      if (!s.taken || this.curbCar.has(si) || this.curbGone.has(si) || this.reservedCurb.has(si)) continue;
       const dx = s.x - this.px;
       const dz = s.z - this.pz;
       if (Math.abs(dx) > PARK_FILL || Math.abs(dz) > PARK_FILL) continue;
@@ -8816,11 +9014,16 @@ export class Simulation {
       const k = arg as VehicleKind;
       const f = forward(l.building.door.facing);
       const d = l.building.door;
-      const v = this.spawnVehicle(k, d.x + f.x * 8, d.z + f.z * 8, d.facing + Math.PI / 2);
+      // (Its own id range, colour by count: buying a car never shifts the city's random stream.)
+      const color = SPECS[k].colors[this.ownedCars.length % SPECS[k].colors.length];
+      const v = this.spawnVehicleFrom(k, d.x + f.x * 8, d.z + f.z * 8, d.facing + Math.PI / 2, color);
       v.driver = 'none';
       this.keyed.add(v.id);
       this.lastVehicleId = v.id;
-      this.notify(`Your ${SPECS[k].label} is parked out front (keys included)`);
+      const garage = pickGarage(this.ownedCars, this.homeGarages(), d, this.city.buildings.indexOf(l.building));
+      this.ownedCars.push({ kind: k, color, garage, health: 1, fuel: 1, vehicleId: v.id });
+      this.garageSpotCache.clear();
+      this.notify(`Your ${SPECS[k].label} is parked out front (keys included). ${this.homes.has(garage) ? 'It lives in your garage at home.' : 'It\'s kept on the lot here: buy a home with a garage.'}`);
       return;
     }
     if (!got) return;
@@ -9052,7 +9255,7 @@ export class Simulation {
       // stood down (it used to vanish at 500 m, so nobody ever came from a station further off than that:
       // a tank taken from the fort in the far corner went a minute and more without a police car).
       const enRoute = !!u && this.wanted.stars > 0 && u.mode !== 'leave' && u.mode !== 'patrol';
-      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : enRoute ? DISPATCHED_DESPAWN : 500) : v.id === this.lastVehicleId ? 600 : TRAFFIC_DESPAWN;
+      const limit = u ? (!v.alive ? 150 : v.spec.kind === 'tank' ? 4000 : enRoute ? DISPATCHED_DESPAWN : 500) : v.id === this.lastVehicleId || this.isOwnedCar(v.id) ? 600 : TRAFFIC_DESPAWN;
       // Ambient cars in plain view stay until they're past the draw distance (no popping out).
       if (d > limit && (u || d > Math.max(limit, this.drawDistance) || !this.stillInView(this.keptCars, v.id, v.x, v.z, v.y + 1))) {
         this.keptCars.delete(v.id);

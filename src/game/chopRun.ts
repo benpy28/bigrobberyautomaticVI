@@ -48,6 +48,12 @@ export class ChopRun {
     this.rng = new Rng((sim.city.seed ^ 0xc4a2) >>> 0);
   }
 
+  /** Time passing all at once (sleeping): the next order and each shop's stripping wait move on. */
+  passTime(sec: number): void {
+    this.nextOrder = Math.max(0, this.nextOrder - sec);
+    for (let i = 0; i < this.strip.length; i++) this.strip[i] = Math.max(0, this.strip[i] - sec);
+  }
+
   keepsVehicle(id: number): boolean {
     return id === this.orderCar;
   }

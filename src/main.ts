@@ -160,6 +160,8 @@ try {
   /* corrupt or blocked storage: start fresh */
 }
 const save = () => {
+  // No saving while wanted (or dead, or holding hot money): the last clean save stands.
+  if (!sim.canSave()) return;
   try {
     storage?.setItem(SAVE_KEY, JSON.stringify(sim.exportSave()));
   } catch {

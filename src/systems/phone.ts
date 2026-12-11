@@ -337,7 +337,7 @@ export class Phone {
         this.screen.innerHTML = `<div class="ph-title">Homes</div><div class="ph-sub">Sleep in your own bed to rest, heal and save.</div><div class="jobs">${ls
           .map((l, i) => {
             const own = this.sim.homes.has(l.building);
-            return `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${own ? 'YOURS' : 'FOR SALE'}</em><b>${l.name}</b><i>${own ? '✓' : '$' + l.price.toLocaleString()}</i></div>`;
+            return `<div class="job ${i === this.scroll ? 'sel' : ''}" data-i="${i}"><em>${own ? 'YOURS' : 'FOR SALE'}</em><b>${l.name}</b><span>Garage for ${l.spaces} ${l.spaces > 1 ? 'cars' : 'car'}</span><i>${own ? '✓' : '$' + l.price.toLocaleString()}</i></div>`;
           })
           .join('')}</div>`;
         hint.textContent = '↑↓ choose · Enter buy · ⌫ back';
