@@ -17,7 +17,10 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
   noon), `?weather=clear|fog|rain`
 - Settings menu tabs: Graphics (preset, render scale, view distance, shadows, AA, Ultra post toggles, FPS cap /
   counter; rows marked "after a reload" need one), Camera & controls (sensitivities, invert Y, FOV, shake, stick
-  size), Audio (master / effects / radio / ambience buses), HUD, Content (blood Full / Reduced / Off: Off also hides
+  size), Keys (rebinding, keyboard only: `src/core/keymap.ts`, pure + `tests/keymap.test.ts`; the InputManager turns a
+  rebound key into the default code the game reads, a key in use swaps, HUD `<kbd>` prompts show the bound key; Esc,
+  Tab, digits and F keys are fixed; stored under `bra6-keys-v1`), Audio (mute, remembered and toggled by N; master /
+  effects / radio / ambience buses; the jukebox never changes your car radio's station), HUD, Content (blood Full / Reduced / Off: Off also hides
   wounds and bullet holes on people; car holes stay). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
 - Pointer-lock mouse deltas go through `src/core/mouseFilter.ts` (drops the bogus jumps Chromium sends after a lock,
   focus or visibility change, and lone spikes far above recent motion).
@@ -598,11 +601,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 Stores, gun stores and dealerships open their menu only after you talk to the clerk (T at the counter,
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
-Clerks carry a little cash (looting one never gives items or guns).
+Clerks carry a little cash (looting one never gives items or guns). No clerk left alive (shot, fled for good): no
+robbery (`stepRobbery` says so; the till / safe loot spots still work).
+Clothes shops (`boutique` locations: up to 8 boutique buildings 380 m apart, `src/systems/outfits.ts`, `tests/outfits.test.ts`):
+T the clerk, buy an outfit (drawn on you, saved in `outfit`); a new look drops the description the police kept.
 Inventory (`src/systems/inventory.ts`, pure, `tests/backpack.test.ts`): every item has an id, kind (gun / food / fish /
 valuable / junk / tool / consumable / gear), weight, stack size and use (draw / eat / drink / heal / wear / apply /
 none): guns, food and drink, catches, the first aid kit, armour (`armor`, `armor_worn`), the disguise kit, scanner,
-repair / nitro kits, scratchers, the rod and bait. The backpack (`player.pack`, stacks) is weight-limited
+repair kits, scratchers, the rod and bait. The backpack (`player.pack`, stacks) is weight-limited
 (`PACK_LIMIT` 40 kg; the guns on your keys count): over it nothing more is picked up and the one-line prompt says
 so (`sim.invNote`). Shop buys go into the backpack (nothing is used on the spot), full: into the locker. Gear works
 from the backpack (scanner, rod). Guns never go in the backpack: a gun you carry is on a key, the rest in a stash.
@@ -898,7 +904,10 @@ them hostile at once. At `GANG_HOSTILE` anyone from the crew who can see you com
 ## Weather, crowds, hours
 
 `src/world/weather.ts` (pure): clear / fog / rain on its own seeded stream. Rain wets the roads (tyre grip
-down to 75%, via `city.grip`); fog and rain cut how far witnesses and police can see. Traffic and crowds
+down to 75%, via `city.grip`); fog and rain cut how far witnesses and police can see. Night does too
+(`daylightSight`: `NIGHT_SIGHT` 0.75 from 21:00 to 05:00, ramps at dusk and dawn; `sim.streetSight()` in every police
+and witness sight test; floodlights, CCTV and the helicopter's light don't care). Fog and rain cut the helicopter's
+range (`intel.skySight`); rain roughens the bay (`waterRoughness`: boats up to 20% slower on open water, bigger swell). Traffic and crowds
 follow the clock (rush hours busy, 3 a.m. quiet, fewer people out in the rain). Every shop, diner, gun store,
 dealership (and body shop) and the hospital is open 24/7.
 
@@ -908,7 +917,20 @@ dealership (and body shop) and the hospital is open 24/7.
 Hunger and energy drain over time. Starving never does damage: sprint is 20% slower and energy drains 20%
 faster. Exhaustion blocks sprinting. Bank
 money is safe from death/arrest; transfers need an ATM (inside a store or the bank). Owned homes have a
-bed: hold E beside it to sleep 8 hours, heal and save (not while wanted), and a stash (inventory, I).
+bed: hold E beside it to sleep 8 hours, heal and save (not while wanted), and a stash (inventory, I). Sleeping passes
+the time (`sim.passTime`: the weather steps on, shop / loot / chop cooldowns and buffs run down) and you wake by the bed.
+Dying respawns you at the nearest hospital (`nearestHospital`).
+Saves (`exportSave` / `importSave`, `tests/garage.test.ts`): written only when `sim.canSave()` (0 stars, alive, no hot
+cash); the position (`savePos`: the bed you slept in, else where you stand on foot on the ground, else the nearest
+pavement node; same seed only), owned cars and the outfit are saved. Nitro kits are withdrawn: old saves get $200
+each back (`NITRO_REFUND`). An item that would do nothing (first aid at full health, food when full) isn't used up.
+Garages (`src/systems/garage.ts`, pure): a home has 1-3 spaces by its price (`garageSpaces`; `homePremium` prices
+the bigger ones), kerb spots near its door reserved from parking (`garageSpots`). A bought car goes to a home with a
+free space (else it waits at the dealer); hold E in a car (not police / stolen-hot / boats / heavies) at your space to
+keep it there. `sim.ownedCars` (saved) follow the car's health and fuel; a car left somewhere returns to its space
+once despawned, one wrecked or sunk is written off; it's spawned at its space when you come within 150 m out of view.
+Gigs (`jobs.ts`): legal jobs fail the moment you get stars; rideshare passengers refuse bikes, boats, heavies, police
+cars and burning cars (`rideRefusal`), wait `RIDE_WAIT` s while you're out of the car and fail in another car.
 
 ## Activities (`src/game/*Run.ts` runners, pure rules in `src/systems/`)
 
@@ -921,7 +943,8 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
 `races`, `heists`.
 - **Hit contracts** (`contracts.ts`): three handlers in three dens (bar, laundromat, pool hall), tiers 1-3 unlock by
   contracts done (an armed nobody / minders / a motorcade: VIP in the passenger seat, two escort cruisers in police mode
-  `escort`). T at the handler twice to accept; paid only at the same den at 0 stars (`claimCheck`). Targets keep the
+  `escort`). T at the handler twice to accept; paid only at the same den at 0 stars (`claimCheck`), and only if the
+  kill was yours (`sim.killedByPlayer`; tier 3 by the VIP's seat key `passengerKillKey`): dead by another hand, it's off. Targets keep the
   plain x4 head-shot maths. The old phone hit job is gone.
 - **Car orders / chop shops** (`chopShop.ts`): two harbor garages. An order (kind + colour) comes by text, one is
   parked at a kerb; hold E at the door in it: pay by worth and condition, hot plates half. Any other car strips for a
