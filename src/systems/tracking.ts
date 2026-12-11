@@ -62,8 +62,14 @@ export function trackedStep(sim: Simulation, ref: string): Objective | null {
       const label = c > 0 ? `Casing ${t.name} · ${c}%: stay by the door, gun away` : `Case the ${at}: hang by the door, gun away (${m(sim, t.doorX, t.doorZ)})`;
       return { label, x: t.doorX, z: t.doorZ, marker: true, subtle: false, area: CASE_REACH, tracked: true };
     }
-    if (h.tool() === 'none') return { label: `${t.name} cased: buy a drill or a charge in Plans, then hold E at the safe (${m(sim, t.doorX, t.doorZ)})`, x: t.doorX, z: t.doorZ, marker: true, subtle: false, tracked: true };
-    return { label: `Hit the ${t.name}: go in and hold E at the safe (${m(sim, t.safeX, t.safeZ)})`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };
+    // One step at a time, each line naming one place (and its distance is to that place): get a tool
+    // (from the phone: nowhere to go, so a small pin on the safe, no beam), then the safe itself.
+    const tool = h.tool();
+    if (tool === 'none') return { label: `${t.name} cased. Next: phone (P) > Plans > buy a safe drill or a thermal charge`, x: t.safeX, z: t.safeZ, marker: false, subtle: true, tracked: true };
+    const verb = tool === 'drill' ? 'drill it' : 'set the charge';
+    if (h.atSafe() === n) return { label: `At the safe: hold E to ${verb}`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };
+    if (sim.city.buildingAt(sim.px, sim.pz) === t.building) return { label: `Safe: in the back office, hold E at it to ${verb} (${m(sim, t.safeX, t.safeZ)})`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };
+    return { label: `Go to the safe in the ${t.name} (${m(sim, t.safeX, t.safeZ)})`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };
   }
   if (kind === 'den') {
     const cr = sim.contracts;

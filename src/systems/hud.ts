@@ -57,6 +57,7 @@ export class Hud {
   private health: HTMLElement;
   private armor: HTMLElement;
   private weapon: HTMLElement;
+  private bottomLeft: HTMLElement | null = null;
   private speedo: HTMLElement;
   private prompt: HTMLElement;
   private shop: HTMLElement;
@@ -103,6 +104,7 @@ export class Hud {
     this.subtitle = el('div', 'subtitle', this.root);
 
     const bl = el('div', 'bottom-left', this.root);
+    this.bottomLeft = bl;
     this.minimap = new Minimap(sim);
     bl.appendChild(this.minimap.canvas);
     const bars = el('div', 'bars', bl);
@@ -412,15 +414,30 @@ export class Hud {
     r.classList.toggle('far', !a.hits);
   }
 
+  private cornerBoxes(): DOMRect[] {
+    const out: DOMRect[] = [];
+    for (const e of [this.weapon.parentElement, this.bottomLeft]) {
+      if (!e) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) out.push(r);
+    }
+    return out;
+  }
+
   /** Eye / phone icons over witnesses' heads. */
   private drawIcons(): void {
     const sim = this.sim;
     let n = 0;
+    // The corner boxes (weapon / speedo, minimap and bars): an icon over a head that lands on one is
+    // lifted to sit just above it, never drawn over the text (read once a frame, only with witnesses).
+    let boxes: DOMRect[] | null = null;
     for (const [id, w] of sim.detection.witnesses) {
       const p = sim.peds.find((q) => q.id === id);
       if (!p) continue;
       const s = this.projector.project(p.x, p.y + 2.4, p.z);
       if (!s) continue;
+      boxes ??= this.cornerBoxes();
+      s.y = iconClear(s.x, s.y, boxes);
       let icon = this.iconPool[n];
       if (!icon) {
         icon = el('div', 'wicon', this.icons);
@@ -442,6 +459,15 @@ export class Hud {
     }
     for (let i = n; i < this.iconPool.length; i++) this.iconPool[i].style.display = 'none';
   }
+}
+
+/** An icon (32 px, centred on x, y) that would sit on one of these boxes is moved up to just above it. */
+export function iconClear(x: number, y: number, boxes: readonly { left: number; right: number; top: number; bottom: number }[]): number {
+  const R = 16;
+  for (const b of boxes) {
+    if (x + R > b.left && x - R < b.right && y + R > b.top && y - R < b.bottom) return b.top - R - 4;
+  }
+  return y;
 }
 
 function esc(t: string): string {

@@ -943,6 +943,11 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
   `CASE_TIME`) -> the Plans app shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
   from a store). Cased: 1 guard, reported only if seen; blind: 3 guards, the alarm at once; no tool: a slow locked
   safe. One `heist` crime per job (bank-job stars); the take is hot cash (+ fence-only jewellery). Cooldown two days.
+  Cased = tracked by itself (`heist:N` waypoint), one step and one place per line (`trackedStep`): no tool: "phone
+  (P) > Plans > buy a drill or charge" (small pin on the safe, no beam); then "Go to the safe in the ..." (beam,
+  pin and GPS on the SAFE, the distance to the safe), inside "Safe: in the back office...", at it "hold E". Buying
+  a tool tracks the nearest cased target; the safe open lets the pin go, and a getaway car bought for it becomes
+  the next line ("Get to the getaway car", `fleeCar`) while the take is hot.
 - Saved: contracts, chop order / cooldowns, hot goods, heists (cased, casing, cooldowns, getaway).
 
 ## Conventions

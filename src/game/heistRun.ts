@@ -50,6 +50,8 @@ export class HeistRun {
   /** The guards at this target are on to you. */
   alert: boolean[];
   job: Job | null = null;
+  /** After the safe: the getaway car to get to (-1: none, or you're in it / it's gone). */
+  fleeCar = -1;
   private shotsSeen = 0;
   private parkT = 0;
   private rng: Rng;
@@ -67,7 +69,7 @@ export class HeistRun {
   }
 
   keepsVehicle(id: number): boolean {
-    return id === this.getawayCar && this.getaway !== null;
+    return (id === this.getawayCar && this.getaway !== null) || id === this.fleeCar;
   }
 
   isGuard(id: number): boolean {
@@ -107,6 +109,11 @@ export class HeistRun {
     if (j) {
       const t = this.targets[j.target];
       return { label: `${t.name}: ${VERB[j.tool].replace(/ \(slow\)/, '')} · ${Math.floor(j.progress * 100)}%`, x: t.safeX, z: t.safeZ, marker: false, subtle: true };
+    }
+    if (this.fleeCar >= 0) {
+      const v = this.sim.vehicleById(this.fleeCar);
+      if (!v || !v.alive || this.sim.mode.vehicleId === v.id || this.sim.hotCash.amount <= 0) this.fleeCar = -1;
+      else return { label: `Get to the getaway car round the corner (${Math.round(dist(v.x, v.z, this.sim.px, this.sim.pz))} m)`, x: v.x, z: v.z, marker: true, subtle: false };
     }
     for (const t of this.targets) {
       const c = this.casing.get(t.kind) ?? 0;
@@ -183,6 +190,7 @@ export class HeistRun {
         return true;
       }
       s.addCash(-price, what === 'drill' ? 'Bought a safe drill' : 'Bought a thermal charge');
+      this.trackNearestCased();
       return true;
     }
     if (verb === 'getaway' && HEIST_KINDS.includes(what as HeistKind)) {
@@ -198,6 +206,23 @@ export class HeistRun {
       return true;
     }
     return false;
+  }
+
+  /** Got the tool: the cased target nearest you is what you're on (unless you're tracking another heist). */
+  private trackNearestCased(): void {
+    const s = this.sim;
+    if (s.waypoint?.ref?.startsWith('heist:')) return;
+    let best = -1;
+    let bd = Infinity;
+    this.targets.forEach((t, i) => {
+      if (!this.cased.has(t.kind) || !this.ready(t.kind)) return;
+      const d = dist(t.safeX, t.safeZ, s.px, s.pz);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    if (best >= 0) s.setWaypoint(this.targets[best].safeX, this.targets[best].safeZ, this.targets[best].name, `heist:${best}`);
   }
 
   // ------------------------------------------------------------ save
@@ -321,7 +346,9 @@ export class HeistRun {
     if (c < 1) return;
     this.cased.add(t.kind);
     this.casing.delete(t.kind);
-    s.notify(`You've worked out ${t.name}: the plan is in your phone (Plans).`);
+    // What you're on now: tracked without having to pick it (pin, beam and route follow each step).
+    s.setWaypoint(t.safeX, t.safeZ, t.name, `heist:${i}`);
+    s.notify(`You've worked out ${t.name}. Next: phone (P) > Plans > buy a safe drill or a thermal charge.`);
     // You know when the shift's thin now: the extra guards go off (out of your sight).
     const keep = heistPlan(true, 'none').guards;
     const ids = this.guards[i];
@@ -402,8 +429,15 @@ export class HeistRun {
     this.again.set(t.kind, s.time + HEIST_AGAIN);
     this.cased.delete(t.kind);
     this.casing.delete(t.kind);
-    if (this.getaway === t.kind) this.getaway = null;
+    if (this.getaway === t.kind) {
+      this.getaway = null;
+      // The car round the corner is the next place to be (objective while the take is hot).
+      if (this.getawayCar >= 0) this.fleeCar = this.getawayCar;
+    }
+    this.getawayCar = -1;
     this.job = null;
+    // Done here: the pin lets go (it would only say "laying low" now).
+    if (s.waypoint?.ref === `heist:${i}`) s.clearWaypoint();
   }
 
   private ped(id: number): PedState | null {
