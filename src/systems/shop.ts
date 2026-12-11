@@ -18,7 +18,7 @@ export const GUN_PRICE_CAP = 6000;
 export const PRICEY_GUNS: ReadonlySet<string> = new Set(['lmg', 'sniper', 'launcher', 'minigun']);
 
 export type StoreItemId =
-  | 'protein' | 'energy' | 'hotdog' | 'medkit' | 'disguise' | 'scratcher' | 'scanner' | 'repair' | 'nitro' | 'adrenaline' | 'donut' | 'cigars'
+  | 'protein' | 'energy' | 'hotdog' | 'medkit' | 'disguise' | 'scratcher' | 'scanner' | 'repair' | 'adrenaline' | 'donut' | 'cigars'
   | 'coffee' | 'sandwich';
 
 export interface ShopEntry {
@@ -41,9 +41,8 @@ export const STORE_ITEMS: { id: StoreItemId; label: string; price: number; detai
   { id: 'medkit', label: 'First Aid Kit', price: 250, detail: 'Full health' },
   { id: 'disguise', label: 'Disguise Kit', price: 400, detail: 'Hat + shades: witnesses and cops ID you far slower for 3 min' },
   { id: 'scratcher', label: 'Lucky Scratcher', price: 20, detail: 'Win up to $10,000. Probably not' },
-  { id: 'scanner', label: 'Police Scanner', price: 1500, detail: 'Permanent: see police vision cones and incoming 911 calls' },
-  { id: 'repair', label: 'Repair Kit', price: 350, detail: 'Fully repairs your last vehicle' },
-  { id: 'nitro', label: 'Nitro Canister', price: 200, detail: 'Refills nitro in your last vehicle' },
+  { id: 'scanner', label: 'Police Scanner', price: 1500, detail: 'Works from your bag: CCTV camera cones (map and street) and the seconds to the next 911 call' },
+  { id: 'repair', label: 'Repair Kit', price: 350, detail: 'Fixes a car you stand right beside, good as new' },
   { id: 'adrenaline', label: 'Adrenaline Shot', price: 500, detail: '+50% damage, -30% damage taken for 45s' },
   { id: 'cigars', label: 'Fancy Cigars', price: 120, detail: 'Pure style. Does absolutely nothing' },
 ];
@@ -64,7 +63,7 @@ const PAWN_POOL: ShopEntry[] = [
   { id: 'w:revolver', label: 'Pawned Hand Cannon', price: 900, detail: "Its owner never came back for it" },
   { id: 'w:shotgun', label: 'Farm Shotgun', price: 300, detail: 'Scratched stock, works fine' },
   { id: 'armor:50', label: 'Worn Body Armour', price: 280, detail: '+50 armour (it has seen things)' },
-  { id: 'item:scanner', label: 'Used Police Scanner', price: 900, detail: 'Permanent: see police vision cones and incoming calls' },
+  { id: 'item:scanner', label: 'Used Police Scanner', price: 900, detail: 'Works from your bag: CCTV cones and the seconds to the next 911 call' },
   { id: 'item:repair', label: 'Half-used Repair Kit', price: 180, detail: 'Fully repairs your last vehicle' },
   { id: 'item:cigars', label: 'Vintage Cigars', price: 60, detail: 'Smell of somebody else\'s attic' },
   { id: 'bait:lures:5', label: 'Tackle Box Odds & Ends', price: 8, detail: '5 lures' },

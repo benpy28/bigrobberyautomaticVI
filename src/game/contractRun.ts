@@ -15,7 +15,7 @@ import { integrate, type PedState } from '../ai/peds';
 import { createTrafficBrain, spawnPose } from '../ai/traffic';
 import { createPoliceUnit } from '../ai/police';
 import { speed } from '../vehicle/vehicle';
-import type { Simulation } from './simulation';
+import { passengerKillKey, type Simulation } from './simulation';
 
 /** Handlers are put behind their counter while you're within this of the den. */
 const HANDLER_NEAR = 70;
@@ -205,8 +205,15 @@ export class ContractRun {
     }
     const c = this.contract;
     if (!c || c.done) return;
-    // Dead (whoever did it): the contract is done.
+    // Dead: done if it was your doing; someone else's round, a crash or a fire you'd nothing to do with
+    // and the handler won't pay for it: the contract is off.
     if (this.targetDead()) {
+      if (!this.yourKill()) {
+        s.notify(`${c.name} is dead, but not by your hand. ${this.dens[c.den].handler} won't pay for that: the contract is off.`);
+        this.contract = null;
+        this.release();
+        return;
+      }
       c.done = true;
       c.accident = c.tier !== 3 && this.targetId >= 0 && s.lastVehicularKill === this.targetId;
       c.seen = true;
@@ -226,6 +233,12 @@ export class ContractRun {
         s.notify(`That's ${c.name}.`);
       }
     }
+  }
+
+  /** The target's death was yours (the politician's seat, for the motorcade). */
+  private yourKill(): boolean {
+    const c = this.contract!;
+    return c.tier === 3 ? this.sim.killedByPlayer(passengerKillKey(this.vipCar)) : this.sim.killedByPlayer(this.targetId);
   }
 
   private targetDead(): boolean {

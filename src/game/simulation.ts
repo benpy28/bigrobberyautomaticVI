@@ -24,6 +24,7 @@ import {
   addToPack, ARMOUR_ITEMS, bagOf, bindFromPack, canCarry, carriedWeight, catchesIn, cleanStacks, confiscateGuns, countOf, gunItem, gunOfItem, hasItem,
   isItemId, itemSpec, migrateItems, PACK_LIMIT, type Stash, stashAdd, stashRows, storeFromKey, storeFromPack, swapKeys, takeFromPack,
   takeFromStash, unbindKey, type InvOp,
+  itemUseless,
 } from '../systems/inventory';
 import {
   collideVehicles, collisionCircles, crashDamage, createVehicle, damage, forwardSpeed, NO_INPUT, settleVehicle, speed, stepVehicle, VehicleInput, VehicleState,
@@ -69,7 +70,7 @@ import {
 import { HELI_CRUISE_Y, heliRayHit, heliRoundDamage, stepHeliFall } from '../ai/heli';
 import { footWaypoint } from '../ai/navigation';
 import { CITYWIDE_STARS, Crime, CRIME_HEAT, WantedSystem } from '../systems/wanted';
-import { ActiveJob, generateOffer, JOB_KINDS, JobOffer } from '../systems/jobs';
+import { ActiveJob, generateOffer, JOB_KINDS, JobOffer, RIDE_WAIT, rideRefusal } from '../systems/jobs';
 import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
@@ -142,6 +143,11 @@ const ALARM_CAMERA = -1;
 /** Key in `sim.bodies` for a body sitting in a vehicle (people's bodies use their ped id, never negative). */
 export function seatBodyKey(vehicleId: number): number {
   return -1 - vehicleId;
+}
+
+/** Key for the front passenger of a vehicle in `killedByPlayer` (the driver's seat is `seatBodyKey`). */
+export function passengerKillKey(vehicleId: number): number {
+  return -10_000_000 - vehicleId;
 }
 
 /** A police car or the harbour patrol's boat. */
@@ -285,6 +291,9 @@ export const MACHINE_LABEL: Record<Interactable['kind'], string> = {
   jukebox: 'Play a song ($1)',
   arcade: 'Play the arcade machine ($1)',
 };
+
+/** What an old save's nitro canister is refunded at (the item was withdrawn: real cars, no nitro). */
+export const NITRO_REFUND = 200;
 
 /** Length of a full in-game day in real seconds. */
 export const DAY_LENGTH = 16 * 60;
@@ -2246,7 +2255,7 @@ export class Simulation {
       return;
     }
     this.deadPassengers.add(v.id);
-    this.stats.kills++;
+    this.youKilled(passengerKillKey(v.id));
     this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z, { seatVehicle: v.id });
     const b = this.traffic.get(v.id);
     if (b) b.panic = 15;
@@ -2851,7 +2860,7 @@ export class Simulation {
     const hy = part === 'head' ? 1.7 : part === 'leg' ? 0.6 : part === 'arm' ? 1.2 : 1.25;
     this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x: p.x, y: p.y + hy, z: p.z, sx, sz, kind });
     if (killed) {
-      this.stats.kills++;
+      this.youKilled(p.id);
       this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
       if (!defending) this.crime(cop ? 'policeKilled' : 'pedKilled', p.x, p.z);
       this.aggressors.delete(p.id);
@@ -2951,7 +2960,7 @@ export class Simulation {
     }
     v.driver = 'none';
     v.siren = false;
-    this.stats.kills++;
+    this.youKilled(seatBodyKey(v.id));
     this.crime(cop ? 'policeKilled' : 'pedKilled', v.x, v.z, { seatVehicle: v.id });
   }
 
@@ -2989,6 +2998,29 @@ export class Simulation {
     if (was && !v.alive) this.onVehicleDestroyed(v);
   }
 
+  /**
+   * Who you killed lately (ped id, or a seat: `seatBodyKey` / `passengerKillKey`) -> when. Whoever pays
+   * for a death (a hit contract) asks `killedByPlayer`; a death by someone else's hand isn't yours.
+   */
+  private readonly yourKills = new Map<number, number>();
+
+  /** A killing that was yours: counted, and remembered by who it was. */
+  private youKilled(key?: number): void {
+    this.stats.kills++;
+    if (key !== undefined) this.markYourKill(key);
+  }
+
+  private markYourKill(key: number): void {
+    if (this.yourKills.size > 64) for (const [k, t] of this.yourKills) if (this.time - t > 300) this.yourKills.delete(k);
+    this.yourKills.set(key, this.time);
+  }
+
+  /** Did you kill this one (ped id or seat key) in the last 5 minutes? */
+  killedByPlayer(key: number): boolean {
+    const t = this.yourKills.get(key);
+    return t !== undefined && this.time - t <= 300;
+  }
+
   private onVehicleDestroyed(v: VehicleState): void {
     this.explosions.push({ x: v.x, y: v.y + 1, z: v.z, t: 0 });
     this.counters.explosions++;
@@ -2999,6 +3031,11 @@ export class Simulation {
     // Your doing if you hit it lately, or the fire it went up from was yours (vehicle/fire.ts).
     const blame = byPlayer || (this.fireBy.get(v.id) ?? false);
     this.fireBy.set(v.id, blame);
+    // Whoever rode in it died by your hand (a contract's passenger included).
+    if (blame) {
+      this.markYourKill(seatBodyKey(v.id));
+      this.markYourKill(passengerKillKey(v.id));
+    }
     this.chainBlasts.delete(v.id);
     // Whoever was inside dies with it; they lie by the wreck.
     this.occupantsDie(v, blame);
@@ -3309,7 +3346,7 @@ export class Simulation {
     this.effectsShake = Math.max(this.effectsShake, dist(h.x, h.z, this.px, this.pz) < 80 ? 0.8 : 0.2);
     if (!h.byPlayer || h.parked) return; // nobody aboard one on the pad
     for (let i = 0; i < HELI_CREW; i++) {
-      this.stats.kills++;
+      this.youKilled();
       this.crime('policeKilled', h.x, h.z);
     }
   }
@@ -3318,7 +3355,7 @@ export class Simulation {
   private blastVictim(p: PedState, killed: boolean): void {
     this.angerCrew(p);
     if (!killed) return;
-    this.stats.kills++;
+    this.youKilled(p.id);
     this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
     this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z, { victims: [p.id] });
   }
@@ -3352,7 +3389,7 @@ export class Simulation {
         b.deadTime = 1;
         if (rec) this.bodies.set(b.id, { crime: rec.crime, found: rec.found, callT: -1, finder: -1 });
       } else if (blame) {
-        this.stats.kills++;
+        this.youKilled(b.id);
         this.bus.emit('pedKilled', { pedId: b.id, x: b.x, z: b.z });
         this.crime(st.role === 'cop' ? 'policeKilled' : 'pedKilled', b.x, b.z, { victims: [b.id] });
       }
@@ -3470,7 +3507,7 @@ export class Simulation {
       this.angerCrew(p);
       const car = yours === 'car';
       if (killed) {
-        this.stats.kills++;
+        this.youKilled(p.id);
         this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
         this.crime(p.role === 'cop' ? 'policeKilled' : car ? 'vehicularManslaughter' : 'pedKilled', p.x, p.z, { byCar: car, victims: [p.id] });
       } else if (this.freshHit(p.id)) this.crime(p.role === 'cop' ? 'assaultPolice' : car ? 'pedHit' : 'assault', p.x, p.z, { victims: [p.id], byCar: car });
@@ -3647,7 +3684,7 @@ export class Simulation {
         this.bus.emit('pedHit', { pedId: p.id, amount: rate * dt, part: 'torso', health: 0, maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z, sx: p.x, sz: p.z, kind: 'fire' });
         if (by) {
           this.angerCrew(p);
-          this.stats.kills++;
+          this.youKilled(p.id);
           this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
           this.crime(p.role === 'cop' ? 'policeKilled' : 'pedKilled', p.x, p.z);
         }
@@ -4470,7 +4507,7 @@ export class Simulation {
             this.lastPlayerHit.set(v.id, this.time);
             this.angerCrew(p);
             if (killed) {
-              this.stats.kills++;
+              this.youKilled(p.id);
               this.lastVehicularKill = p.id;
               // Already counted as a hit a moment ago? The death replaces it rather than stacking.
               if (p.role !== 'cop' && this.recentlyHit.get(p.id) !== undefined && this.time - this.recentlyHit.get(p.id)! < 6) this.wanted.heat = Math.max(0, this.wanted.heat - CRIME_HEAT.pedHit * this.wanted.heatMult);
@@ -4902,7 +4939,7 @@ export class Simulation {
     const cop = v.driver === 'police';
     this.deadPassengers.add(v.id);
     if (!blame) return;
-    this.stats.kills++;
+    this.youKilled(passengerKillKey(v.id));
     this.crime(cop ? 'policeKilled' : byCar ? 'vehicularManslaughter' : 'pedKilled', v.x, v.z, { seatVehicle: v.id, byCar });
   }
 
@@ -4930,7 +4967,7 @@ export class Simulation {
     // If you knocked them off, it's on you (with a car: not a gunman).
     if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
       if (killed) {
-        this.stats.kills++;
+        this.youKilled(p.id);
         this.lastVehicularKill = p.id;
         this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', p.x, p.z, { byCar: true });
       } else {
@@ -5010,7 +5047,7 @@ export class Simulation {
     v.siren = false;
     // If you caused it, it's on you (a killing with a car: not a gunman).
     if (this.time - (this.lastPlayerHit.get(v.id) ?? -99) < 3) {
-      this.stats.kills++;
+      this.youKilled(seatBodyKey(v.id));
       this.crime(cop ? 'policeKilled' : 'vehicularManslaughter', v.x, v.z, { byCar: true, seatVehicle: v.id, vehicleId: this.mode.vehicleId ?? undefined });
     }
   }
@@ -5407,6 +5444,12 @@ export class Simulation {
     if (!armed) {
       if (this.time % 2 < dt) this.notify('You need a gun out to rob this place');
       return true;
+    }
+    // A hold-up needs someone to hold up: with the clerk dead (or gone) nobody opens the till or the
+    // vault for you. A store's register can still be emptied by hand (the loot spot behind the counter).
+    if (this.robbing !== l && this.clerksIn(l.building).length === 0) {
+      if (this.time % 2 < dt) this.notify(l.kind === 'bank' ? 'Nobody left to open the vault' : 'Nobody left to hand over the till: empty the register yourself');
+      return false;
     }
     if (this.robbing !== l) {
       this.robbing = l;
@@ -7481,6 +7524,12 @@ export class Simulation {
     if (d.energy !== undefined) this.player.energy = d.energy;
     // The inventory; saves from before it: the scanner flag, rod, bait and the fishing bag go into the backpack.
     if (Array.isArray(d.pack)) {
+      // Nitro canisters are gone (real cars, no nitro): any an old save still holds are refunded.
+      const nitro = [d.pack, d.lockerItems, d.home?.items].reduce((n, l) => n + (Array.isArray(l) ? l.reduce((m, x) => m + (x && x.id === 'nitro' && x.n > 0 ? Math.floor(x.n) : 0), 0) : 0), 0);
+      if (nitro > 0) {
+        this.cash += nitro * NITRO_REFUND;
+        this.notify(`Nitro canisters aren't sold any more: $${(nitro * NITRO_REFUND).toLocaleString()} refunded`);
+      }
       p.pack = cleanStacks(d.pack);
       p.lockerItems = cleanStacks(d.lockerItems);
       const ok = (g: unknown): g is number => typeof g === 'number' && Number.isInteger(g) && g > 0 && g < WEAPONS.length;
@@ -8058,6 +8107,8 @@ export class Simulation {
     return this.contracts.talk(p) || this.streetEvents.talk(p) || this.fence.talk(p);
   }
 
+  private rideRefusedAt = -99;
+
   private failJob(why: string): void {
     if (!this.activeJob) return;
     const ped = this.peds.find((p) => p.id === this.activeJob!.pedId);
@@ -8087,6 +8138,12 @@ export class Simulation {
       this.failJob('out of time');
       return;
     }
+    // Legal gigs end the moment the police want you: nobody books a ride or trusts a parcel to a suspect.
+    // (Smuggling is a criminal job: it carries on, and being caught with the bag is trafficking.)
+    if (j.kind !== 'smuggle' && this.wanted.stars > 0) {
+      this.failJob(j.kind === 'rideshare' ? (j.stage === 'deliver' ? 'your passenger jumped out at the first chance' : 'the rider cancelled: you\'re on the police radio') : 'the client cancelled: you\'re on the police radio');
+      return;
+    }
     const v = this.playerVehicle;
     const onFoot = this.mode.mode === 'onFoot';
     const at = (p: { x: number; z: number }, r: number) => dist(p.x, p.z, this.px, this.pz) < r;
@@ -8108,14 +8165,31 @@ export class Simulation {
           }
           if (ped && !ped.alive) return this.failJob('your passenger got hurt');
           if (v && at(j.pickup, 8) && speed(v) < 2) {
+            const refuse = rideRefusal(v.spec, v.burning > 0, isPoliceVehicle(v));
+            if (refuse) {
+              if (this.time - this.rideRefusedAt > 6) this.notify(refuse);
+              this.rideRefusedAt = this.time;
+              return;
+            }
             const rider = ped;
             if (rider) this.peds = this.peds.filter((p) => p !== rider);
             j.stage = 'deliver';
             j.pedId = -1;
+            j.vehicleId = v.id;
+            j.outT = 0;
             this.notify('Passenger in. Drive smooth: crashes cost you the tip.');
           }
         } else {
-          if (!v || !v.alive) return this.failJob('your passenger bailed');
+          // They're in the car they got into: it's wrecked or on fire, they're gone; you get out for a
+          // moment, they wait (RIDE_WAIT s); turn up in another car and the ride is over.
+          const car = this.vehicleById(j.vehicleId ?? -1);
+          if (!car || !car.alive || car.burning > 0) return this.failJob('your passenger bailed');
+          if (v !== car) {
+            j.outT = (j.outT ?? 0) + dt;
+            if (v || j.outT > RIDE_WAIT) return this.failJob(v ? 'your passenger was in the other car' : 'your passenger got tired of waiting');
+            break;
+          }
+          j.outT = 0;
           if (v.jolt > 4) j.rating = Math.max(0, j.rating - Math.min(0.4, v.jolt / 40));
           if (at(j.dropoff, 9) && speed(v) < 2) {
             const tip = Math.round(j.pay * 0.35 * j.rating);
@@ -8791,10 +8865,13 @@ export class Simulation {
 
   private useItem(id: string): boolean {
     const p = this.player;
-    const last = this.vehicleById(this.lastVehicleId);
     if (isCatchId(id)) {
       const c = CATCHES[id];
       if (c.food <= 0) return false;
+      if (p.hunger >= 100) {
+        this.notify("You're full");
+        return false;
+      }
       p.hunger = Math.min(100, p.hunger + c.food);
       this.notify(`Ate the ${c.label}`);
       return true;
@@ -8813,6 +8890,12 @@ export class Simulation {
       this.addCash(this.streetEvents.openBag(), 'Went through the handbag');
       return true;
     }
+    // Food and drink that would do nothing now (you're full, wide awake, unhurt) stays in the bag.
+    const useless = itemUseless(id, p.health >= PLAYER_MAX_HEALTH, p.hunger >= 100, p.energy >= 100);
+    if (useless) {
+      this.notify(useless);
+      return false;
+    }
     switch (id as StoreItemId) {
       case 'protein': p.buffs.speed = Math.max(p.buffs.speed, 90); p.hunger = Math.min(100, p.hunger + 20); break;
       case 'energy': p.buffs.speed = Math.max(p.buffs.speed, 30); p.buffs.jump = Math.max(p.buffs.jump, 30); p.energy = Math.min(100, p.energy + 35); break;
@@ -8821,10 +8904,6 @@ export class Simulation {
       case 'sandwich': p.hunger = Math.min(100, p.hunger + 55); break;
       case 'coffee': p.energy = Math.min(100, p.energy + 30); break;
       case 'medkit':
-        if (p.health >= PLAYER_MAX_HEALTH) {
-          this.notify("You're not hurt");
-          return false;
-        }
         p.health = PLAYER_MAX_HEALTH;
         break;
       case 'disguise':
@@ -8856,13 +8935,6 @@ export class Simulation {
         this.notify(`${car.spec.label} repaired`);
         break;
       }
-      case 'nitro':
-        if (!last || !last.alive) {
-          this.notify('No car of yours to fill with nitro');
-          return false;
-        }
-        last.nitro = 1;
-        break;
       case 'cigars': this.notify('You look incredible'); break;
 
       default: return false;
@@ -9103,6 +9175,21 @@ export class Simulation {
     const d = l.building.door;
     const f = forward(d.facing);
     return { x: d.x + f.x * (SIDEWALK + 3), z: d.z + f.z * (SIDEWALK + 3) };
+  }
+
+  /** The hospital nearest a point (several: Bayview Medical, St Wend Infirmary, Wend General...). */
+  nearestHospital(x: number, z: number): GameLocation | null {
+    let best: GameLocation | null = null;
+    let bd = Infinity;
+    for (const l of this.locations) {
+      if (l.kind !== 'hospital') continue;
+      const d = dist(l.x, l.z, x, z);
+      if (d < bd) {
+        bd = d;
+        best = l;
+      }
+    }
+    return best;
   }
 
   nearestStation(x: number, z: number): GameLocation | null {
@@ -9630,7 +9717,8 @@ export class Simulation {
       this.activeJob = null;
       this.contraband = false;
     }
-    const loc = (kind === 'flatlined' ? this.locations.find((l) => l.kind === 'hospital') : this.nearestStation(this.px, this.pz)) ?? this.locations[0];
+    // Killed: you wake up in the hospital nearest where you fell; arrested: the station nearest the arrest.
+    const loc = (kind === 'flatlined' ? this.nearestHospital(this.px, this.pz) : this.nearestStation(this.px, this.pz)) ?? this.locations[0];
     this.description = null;
     this.investigation = null;
     this.riding = null;

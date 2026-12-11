@@ -227,3 +227,32 @@ describe('contracts in the game', () => {
     expect(sim.jobMarker()).not.toBeNull();
   }, 60000);
 });
+
+describe('contracts: only your kill pays', () => {
+  it('the target killed by someone else (a stray police round, a crash, a fire) calls the contract off, unpaid', () => {
+    const sim = freshSim();
+    take(sim, 0);
+    waitForTarget(sim);
+    const t = sim.peds.find((p) => sim.contracts.isTarget(p.id))!;
+    // Dies by no hand of yours.
+    t.health = 0;
+    t.alive = false;
+    t.mode = 'dead';
+    step(sim);
+    expect(sim.contracts.contract).toBeNull();
+    expect(sim.contracts.finished).toBe(0);
+    expect(sim.killedByPlayer(t.id)).toBe(false);
+  }, 60000);
+
+  it('your own kill is remembered by who it was', () => {
+    const sim = freshSim();
+    take(sim, 0);
+    waitForTarget(sim);
+    const t = sim.peds.find((p) => sim.contracts.isTarget(p.id))!;
+    const hit = (sim as unknown as { hitPed(p: PedState, a: number, kx: number, kz: number, part: string, side: number, lethal: boolean): void }).hitPed.bind(sim);
+    hit(t, 500, 0, 0, 'torso', 0, false);
+    step(sim);
+    expect(sim.killedByPlayer(t.id)).toBe(true);
+    expect(sim.contracts.contract?.done).toBe(true);
+  }, 60000);
+});

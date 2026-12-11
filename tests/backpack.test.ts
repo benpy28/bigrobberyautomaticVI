@@ -22,7 +22,7 @@ describe('the item model', () => {
       expect(s.label.length).toBeGreaterThan(0);
     }
     // Guns, fish, valuables, food, the kits, armour, the rod and bait are all in it.
-    for (const id of ['gun:pistol', 'gun:minigun', 'trout', 'gold_ring', 'boot', 'sandwich', 'coffee', 'medkit', 'armor', 'armor_worn', 'disguise', 'rod', 'worms', 'lures', 'scanner', 'repair', 'nitro', 'scratcher', 'cigars', 'adrenaline']) {
+    for (const id of ['gun:pistol', 'gun:minigun', 'trout', 'gold_ring', 'boot', 'sandwich', 'coffee', 'medkit', 'armor', 'armor_worn', 'disguise', 'rod', 'worms', 'lures', 'scanner', 'repair', 'scratcher', 'cigars', 'adrenaline']) {
       expect(itemSpec(id), id).not.toBeNull();
     }
     expect(itemSpec('gun:pistol')!.stack).toBe(1); // guns never stack

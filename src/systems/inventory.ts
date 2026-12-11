@@ -62,9 +62,8 @@ const SHOP_ITEMS: ItemSpec[] = [
   it('medkit', 'First Aid Kit', 'consumable', 1, 5, 'heal', 'Full health'),
   it('disguise', 'Disguise Kit', 'consumable', 0.5, 5, 'apply', 'Hat + shades: witnesses and cops ID you far slower for 3 min'),
   it('scratcher', 'Lucky Scratcher', 'consumable', 0.01, 20, 'apply', 'Win up to $10,000. Probably not'),
-  it('scanner', 'Police Scanner', 'gear', 0.6, 1, 'none', 'Works from your backpack: police vision cones and incoming calls'),
-  it('repair', 'Repair Kit', 'consumable', 3, 5, 'apply', 'Fully repairs your last vehicle'),
-  it('nitro', 'Nitro Canister', 'consumable', 2, 5, 'apply', 'Refills nitro in your last vehicle'),
+  it('scanner', 'Police Scanner', 'gear', 0.6, 1, 'none', 'Works from your bag: CCTV camera cones (map and street) and the seconds to the next 911 call'),
+  it('repair', 'Repair Kit', 'consumable', 3, 5, 'apply', 'Fixes a car you stand right beside, good as new'),
   it('adrenaline', 'Adrenaline Shot', 'consumable', 0.1, 10, 'apply', '+50% damage, -30% damage taken for 45s'),
   it('cigars', 'Fancy Cigars', 'consumable', 0.2, 10, 'apply', 'Pure style. Does absolutely nothing'),
   it('armor', 'Body Armor', 'gear', 4, 1, 'wear', '+100 armour when you put it on'),
@@ -442,4 +441,19 @@ export function catchesIn(list: readonly ItemStack[]): [string, number][] {
   const m = new Map<string, number>();
   for (const s of list) if (isCatchId(s.id)) m.set(s.id, (m.get(s.id) ?? 0) + s.n);
   return [...m];
+}
+
+/**
+ * Using this item now would do nothing at all (so it isn't used up): the line to say, else null.
+ * Only items whose whole effect is topping something up; anything with a buff (protein bar, energy
+ * drink, donut) always does something.
+ */
+export function itemUseless(id: string, fullHealth: boolean, fullHunger: boolean, fullEnergy: boolean): string | null {
+  switch (id) {
+    case 'medkit': return fullHealth ? "You're not hurt" : null;
+    case 'sandwich': return fullHunger ? "You're full" : null;
+    case 'coffee': return fullEnergy ? "You're wide awake" : null;
+    case 'hotdog': return fullHealth && fullHunger ? "You're full" : null;
+    default: return null;
+  }
 }

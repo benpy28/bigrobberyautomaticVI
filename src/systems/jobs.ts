@@ -13,6 +13,7 @@
  */
 import type { Rng } from '../core/rng';
 import type { City } from '../world/city';
+import type { VehicleSpec } from '../vehicle/specs';
 
 export type JobKind = 'rideshare' | 'courier' | 'smuggle';
 
@@ -42,6 +43,27 @@ export interface ActiveJob extends JobOffer {
   pedId: number;
   /** Rideshare: ride quality 0..1 (drops with crashes). */
   rating: number;
+  /** Rideshare: the vehicle the passenger got into, and how long you've been out of it. */
+  vehicleId?: number;
+  outT?: number;
+}
+
+/** A rideshare passenger waits this long (s) in the car while you're out of it. */
+export const RIDE_WAIT = 20;
+
+/**
+ * Passenger rules: will a rideshare fare get into this? Null if yes, else the line they say. A
+ * proper car with a seat for them: no motorbike or bicycle, boat, tank, bus or cable car, nothing
+ * on fire and no police car.
+ */
+export function rideRefusal(spec: VehicleSpec, burning: boolean, police: boolean): string | null {
+  if (burning) return '"Your car is ON FIRE. I\'ll walk."';
+  if (police) return '"In a police car? No thanks."';
+  if (spec.body === 'bike') return '"On the back of that? Get a car."';
+  if (spec.body === 'boat') return '"I booked a car, not a boat."';
+  if (spec.body === 'tank') return '"...is that a tank? I\'ll get a cab."';
+  if (spec.body === 'bus' || spec.body === 'cablecar' || spec.body === 'truck') return '"I booked a car. Come back in a car."';
+  return null;
 }
 
 const FIRST = ['Dana', 'Marco', 'Priya', 'Jules', 'Wen', 'Tasha', 'Diego', 'Noor', 'Kai', 'Rosa', 'Omar', 'Lena'];
