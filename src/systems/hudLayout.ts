@@ -1,12 +1,12 @@
 /**
  * Where every piece of the in-play HUD goes (pure: no DOM). One rectangle ("zone") per piece, worked out
- * from the screen size, touch or not, the safe-area insets, the minimap scale and two states that move
- * things (at the wheel; a shop / locker menu open on the left). hud.ts writes these rectangles onto its
+ * from the screen size, touch or not, the safe-area insets, the minimap scale and the one state that moves
+ * things (at the wheel; shops, the locker and the inventory are screens over the HUD). hud.ts writes these rectangles onto its
  * elements, so the rules tested here are the ones on screen (tests/hudLayout.test.ts: no two zones meet,
  * none meets a touch button, the notch or the home bar, at 1600x900, 1280x720, 852x393 and 734x343).
  *
  * Desktop: right column = you vs the police (cash, hot cash, stars, wanted status, detection); notices on
- * the left (on the right under the status while a shop menu covers the left); objective and district
+ * the left; objective and district
  * name top centre; cash pop-ups under them; subtitle above the action prompt at the bottom centre;
  * minimap + health / armour + status icons bottom-left; weapon or speedometer bottom-right.
  * Touch (landscape phone): minimap column top-left beside the system buttons; status top-right in two or
@@ -23,7 +23,7 @@ export interface Rect {
 
 export type ZoneId =
   | 'map' | 'vitals' | 'status' | 'notices' | 'objective' | 'district' | 'popups' | 'crosshair'
-  | 'speech' | 'prompt' | 'gear' | 'menu';
+  | 'speech' | 'prompt' | 'gear';
 
 export interface Zone {
   rect: Rect;
@@ -46,8 +46,6 @@ export interface HudLayoutInput {
   touch: boolean;
   /** At the wheel (the speedometer shows; on touch the right thumb gets the pedals). */
   driving: boolean;
-  /** A shop / gun locker menu is open (a card on the left, still part of the HUD until it becomes a screen). */
-  menu: boolean;
   /** Settings > HUD > Minimap size (0.7..1.4). */
   mm?: number;
   safe?: Insets;
@@ -154,11 +152,8 @@ function desktopLayout(i: HudLayoutInput): HudLayout {
   // top-right: you vs the police
   const status = rect(w - side - 300, 18, 300, 196);
   z.status = { rect: status, max: 5, align: 'right' };
-  // a shop / locker card on the left (positioned here, styled by the shop menu)
-  const menu = i.menu ? rect(24, 20, 380, map.y - 12 - 20) : null;
-  if (menu) z.menu = { rect: menu, max: 1, align: 'left' };
   // top centre: the objective (two lines at most), the district name under it, cash pop-ups under that
-  const sideW = Math.max(w - status.x, menu ? right(menu) : 0) + 20;
+  const sideW = w - status.x + 20;
   const midW = Math.min(720, w - 2 * sideW);
   const objective = centred(w / 2, 14, midW, 50);
   z.objective = { rect: objective, max: 2, align: 'center' };
@@ -167,12 +162,10 @@ function desktopLayout(i: HudLayoutInput): HudLayout {
   const popups = centred(w / 2, bottom(district) + 6, Math.min(400, midW), 76);
   z.popups = { rect: popups, max: 2, align: 'center' };
   z.crosshair = { rect: centred(w / 2, h / 2 - 22, 44, 44), max: 1, align: 'center' };
-  // notices: left (max 3), clear of the minimap; on the right under the status while a menu covers the left
+  // notices: left (max 3), clear of the minimap
   const nh = MAX_NOTICES.desktop * NOTICE_H.desktop + (MAX_NOTICES.desktop - 1) * NOTICE_GAP;
-  const notices = menu
-    ? rect(w - side - 380, bottom(status) + 10, 380, nh)
-    : rect(24, Math.max(24, Math.min(Math.round(h * 0.3), map.y - 16 - nh)), 380, nh);
-  z.notices = { rect: notices, max: MAX_NOTICES.desktop, align: menu ? 'right' : 'left' };
+  const notices = rect(24, Math.max(24, Math.min(Math.round(h * 0.3), map.y - 16 - nh)), 380, nh);
+  z.notices = { rect: notices, max: MAX_NOTICES.desktop, align: 'left' };
   // bottom centre: the subtitle above the action prompt, between the minimap and the weapon block
   const lowW = Math.min(720, w - 2 * (Math.max(right(vitals), w - gear.x) + 24));
   const prompt = centred(w / 2, h - 22 - 96, lowW, 46);
@@ -201,29 +194,15 @@ function touchLayout(i: HudLayoutInput): HudLayout {
   z.status = { rect: status, max: 3, align: 'right' };
   const left = sysRight + 8;
   const crossY = h / 2 - 14;
-  if (i.menu) {
-    // the card covers the left: notices on the right under the status, above the right-thumb buttons;
-    // objective, district and pop-ups wait (pop-ups go into the notices)
-    // (only open with the gun away: no crosshair; kept clear of the status, the context buttons and the subtitle)
-    const mx = s.l + 164;
-    const ctxX = w - s.r - CTX.foot.right - CTX.size;
-    const speechTop = h - s.b - 62 - 4 - 56;
-    z.menu = { rect: rect(mx, s.t + 8, Math.min(340, w * 0.42, status.x - 8 - mx, ctxX - 8 - mx), speechTop - 6 - (s.t + 8)), max: 1, align: 'left' };
-    const top = bottom(status) + 6;
-    const aimTop = h - s.b - 134 - 60;
-    const nh = Math.min(MAX_NOTICES.touch * NOTICE_H.touch + NOTICE_GAP, aimTop - 6 - top);
-    z.notices = { rect: rect(status.x, top, statusW, nh), max: nh >= 2 * NOTICE_H.touch + NOTICE_GAP ? 2 : 1, align: 'right' };
-  } else {
-    const objective = rect(left, s.t + 6, status.x - 8 - left, 26);
-    z.objective = { rect: objective, max: 1, align: 'left' };
-    const nh = MAX_NOTICES.touch * NOTICE_H.touch + NOTICE_GAP;
-    const notices = rect(left, bottom(objective) + 6, Math.min(300, status.x - 8 - left), nh);
-    // (the district name comes as a notice on touch: no big title over the middle of a small screen)
-    z.notices = { rect: notices, max: MAX_NOTICES.touch, align: 'left' };
-    // cash pop-ups under the notices (left: at the wheel the drive-by buttons come up the middle-right)
-    z.popups = { rect: rect(left, bottom(notices) + 4, 200, Math.min(28, crossY - 4 - (bottom(notices) + 4))), max: 1, align: 'left' };
-  }
-  if (!i.driving && !i.menu) z.crosshair = { rect: centred(w / 2, crossY, 28, 28), max: 1, align: 'center' };
+  const objective = rect(left, s.t + 6, status.x - 8 - left, 26);
+  z.objective = { rect: objective, max: 1, align: 'left' };
+  const nh = MAX_NOTICES.touch * NOTICE_H.touch + NOTICE_GAP;
+  const notices = rect(left, bottom(objective) + 6, Math.min(300, status.x - 8 - left), nh);
+  // (the district name comes as a notice on touch: no big title over the middle of a small screen)
+  z.notices = { rect: notices, max: MAX_NOTICES.touch, align: 'left' };
+  // cash pop-ups under the notices (left: at the wheel the drive-by buttons come up the middle-right)
+  z.popups = { rect: rect(left, bottom(notices) + 4, 200, Math.min(28, crossY - 4 - (bottom(notices) + 4))), max: 1, align: 'left' };
+  if (!i.driving) z.crosshair = { rect: centred(w / 2, crossY, 28, 28), max: 1, align: 'center' };
   // between the thumbs: the subtitle above the prompt
   const x0 = s.l + STICK_REST.left + STICK_REST.r + 8;
   if (i.driving) {

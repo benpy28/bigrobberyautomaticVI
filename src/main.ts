@@ -18,6 +18,7 @@ import { Phone } from './systems/phone/phone';
 import './systems/phone/phone.css';
 import { GuideHints } from './systems/guideHints';
 import { InventoryScreen } from './systems/inventoryUi';
+import { ShopScreen } from './ui/shopScreen';
 import type { SaveData } from './game/simulation';
 // Mobile: phone graphics preset + touch controls (feed the same InputFrame as keys and mouse).
 import { applyPhonePreset, applyUltraTouch, bootGuard, BOOT_KEY, BOOT_OK_AFTER, crashNotice, fallbackNotice, ULTRA_PHONE_WARNING, detectTouch, loadPreset, loadSafe, PRESET_LABEL, presetQuality, savePreset, saveSafe } from './render/mobilePreset';
@@ -117,17 +118,15 @@ const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
 const phone = new Phone(sim, ui, (a) => input.queueAction(a));
-// Inventory (I / Tab, the bag button on touch): the game waits while it's open and the
-// mouse is free to click and drag.
-const inventory = new InventoryScreen(sim, ui);
-const toggleInventory = () => {
-  inventory.toggle();
-  input.clearPressed();
-  if (inventory.open) {
-    screens.close('phone');
-    if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (!touch.enabled && !menuUp()) lockPointer();
+// Inventory (I / Tab, the bag button on touch, T at the gun locker) and shops (T at a
+// clerk): screens on the stack (they pause and free the mouse). The phone (live) goes first.
+const inventory = new InventoryScreen(sim, menus);
+const shop = new ShopScreen(menus, sim);
+const openInventory = () => {
+  screens.close('phone');
+  screens.open('inventory');
 };
+shop.onInventory = () => screens.open('inventory');
 /** The title screen or the pause menu is up (the game waits under them and under what opened from them). */
 const menuUp = () => screens.stack.isOpen('title') || screens.stack.isOpen('pause');
 /**
@@ -140,7 +139,6 @@ function lockPointer(): void {
   const p = canvas.requestPointerLock?.() as unknown;
   if (p instanceof Promise) p.catch(() => {});
 }
-inventory.onClose = toggleInventory;
 const touch = new TouchControls({
   sim, input,
   mapEl: () => hud.fullMap.el,
@@ -373,6 +371,8 @@ const screens = new ScreenHost([
       key: (code) => phone.key(code),
     },
   },
+  { spec: SCREEN_SPECS.inventory, view: inventory },
+  { spec: SCREEN_SPECS.shop, view: shop },
   { spec: SCREEN_SPECS.pause, view: pauseMenu },
   { spec: SCREEN_SPECS.settings, view: settingsMenu },
   { spec: SCREEN_SPECS.help, view: helpScreen },
@@ -403,7 +403,6 @@ phone.onOpen = () => screens.open('phone');
 // Over the title screen only Settings and Controls open; the phone is live, so from the pause menu it opens
 // as you go back to the game (PauseMenu.key / its Phone button), not over the menu.
 screens.stack.canOpen = (id) => {
-  if (inventory.open) return false;
   if (screens.stack.isOpen('title')) return id === 'settings' || id === 'help';
   if (screens.stack.isOpen('pause')) return id !== 'phone' && id !== 'title';
   return true;
@@ -414,20 +413,16 @@ screens.onChange = (_opened, closed) => {
   input.phoneOpen = phone.open;
   if (screens.stack.freesPointer) {
     if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (closed.length && !touch.enabled && !inventory.open && document.pointerLockElement !== canvas) lockPointer();
+  } else if (closed.length && !touch.enabled && document.pointerLockElement !== canvas) lockPointer();
 };
 // Esc with nothing open (the pointer lock's release on desktop does the same: pointerlockchange below).
-screens.onPause = () => {
-  if (inventory.open) toggleInventory();
-  else openPause();
-};
+screens.onPause = () => openPause();
 
 settingsBtn?.addEventListener('click', () => screens.open('settings'));
 document.getElementById('help-btn')?.addEventListener('click', () => screens.open('help'));
 /** Esc in play: the pause menu over the game alone (every other screen closes first). Saves. */
 function openPause(): void {
   if (menuUp()) return;
-  if (inventory.open) toggleInventory();
   screens.stack.closeAll();
   screens.open('pause');
   save();
@@ -440,17 +435,13 @@ function pauseAction(a: PauseAction): void {
     case 'map':
     case 'settings':
     case 'help':
+    case 'inventory':
       screens.open(a);
       break;
     case 'phone':
       // The phone is live: back to the game with it up.
       screens.close('pause');
       screens.open('phone');
-      break;
-    case 'inventory':
-      // Inventory first (it frees the mouse), then the menu goes: no pointer lock asked for in between.
-      toggleInventory();
-      screens.close('pause');
       break;
     case 'title':
       screens.stack.closeAll();
@@ -507,12 +498,12 @@ playBtn.addEventListener('click', () => {
   screens.close('title');
 });
 document.addEventListener('pointerlockchange', () => {
-  // (the inventory and the open screens let the mouse go on purpose: a lock granted late, after one opened, goes)
+  // (the open screens let the mouse go on purpose: a lock granted late, after one opened, goes)
   if (document.pointerLockElement === canvas) {
-    if (inventory.open || screens.stack.freesPointer) document.exitPointerLock?.();
+    if (screens.stack.freesPointer) document.exitPointerLock?.();
     return;
   }
-  if (inventory.open || screens.stack.freesPointer) return;
+  if (screens.stack.freesPointer) return;
   // Esc on desktop drops the pointer lock before the page sees the key: with a live screen up (the phone)
   // it closes that screen, as Esc does everywhere; otherwise (and leaving the window) it pauses.
   if (screens.stack.top && document.hasFocus() && !document.hidden) screens.close();
@@ -610,9 +601,13 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   const m = input.consumeMouse();
   // Screen keys tapped on touch (the sys buttons): the same toggles as the keyboard's (ui/screenHost.ts).
   if (input.consumePressed('KeyM')) screens.toggle('map');
-  const invKey = input.consumePressed('KeyI') || input.consumePressed('Tab');
-  if (inventory.open && (menuUp() || invKey || input.consumePressed('Escape'))) toggleInventory();
-  else if (!screens.stack.paused && invKey) toggleInventory();
+  if (input.consumePressed('KeyI') || input.consumePressed('Tab')) {
+    if (inventory.open) screens.close('inventory');
+    else if (!screens.stack.paused) openInventory();
+  }
+  inventory.update();
+  shop.update();
+  if (shop.open && !sim.shopOpen) screens.close('shop');
   if (screens.stack.capture === 'all') {
     // Full map: the mouse moves the map instead of the camera; nothing else reaches the game.
     if (fullMap.open) {
@@ -623,9 +618,6 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
       if (input.consumeMousePress()) fullMap.clickCentre();
     }
     input.clearPressed();
-  } else if (inventory.open) {
-    inventory.update();
-    input.consumePressed('KeyP');
   } else if (!screens.stack.paused) {
     view.look(m.dx, m.dy);
     if (input.consumePressed('KeyN')) settingsMenuSet({ ...settings, muted: !settings.muted });
@@ -636,10 +628,18 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     if (hintLine) hud.hint(hintLine);
     prof.mark('sim');
     alpha = stepper.advance(frameDt);
+    // T at a clerk opens the shop screen; T at the gun locker opens the inventory on the locker.
+    if (sim.lockerOpen) {
+      sim.closeLocker();
+      openInventory();
+    } else if (sim.shopOpen && !shop.open && sim.shopEntries().length) {
+      screens.close('phone');
+      screens.open('shop');
+    }
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
   prof.mark('view');
-  const frozen = screens.stack.paused || inventory.open;
+  const frozen = screens.stack.paused;
   view.render(frozen ? 0 : frameDt, aiming, frozen ? 1 : alpha);
   // Respawn cut: black over the jump while the new surroundings are built (renderer's respawnCover.ts).
   const cov = view.cover;

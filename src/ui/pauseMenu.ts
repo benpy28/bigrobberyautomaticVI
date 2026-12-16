@@ -80,7 +80,7 @@ export class PauseMenu implements HostedScreen {
   key(code: string): boolean | void {
     if (code === 'ArrowDown' || code === 'ArrowRight') return focusStep(this.frame.body, 1);
     if (code === 'ArrowUp' || code === 'ArrowLeft') return focusStep(this.frame.body, -1);
-    // The phone and inventory keys from here: back to the game with that screen up (the phone is live).
+    // The phone key from here: back to the game with the phone up (it is live); the inventory opens over the menu.
     if (code === physicalOf(activeKeys.b, 'phone')) return this.act('phone');
     if (code === physicalOf(activeKeys.b, 'bag')) return this.act('inventory');
     return false;

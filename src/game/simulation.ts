@@ -12,13 +12,13 @@ import { ENTER_RADIUS, EnterCandidate, initialModeState, ModeState, stepMode } f
 import { City, CORE, CORE_Z, SIDEWALK } from '../world/city';
 import type { Interactable, Solid } from '../world/interiors';
 import { overBox, type FootBox, type FootWorld } from '../core/footCollision';
-import { ARMOR_AMOUNT, Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
+import { Camera, GameLocation, ROB_COOLDOWN, ROB_PAYOUT, ROB_TIME } from '../world/locations';
 import type { LootSpot } from '../world/city';
 import {
   PlayerState, createPlayer, damagePlayer, knockDown, PLAYER_MAX_HEALTH, PLAYER_RADIUS, regen, selectWeapon, selectSlot, SLOT_COUNT, giveGun, carries, owns, stashSlot, takeFromLocker, migrateGuns, freeSlot, ShotRequest, stepPlayerOnFoot, tickBuffs, updateWeapon, WEAPONS, CARRY_LIMIT, weaponIndex, startSwimming, WeaponId, WeaponSpec, AIM_PITCH_LIMIT,
 } from '../player/player';
 import { cancelReload, type GunEvent, npcGunFired, npcGunReady, npcGunTick } from '../player/magazine';
-import { pageCount, pageOf, pawnStock, scratcherPrize, ShopEntry, shopEntries, StoreItemId } from '../systems/shop';
+import { pageCount, pageOf, pawnStock, scratcherPrize, ShopEntry, shopEntries, shopGoods, StoreItemId } from '../systems/shop';
 import { BaitKind, biteDelay, BITE_WINDOW, CAST_HOLD, CAST_REACH, CATCHES, CatchId, isCatchId, pickBait, rollCatch, sellPrice, WaterKind } from '../systems/fishing';
 import {
   addToPack, ARMOUR_ITEMS, bagOf, bindFromPack, canCarry, carriedWeight, catchesIn, cleanStacks, confiscateGuns, countOf, gunItem, gunOfItem, hasItem,
@@ -5359,6 +5359,31 @@ export class Simulation {
     return this.shopEntries().length > 0 || this.lockerOpen;
   }
 
+  /**
+   * Buy (or sell) one catalogue row by its id, as the shop screen's row / digit does (src/ui/shopScreen.ts):
+   * the same rules as a number key at the counter (shop open, nobody sells to the wanted, cash, room).
+   * Returns false if no such row is on offer here now.
+   */
+  shopBuy(id: string): boolean {
+    const l = this.nearLocation;
+    const item = this.shopEntries().find((e) => e.id === id);
+    if (!l || !item || id === 'none') return false;
+    this.buy(item, l);
+    return true;
+  }
+
+  /** Walk away from the counter: the shop menu closes (the shop screen's Esc / ✕). */
+  closeShop(): void {
+    this.shopOpen = false;
+    this.shopPage = 0;
+  }
+
+  /** The locker menu is done with (T at the locker opens the inventory screen on the locker instead). */
+  closeLocker(): void {
+    this.lockerOpen = false;
+    this.lockerPick = -1;
+  }
+
   // ------------------------------------------------------------ gun locker
 
   /** Your gun locker is open. */
@@ -9002,7 +9027,7 @@ export class Simulation {
       this.notify('Nobody is behind the counter...');
       return;
     }
-    const [kind, arg, n] = item.id.split(':');
+    const [kind, arg] = item.id.split(':');
     if (kind === 'none') return;
     const p = this.player;
     if (kind === 'sell') {
@@ -9016,12 +9041,7 @@ export class Simulation {
       return;
     }
     // What goes into the inventory, and how many.
-    const got: { id: string; n: number } | null =
-      kind === 'item' ? { id: arg, n: 1 }
-      : kind === 'armor' ? { id: arg && Number(arg) < ARMOR_AMOUNT ? 'armor_worn' : 'armor', n: 1 }
-      : kind === 'tool' ? { id: 'rod', n: 1 }
-      : kind === 'bait' ? { id: arg === 'worms' ? 'worms' : 'lures', n: Number(n) || (arg === 'worms' ? 10 : 5) }
-      : null;
+    const got = shopGoods(item.id);
     if (got && !isItemId(got.id)) return;
     if (kind === 'outfit') {
       const o = outfitById(arg);

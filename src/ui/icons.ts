@@ -64,6 +64,31 @@ export const ICONS = {
   keyboard: { d: 'M2.5 6H21.5V18H2.5ZM6 9.5H7M9.5 9.5H10.5M13.5 9.5H14.5M17 9.5H18M7.5 12.5H8.5M11.5 12.5H12.5M15.5 12.5H16.5M7.5 15H16.5' },
   // a door left by an arrow (back to the title screen)
   exit: { d: 'M13 4H19V20H13M4 12H14M8 8L4 12L8 16' },
+  // --- things you carry and buy (shop rows, inventory cells) ---
+  // a knife blade and its handle (melee weapons)
+  blade: { d: 'M4 20L7 17M7 17L9 19M7 17L5 15M7 17L19.5 4.5L20 8L9 19' },
+  // a burger in a bun (food and drink)
+  food: { d: 'M4 11A8 6 0 0 1 20 11ZM3.5 14H20.5M5 17H19A1 1 0 0 1 19 19H5A1 1 0 0 1 5 17Z' },
+  // a fish and its tail
+  fish: { d: 'M3 12C6 7 12 6.5 16.5 12C12 17.5 6 17 3 12ZM16.5 12L21 8V16ZM7.5 11V11.5' },
+  // a cut stone (valuables)
+  gem: { d: 'M6.5 4H17.5L21 9L12 20.5L3 9ZM3 9H21M9 4L12 9L15 4M12 9V20.5' },
+  // a crate (junk)
+  box: { d: 'M3.5 7.5L12 3.5L20.5 7.5V16.5L12 20.5L3.5 16.5ZM3.5 7.5L12 11.5L20.5 7.5M12 11.5V20.5' },
+  // an open-ended spanner (tools)
+  wrench: { d: 'M14.5 3.5A4.5 4.5 0 0 0 10.5 9.5L3.5 16.5A2 2 0 0 0 6.5 19.5L13.5 12.5A4.5 4.5 0 0 0 19.5 8.5L16.5 9.5L14.5 7.5Z' },
+  // a first aid box with a cross (consumables)
+  medkit: { d: 'M3.5 7H20.5V19.5H3.5ZM9 7V4.5H15V7M12 10V16.5M8.75 13.25H15.25' },
+  // a grenade: body, lever and the pin ring
+  grenade: { d: 'M12 8A6 6 0 1 0 12 20A6 6 0 1 0 12 8ZM10 8V5.5H14V8M14 5.5L17.5 4M17.5 2.5A1.5 1.5 0 1 0 17.5 5.5A1.5 1.5 0 1 0 17.5 2.5' },
+  // a shirt (outfits)
+  shirt: { d: 'M8.5 3.5L3 6.5L5 11L7 10V20.5H17V10L19 11L21 6.5L15.5 3.5C15 5 13.7 6 12 6S9 5 8.5 3.5Z' },
+  // a backpack and the locker it goes into: a cabinet with a vent and a handle (stashes)
+  locker: { d: 'M5 3H19V21H5ZM8.5 6H15.5M8.5 8.5H15.5M15 13V16' },
+  // a cart (shop tab)
+  cart: { d: 'M2.5 4H5.5L8 15.5H18.5L20.5 7.5H6.5M9.5 19A1 1 0 1 0 9.5 21A1 1 0 1 0 9.5 19ZM17 19A1 1 0 1 0 17 21A1 1 0 1 0 17 19Z' },
+  // a weight (backpack load)
+  weight: { d: 'M9.5 7A2.5 2.5 0 1 1 14.5 7M6.5 9H17.5L20 20.5H4Z' },
   // a floppy disk (save)
   save: { d: 'M4 4H17L20 7V20H4ZM8 4V9H15V4M7.5 20V14H16.5V20' },
   // a compass (the Guide)
