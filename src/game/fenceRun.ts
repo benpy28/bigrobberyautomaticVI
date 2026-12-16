@@ -81,7 +81,7 @@ export class FenceRun {
     if (p !== this.fence) return false;
     const s = this.sim;
     const say = (text: string) => {
-      s.speech = { name: `${NAME}, fence`, text, t: 3 + text.length * 0.04 };
+      s.say(text, { name: `${NAME}, fence`, ped: p, t: 3 + text.length * 0.04, prio: 3 });
     };
     if (s.wanted.stars > 0) {
       say('Cops? No. We never met.');
@@ -100,7 +100,8 @@ export class FenceRun {
     }
     const what = goods.map((g) => `${itemSpec(g.id)?.label ?? g.id} x${g.n}`).join(', ');
     s.addCash(total, `${NAME} bought ${what}`);
-    say(this.rng.pick(['Pleasure doing business.', 'Nice. Don\'t call me for a while.', 'Clean enough. Here.']));
+    const done = this.rng.pick(['Pleasure doing business.', 'Nice. Don\'t call me for a while.', 'Clean enough. Here.']);
+    say(s.talk.line('fenceTalk', s.talk.speakerOf(p), p.x, p.z) ?? done);
     this.leave();
     return true;
   }

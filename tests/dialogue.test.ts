@@ -8,7 +8,7 @@ const base: TalkContext = {
   hour: 14, district: 'coral', talks: 0, provokes: 0, wanted: 0, notorious: false, gunOut: false,
   hurt: false, tired: false, hungry: false, role: 'civ', armed: false, brave: false,
 };
-const persona = (temper: number, warmth: number): Persona => ({ name: 'Test', archetype: ARCHETYPES[0], temper, warmth });
+const persona = (temper: number, warmth: number): Persona => ({ name: 'Test', archetype: ARCHETYPES[0], temper, warmth, sex: 0, years: 40, age: 'adult', job: 'barista' });
 
 describe('personas and lines', () => {
   it('there are hundreds of distinct lines', () => {
@@ -24,7 +24,7 @@ describe('personas and lines', () => {
       kinds.add(p.archetype.id);
       names.add(p.name);
     }
-    expect(kinds.size).toBe(ARCHETYPES.length);
+    expect(kinds.size).toBe(ARCHETYPES.length - 1); // (wildcards come from isWildcard, where and when they turn up)
     expect(names.size).toBeGreaterThan(40);
   });
 

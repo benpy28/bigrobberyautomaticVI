@@ -22,7 +22,8 @@ import { makeBodyMaterial, makeGearMaterial, makeHairMaterial } from './peopleSh
 import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } from './weaponsHD';
 import type { HeldId, WeaponModel } from './weaponsHD';
 import { refineLook } from './peopleLook';
-import { adultAge, ageCode, packFace } from './anthropometry';
+import { packFace } from './anthropometry';
+import { ageCodeOfFace, sexOfFace } from '../core/personTraits';
 import type { FaceShape, Person } from './anthropometry';
 import type { Look } from './peopleLook';
 import { PeopleGear } from './peopleGear';
@@ -202,16 +203,16 @@ function fabric(hex: number, out: number[], o: number, maxA = 0.72): void {
 
 function makeTraits(p: PersonDraw): Traits {
   const face = p.face ?? 7;
-  const b = bits(face);
   const b2 = bits(face ^ 0x5bd1e995);
   const b3 = bits(face * 7 + 13);
   const r = (k: number, n: number) => ((b2 >>> k) % n) / n; // 0..1
   const player = face === 424242;
   const law = p.hat === 0x0b1640;
   const uni = law ? (p.shirt === 0x1f2937 ? 2 : p.shirt === 0x4b5320 ? 3 : 1) : 0;
-  const sex: 0 | 1 = player ? 0 : law ? (r(3, 4) < 0.25 ? 1 : 0) : ((b >>> 4) & 1) as 0 | 1;
-  // adults out in public (anthropometry.AGE_BANDS: median ~38), as the 0..1 age code
-  const age = player ? 0.3 : Math.round(ageCode(adultAge((((b3 >>> 3) % 1000) + 0.5) / 1000)) * 100) / 100;
+  // sex and age are shared with the simulation (their voice, name and lines): core/personTraits.ts
+  const sex: 0 | 1 = sexOfFace(face, law);
+  // adults out in public (AGE_BANDS: median ~38), as the 0..1 age code
+  const age = ageCodeOfFace(face);
   const seed = ((b3 >>> 11) % 1000) / 1000;
   const o = new Array<number>(32).fill(0);
   let top: Top;

@@ -513,13 +513,9 @@ function groundTexture(): THREE.CanvasTexture {
   return tex(c);
 }
 
-const NAMES_X = ['Alder', 'Birchwood', 'Cedar', 'Dunmore', 'Elmhurst', 'Fairview', 'Granger', 'Hollis', 'Iris', 'Juniper', 'Kestrel', 'Laurel', 'Marlow', 'Norton', 'Oakley', 'Pinecrest', 'Quarry', 'Rowan', 'Sycamore', 'Thornton', 'Upton', 'Vale', 'Willow', 'Yardley', 'Zephyr', 'Ashby', 'Bramble'];
-const ordinal = (n: number) => `${n}${n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th'}`;
-/** Original street names: lettered names one way, numbered streets the other. */
-export function streetName(city: City, axis: 'x' | 'z', i: number): string {
-  if (axis === 'x') return `${NAMES_X[i % NAMES_X.length]} ${city.roadsX[i]?.avenue ? 'Av' : 'St'}`;
-  return `${ordinal(i + 1)} ${city.roadsZ[i]?.avenue ? 'Av' : 'St'}`;
-}
+// (pure, shared with the voice lines' {street}: world/streetNames.ts)
+export { streetName } from '../world/streetNames';
+import { streetName } from '../world/streetNames';
 
 /** Sign atlas cells: 4x14 street-name blades (256x64) and a bottom row of square signs (128x128). */
 const ATLAS = 1024;

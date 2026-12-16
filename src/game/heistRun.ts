@@ -322,7 +322,7 @@ export class HeistRun {
       const g = this.ped(id);
       if (g && g.alive && !g.down) s.startFight(g, -1);
     }
-    s.speech = { name: 'Guard', text: this.rng.pick(['Hey! Hands where I can see them!', 'We\'ve got a problem back here!', 'Drop it! Now!']), t: 2.2 };
+    s.say(this.rng.pick(['Hey! Hands where I can see them!', 'We\'ve got a problem back here!', 'Drop it! Now!']), { name: 'Guard', t: 2.2, panic: true });
   }
 
   // ------------------------------------------------------------ casing

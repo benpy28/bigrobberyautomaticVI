@@ -122,6 +122,15 @@ export interface PedState {
    * something thrown): no walking, fleeing or fighting until they're up. The renderer poses them.
    */
   down?: number;
+  /** Their face seed when it isn't `id * 31 + 7` (core/personTraits.ts pedFace: a driver dragged out keeps theirs). */
+  face?: number;
+  /** A wildcard (dialogue.ts isWildcard): the fearless street eccentric. */
+  wild?: boolean;
+  /** Talk (talkRun.ts): sim time they last spoke unprompted; when you last hurt them (and was it an arm / leg); when someone else did. */
+  talkAt?: number;
+  hurtByYouAt?: number;
+  hurtLimb?: boolean;
+  hurtOtherAt?: number;
 }
 
 export const PED_RADIUS = 0.35;

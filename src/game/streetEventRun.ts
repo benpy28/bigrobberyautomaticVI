@@ -107,7 +107,8 @@ export class StreetEventRun {
     if (e.phase === 'return' && p.id === e.victim && countOf(s.player.pack, 'handbag') > 0) {
       takeFromPack(s.player, 'handbag', 1);
       const reward = this.rng.int(REWARD.snatch[0], REWARD.snatch[1]);
-      s.speech = { name: s.speakerName(p), text: this.rng.pick(THANKS), t: 3 };
+      const thanks = this.rng.pick(THANKS);
+      s.say(s.talk.line('afterYouHelped', s.talk.speakerOf(p), p.x, p.z) ?? thanks, { ped: p, key: 'afterYouHelped', prio: 3 });
       s.addCash(reward, 'A thank-you for the bag');
       this.end();
       return true;
@@ -120,7 +121,7 @@ export class StreetEventRun {
           q.fightTarget = -1;
         }
       }
-      s.speech = { name: s.speakerName(p), text: this.rng.pick(['Alright, alright. We\'re done.', 'He started it! ...Fine.', 'Yeah, okay. Not worth it.']), t: 2.6 };
+      s.say(this.rng.pick(['Alright, alright. We\'re done.', 'He started it! ...Fine.', 'Yeah, okay. Not worth it.']), { ped: p, t: 2.6, prio: 3 });
       this.end();
       return true;
     }
@@ -148,7 +149,7 @@ export class StreetEventRun {
     // You hear it: the shout on the subtitle line (or a horn going for the drunk).
     if (!e.heard && dist(e.x, e.z, s.px, s.pz) < EARSHOT) {
       e.heard = true;
-      s.speech = { name: e.kind === 'drunk' ? 'Passer-by' : 'Someone', text: this.rng.pick(SHOUTS[e.kind]), t: 3 };
+      s.say(this.rng.pick(SHOUTS[e.kind]), { name: e.kind === 'drunk' ? 'Passer-by' : 'Someone', t: 3, panic: true });
     }
     switch (e.kind) {
       case 'snatch': this.stepSnatch(e, input); break;
@@ -333,7 +334,8 @@ export class StreetEventRun {
     if (e.phase === 'return') {
       // Saved: the victim thanks you once you come over (and he's not still shooting at you).
       if (dist(v.x, v.z, s.px, s.pz) < 6 && m.mode !== 'fight') {
-        s.speech = { name: s.speakerName(v), text: this.rng.pick(THANKS), t: 3 };
+        const thanks = this.rng.pick(THANKS);
+        s.say(s.talk.line('afterYouHelped', s.talk.speakerOf(v), v.x, v.z) ?? thanks, { ped: v, key: 'afterYouHelped' });
         s.addCash(this.rng.int(REWARD.holdup[0], REWARD.holdup[1]), 'A thank-you for stopping a hold-up');
         this.end();
       } else if (e.t > 40) this.end();

@@ -33,7 +33,11 @@ import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/spe
 import { BOUTIQUE_NAMES, DEFAULT_OUTFIT, OUTFITS, outfitById } from '../systems/outfits';
 import { garageRefusal, garageSpaces, homePremium, loadCars, type OwnedCar, type OwnedCarSave, pickGarage, saveCars } from '../systems/garage';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
-import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
+import { isWildcard, personaOf, provoke as provokeLine, talkTo, Persona, TalkContext, type Say } from '../systems/dialogue';
+import { officerName, PRIO, TalkRun, type SayOpts, type Speech } from './talkRun';
+import { pedFace, driverFace } from '../core/personTraits';
+import type { Key } from '../systems/lines/keys';
+import { HERO_CHANCE, HERO_REROLL, heroEligible, heroMayRoll, heroSlots } from '../ai/heroes';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { fortDistance, insideBase } from '../world/military';
 import { awarenessRate, darkAt, floodlit, hear, newSoldier, reserveSoldier, SOLDIER_HEAR, SOLDIER_SIGHT, soldierCanSee, stepSoldierCalm, AWARE_DRAIN, NOISE_TIME } from '../ai/army';
@@ -540,6 +544,10 @@ export class Simulation {
   searchState: SearchState = { lastX: 0, lastZ: 0, lastVx: 0, lastVz: 0, lostFor: 0 };
   private brandishTimer = 0;
   private lastShotAt = -99;
+  /** When you last fired (talk: a killing just now was a shooting). */
+  get lastShotTime(): number {
+    return this.lastShotAt;
+  }
   private brandishScan = 0;
   private armoredTimer = 30;
   death: DeathState | null = null;
@@ -727,6 +735,7 @@ export class Simulation {
     this.pickpocket = new PickpocketRun(this);
     this.fence = new FenceRun(this);
     this.streetEvents = new StreetEventRun(this);
+    this.talk = new TalkRun(this);
     this.races = new RaceRun(this);
     this.services = new ServiceRun(this);
     this.heists = new HeistRun(this, new Set([...this.contracts.dens.map((d) => d.building), ...this.chop.shops.map((c) => c.building)]));
@@ -756,6 +765,8 @@ export class Simulation {
 
   /** Witnessed street events: a bag snatch, a hold-up, a club fight, a drunk driver (streetEventRun.ts). */
   readonly streetEvents: StreetEventRun;
+  /** Who says what, and the speech nobody asked for (talkRun.ts). */
+  readonly talk: TalkRun;
   /** Night street races (raceRun.ts). */
   readonly races: RaceRun;
   /** The fire engine and the ambulance (serviceRun.ts). */
@@ -1098,6 +1109,8 @@ export class Simulation {
       maxHealth: undefined, dodgeT: undefined, dodgeX: undefined, dodgeZ: undefined, navX: undefined, navZ: undefined, navT: undefined,
       coverX: undefined, coverZ: undefined, fists: undefined, wounds: undefined, limp: undefined, hurtLeg: 0, hurtArm: 0, hurtTorso: 0, hurtHead: false, restX: NaN, restZ: NaN, gang: undefined, post: undefined,
       gun: undefined, launcher: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined, soldier: undefined,
+      wild: role === 'civ' && isWildcard(this.nextPedId - 1, this.city.seed, this.city.districtAt(x, z).id, this.clock * 24),
+      face: undefined, talkAt: undefined, hurtByYouAt: undefined, hurtLimb: undefined, hurtOtherAt: undefined,
     };
     this.peds.push(p);
     return p;
@@ -1303,6 +1316,38 @@ export class Simulation {
 
   // ---------------------------------------------------------------- crimes
 
+  /** When each bystander last decided whether to step in (heroes.ts). */
+  private heroRolled = new Map<number, number>();
+
+  /** Armed, brave witnesses who may pull a gun on you: capped, once per person per `HERO_REROLL` s. */
+  private heroesStepIn(witnesses: { id: number; heard?: boolean }[]): void {
+    let active = 0;
+    for (const p of this.peds) {
+      if (p.alive && p.role === 'civ' && p.mode === 'fight' && p.fightTarget === -1 && p.gang === undefined && !p.fixed && !p.soldier) active++;
+    }
+    let slots = heroSlots(active);
+    if (slots <= 0) return;
+    const veh = this.mode.mode === 'driving' && this.mode.vehicleId !== null ? this.vehicleById(this.mode.vehicleId) : undefined;
+    const pSpeed = veh ? Math.hypot(veh.vx, veh.vz) : 0;
+    for (const w of witnesses) {
+      if (slots <= 0) break;
+      if (w.heard) continue;
+      const p = this.peds.find((q) => q.id === w.id);
+      if (!p) continue;
+      const cand = {
+        alive: p.alive, role: p.role, armed: p.armed, brave: p.brave, fighting: p.mode === 'fight', fixed: !!p.fixed,
+        gang: p.gang !== undefined, soldier: !!p.soldier, witnessed: true, dist: dist(p.x, p.z, this.px, this.pz),
+      };
+      if (!heroEligible(cand, pSpeed) || !heroMayRoll(this.heroRolled.get(p.id), this.time)) continue;
+      this.heroRolled.set(p.id, this.time);
+      if (this.rng.chance(HERO_CHANCE)) {
+        this.startFight(p, -1);
+        slots--;
+      }
+    }
+    if (this.heroRolled.size > 256) for (const [id, t] of this.heroRolled) if (this.time - t > HERO_REROLL) this.heroRolled.delete(id);
+  }
+
   /** A crime happened. Works out who saw it; police only react to what they know. */
   crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean; vehicleId?: number; seatVehicle?: number } = {}): void {
     if (this.death) return;
@@ -1355,13 +1400,8 @@ export class Simulation {
         .slice(0, 3);
       for (const e of ears) peds.push({ id: e.p.id, dist: e.d, heard: true });
     }
-    // Armed bystanders may decide to step in.
-    if (audible || c === 'assault' || c === 'mugging') {
-      for (const p of this.peds) {
-        if (!p.alive || p.role !== 'civ' || !p.armed || !p.brave || p.mode === 'fight') continue;
-        if (dist(p.x, p.z, this.px, this.pz) < 22 && this.rng.chance(0.35)) this.startFight(p, -1);
-      }
-    }
+    // An armed bystander may decide to step in: one or two at most, who saw it (heroes.ts).
+    if (audible || c === 'assault' || c === 'mugging') this.heroesStepIn(peds);
     this.bus.emit('crime', { crime: c, x, z });
     // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
     // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).
@@ -1931,6 +1971,7 @@ export class Simulation {
   private pullOutBody(v: VehicleState): void {
     const l = right(v.heading);
     const body = this.spawnPed(v.x + l.x * (v.spec.width / 2 + 0.9), v.z + l.z * (v.spec.width / 2 + 0.9), v.deadDriver === 'cop' ? 'cop' : 'civ');
+    if (v.deadDriver !== 'cop') body.face = driverFace(v.id); // the one who sat there (core/personTraits.ts)
     body.alive = false;
     body.health = 0;
     body.mode = 'dead';
@@ -1965,6 +2006,7 @@ export class Simulation {
       this.hotVehicles.add(v.id);
       this.crime('assaultPolice', v.x, v.z, { vehicleId: v.id });
     } else {
+      ped.face = driverFace(v.id); // the driver who spoke from the seat: same face, voice and name
       ped.heading = Math.atan2(this.px - ex, this.pz - ez);
       this.crime('carjack', v.x, v.z, { victims: [ped.id], vehicleId: v.id });
       // A driver who fought for the wheel comes straight back at you.
@@ -1973,6 +2015,7 @@ export class Simulation {
         const q = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 1.2), v.z - l.z * (v.spec.width / 2 + 1.2), 'civ');
         scare(q, this.px, this.pz, 1, 14);
         this.sendToCover(q, this.px, this.pz);
+        this.talk.react(q, 'carjackPassenger', PRIO.you, 0.3);
       }
     }
     this.deadPassengers.delete(v.id);
@@ -2042,7 +2085,7 @@ export class Simulation {
     o.mode = 'watch';
     o.threatX = this.px;
     o.threatZ = this.pz;
-    this.speech = { name: this.speakerName(o), text: this.rng.pick(['Hey! That\'s my car!', 'Stop! Thief!', 'Get out of my car!']), t: 2.5 };
+    this.sayKey('carStolenShout', o, ['Hey! That\'s my car!', 'Stop! Thief!', 'Get out of my car!'], { t: 2.5 });
     this.crime('carTheft', v.x, v.z, { victims: [o.id], vehicleId: v.id });
   }
 
@@ -2064,7 +2107,7 @@ export class Simulation {
     this.jack = { vehicleId: v.id, reaction, t: 0 };
     if (reaction === 'resist') this.mode.timer += RESIST_EXTRA;
     const lines = reaction === 'comply' && !this.gunDrawn() ? ["Hey! What are you doing?!", 'Alright, alright! Take it!'] : JACK_LINES[reaction];
-    this.speech = { name: 'Driver', text: this.rng.pick(lines), t: 2.5 };
+    this.sayKey(reaction === 'comply' ? 'carjackComply' : reaction === 'resist' ? 'carjackResist' : 'carjackFlee', v.id, lines, { t: 2.5 });
   }
 
   private stepJack(dt: number): void {
@@ -2153,7 +2196,7 @@ export class Simulation {
           st.t = st.mode === 'chase' ? RAGE_CHASE_TIME : 6;
           st.stuck = 0;
           b.honk = 2.5;
-          if (d < 45) this.speech = { name: 'Angry driver', text: this.rng.pick(RAGE_LINES), t: 3 };
+          if (d < 45) this.sayKey('roadRageShout', id, RAGE_LINES, { t: 3 });
         } else if (st.rage === 0 && d > 40) this.rage.delete(id);
         continue;
       }
@@ -2179,9 +2222,10 @@ export class Simulation {
           const l = right(v.heading);
           const p = this.spawnPed(v.x + l.x * (v.spec.width / 2 + 0.9), v.z + l.z * (v.spec.width / 2 + 0.9), 'civ');
           this.owners.set(v.id, p.id);
+          p.face = driverFace(v.id);
           p.armed = out.armed;
           this.startFight(p, -1);
-          this.speech = { name: 'Angry driver', text: out.armed ? "You wanna play? Let's play!" : 'Get out of the car! GET OUT!', t: 3 };
+          this.sayKey('driverRage', p, [out.armed ? "You wanna play? Let's play!" : 'Get out of the car! GET OUT!'], { t: 3 });
           continue;
         }
       }
@@ -2719,6 +2763,10 @@ export class Simulation {
       const killed = hurtPed(p, power * k, kx, kz);
       this.bus.emit('pedHit', { pedId: p.id, amount: power * k, part: 'torso', health: Math.max(0, p.health), maxHealth: p.maxHealth ?? 100, x: p.x, y: p.y + 1.2, z: p.z, sx: x, sz: z, kind: 'blast' });
       if (!killed) knockDownPed(p, 1.5 + 3 * k);
+      if (byPlayer) {
+        p.hurtByYouAt = this.time;
+        p.hurtLimb = false;
+      } else p.hurtOtherAt = this.time;
       if (byPlayer) this.blastVictim(p, killed);
     }
     const reach = blastReach(radius);
@@ -2891,6 +2939,9 @@ export class Simulation {
     }
     const killed = hurtPed(p, amount, kx, kz);
     if (!killed && part === 'head') p.hurtHead = true;
+    // (talk: they know who did this)
+    p.hurtByYouAt = this.time;
+    p.hurtLimb = part === 'arm' || part === 'leg';
     // A soldier who's hit and still up knows the base is under attack.
     if (p.soldier && !killed) this.raiseBaseAlarm(this.soldierSees(p) >= 0, this.px, this.pz);
     // A heavy blow (a bat, a hand cannon round) sends them off their feet.
@@ -4263,6 +4314,7 @@ export class Simulation {
       p.maxHealth ??= p.health;
       p.wounds = (p.wounds ?? 0) + 1;
       const killed = hurtPed(p, amount);
+      p.hurtOtherAt = this.time;
       this.bus.emit('pedHit', { pedId: p.id, amount, part, health: Math.max(0, p.health), maxHealth: p.maxHealth, x, y, z, sx, sz, kind: gun });
       if (killed) this.bus.emit('pedKilled', { pedId: p.id, x: p.x, z: p.z });
       else if (p.role === 'civ' && p.mode !== 'fight' && !p.fixed) {
@@ -4544,6 +4596,9 @@ export class Simulation {
           if (!killed && sp > PED_KNOCKDOWN_SPEED) knockDownPed(p, 1.5 + sp * 0.12);
           if (v === pv) {
             this.lastPlayerHit.set(v.id, this.time);
+            p.hurtByYouAt = this.time;
+            p.hurtLimb = false;
+            if (!killed) this.talk.react(p, 'hitByCar', PRIO.you, sp > PED_KNOCKDOWN_SPEED ? 2.5 : 0.4, 4);
             this.angerCrew(p);
             if (killed) {
               this.youKilled(p.id);
@@ -4612,6 +4667,7 @@ export class Simulation {
           p.mode = 'idle';
           p.timer = Math.max(p.timer, 1);
         }
+        if (pv && h.vehicleId === pv.id && Math.abs(lat) < v.spec.width / 2 + 1.2) this.talk.react(p, 'honkedAt', PRIO.you, 0.5);
       }
     }
   }
@@ -5368,8 +5424,18 @@ export class Simulation {
     const l = this.nearLocation;
     const item = this.shopEntries().find((e) => e.id === id);
     if (!l || !item || id === 'none') return false;
-    this.buy(item, l);
+    this.buyAt(item, l);
     return true;
+  }
+
+  /** Buy over the counter; a sale made, the clerk says thanks (a bank line). */
+  private buyAt(item: ShopEntry, l: GameLocation): void {
+    const cash = this.cash;
+    this.buy(item, l);
+    if (this.cash >= cash) return;
+    const id = this.clerksIn(l.building)[0];
+    const clerk = id === undefined ? undefined : this.peds.find((p) => p.id === id);
+    if (clerk) this.sayKey('clerkThanks', clerk, ['Thanks. Come again.', 'There you go.', 'Have a good one.'], { prio: PRIO.convo });
   }
 
   /** Walk away from the counter: the shop menu closes (the shop screen's Esc / ✕). */
@@ -5482,7 +5548,7 @@ export class Simulation {
       if (input.cycleWeapon) this.shopPage++;
       if (input.digit >= 0 && input.digit < 9) {
         const item = this.shopPageEntries().entries[input.digit];
-        if (item) this.buy(item, l);
+        if (item) this.buyAt(item, l);
       }
     }
 
@@ -5678,6 +5744,7 @@ export class Simulation {
       t.timer = 5;
     }
     t.heading = Math.atan2(this.px - t.x, this.pz - t.z);
+    if (t.mugged === 0) this.talk.react(t, 'gunPointed', PRIO.you, 0.2, 1.5);
     t.mugged += dt / MUG_TIME;
     if (t.mugged >= 1) {
       const amount = t.wallet;
@@ -5685,6 +5752,8 @@ export class Simulation {
       t.mugged = 0;
       this.stats.mugged++;
       this.addCash(amount, 'They handed over their wallet');
+      this.sayKey('mugHandOver', t, ['Here! Take it! Just take it!', "That's everything, I swear."], { panic: true });
+      this.talk.react(t, 'mugAfter', PRIO.you, 2.2, 3);
       this.crime('mugging', t.x, t.z, { victims: [t.id] });
       // They run for it (into the nearest safe building) and stay hidden a good while.
       t.mode = 'flee';
@@ -6669,6 +6738,7 @@ export class Simulation {
         if (p.role !== 'cop' || !p.alive || this.collar.has(p.id)) continue;
         if (dist(p.x, p.z, ag.x, ag.z) > 35 || !this.clearShot(p.x, p.y + 1.6, p.z, ag.x, ag.y + 1.2, ag.z)) continue;
         this.collar.set(p.id, ag.id);
+        this.talk.react(p, 'copNpcCollar', PRIO.react, 0.4, 4);
         if (ag.armed && !ag.fists && ag.mode === 'fight') this.startFight(ag, p.id); // turns on the officer
       }
       // Patrol cars that see it pull up; a unit on the scene sends its crew out.
@@ -6963,10 +7033,12 @@ export class Simulation {
     // A driver who knows half the city's police are after you keeps the doors shut (sometimes).
     if (this.wanted.stars >= TRANSIT_REFUSE_STARS && this.rng.chance(0.6)) {
       this.notify(t.kind === 'bus' ? "The driver won't open the doors for you" : 'The gripman waves you off');
+      if (t.kind === 'bus') this.sayKey('busDriver', t.vehicle.id, ['Not today. Doors are staying shut.'], { t: 2.6 });
       return;
     }
     this.addCash(-fare, t.kind === 'bus' ? 'Bus fare' : 'Cable car fare');
     this.riding = { vehicleId: t.vehicle.id, kind: t.kind };
+    if (t.kind === 'bus') this.sayKey('busDriver', t.vehicle.id, ['Fare\'s in. Find a seat.', 'Hold on to something.'], { t: 2.4 });
   }
 
   /**
@@ -7136,13 +7208,14 @@ export class Simulation {
       const l = right(v.heading);
       const p = this.spawnPed(v.x - l.x * (v.spec.width / 2 + 0.8), v.z - l.z * (v.spec.width / 2 + 0.8), 'civ');
       this.owners.set(v.id, p.id);
+      p.face = driverFace(v.id);
       p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
       const per = this.persona(p);
       if (this.mode.mode !== 'onFoot' && this.playerVehicle && dist(this.px, this.pz, p.x, p.z) < 25 && (p.brave || per.temper > 0.75)) {
         p.mode = 'watch';
         p.threatX = this.px;
         p.threatZ = this.pz;
-        this.speech = { name: this.speakerName(p), text: this.rng.pick(["Hey! Are you blind?", "You hit my car! Get out here!", 'Look at my bumper! Look at it!', "Oh, you're paying for this."]), t: 3.5 };
+        this.sayKey('driverCrashOut', p, ["Hey! Are you blind?", "You hit my car! Get out here!", 'Look at my bumper! Look at it!', "Oh, you're paying for this."], { t: 3.5 });
       } else {
         p.mode = 'watch';
         p.threatX = v.x;
@@ -7255,22 +7328,39 @@ export class Simulation {
 
   // ------------------------------------------------------------ conversation
 
-  /** The line on screen right now (one subtitle, nothing more). */
-  speech: { name: string; text: string; you?: string; t: number } | null = null;
+  /** The line on screen right now (one subtitle, nothing more; talkRun.ts decides who gets it). */
+  speech: Speech | null = null;
+  /** A screen is open (main.ts): nobody talks unprompted. */
+  quiet = false;
   /** Who you'd talk to if you pressed T (for the HUD prompt). */
   talkTarget: PedState | null = null;
   private convo = new Map<number, { talks: number; provokes: number; last: number }>();
 
   persona(p: PedState): Persona {
-    return personaOf(p.id, this.city.seed);
+    return personaOf(p.id, this.city.seed, pedFace(p), p.role === 'cop', !!p.wild && !p.fixed && p.gang === undefined);
   }
 
-  /** Display name: "Marisol, barista" / "Officer" / "Clerk". */
+  /** Display name: "Marisol, barista" / "Officer Reyes" / "Theo, clerk". */
   speakerName(p: PedState): string {
-    if (p.role === 'cop') return 'Officer';
+    if (p.role === 'cop') return officerName(p.id, this.city.seed, !!p.soldier);
     if (p.gang !== undefined) return `${this.persona(p).name}, ${GANGS[p.gang].name}`;
     const per = this.persona(p);
     return p.fixed ? `${per.name}, clerk` : `${per.name}, ${per.archetype.label}`;
+  }
+
+  /** Put a line on screen (and in the voice) through the priority rules (talkRun.ts). */
+  say(text: string, o: SayOpts = {}): boolean {
+    return this.talk.show(text, o);
+  }
+
+  /** A bank line (lines/keys.ts) said by this person or from this vehicle's driver's seat, with fallbacks. */
+  sayKey(key: Key, who: PedState | number, fallback?: readonly string[], o?: SayOpts): boolean {
+    return this.talk.sayKey(key, who, fallback, o);
+  }
+
+  /** Someone the activities are keeping in the world (their people don't chat with strangers). */
+  keepsForActivity(id: number): boolean {
+    return id >= ACTIVITY_ID && (this.contracts.keepsPed(id) || this.fence.keepsPed(id) || this.streetEvents.keepsPed(id) || this.races.keepsPed(id) || this.heists.keepsPed(id));
   }
 
   private stepTalk(input: InputFrame, dt: number): void {
@@ -7278,6 +7368,7 @@ export class Simulation {
       this.speech.t -= dt;
       if (this.speech.t <= 0) this.speech = null;
     }
+    this.talk.step(dt);
     this.talkTarget = null;
     if (this.mode.mode !== 'onFoot' || this.death) return;
     // The person in front of you, close enough to talk to.
@@ -7306,6 +7397,7 @@ export class Simulation {
     this.convo.set(p.id, c);
     const per = this.persona(p);
     const district = this.city.districtAt(p.x, p.z);
+    const yaw = input.aimYaw ?? input.cameraYaw;
     const ctx: TalkContext = {
       hour: this.clock * 24,
       district: district.id,
@@ -7320,13 +7412,25 @@ export class Simulation {
       role: p.role === 'cop' ? 'cop' : p.fixed ? 'clerk' : p.gang !== undefined ? 'gang' : 'civ',
       armed: p.armed,
       brave: p.brave,
+      aiming: this.gunDrawn() && inViewCone(this.px, this.pz, yaw, 0.5, 15, p.x, p.z),
+      hurtByYou: p.hurtByYouAt !== undefined && this.time - p.hurtByYouAt < 120,
+      hurtByYouLimb: !!p.hurtLimb,
+      hurtOther: p.hurtOtherAt !== undefined && this.time - p.hurtOtherAt < 120 && p.health < (p.maxHealth ?? p.health) * 0.9,
+      downed: p.down !== undefined && p.down > 0,
+      disguised: this.player.buffs.disguise > 0,
+      inCar: false,
+      swimming: this.player.swimming || this.time - this.talk.wetAt < 30,
     };
-    const ex = input.provoke ? provokeLine(per, ctx, this.rng) : talkTo(per, ctx, this.rng);
+    // Lines from the voice-line banks for this person (the old built-in ones while a key is empty).
+    // (your own provoking lines, youProvoke1-3, filter on the person you say them to: their sex, age, job)
+    const sp = this.talk.speakerOf(p, per);
+    const say: Say = (key, fallback) => this.talk.line(key, sp, p.x, p.z) ?? this.talk.rng.pick(fallback);
+    const ex = input.provoke ? provokeLine(per, ctx, this.talk.rng, say) : talkTo(per, ctx, this.talk.rng, say);
     if (p.gang !== undefined) this.gangHeat[p.gang] += input.provoke ? 18 : 4;
     if (input.provoke) c.provokes++;
     else c.talks++;
-    this.speech = { name: this.speakerName(p), text: ex.them, you: ex.you, t: 3.2 + ex.them.length * 0.045 };
-    this.bus.emit('speech', { pedId: p.id });
+    this.talk.interrupt(p);
+    this.say(ex.them, { ped: p, you: ex.you, key: ex.key, prio: PRIO.convo, t: 3.2 + ex.them.length * 0.045 + (ex.you ? 1 + ex.you.length * 0.03 : 0) });
     // How they react.
     const face = () => {
       p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
@@ -7445,6 +7549,7 @@ export class Simulation {
         b.callT = this.rng.range(4, 7.5);
         b.finder = p.id;
         scare(p, body.x, body.z, 1, 10);
+        this.talk.react(p, 'seeBody', PRIO.react, 0.3, 3);
         break;
       }
     }
@@ -9970,6 +10075,17 @@ export class Simulation {
     if (this.arrestTimer > (giveUp ? SURRENDER_CUFF_TIME : 1.6)) {
       this.surrendered = giveUp;
       this.death = { kind: 'cuffed', timer: 4 };
+      let cuffer: PedState | null = null;
+      let cd = 6;
+      for (const p of this.peds) {
+        if (p.role !== 'cop' || !p.alive) continue;
+        const d = dist(p.x, p.z, this.px, this.pz);
+        if (d < cd) {
+          cd = d;
+          cuffer = p;
+        }
+      }
+      if (cuffer) this.sayKey('copCuff', cuffer, ["You're under arrest.", 'Hands behind your back.'], { prio: PRIO.convo, t: 3 });
       this.pushNews(arrestHeadline(this.wanted.stars), true);
       this.bus.emit('playerBusted', {});
       this.bailOut();

@@ -14,6 +14,7 @@ import { FixedStepper, startLoop, STEP } from './core/loop';
 import { GameRenderer } from './render/renderer';
 import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
+import { Voices } from './systems/voices';
 import { Phone } from './systems/phone/phone';
 import './systems/phone/phone.css';
 import { GuideHints } from './systems/guideHints';
@@ -118,6 +119,8 @@ sim.drawDistance = view.drawDistance;
 const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
+// People's lines read aloud (speechSynthesis; silent where the browser has none).
+const voices = new Voices();
 const phone = new Phone(sim, ui, (a) => input.queueAction(a));
 // Inventory (I / Tab, the bag button on touch, T at the gun locker) and shops (T at a
 // clerk): screens on the stack (they pause and free the mouse). The phone (live) goes first.
@@ -184,6 +187,7 @@ const applySettings = (s: Settings) => {
   view.applySettings(s);
   sim.drawDistance = view.drawDistance;
   audio.setVolumes(s);
+  voices.setVolumes(s);
   hud.subtitles = s.subtitles;
   hints.enabled = s.hints;
   document.body.style.setProperty('--mm', String(s.minimap));
@@ -472,6 +476,8 @@ window.addEventListener('keydown', (e) => {
 });
 const stepper = new FixedStepper((dt) => {
   // A screen that captures everything: the game gets an empty frame (live screens' keys never got in).
+  // Any screen open (the phone too): nobody talks unprompted (talkRun.ts).
+  sim.quiet = !!screens.stack.top;
   const frame = screenFrame(input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch), screens.stack.capture);
   const cr = view.camRay;
   if (Number.isFinite(cr[0])) {
@@ -657,6 +663,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   const cam = view.camera.position;
   audio.setListener(cam.x, cam.y, cam.z, view.yaw, frameDt);
   audio.update(Math.min(0.1, frameDt));
+  voices.update(sim.speech, cam.x, cam.z, screens.stack.paused);
   debug.end(frameDt);
 }, reportError, () => (settings.fpsCap > 0 ? 1 / settings.fpsCap : 0));
 // Every shader is compiled behind the loading screen (see GameRenderer.precompile), then play starts.
@@ -678,7 +685,7 @@ canvas.addEventListener('webglcontextlost', (e) => {
 
 // Exposed for debugging in the browser console.
 (window as unknown as { game: unknown }).game = {
-  sim, view, phone, input, screens, shaderWatch, bootTrail: trail, gpuTally, prof,
+  sim, view, phone, input, screens, voices, shaderWatch, bootTrail: trail, gpuTally, prof,
   // settings: `game.settings()` reads them, `game.setSettings({ blood: 'off' })` changes (and saves) some
   settings: () => settings,
   setSettings: (patch: Partial<Settings>) => settingsMenuSet({ ...settings, ...patch }),

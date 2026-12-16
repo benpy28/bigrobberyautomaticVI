@@ -42,6 +42,9 @@ export interface Settings {
   effects: number;
   music: number;
   ambience: number;
+  /** People's voice lines (speechSynthesis: systems/voices.ts). */
+  voicesOn: boolean;
+  voices: number;
   // HUD
   minimap: number;
   subtitles: boolean;
@@ -143,6 +146,8 @@ export const SETTINGS_SCHEMA: readonly Row[] = [
   { key: 'effects', section: 'audio', group: 'sound', label: 'Effects', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
   { key: 'music', section: 'audio', group: 'sound', label: 'Radio & music', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
   { key: 'ambience', section: 'audio', group: 'sound', label: 'City ambience', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
+  { key: 'voicesOn', section: 'audio', group: 'sound', label: 'Voices', hint: "People's lines read aloud (your browser's voices)", kind: 'toggle' },
+  { key: 'voices', section: 'audio', group: 'sound', label: 'Voice volume', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
 
   { key: 'minimap', section: 'display', group: 'hud', label: 'Minimap size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x' },
   { key: 'subtitles', section: 'display', group: 'hud', label: 'Subtitles', hint: 'What people say to you', kind: 'toggle' },
@@ -174,6 +179,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
   effects: 1,
   music: 1,
   ambience: 1,
+  voicesOn: true,
+  voices: 1,
   minimap: 1,
   subtitles: true,
   hints: true,
