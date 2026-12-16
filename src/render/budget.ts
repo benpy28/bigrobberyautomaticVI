@@ -16,7 +16,7 @@
  * stay for budgets that keep the detailed cars. No Three.js here, so the table is tested in Node.
  */
 export interface RenderBudget {
-  readonly name: 'desktop' | 'phone';
+  readonly name: 'desktop' | 'phone' | 'high';
   /** Samples of the multisampled HDR scene target (0: a plain target, TAA antialiases). */
   readonly msaa: number;
   /**
@@ -108,6 +108,33 @@ export const PHONE_ULTRA: RenderBudget = {
   peopleHD: false,
   carsHD: false,
   uploadStageMB: 24,
+};
+
+/**
+ * Desktop High (presetLook.ts): Ultra's detailed city, cars and people for a mid-range GPU, drawn
+ * straight to the canvas with no post chain. Smaller than desktop Ultra on every knob: one 2048 sun
+ * map (no cascades), 2048 ground canvases, a shorter car view, interiors built nearer and fewer kept.
+ * (msaa / progressivePost / safeFormats belong to Ultra's chain and are unused here.)
+ */
+export const DESKTOP_HIGH: RenderBudget = {
+  name: 'high',
+  msaa: 0,
+  progressivePost: false,
+  safeFormats: false,
+  shadowMap: 2048,
+  groundMask: 2048,
+  groundPaint: 2048,
+  carDraw: 420,
+  interiorBuildR: 120,
+  interiorDropR: 170,
+  interiorKeep: 8,
+  streamVehicles: false,
+  idleKinds: Infinity,
+  freeCanvases: false,
+  cityHD: true,
+  peopleHD: true,
+  carsHD: true,
+  uploadStageMB: 0,
 };
 
 /** The Ultra budget for this device: touch devices get the phone budget. */

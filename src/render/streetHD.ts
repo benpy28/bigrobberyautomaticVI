@@ -13,6 +13,7 @@
  * (the renderer rotates the instance matrices about the prop's base).
  */
 import * as THREE from 'three';
+import { hdDetail } from './presetLook';
 import { prof } from './frameProfiler';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { City, TravelAxis } from '../world/city';
@@ -844,7 +845,8 @@ export class FarPacker {
    */
   update(camera: THREE.Camera): void {
     const p = camera.position;
-    const zoom = (camera as THREE.PerspectiveCamera).zoom ?? 1;
+    // (desktop High switches to the cheaper levels sooner: presetLook.ts hdDetail)
+    const zoom = ((camera as THREE.PerspectiveCamera).zoom ?? 1) * hdDetail.range;
     const z2 = zoom * zoom;
     let changed = false;
     for (const e of this.lods) {

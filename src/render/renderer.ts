@@ -44,6 +44,7 @@ import { PART_INDEX, partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
+import { HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS, hdDetail } from './presetLook';
 import { DESKTOP_ULTRA, KindRefs, ultraShadowSize, uploadStages, type RenderBudget } from './budget';
 import { SAFE_MODE } from './mobilePreset';
 import { canvasFreeing, freeCanvasesOnUpload, freeUploadedCanvases } from './canvasFree';
@@ -172,6 +173,11 @@ export class GameRenderer {
   readonly low: boolean;
   /** Ultra: cinematic post-processing chain, 4K shadows, longer view (strong GPUs). */
   readonly ultra: boolean;
+  /**
+   * Desktop High (presetLook.ts, budget DESKTOP_HIGH): Ultra's detailed models and materials and the sky
+   * reflection map, drawn straight to the canvas (no post chain, plain sky, one sun map).
+   */
+  readonly highHD: boolean;
   private cine: UltraPipeline | null = null;
   /** Ultra: the sun's cascaded shadow (the far cascade is redrawn every few frames). */
   readonly cityShadow: CityShadow | null = null;
@@ -256,9 +262,12 @@ export class GameRenderer {
   constructor(private readonly sim: Simulation, canvas: HTMLCanvasElement, quality: Quality = 'high', budget: RenderBudget = DESKTOP_ULTRA, opts: { antialias?: boolean; shadows?: ShadowSetting; safe?: boolean } = {}) {
     this.low = quality === 'low';
     this.ultra = quality === 'ultra';
+    this.highHD = quality === 'high' && budget.name === 'high';
+    // Ultra's models: Ultra (unless the phone budget says otherwise) and desktop High.
+    const hdOK = this.ultra || this.highHD;
     this.budget = budget;
     // Phone budget: High's car models (and no streaming of the detailed ones).
-    this.carsHD = this.ultra && budget.carsHD;
+    this.carsHD = hdOK && budget.carsHD;
     this.carLod = this.carsHD || quality === 'high';
     // (High has one plain sun shadow map, no near cascade: a parked car's merged copy casts into it)
     setLodNearCascade(this.ultra);
@@ -341,6 +350,20 @@ export class GameRenderer {
       this.scene.environmentIntensity = 1;
       boostGlows(3);
     }
+    if (this.highHD) {
+      // Desktop High: the sky (the plain dome) baked into a reflection map for paint, chrome, glass and
+      // window glass, and a little sky colour on rough surfaces; the hemisphere light gives up as much.
+      if (!boot?.skips.includes('pmrem')) this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.envScene = new THREE.Scene();
+      this.envScene.add(new THREE.Mesh(this.sky.dome.geometry, this.sky.dome.material));
+      this.scene.environmentIntensity = HIGH_ENV;
+      // One 2048 map over +-90 m (no cascades): the small casters Ultra keeps for its near cascade
+      // (car models, street detail) cast into it too, and its edges are softened (PCF radius).
+      const sh = this.sky.sun.shadow;
+      sh.mapSize.set(budget.shadowMap, budget.shadowMap);
+      sh.camera.layers.enable(NEAR_SHADOW_LAYER);
+      sh.radius = HIGH_SHADOW_RADIUS;
+    }
     if (!this.low && opts.shadows && opts.shadows !== 'auto') {
       // Settings (applied at start: switching shadows off changes every lit shader). High's sun map is 2048.
       if (opts.shadows === 'off') {
@@ -362,7 +385,7 @@ export class GameRenderer {
     this.baseCarDraw = this.carDraw;
     this.baseDome = this.sky.dome.scale.x;
     crumb('world', { detail: 'people' });
-    this.people = this.ultra && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
+    this.people = hdOK && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
     if (this.people instanceof PeopleRendererHD) {
       // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
       const hd = this.people;
@@ -422,7 +445,9 @@ export class GameRenderer {
       if (e.vehicleId % 3 === 0 && !sim.police.has(e.vehicleId)) this.doorOpenUntil.set(e.vehicleId * 2 + 1, this.elapsed + 0.9);
     });
     // Phone budget: High's city (no facade relief, street dressing or modelled interiors), Ultra-lit.
-    const cityHD = this.ultra && budget.cityHD;
+    const cityHD = hdOK && budget.cityHD;
+    // Desktop High: the detailed city's small pieces are drawn over a shorter range (presetLook.ts).
+    hdDetail.range = this.highHD ? HIGH_DETAIL_RANGE : 1;
     if (cityHD) {
       this.gunWall = Object.assign(gunWallDisplay(sim.city), { name: 'gunWall' });
       this.scene.add(this.gunWall);
@@ -496,8 +521,8 @@ export class GameRenderer {
     this.scene.add(this.spot, this.spot.target);
     this.spotCone = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.scene.add(this.spotCone);
-    if (this.ultra) {
-      // Ultra: a detailed helicopter (its tail fan follows the rotor, the searchlight follows the beam).
+    if (this.ultra || this.highHD) {
+      // Ultra and desktop High: a detailed helicopter (its tail fan follows the rotor, the searchlight follows the beam).
       this.scene.remove(this.heli);
       const hd = buildHeliHD(this.spot.target);
       this.heli = hd.root;
@@ -697,7 +722,7 @@ export class GameRenderer {
       await this.warmPostChain();
     }
     // The reflection map first: materials compile with it in place (no recompile when it appears).
-    if (hd && this.pmrem) {
+    if (this.pmrem && (hd || this.highHD)) {
       crumb('pmrem');
       this.updateEnvironment(0);
       this.gpuSync();
@@ -723,7 +748,7 @@ export class GameRenderer {
     // kind that brought no program of its own is freed at once, so the detailed models and far copies of
     // all ~50 kinds (~700 MB of geometry) are never in memory together. The rest stay as stand-ins for
     // the warm-up frame (shadow-depth variants) and are freed after it.
-    const carHD = hd && this.carsHD;
+    const carHD = (hd || this.highHD) && this.carsHD;
     const stream = carHD && this.budget.streamVehicles;
     const lods = new THREE.Group();
     const cracked = new Set<THREE.Material>();
@@ -1577,6 +1602,8 @@ export class GameRenderer {
       this.psky.update(t, focus, overcast, haze, w.kind === 'rain' ? w.intensity : 0, this.elapsed);
     } else {
       (this.sky as Sky).update(t, focus, this.scene, overcast);
+      // Desktop High: the reflection map carries part of the sky light (see the constructor).
+      if (this.pmrem) this.sky.hemi.intensity *= HIGH_HEMI;
     }
     fog.near = 150 - thick * 125;
     fog.far = 760 - thick * 520;
@@ -1702,6 +1729,8 @@ export class GameRenderer {
       if (this.ownCarId >= 0) this.ownCarState.prev.copy(this.ownCarFrame);
       if (this.cityShadow) this.cityShadow.inShadowRender = false;
     } else {
+      // Desktop High: the reflection map follows the sky (a bake every few seconds at dusk, else ~45 s).
+      if (this.pmrem) this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
       prof.mark('scene');
       this.renderer.render(this.scene, this.camera);
     }
@@ -1901,7 +1930,8 @@ export class GameRenderer {
     this.cityView.facade.envMap = tex;
     this.cityView.facade.needsUpdate = true;
     // The sky light is physical on Ultra: the reflection map is the ambient light, at full strength.
-    this.scene.environmentIntensity = 1;
+    // (Desktop High: a share of it, beside the hemisphere light.)
+    this.scene.environmentIntensity = this.highHD ? HIGH_ENV : 1;
   }
   /** Bytes of static city geometry handed to the GPU and dropped from JS memory once uploaded. */
   readonly cpuArraysFreed: number;

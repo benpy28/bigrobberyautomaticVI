@@ -21,7 +21,7 @@ import { TouchControls } from './systems/touchUi';
 import { DebugScreen } from './render/perfOverlay';
 import { prof } from './render/frameProfiler';
 import { shaderWatch } from './render/shaderWatch';
-import { ultraBudget } from './render/budget';
+import { presetLook } from './render/presetLook';
 import { crumb, PASS_LABEL, startBootTrail, stoppedAt } from './render/bootTrail';
 import { gpuTally } from './render/gpuTally';
 import { parseSettings, sanitizeSettings, serializeSettings, SETTINGS_KEY } from './systems/settings';
@@ -92,7 +92,8 @@ crumb('sim', { detail: `seed ${seed}` });
 const sim = new Simulation(seed);
 const quality = presetQuality(preset);
 // Ultra on a phone / tablet gets the phone memory budget (render/budget.ts): same look, models streamed.
-const view = new GameRenderer(sim, canvas, quality, ultraBudget(touchDevice), { antialias: settings.antialias, shadows: settings.shadows, safe: safeMode });
+// Desktop High gets Ultra's models and materials on its own budget (render/presetLook.ts).
+const view = new GameRenderer(sim, canvas, quality, presetLook(quality, touchDevice).budget, { antialias: settings.antialias, shadows: settings.shadows, safe: safeMode });
 const dynRes = preset === 'phone' ? applyPhonePreset(view, safeMode) : preset === 'ultra' && touchDevice ? applyUltraTouch(view) : null;
 view.dynamicRes = !!dynRes;
 view.applySettings(settings);

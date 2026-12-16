@@ -15,6 +15,7 @@
  */
 import { wallColor } from './wallColor';
 import * as THREE from 'three';
+import { hdDetail } from './presetLook';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Building, City } from '../world/city';
 import { CEILING } from '../world/interiors';
@@ -2231,10 +2232,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     const p = camera.position;
     u.uTime.value = performance.now() / 1000;
     facadeTime.value = u.uTime.value;
+    // (desktop High draws the small pieces over a shorter range: presetLook.ts hdDetail)
+    const k = hdDetail.range;
     for (const c of chunks) {
       const dx = Math.max(0, Math.abs(c.x - p.x) - c.half);
       const dz = Math.max(0, Math.abs(c.z - p.z) - c.half);
-      c.mesh.visible = dx * dx + dz * dz < c.range * c.range;
+      const r = c.range >= FAR ? c.range : c.range * k;
+      c.mesh.visible = dx * dx + dz * dz < r * r;
     }
   };
   group.add(culler);

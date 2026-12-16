@@ -115,6 +115,21 @@ Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from
 within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
 chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.
 
+## High graphics (mid-range desktops)
+
+`src/render/presetLook.ts` (pure, `tests/presetLook.test.ts`) says what each preset draws. Desktop High (budget
+`DESKTOP_HIGH`: one 2048 sun map, 2048 ground canvases, interiors built within 120 m, 8 kept) gets Ultra's models and
+materials: `vehicleHD` cars (near / far merges and the instanced far batch as on Ultra), the `peopleHD` rig, the
+detailed city (facade relief, `buildingDetail`, `streetHD`, `interiorsHD`, HD ground / water / quay shaders, lamp-lit
+ground at night from the lamp texture, no point lights), the detailed helicopter, and the plain sky baked into a
+PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). Shadows: the small
+casters Ultra keeps for its near cascade cast into High's single map, PCF radius `HIGH_SHADOW_RADIUS`. Small detail
+is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingDetail ranges, streetHD LOD switches).
+Drawn straight to the canvas (canvas MSAA, ACES): no post chain, physical sky, cascades, street-lamp lights or
+boosted glows. High on a touch device (an iPad) keeps the old box-built High. Measured in headless SwiftShader at
+960x540 (downtown street): ~2.0 s/frame vs Ultra ~3.6 s (old High ~1.26 s), 170 programs (Ultra 202), none
+compiled in play.
+
 ## Mobile (phones / tablets, landscape)
 
 - Touch controls only switch on for a coarse pointer (or the first real touch); desktop never builds them. They feed
