@@ -115,3 +115,38 @@ describe('screen stack', () => {
     }
   });
 });
+
+describe('screen stack: title, pause, settings, controls', () => {
+  it('Esc never closes the title screen; Settings and Controls over it close back to it', () => {
+    const s = make('title', 'pause', 'settings', 'help', 'map');
+    s.canOpen = (id) => !s.isOpen('title') || id === 'settings' || id === 'help';
+    s.open('title');
+    expect(s.key('Escape')).toEqual({ kind: 'local', id: 'title' });
+    expect(s.top).toBe('title');
+    expect(s.key('KeyM')).toEqual({ kind: 'local', id: 'title' }); // no map over the title
+    s.open('settings');
+    expect(s.key('Escape')).toEqual({ kind: 'closed', id: 'settings' });
+    expect(s.stack).toEqual(['title']);
+    s.open('help');
+    expect(s.paused && s.freesPointer && s.capture === 'all').toBe(true);
+    s.close('help');
+    s.close('title');
+    expect(s.paused).toBe(false);
+  });
+
+  it('the pause menu: settings / controls / map open over it and Esc returns to it; Esc on it resumes', () => {
+    const s = make('pause', 'settings', 'help', 'map', 'phone');
+    s.canOpen = (id) => !s.isOpen('pause') || id !== 'phone';
+    expect(s.key('Escape')).toEqual({ kind: 'pause' });
+    s.open('pause');
+    s.open('settings');
+    expect(s.key('Escape')).toEqual({ kind: 'closed', id: 'settings' });
+    expect(s.key('KeyM')).toEqual({ kind: 'opened', id: 'map' });
+    expect(s.stack).toEqual(['pause', 'map']);
+    expect(s.key('Escape')).toEqual({ kind: 'closed', id: 'map' });
+    // the phone key is the pause menu's to handle (it resumes with the phone up)
+    expect(s.key('KeyP')).toEqual({ kind: 'local', id: 'pause' });
+    expect(s.key('Escape')).toEqual({ kind: 'closed', id: 'pause' });
+    expect(s.top).toBeNull();
+  });
+});

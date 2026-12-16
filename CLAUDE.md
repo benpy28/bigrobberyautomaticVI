@@ -11,17 +11,21 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
 - URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
-  Settings menu (start / pause screen and the phone's Settings app; schema, defaults and validation pure in
+  Settings menu (title screen, pause menu and the phone's Settings app; schema, defaults and validation pure in
   `src/systems/settings.ts`, saved in localStorage) picks the preset: low = no shadows/AA, 0.8x resolution, shorter
   view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 =
   noon), `?weather=clear|fog|rain`
-- Settings menu tabs: Graphics (preset, render scale, view distance, shadows, AA, Ultra post toggles, FPS cap /
-  counter; rows marked "after a reload" need one), Camera & controls (sensitivities, invert Y, FOV, shake, stick
-  size), Keys (rebinding, keyboard only: `src/core/keymap.ts`, pure + `tests/keymap.test.ts`; the InputManager turns a
-  rebound key into the default code the game reads, a key in use swaps, HUD `<kbd>` prompts show the bound key; Esc,
-  Tab, digits and F keys are fixed; stored under `bra6-keys-v1`), Audio (mute, remembered and toggled by N; master /
-  effects / radio / ambience buses; the jukebox never changes your car radio's station), HUD, Content (blood Full / Reduced / Off: Off also hides
-  wounds and bullet holes on people; car holes stay). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
+- Settings menu (a `Screen` in the stack: one ✕ / Esc, the body scrolls; Q / E switch tabs) has five tabs, laid out
+  by `sectionLayout` (settings.ts, pure: `GROUPS`, each row's `group`; `tests/settings.test.ts` checks every visible
+  row shows exactly once): Graphics (preset, then Quality: render scale, view distance, shadows, AA; Ultra effects;
+  Performance: FPS cap / counter; rows marked "after a reload" need one), Controls (Camera: sensitivities, invert Y,
+  FOV, shake; Touch: stick size; Keys on desktop: rebinding, `src/core/keymap.ts`, pure + `tests/keymap.test.ts`; the
+  InputManager turns a rebound key into the default code the game reads, a key in use swaps, HUD `<kbd>` prompts show
+  the bound key; Esc, Tab, digits and F keys are fixed; stored under `bra6-keys-v1`; while it waits for a key the
+  menu `grabsKeys`), Audio (mute, remembered and toggled by N; master / effects / radio / ambience buses; the jukebox
+  never changes your car radio's station), Display (HUD: minimap, subtitles, place hints; Content: blood Full /
+  Reduced / Off: Off also hides wounds and bullet holes on people; car holes stay), Game (New save, behind a confirm;
+  the page stops saving before it reloads). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
 - Pointer-lock mouse deltas go through `src/core/mouseFilter.ts` (drops the bogus jumps Chromium sends after a lock,
   focus or visibility change, and lone spikes far above recent motion).
 - Browser console: `window.game.sim` / `window.game.view` for debugging
@@ -755,8 +759,17 @@ lives in the inventory screen (I / Tab).
   LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses) and the phone (live, does not pause:
   the player's decision; its arrows / Enter / Backspace / X / L never reach the game; Esc on desktop, which drops the
   pointer lock first, closes it instead of pausing; ✕ beside the handset). Opening the pause menu closes every
-  screen. Next steps move pause, settings, inventory and shops onto `Screen` + the stack (decided: Q no longer turns
-  shop pages, digits still buy). Open / close screens through the host (`game.screens`), never show / hide directly.
+  screen. Open / close screens through the host (`game.screens`), never show / hide directly.
+- **Menus** (step 2; styles `src/ui/menus.css`, screens in the `#menus` layer over the title): the **title screen**
+  (`#overlay`, stack id `title`, `stays`: Esc leaves it; only Settings / Controls open over it) is the logo, Play /
+  Continue, Settings, Controls (and Full screen on touch), no controls sheet. The **pause menu** (`pauseMenu.ts`, Esc /
+  the touch pause button; saves): Resume, then Map, Phone, Inventory, Settings, Controls, a one-line summary (cash,
+  stars or record tier, time, district: `menuText.ts` `pauseSummary`) and Title screen. Map / Settings / Controls open
+  over it and Esc returns to it; Phone and Inventory go back to the game with that screen up (the phone is live; its
+  key from the pause menu does the same). The **Controls** screen (`helpScreen.ts`) is built from the live bindings on
+  every open (`helpSheet`: every bindable action once, with its bound key; touch: the thumbs and buttons) plus the
+  police tips; `tests/menuText.test.ts`. A view's `key()` returning false leaves the browser's own handling (Tab
+  focus, Enter on a button); arrows move the focus in menus (`focusStep`). Next steps: inventory and shops.
 
 ## Guide and waypoints
 

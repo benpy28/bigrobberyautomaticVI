@@ -210,8 +210,9 @@ export class TouchControls {
     document.addEventListener(
       'touchmove',
       (e) => {
-        // The start screen (on very short screens), shop lists and the inventory's lists may scroll; nothing else does.
-        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .hud .shop, .inv-grid, .inv-panel')) e.preventDefault();
+        // The title screen (on very short screens), a menu screen's body (settings, controls), shop lists and
+        // the inventory's lists may scroll; nothing else does.
+        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .scr-l-panel .scr-body, .hud .shop, .inv-grid, .inv-panel')) e.preventDefault();
       },
       { passive: false },
     );
@@ -225,26 +226,18 @@ export class TouchControls {
     });
   }
 
-  /** Start screen: touch wording, look sensitivity, fullscreen + landscape on play. */
+  /** Title screen: fullscreen + landscape on play, a Full screen button (the thumbs' help: Controls). */
   private startScreen(): void {
     const play = document.getElementById('play');
-    if (play) {
-      play.textContent = 'TAP TO PLAY';
-      play.addEventListener('click', () => this.goFullscreen());
-    }
+    if (play) play.addEventListener('click', () => this.goFullscreen());
     const panel = document.querySelector('#overlay .panel');
     if (panel) {
-      const help = document.createElement('div');
-      help.className = 'touch-help';
-      help.innerHTML =
-        '<div><b>Left thumb</b> move · push to the edge to sprint · steer</div><div><b>Right thumb</b> drag to look · buttons appear when you can use them</div>';
-      panel.querySelector('.controls')?.after(help);
-      // (Look speed lives in Settings now: Camera & controls.)
       const row = panel.querySelector('#settings-btn')?.parentElement;
       if (row) {
         if (!isStandalone()) {
           const fs = document.createElement('button');
-          fs.className = 'small';
+          fs.type = 'button';
+          fs.className = 'ui-btn secondary';
           fs.textContent = 'Full screen';
           const hint = document.createElement('p');
           hint.className = 'fs-hint';
@@ -258,7 +251,8 @@ export class TouchControls {
               : 'On iPhone: tap <b>Share</b> (the square with the arrow) → <b>Add to Home Screen</b>, then start the game from the new icon. It runs full screen, no browser bars.';
             if (framed) {
               const open = document.createElement('button');
-              open.className = 'small';
+              open.type = 'button';
+              open.className = 'ui-btn secondary';
               open.textContent = 'Open on its own';
               open.addEventListener('click', () => window.open(location.href, '_blank'));
               hint.appendChild(document.createElement('br'));
@@ -266,7 +260,6 @@ export class TouchControls {
             }
             hint.hidden = false;
           });
-          row.appendChild(document.createTextNode(' '));
           row.appendChild(fs);
           row.after(hint);
         }

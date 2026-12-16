@@ -10,18 +10,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0);
 #game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
 #ui { position: fixed; inset: 0; pointer-events: none; }
 kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 255, 0.6); border-radius: 4px; background: rgba(255, 255, 255, 0.12); font: 600 12px var(--font); }
-
-/* ---------- Title / pause overlay ---------- */
-#overlay { position: fixed; inset: 0; display: flex; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain; background: radial-gradient(circle at 50% 30%, rgba(255, 47, 168, 0.25), rgba(11, 6, 24, 0.9) 70%); z-index: 10; }
-#overlay .panel { margin: auto; max-width: 640px; padding: 32px 40px; text-align: center; background: rgba(15, 8, 34, 0.75); border: 2px solid var(--pink); border-radius: 18px; box-shadow: 0 0 40px rgba(255, 47, 168, 0.45), inset 0 0 30px rgba(24, 240, 255, 0.08); }
-#overlay h1 { margin: 0 0 6px; font: italic 900 52px/0.95 var(--font); letter-spacing: 2px; color: #fff; text-shadow: 0 0 12px var(--pink), 0 0 30px var(--pink); }
-#overlay h1 span { color: var(--cyan); text-shadow: 0 0 12px var(--cyan), 0 0 30px var(--cyan); font-size: 40px; }
-#overlay .tag { opacity: 0.85; margin: 8px 0 16px; }
-#overlay .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; text-align: left; font-size: 14px; margin: 0 auto 14px; max-width: 520px; }
-#overlay .tip { font-size: 13px; opacity: 0.8; line-height: 1.45; }
-#overlay .stats { font-size: 13px; color: var(--gold); margin: 6px 0; min-height: 1em; }
-#overlay button { pointer-events: auto; margin-top: 10px; padding: 12px 34px; font: 900 18px var(--font); letter-spacing: 2px; color: #0b0618; background: linear-gradient(90deg, var(--pink), var(--cyan)); border: 0; border-radius: 999px; cursor: pointer; box-shadow: 0 0 24px rgba(255, 47, 168, 0.6); }
-#overlay button:hover { filter: brightness(1.15); }
+/* (The title screen, pause menu, settings and controls: src/ui/menus.css.) */
 
 /* ---------- HUD ---------- */
 .hud { position: absolute; inset: 0; }
@@ -125,48 +114,7 @@ kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 
 
 .speedo .gear { display: inline-block; margin-left: 8px; font: 800 18px var(--font); opacity: 0.7; vertical-align: top; }
 
-#overlay button.small { margin-top: 12px; padding: 6px 16px; font: 700 12px var(--font); letter-spacing: 1px; background: rgba(255, 255, 255, 0.12); color: #fff; box-shadow: none; border: 1px solid rgba(255, 255, 255, 0.35); }
 
-/* ---------- Settings (systems/settingsMenu.ts): one section at a time, rows a thumb can hit ---------- */
-#overlay .settings { width: min(680px, 100%); min-height: min(560px, 100%); text-align: left; padding: 22px 28px; display: flex; flex-direction: column; }
-#overlay .settings .st-body { flex: 1; }
-#overlay .settings[hidden], #overlay .panel[hidden] { display: none; }
-.settings .st-head { display: flex; align-items: center; justify-content: space-between; }
-.settings h2 { margin: 0; font: italic 900 28px var(--font); letter-spacing: 2px; color: #fff; text-shadow: 0 0 10px var(--pink); }
-#overlay .settings button { margin: 0; padding: 8px 14px; font: 700 13px var(--font); letter-spacing: 0.5px; color: #fff; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 999px; box-shadow: none; min-height: 36px; }
-#overlay .settings button.on { color: #0b0618; background: linear-gradient(90deg, var(--pink), var(--cyan)); border-color: transparent; }
-#overlay .settings .st-x { width: 40px; padding: 0; font-size: 16px; }
-.settings .st-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 6px; }
-.settings .st-body { display: flex; flex-direction: column; }
-.settings .st-row { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 2px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
-.settings .st-label { font: 600 15px var(--font); }
-.settings .st-label small { display: block; margin-top: 2px; font: 500 11px var(--font); opacity: 0.6; }
-.settings .st-ctl { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.settings .st-seg { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-#overlay .settings .st-toggle { min-width: 64px; }
-#overlay .settings .st-key { min-width: 96px; }
-.settings output { min-width: 52px; text-align: right; font: 700 13px var(--font); color: var(--gold); }
-.settings input[type='range'] { -webkit-appearance: none; appearance: none; width: 190px; height: 32px; background: transparent; touch-action: none; }
-.settings input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--cyan)); }
-.settings input[type='range']::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--cyan)); }
-.settings input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 24px; height: 24px; margin-top: -9px; border-radius: 50%; background: #fff; box-shadow: 0 0 10px rgba(24, 240, 255, 0.8); }
-.settings input[type='range']::-moz-range-thumb { width: 24px; height: 24px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 10px rgba(24, 240, 255, 0.8); }
-.settings input[type='range']:disabled { opacity: 0.35; }
-.settings .st-note { min-height: 1em; margin: 8px 0 0; font-size: 12px; color: #ffcf6a; }
-.settings .st-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-#overlay .settings .st-reload { color: #0b0618; background: var(--gold); border-color: transparent; }
-/* Phones (landscape): rows stack tighter, sliders shorter, tabs scroll sideways. */
-body.touch #overlay .settings { padding: 10px 16px; height: 100%; max-height: 100%; overflow: hidden; }
-body.touch #overlay .settings .st-body { min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-body.touch .settings .st-foot { margin-top: 4px; }
-body.touch .settings .st-note:empty { display: none; }
-body.touch .settings h2 { font-size: 20px; }
-body.touch .settings .st-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 8px 0 2px; }
-body.touch #overlay .settings .st-tab { flex-shrink: 0; }
-body.touch .settings .st-row { padding: 5px 2px; }
-body.touch .settings .st-label { font-size: 13px; }
-body.touch .settings input[type='range'] { width: 150px; height: 40px; }
-@media (max-width: 560px) { .settings .st-row { flex-wrap: wrap; } .settings .st-ctl { width: 100%; justify-content: flex-end; } }
 
 /* ---------- Phone ---------- */
 .phone { position: absolute; right: 24px; bottom: -600px; width: 260px; height: 480px; padding: 34px 12px 12px; border-radius: 36px; background: #0d0d12; box-shadow: 0 0 0 3px #2a2a33, 0 20px 50px rgba(0, 0, 0, 0.6); transition: bottom 0.28s ease; z-index: 5; }
@@ -250,16 +198,6 @@ body.touch .settings input[type='range'] { width: 150px; height: 40px; }
 /* Narrow screens: keep the subtitle clear of the minimap and speedometer by lifting it above them. */
 @media (max-width: 1000px) { .subtitle { bottom: 250px; max-width: 86vw; } }
 .fullmap { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 40; cursor: crosshair; pointer-events: auto; }
-
-/* Short screens (phones sideways, small laptop windows): compact start screen; it also scrolls. */
-@media (max-height: 560px) {
-  #overlay .panel { padding: 14px 22px; }
-  #overlay h1 { font-size: 30px; }
-  #overlay h1 span { font-size: 24px; }
-  #overlay .tag { font-size: 12px; margin: 4px 0 8px; }
-  #overlay .controls { font-size: 12px; gap: 3px 14px; }
-  #overlay .tip { display: none; }
-}
 
 /* Loading screen: shown while the city is built (first load and after a graphics change). */
 #loading { position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;

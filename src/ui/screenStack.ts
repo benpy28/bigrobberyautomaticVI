@@ -1,10 +1,10 @@
 /**
- * The screen stack (pure; tests/screenStack.test.ts). Every full screen (map, phone, later the pause menu,
- * settings, inventory, shops) is one entry here, and these rules are the same for all of them:
+ * The screen stack (pure; tests/screenStack.test.ts). Every full screen (title, pause menu, settings,
+ * controls, map, phone; later inventory and shops) is one entry here, and these rules are the same for all of them:
  *  - its own key toggles it (the key of its keymap action, so a rebound key works; or fixed codes like Tab);
  *    pressing it while another screen is on top opens it over that one (the map from the phone, say);
  *  - Esc always closes the TOP screen, never jumps to the pause menu while one is up; with none open it is
- *    "pause" (the caller decides what that means);
+ *    "pause" (the caller decides what that means); a screen that `stays` (the title screen) is left up;
  *  - closing a screen closes everything opened on top of it;
  *  - pausing is per screen (`pauses`): the game waits while any open screen pauses;
  *  - input capture (`capture`): 'all' = the game underneath gets no keys, mouse or taps at all (an empty
@@ -16,7 +16,7 @@
 import { emptyInput, type InputFrame } from '../core/input';
 import { physicalOf, type Bindings } from '../core/keymap';
 
-export type ScreenId = 'map' | 'phone' | 'inventory' | 'shop' | 'settings' | 'pause';
+export type ScreenId = 'title' | 'pause' | 'settings' | 'help' | 'map' | 'phone' | 'inventory' | 'shop';
 
 export type Capture = 'all' | 'own';
 
@@ -33,6 +33,8 @@ export interface ScreenSpec {
   capture: Capture;
   /** capture 'own': the keys it takes from the game while open. */
   ownKeys: readonly string[];
+  /** Esc doesn't close it (the title screen: the bottom of everything; Play leaves it). */
+  stays?: boolean;
 }
 
 /**
@@ -50,8 +52,14 @@ export const SCREEN_SPECS: Readonly<Record<ScreenId, ScreenSpec>> = {
   inventory: { id: 'inventory', actions: ['bag'], codes: ['Tab'], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
   // (decided: Q no longer turns shop pages, number keys still buy: step 4)
   shop: { id: 'shop', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
-  settings: { id: 'settings', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
+  // The title screen is the bottom of the stack while it's up: Esc leaves it be (Play / Continue leaves it);
+  // only Settings and Controls open over it (the caller's canOpen).
+  title: { id: 'title', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [], stays: true },
+  // Esc with nothing open opens it (the caller, on a 'pause' result); Esc on it resumes.
   pause: { id: 'pause', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
+  settings: { id: 'settings', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
+  // the controls sheet (from the pause menu and the title screen)
+  help: { id: 'help', actions: [], codes: [], pauses: true, freesPointer: true, capture: 'all', ownKeys: [] },
 };
 
 /** What a key press did. 'local': the top screen should handle it itself; 'pass': it goes to the game. */
@@ -151,6 +159,7 @@ export class ScreenStack {
     const top = this.top;
     if (code === 'Escape') {
       if (!top) return { kind: 'pause' };
+      if (this.specs.get(top)!.stays) return { kind: 'local', id: top };
       this.close(top);
       return { kind: 'closed', id: top };
     }

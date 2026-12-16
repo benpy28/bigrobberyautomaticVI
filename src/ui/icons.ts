@@ -60,6 +60,12 @@ export const ICONS = {
   key: { d: 'M8 9.5A4.5 4.5 0 1 0 8 18.5A4.5 4.5 0 1 0 8 9.5ZM11.2 10.8L20 2M17 5L19.5 7.5M14.5 7.5L16.5 9.5' },
   // two-finger drag (map pan)
   drag: { d: 'M12 3V21M3 12H21M12 3L9.5 5.5M12 3L14.5 5.5M12 21L9.5 18.5M12 21L14.5 18.5M3 12L5.5 9.5M3 12L5.5 14.5M21 12L18.5 9.5M21 12L18.5 14.5' },
+  // a keyboard: case, three rows of keys, the space bar (controls / help)
+  keyboard: { d: 'M2.5 6H21.5V18H2.5ZM6 9.5H7M9.5 9.5H10.5M13.5 9.5H14.5M17 9.5H18M7.5 12.5H8.5M11.5 12.5H12.5M15.5 12.5H16.5M7.5 15H16.5' },
+  // a door left by an arrow (back to the title screen)
+  exit: { d: 'M13 4H19V20H13M4 12H14M8 8L4 12L8 16' },
+  // a floppy disk (save)
+  save: { d: 'M4 4H17L20 7V20H4ZM8 4V9H15V4M7.5 20V14H16.5V20' },
 } satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

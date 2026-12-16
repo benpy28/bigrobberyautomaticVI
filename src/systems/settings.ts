@@ -50,12 +50,16 @@ export interface Settings {
   blood: Blood;
 }
 
-export type SectionId = 'graphics' | 'controls' | 'keys' | 'audio' | 'hud' | 'content';
+/** The menu's tabs. */
+export type SectionId = 'graphics' | 'controls' | 'audio' | 'display' | 'game';
+/** Headed groups inside a tab (rows with no group go into their tab's first group of rows). */
+export type GroupId = 'quality' | 'effects' | 'performance' | 'camera' | 'touch' | 'sound' | 'hud' | 'content';
 
 /** Where a row applies: every preset, Ultra only, or every preset but Ultra; touch screens only. */
 export interface Row {
   key: keyof Settings;
   section: SectionId;
+  group?: GroupId;
   label: string;
   /** One short line under the label (shown only where it matters). */
   hint?: string;
@@ -77,44 +81,74 @@ export interface Row {
 
 export const SECTIONS: readonly (readonly [SectionId, string])[] = [
   ['graphics', 'Graphics'],
-  ['controls', 'Camera & controls'],
-  ['keys', 'Keys'],
+  ['controls', 'Controls'],
   ['audio', 'Audio'],
-  ['hud', 'HUD'],
-  ['content', 'Content'],
+  ['display', 'Display'],
+  ['game', 'Game'],
+];
+
+/**
+ * What a group of the menu is: rows of the schema, or one of the menu's own pieces (the graphics preset,
+ * the key bindings, the save).
+ */
+export type GroupKind = 'rows' | 'preset' | 'keys' | 'save';
+
+export interface GroupSpec {
+  id: GroupId | 'preset' | 'keys' | 'save';
+  section: SectionId;
+  /** Heading ('' = none). */
+  label: string;
+  kind: GroupKind;
+  /** Keyboard only (the key bindings: not on touch screens). */
+  desktopOnly?: boolean;
+}
+
+/** Every tab's groups, top to bottom. */
+export const GROUPS: readonly GroupSpec[] = [
+  { id: 'preset', section: 'graphics', label: '', kind: 'preset' },
+  { id: 'quality', section: 'graphics', label: 'Quality', kind: 'rows' },
+  { id: 'effects', section: 'graphics', label: 'Ultra effects', kind: 'rows' },
+  { id: 'performance', section: 'graphics', label: 'Performance', kind: 'rows' },
+  { id: 'camera', section: 'controls', label: 'Camera', kind: 'rows' },
+  { id: 'touch', section: 'controls', label: 'Touch', kind: 'rows' },
+  { id: 'keys', section: 'controls', label: 'Keys', kind: 'keys', desktopOnly: true },
+  { id: 'sound', section: 'audio', label: '', kind: 'rows' },
+  { id: 'hud', section: 'display', label: 'HUD', kind: 'rows' },
+  { id: 'content', section: 'display', label: 'Content', kind: 'rows' },
+  { id: 'save', section: 'game', label: 'Save', kind: 'save' },
 ];
 
 export const SETTINGS_SCHEMA: readonly Row[] = [
-  { key: 'renderScale', section: 'graphics', label: 'Render scale', hint: 'Lower is faster, higher is sharper', kind: 'range', min: 0.5, max: 1.5, step: 0.05, unit: 'x' },
-  { key: 'viewDistance', section: 'graphics', label: 'View distance', kind: 'choice', options: [['near', 'Near'], ['normal', 'Normal'], ['far', 'Far']] },
-  { key: 'shadows', section: 'graphics', label: 'Shadows', kind: 'choice', options: [['auto', 'Preset'], ['off', 'Off'], ['low', 'Low'], ['high', 'High']], reload: true, notLow: true },
-  { key: 'antialias', section: 'graphics', label: 'Antialiasing', kind: 'toggle', reload: true },
-  { key: 'motionBlur', section: 'graphics', label: 'Motion blur', kind: 'toggle', ultraOnly: true },
-  { key: 'dof', section: 'graphics', label: 'Depth of field', hint: 'Cinematic mode (C)', kind: 'toggle', ultraOnly: true },
-  { key: 'bloom', section: 'graphics', label: 'Bloom & lens effects', kind: 'toggle', ultraOnly: true },
-  { key: 'grain', section: 'graphics', label: 'Film grain', kind: 'toggle', ultraOnly: true },
-  { key: 'fpsCap', section: 'graphics', label: 'Frame rate cap', kind: 'choice', options: [[0, 'Off'], [30, '30'], [60, '60'], [120, '120']] },
-  { key: 'fpsCounter', section: 'graphics', label: 'FPS counter', kind: 'toggle' },
+  { key: 'renderScale', section: 'graphics', group: 'quality', label: 'Render scale', hint: 'Lower is faster, higher is sharper', kind: 'range', min: 0.5, max: 1.5, step: 0.05, unit: 'x' },
+  { key: 'viewDistance', section: 'graphics', group: 'quality', label: 'View distance', kind: 'choice', options: [['near', 'Near'], ['normal', 'Normal'], ['far', 'Far']] },
+  { key: 'shadows', section: 'graphics', group: 'quality', label: 'Shadows', kind: 'choice', options: [['auto', 'Preset'], ['off', 'Off'], ['low', 'Low'], ['high', 'High']], reload: true, notLow: true },
+  { key: 'antialias', section: 'graphics', group: 'quality', label: 'Antialiasing', kind: 'toggle', reload: true },
+  { key: 'motionBlur', section: 'graphics', group: 'effects', label: 'Motion blur', kind: 'toggle', ultraOnly: true },
+  { key: 'dof', section: 'graphics', group: 'effects', label: 'Depth of field', hint: 'Cinematic mode (C)', kind: 'toggle', ultraOnly: true },
+  { key: 'bloom', section: 'graphics', group: 'effects', label: 'Bloom & lens effects', kind: 'toggle', ultraOnly: true },
+  { key: 'grain', section: 'graphics', group: 'effects', label: 'Film grain', kind: 'toggle', ultraOnly: true },
+  { key: 'fpsCap', section: 'graphics', group: 'performance', label: 'Frame rate cap', kind: 'choice', options: [[0, 'Off'], [30, '30'], [60, '60'], [120, '120']] },
+  { key: 'fpsCounter', section: 'graphics', group: 'performance', label: 'FPS counter', kind: 'toggle' },
 
-  { key: 'sensFoot', section: 'controls', label: 'Look sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
-  { key: 'sensAim', section: 'controls', label: 'Aiming sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
-  { key: 'sensDrive', section: 'controls', label: 'Driving camera sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
-  { key: 'invertY', section: 'controls', label: 'Invert look up / down', kind: 'toggle' },
-  { key: 'fov', section: 'controls', label: 'Field of view', kind: 'range', min: 55, max: 95, step: 1, unit: '°' },
-  { key: 'shake', section: 'controls', label: 'Camera shake', kind: 'range', min: 0, max: 1.5, step: 0.05, unit: '%' },
-  { key: 'touchStick', section: 'controls', label: 'Stick size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x', touchOnly: true },
+  { key: 'sensFoot', section: 'controls', group: 'camera', label: 'Look sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
+  { key: 'sensAim', section: 'controls', group: 'camera', label: 'Aiming sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
+  { key: 'sensDrive', section: 'controls', group: 'camera', label: 'Driving camera sensitivity', kind: 'range', min: 0.2, max: 3, step: 0.05, unit: 'x' },
+  { key: 'invertY', section: 'controls', group: 'camera', label: 'Invert look up / down', kind: 'toggle' },
+  { key: 'fov', section: 'controls', group: 'camera', label: 'Field of view', kind: 'range', min: 55, max: 95, step: 1, unit: '°' },
+  { key: 'shake', section: 'controls', group: 'camera', label: 'Camera shake', kind: 'range', min: 0, max: 1.5, step: 0.05, unit: '%' },
+  { key: 'touchStick', section: 'controls', group: 'touch', label: 'Stick size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x', touchOnly: true },
 
-  { key: 'muted', section: 'audio', label: 'Mute', hint: 'N in game', kind: 'toggle' },
-  { key: 'master', section: 'audio', label: 'Master volume', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
-  { key: 'effects', section: 'audio', label: 'Effects', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
-  { key: 'music', section: 'audio', label: 'Radio & music', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
-  { key: 'ambience', section: 'audio', label: 'City ambience', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
+  { key: 'muted', section: 'audio', group: 'sound', label: 'Mute', hint: 'N in game', kind: 'toggle' },
+  { key: 'master', section: 'audio', group: 'sound', label: 'Master volume', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
+  { key: 'effects', section: 'audio', group: 'sound', label: 'Effects', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
+  { key: 'music', section: 'audio', group: 'sound', label: 'Radio & music', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
+  { key: 'ambience', section: 'audio', group: 'sound', label: 'City ambience', kind: 'range', min: 0, max: 1, step: 0.05, unit: '%' },
 
-  { key: 'minimap', section: 'hud', label: 'Minimap size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x' },
-  { key: 'subtitles', section: 'hud', label: 'Subtitles', hint: 'What people say to you', kind: 'toggle' },
-  { key: 'hints', section: 'hud', label: 'Place hints', hint: 'A line the first time you pass a bait shop, a den...', kind: 'toggle' },
+  { key: 'minimap', section: 'display', group: 'hud', label: 'Minimap size', kind: 'range', min: 0.7, max: 1.4, step: 0.05, unit: 'x' },
+  { key: 'subtitles', section: 'display', group: 'hud', label: 'Subtitles', hint: 'What people say to you', kind: 'toggle' },
+  { key: 'hints', section: 'display', group: 'hud', label: 'Place hints', hint: 'A line the first time you pass a bait shop, a den...', kind: 'toggle' },
 
-  { key: 'blood', section: 'content', label: 'Blood', hint: 'Off also hides wounds on people', kind: 'choice', options: [['full', 'Full'], ['reduced', 'Reduced'], ['off', 'Off']] },
+  { key: 'blood', section: 'display', group: 'content', label: 'Blood', hint: 'Off also hides wounds on people', kind: 'choice', options: [['full', 'Full'], ['reduced', 'Reduced'], ['off', 'Off']] },
 ];
 
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
@@ -203,14 +237,46 @@ export interface MenuContext {
   touch: boolean;
 }
 
-/** The rows to show for this preset / device. */
-/** The tabs to show: key bindings only with a keyboard (not on touch screens). */
-export function visibleSections(c: MenuContext): (readonly [SectionId, string])[] {
-  return SECTIONS.filter(([id]) => id !== 'keys' || !c.touch);
+/** The tabs to show (the same five everywhere; the key bindings are a group of Controls, desktop only). */
+export function visibleSections(_c?: MenuContext): (readonly [SectionId, string])[] {
+  return [...SECTIONS];
 }
 
+/** Is this row shown for this preset / device? */
+export function rowVisible(r: Row, c: MenuContext): boolean {
+  return (!r.ultraOnly || c.ultra) && (!r.notLow || !c.low) && (!r.touchOnly || c.touch);
+}
+
+/** The rows of a tab shown for this preset / device. */
 export function visibleRows(section: SectionId, c: MenuContext): Row[] {
-  return SETTINGS_SCHEMA.filter((r) => r.section === section && (!r.ultraOnly || c.ultra) && (!r.notLow || !c.low) && (!r.touchOnly || c.touch));
+  return SETTINGS_SCHEMA.filter((r) => r.section === section && rowVisible(r, c));
+}
+
+/** The group a row is drawn in: its own, else its tab's first group of rows. */
+export function groupOf(r: Row): string {
+  if (r.group && GROUPS.some((g) => g.id === r.group && g.section === r.section)) return r.group;
+  return GROUPS.find((g) => g.section === r.section && g.kind === 'rows')?.id ?? r.section;
+}
+
+export interface LayoutGroup {
+  spec: GroupSpec;
+  rows: Row[];
+}
+
+/**
+ * A tab as the menu draws it: its groups in order, each with its visible rows (a group of rows with none
+ * shown here is left out; the key bindings only with a keyboard).
+ */
+export function sectionLayout(section: SectionId, c: MenuContext): LayoutGroup[] {
+  const rows = visibleRows(section, c);
+  const out: LayoutGroup[] = [];
+  for (const g of GROUPS) {
+    if (g.section !== section || (g.desktopOnly && c.touch)) continue;
+    const mine = g.kind === 'rows' ? rows.filter((r) => groupOf(r) === g.id) : [];
+    if (g.kind === 'rows' && !mine.length) continue;
+    out.push({ spec: g, rows: mine });
+  }
+  return out;
 }
 
 /** Does changing this row need a reload here? (Ultra's antialiasing is its TAA: live.) */

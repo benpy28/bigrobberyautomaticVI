@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BINDABLE, bindableCode, bindKey, keyLabel, physicalOf, promptKey, remapTable, sanitizeBindings } from '../src/core/keymap';
-import { DEFAULT_SETTINGS, parseSettings, serializeSettings, visibleSections } from '../src/systems/settings';
+import { DEFAULT_SETTINGS, parseSettings, sectionLayout, serializeSettings } from '../src/systems/settings';
 
 describe('key rebinding', () => {
   it('defaults: every action on its own key, nothing remapped', () => {
@@ -61,14 +61,15 @@ describe('key rebinding', () => {
   });
 });
 
-describe('settings: mute is remembered, Keys tab only with a keyboard', () => {
+describe('settings: mute is remembered, the Keys group only with a keyboard', () => {
   it('mute round-trips', () => {
     expect(DEFAULT_SETTINGS.muted).toBe(false);
     const s = parseSettings(serializeSettings({ ...DEFAULT_SETTINGS, muted: true }));
     expect(s.muted).toBe(true);
   });
-  it('no Keys tab on touch', () => {
-    expect(visibleSections({ ultra: false, low: false, touch: false }).some(([id]) => id === 'keys')).toBe(true);
-    expect(visibleSections({ ultra: false, low: false, touch: true }).some(([id]) => id === 'keys')).toBe(false);
+  it('Keys sit inside Controls on desktop, not on touch', () => {
+    const keys = (touch: boolean) => sectionLayout('controls', { ultra: false, low: false, touch }).some((g) => g.spec.kind === 'keys');
+    expect(keys(false)).toBe(true);
+    expect(keys(true)).toBe(false);
   });
 });

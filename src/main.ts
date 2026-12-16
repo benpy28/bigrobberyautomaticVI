@@ -6,6 +6,7 @@ import { activeKeys, KEYS_KEY, sanitizeBindings, type Bindings } from './core/ke
 // Design tokens and the shared screen look first (src/ui/), then the game's own styles on top of them.
 import './ui/tokens.css';
 import './ui/screen.css';
+import './ui/menus.css';
 import './style.css';
 import { Simulation } from './game/simulation';
 import { InputManager } from './core/input';
@@ -33,6 +34,9 @@ import { SettingsMenu } from './systems/settingsMenu';
 import { Screen } from './ui/screen';
 import { ScreenHost } from './ui/screenHost';
 import { SCREEN_SPECS, screenFrame } from './ui/screenStack';
+import { PauseMenu, type PauseAction } from './ui/pauseMenu';
+import { HelpScreen } from './ui/helpScreen';
+import { THREAT_TIERS, threatLevel } from './systems/record';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -47,7 +51,10 @@ const canvas = document.getElementById('game') as HTMLCanvasElement;
 const ui = document.getElementById('ui')!;
 const overlay = document.getElementById('overlay')!;
 const playBtn = document.getElementById('play')!;
-const statsEl = document.getElementById('stats')!;
+// The menus' screens (pause, settings, controls, the city map) sit in their own layer over the title screen.
+const menus = document.createElement('div');
+menus.id = 'menus';
+document.body.appendChild(menus);
 
 const touchDevice = detectTouch();
 // Player settings (systems/settings.ts): view, feel and sound only, never the simulation.
@@ -118,10 +125,17 @@ const toggleInventory = () => {
   if (inventory.open) {
     screens.close('phone');
     if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (!touch.enabled && !paused) lockPointer();
+  } else if (!touch.enabled && !menuUp()) lockPointer();
 };
-/** Take the mouse back (a request outside a click / key press is refused: then a click on the game does it). */
+/** The title screen or the pause menu is up (the game waits under them and under what opened from them). */
+const menuUp = () => screens.stack.isOpen('title') || screens.stack.isOpen('pause');
+/**
+ * Take the mouse back (a request outside a click / key press is refused: then a click on the game does it).
+ * Never inside an Esc press: the browser takes that lock straight back, which read as "pause" (Esc closing the
+ * pause menu or the inventory reopened the pause menu).
+ */
 function lockPointer(): void {
+  if (screens.handlingKey === 'Escape') return;
   const p = canvas.requestPointerLock?.() as unknown;
   if (p instanceof Promise) p.catch(() => {});
 }
@@ -131,7 +145,7 @@ const touch = new TouchControls({
   sim, input,
   mapEl: () => hud.fullMap.el,
   mapOpen: () => hud.fullMap.open,
-  pause: () => showOverlay(true),
+  pause: () => openPause(),
   unlockAudio: () => audio.start(),
 });
 // Screens (src/ui/): one stack with one set of rules (Esc closes the top one, each one's key toggles it,
@@ -144,7 +158,7 @@ const toggleLegend = () => {
   fullMap.legend = !fullMap.legend;
   mapScreen.renderHints();
 };
-const mapScreen = new Screen(ui, {
+const mapScreen = new Screen(menus, {
   id: 'map',
   title: 'City map',
   layout: 'full',
@@ -158,52 +172,6 @@ const mapScreen = new Screen(ui, {
   ],
 });
 mapScreen.body.appendChild(fullMap.el);
-const screens = new ScreenHost([
-  {
-    spec: SCREEN_SPECS.map,
-    view: {
-      frame: mapScreen,
-      show: () => {
-        mapScreen.show();
-        if (!fullMap.open) fullMap.toggle();
-      },
-      hide: () => {
-        mapScreen.hide();
-        if (fullMap.open) fullMap.toggle();
-      },
-      key: (code) => {
-        if (code === 'KeyL') toggleLegend();
-        if (code === 'KeyC') fullMap.centre();
-      },
-    },
-  },
-  {
-    spec: SCREEN_SPECS.phone,
-    view: {
-      show: () => {
-        if (!phone.open) phone.toggle();
-      },
-      hide: () => {
-        if (phone.open) phone.toggle();
-      },
-      key: (code) => phone.key(code),
-    },
-  },
-], touch.enabled);
-phone.onClose = () => screens.close('phone');
-phone.onOpen = () => screens.open('phone');
-screens.stack.canOpen = () => !paused && !inventory.open;
-screens.onChange = (_opened, closed) => {
-  // Nothing pressed while a screen was up (or that opened / closed it) reaches the game.
-  input.clearPressed();
-  input.phoneOpen = phone.open;
-  if (screens.stack.freesPointer) {
-    if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (closed.length && !touch.enabled && !paused && !inventory.open && document.pointerLockElement !== canvas) lockPointer();
-};
-screens.onPause = () => {
-  if (!paused) showOverlay(true);
-};
 // First-time place hints ("A bait & tackle shop... Guide on your phone"): Settings > HUD switches them off.
 const hints = new GuideHints((() => {
   try {
@@ -239,9 +207,11 @@ try {
 } catch {
   /* corrupt or blocked storage: start fresh */
 }
+// Set by New save: the page is about to reload, nothing may write the old game back (pagehide saves).
+let wiped = false;
 const save = () => {
   // No saving while wanted (or dead, or holding hot money): the last clean save stands.
-  if (!sim.canSave()) return;
+  if (wiped || !sim.canSave()) return;
   try {
     storage?.setItem(SAVE_KEY, JSON.stringify(sim.exportSave()));
   } catch {
@@ -260,9 +230,8 @@ if (quality === 'ultra') {
     if (ui) ui.style.visibility = view.cinematic ? 'hidden' : '';
   });
 }
-// The settings menu (start / pause screen, the phone's Settings app). The graphics preset needs a
-// reload (antialiasing is fixed when the renderer is made); its crash notices stay on the start panel.
-const mainPanel = overlay.querySelector('.panel') as HTMLElement;
+// The settings menu (title screen, pause menu, the phone's Settings app). The graphics preset needs a
+// reload (antialiasing is fixed when the renderer is made); its crash notices stay on the title screen.
 const settingsBtn = document.getElementById('settings-btn');
 const onTouch = touchDevice || touch.enabled;
 const warn = document.createElement('p');
@@ -317,7 +286,7 @@ function settingsMenuSet(s: Settings): void {
 }
 let confirmUltra = false;
 const presetIds: Preset[] = onTouch ? ['phone', 'low', 'high', 'ultra'] : ['low', 'high', 'ultra'];
-const settingsMenu = new SettingsMenu(overlay, {
+const settingsMenu = new SettingsMenu(menus, {
   ctx: { ultra: quality === 'ultra', low: quality === 'low', touch: onTouch },
   get: () => settings,
   set: (s) => settingsMenuSet(s),
@@ -343,37 +312,157 @@ const settingsMenu = new SettingsMenu(overlay, {
     reloadClean();
   },
   keys: { get: () => activeKeys.b, set: (b) => setBindings(b, true) },
+  // Settings > Game > New save (behind its confirm): no more saving from this page, wipe, start over.
+  newSave: () => {
+    wiped = true;
+    try {
+      storage?.removeItem(SAVE_KEY);
+    } catch {
+      /* ignore */
+    }
+    location.reload();
+  },
 });
-settingsMenu.onClose = () => {
-  mainPanel.hidden = false;
-};
-const openSettings = () => {
-  mainPanel.hidden = true;
-  settingsMenu.show();
-};
-settingsBtn?.addEventListener('click', openSettings);
-phone.onSettings = () => {
-  showOverlay(true);
-  if (document.pointerLockElement) document.exitPointerLock();
-  openSettings();
-};
-const newSaveBtn = document.getElementById('newsave');
-let confirmNew = false;
-newSaveBtn?.addEventListener('click', () => {
-  if (!confirmNew) {
-    confirmNew = true;
-    newSaveBtn.textContent = 'Click again to wipe everything';
-    return;
-  }
-  try {
-    storage?.removeItem(SAVE_KEY);
-  } catch {
-    /* ignore */
-  }
-  location.reload();
+// Pause menu (Esc, the pause button on touch) and the Controls sheet (built from the live key bindings).
+const pauseMenu = new PauseMenu(
+  menus,
+  () => ({
+    cash: sim.cash,
+    stars: sim.wanted.stars,
+    record: THREAT_TIERS[threatLevel(sim.record)].name,
+    clock: view.timeOfDay,
+    district: sim.city.districtAt(sim.px, sim.pz).name,
+  }),
+  (a) => pauseAction(a),
+);
+const helpScreen = new HelpScreen(menus, {
+  touch: onTouch,
+  ultra: quality === 'ultra',
+  openSettings: () => {
+    if (screens.open('settings')) settingsMenu.frame.setTab('controls');
+  },
 });
+const screens = new ScreenHost([
+  {
+    spec: SCREEN_SPECS.map,
+    view: {
+      frame: mapScreen,
+      show: () => {
+        mapScreen.show();
+        if (!fullMap.open) fullMap.toggle();
+      },
+      hide: () => {
+        mapScreen.hide();
+        if (fullMap.open) fullMap.toggle();
+      },
+      key: (code) => {
+        if (code === 'KeyL') toggleLegend();
+        if (code === 'KeyC') fullMap.centre();
+      },
+    },
+  },
+  {
+    spec: SCREEN_SPECS.phone,
+    view: {
+      show: () => {
+        if (!phone.open) phone.toggle();
+      },
+      hide: () => {
+        if (phone.open) phone.toggle();
+      },
+      key: (code) => phone.key(code),
+    },
+  },
+  { spec: SCREEN_SPECS.pause, view: pauseMenu },
+  { spec: SCREEN_SPECS.settings, view: settingsMenu },
+  { spec: SCREEN_SPECS.help, view: helpScreen },
+  {
+    spec: SCREEN_SPECS.title,
+    view: {
+      show: () => {
+        overlay.style.display = 'flex';
+        playBtn.textContent = sim.time > 1 ? 'Continue' : 'Play';
+      },
+      hide: () => {
+        overlay.style.display = 'none';
+      },
+      key: (code) => {
+        // Enter / Space with nothing else focused: play.
+        const f = document.activeElement as HTMLElement | null;
+        if ((code === 'Enter' || code === 'Space') && !(f && f.tagName === 'BUTTON' && overlay.contains(f))) {
+          playBtn.click();
+          return;
+        }
+        return false;
+      },
+    },
+  },
+], touch.enabled);
+phone.onClose = () => screens.close('phone');
+phone.onOpen = () => screens.open('phone');
+// Over the title screen only Settings and Controls open; the phone is live, so from the pause menu it opens
+// as you go back to the game (PauseMenu.key / its Phone button), not over the menu.
+screens.stack.canOpen = (id) => {
+  if (inventory.open) return false;
+  if (screens.stack.isOpen('title')) return id === 'settings' || id === 'help';
+  if (screens.stack.isOpen('pause')) return id !== 'phone' && id !== 'title';
+  return true;
+};
+screens.onChange = (_opened, closed) => {
+  // Nothing pressed while a screen was up (or that opened / closed it) reaches the game.
+  input.clearPressed();
+  input.phoneOpen = phone.open;
+  if (screens.stack.freesPointer) {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  } else if (closed.length && !touch.enabled && !inventory.open && document.pointerLockElement !== canvas) lockPointer();
+};
+// Esc with nothing open (the pointer lock's release on desktop does the same: pointerlockchange below).
+screens.onPause = () => {
+  if (inventory.open) toggleInventory();
+  else openPause();
+};
 
-let paused = true;
+settingsBtn?.addEventListener('click', () => screens.open('settings'));
+document.getElementById('help-btn')?.addEventListener('click', () => screens.open('help'));
+/** Esc in play: the pause menu over the game alone (every other screen closes first). Saves. */
+function openPause(): void {
+  if (menuUp()) return;
+  if (inventory.open) toggleInventory();
+  screens.stack.closeAll();
+  screens.open('pause');
+  save();
+}
+function pauseAction(a: PauseAction): void {
+  switch (a) {
+    case 'resume':
+      screens.close('pause');
+      break;
+    case 'map':
+    case 'settings':
+    case 'help':
+      screens.open(a);
+      break;
+    case 'phone':
+      // The phone is live: back to the game with it up.
+      screens.close('pause');
+      screens.open('phone');
+      break;
+    case 'inventory':
+      // Inventory first (it frees the mouse), then the menu goes: no pointer lock asked for in between.
+      toggleInventory();
+      screens.close('pause');
+      break;
+    case 'title':
+      screens.stack.closeAll();
+      screens.open('title');
+      save();
+      break;
+  }
+}
+phone.onSettings = () => {
+  openPause();
+  screens.open('settings');
+};
 let errorShown = false;
 const reportError = (err: unknown) => {
   console.error(err);
@@ -412,38 +501,27 @@ const stepper = new FixedStepper((dt) => {
   }
 }, STEP);
 
-const showOverlay = (show: boolean) => {
-  overlay.style.display = show ? 'flex' : 'none';
-  paused = show;
-  if (show) {
-    // The pause menu goes over the game alone: every screen closes (never the phone left up under it).
-    screens.stack.closeAll();
-    const s = sim.stats;
-    statsEl.innerHTML =
-      sim.time > 1
-        ? `Cash $${sim.cash.toLocaleString()} · Robberies ${s.robberies} · Mugged ${s.mugged} · Safes ${s.safes} · Cars jacked ${s.carsJacked} · Kills ${s.kills} · Max ★${s.maxStars}`
-        : '';
-    playBtn.textContent = sim.time > 1 ? 'RESUME' : touch.enabled ? 'TAP TO PLAY' : 'CLICK TO PLAY';
-    save();
-  }
-};
-
 playBtn.addEventListener('click', () => {
   audio.start();
-  if (!touch.enabled) canvas.requestPointerLock?.(); // touch screens have no pointer lock: the pause button stops play
-  showOverlay(false);
+  // (touch screens have no pointer lock: the pause button stops play; the click's gesture takes the lock)
+  screens.close('title');
 });
 document.addEventListener('pointerlockchange', () => {
-  // (the inventory and the map let the mouse go on purpose)
-  if (document.pointerLockElement === canvas || inventory.open || screens.stack.freesPointer) return;
+  // (the inventory and the open screens let the mouse go on purpose: a lock granted late, after one opened, goes)
+  if (document.pointerLockElement === canvas) {
+    if (inventory.open || screens.stack.freesPointer) document.exitPointerLock?.();
+    return;
+  }
+  if (inventory.open || screens.stack.freesPointer) return;
   // Esc on desktop drops the pointer lock before the page sees the key: with a live screen up (the phone)
-  // it closes that screen, as Esc does everywhere; leaving the window pauses.
+  // it closes that screen, as Esc does everywhere; otherwise (and leaving the window) it pauses.
   if (screens.stack.top && document.hasFocus() && !document.hidden) screens.close();
-  else showOverlay(true);
+  else openPause();
 });
 
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
-if (params.has('autoplay')) showOverlay(false);
+if (params.has('autoplay')) overlay.style.display = 'none';
+else screens.open('title');
 if (params.has('time')) sim.clock = Number(params.get('time')) % 1;
 const wq = params.get('weather');
 if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
@@ -487,7 +565,7 @@ let coverShown = 0;
 const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   debug.begin();
   if (shownMark < SHOWN_MARKS.length && frameDt > 0 && frameDt < 1 && (shownFor += frameDt) >= SHOWN_MARKS[shownMark]) {
-    crumb('play', { detail: `${SHOWN_MARKS[shownMark++]} s on screen${paused ? ' (menu)' : ''}` });
+    crumb('play', { detail: `${SHOWN_MARKS[shownMark++]} s on screen${menuUp() ? ' (menu)' : ''}` });
   }
   if (!loaderHidden) {
     loaderHidden = true;
@@ -505,7 +583,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
       }, 320);
     });
   }
-  if (!bootCleared && !paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= BOOT_OK_AFTER) {
+  if (!bootCleared && !screens.stack.paused && frameDt > 0 && frameDt < 1 && (playedFor += frameDt) >= BOOT_OK_AFTER) {
     // Played for a while: this setting works here.
     bootCleared = true;
     crumb('ok', { detail: `${BOOT_OK_AFTER} s played` });
@@ -533,8 +611,8 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   // Screen keys tapped on touch (the sys buttons): the same toggles as the keyboard's (ui/screenHost.ts).
   if (input.consumePressed('KeyM')) screens.toggle('map');
   const invKey = input.consumePressed('KeyI') || input.consumePressed('Tab');
-  if (inventory.open && (paused || invKey || input.consumePressed('Escape'))) toggleInventory();
-  else if (!paused && !fullMap.open && invKey) toggleInventory();
+  if (inventory.open && (menuUp() || invKey || input.consumePressed('Escape'))) toggleInventory();
+  else if (!screens.stack.paused && invKey) toggleInventory();
   if (screens.stack.capture === 'all') {
     // Full map: the mouse moves the map instead of the camera; nothing else reaches the game.
     if (fullMap.open) {
@@ -548,7 +626,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   } else if (inventory.open) {
     inventory.update();
     input.consumePressed('KeyP');
-  } else if (!paused && !screens.stack.paused) {
+  } else if (!screens.stack.paused) {
     view.look(m.dx, m.dy);
     if (input.consumePressed('KeyN')) settingsMenuSet({ ...settings, muted: !settings.muted });
     if (input.consumePressed('KeyP')) screens.toggle('phone');
@@ -561,7 +639,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
   prof.mark('view');
-  const frozen = paused || screens.stack.paused || inventory.open;
+  const frozen = screens.stack.paused || inventory.open;
   view.render(frozen ? 0 : frameDt, aiming, frozen ? 1 : alpha);
   // Respawn cut: black over the jump while the new surroundings are built (renderer's respawnCover.ts).
   const cov = view.cover;

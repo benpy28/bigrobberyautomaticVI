@@ -133,3 +133,28 @@ export function hintBar(hints: readonly Hint[], touch: boolean): HTMLElement {
 export function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 }
+
+/** Arrow keys in a menu: move the focus to the next / previous enabled button inside `root` (wraps). */
+export function focusStep(root: HTMLElement, d: number): void {
+  const list = [...root.querySelectorAll<HTMLElement>('button:not([disabled]):not([hidden])')].filter((b) => b.offsetParent !== null);
+  if (!list.length) return;
+  const i = list.indexOf(document.activeElement as HTMLElement);
+  const next = i < 0 ? (d > 0 ? 0 : list.length - 1) : (i + d + list.length) % list.length;
+  list[next].focus();
+}
+
+/** A small headed group in a screen's body ('' = no heading). */
+export function section(title: string, cls = ''): { el: HTMLElement; body: HTMLElement } {
+  const el = document.createElement('section');
+  el.className = `ui-sec ${cls}`.trim();
+  if (title) {
+    const h = document.createElement('h3');
+    h.className = 'ui-sec-title';
+    h.textContent = title;
+    el.appendChild(h);
+  }
+  const body = document.createElement('div');
+  body.className = 'ui-sec-body';
+  el.appendChild(body);
+  return { el, body };
+}
