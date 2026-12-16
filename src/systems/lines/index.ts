@@ -5,9 +5,10 @@ import { BANK as roles } from './roles';
 import * as exchanges from './exchanges';
 import { BANK as wildcards, EXCHANGES as wildTalk } from './wildcards';
 import { BANK as extra } from './extra';
+import { tagCrimes } from './crimeTags';
 
 /** Every bank: sets under the same key from several files are combined by the picker. */
-export const BANKS: Bank[] = [civTalk, civSituation, roles, exchanges.BANK, wildcards, extra];
+export const BANKS: Bank[] = [civTalk, civSituation, roles, exchanges.BANK, wildcards, extra].map(tagCrimes);
 /** NPC-to-NPC talk: the topics of every file combined. */
 export const EXCHANGES: ExchangeBank = mergeTopics(exchanges.EXCHANGES, wildTalk);
 

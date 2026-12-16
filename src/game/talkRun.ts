@@ -96,7 +96,7 @@ export const SCAN = 0.35;
 /** After a line ends: this long before a reaction bark (s). */
 export const REACT_GAP = 2.2;
 /** After a line ends: this long (and a random extra) before an ambient one (s). */
-export const AMBIENT_GAP = 7;
+export const AMBIENT_GAP = 5;
 /** One person barks at most this often (s). */
 export const PERSON_GAP = 22;
 /** The same key from anyone at most this often (s). */
@@ -106,7 +106,7 @@ export const APPROACH_ROLL = 0.04;
 /** A driver yelling at you in the road: at most one this often (s). */
 export const HONK_YELL_GAP = 30;
 /** Overheard talk: the pair stands within this of each other (m), and you within this of them. */
-const PAIR_R = 3.2;
+const PAIR_R = 4.5;
 const PAIR_NEAR = 15;
 /** An exchange stops if you go this far off (m). */
 const PAIR_LOST = 26;
@@ -603,10 +603,12 @@ export class TalkRun {
     const r = this.rng.next();
     // (wildcards walk up to strangers three times as often)
     const ap = wildNear ? 3 * APPROACH_ROLL : APPROACH_ROLL;
-    if (r < ap) this.tryApproach();
-    else if (r < ap + 0.03) this.tryRemark();
-    else if (r < ap + 0.045) this.tryRadio();
-    else if (r < ap + 0.1) this.tryExchange();
+    // The picked kind first; if nobody fits it, the others in turn (a street with no one
+    // walking your way may still have two people talking or a police radio).
+    if (r < ap) this.tryApproach() || this.tryExchange() || this.tryRemark() || this.tryRadio();
+    else if (r < ap + 0.04) this.tryRemark() || this.tryExchange() || this.tryRadio();
+    else if (r < ap + 0.06) this.tryRadio() || this.tryExchange() || this.tryRemark();
+    else if (r < ap + 0.16) this.tryExchange() || this.tryRemark() || this.tryRadio();
   }
 
   private keyFree(k: string): boolean {
@@ -726,7 +728,7 @@ export class TalkRun {
     }
     // Nobody in pairs: someone on their own on the phone.
     for (const a of near) {
-      if (!this.free(a) || a.mode !== 'idle' || !this.rng.chance(0.3)) continue;
+      if (!this.free(a) || a.mode !== 'idle' || !this.rng.chance(0.12)) continue;
       if (this.startExchange(a, a, 'phone')) return true;
     }
     return false;
