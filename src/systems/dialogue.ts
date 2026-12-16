@@ -439,7 +439,7 @@ const TIPS = [
   'Police come out of the stations. Precinct 6 is downtown. They never just appear.',
   'Store clerks press the alarm if you rob them, but it takes them a moment.',
   'Every corner store has a gas pump out front. Hold the nozzle till it clicks.',
-  'Want somewhere to sleep it off? Apartments go up for sale on the Homes app.',
+  'Want somewhere to sleep it off? Apartments go up for sale on your phone, under Money.',
   'Office buildings keep cash in safes upstairs. Not that you heard it from me.',
   'Cameras inside stores send footage to the police. Shoot the camera first, or so I hear.',
   'Cops remember faces for a while after a chase. A disguise from the store helps.',

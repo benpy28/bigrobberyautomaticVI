@@ -47,7 +47,7 @@ describe('tracking: what you picked last wins', () => {
     sim.heists.cased.add(t.kind);
     // No tool: the phone, named (no place to go: a small pin on the safe, no beam, no distance).
     const prep = trackedStep(sim, `heist:${i}`)!;
-    expect(prep.label).toMatch(/cased\. Next: phone \(P\) > Plans > buy a safe drill or a thermal charge$/);
+    expect(prep.label).toMatch(/cased\. Next: phone \(P\) > Work > Plans > buy a safe drill or a thermal charge$/);
     expect(prep).toMatchObject({ x: t.safeX, z: t.safeZ, marker: false, subtle: true });
     sim.receiveItem('drill', 1);
     const step = trackedStep(sim, `heist:${i}`)!;
@@ -83,7 +83,7 @@ describe('tracking: what you picked last wins', () => {
     for (let k = 0; k < 60 * 120 && !sim.heists.cased.has(t.kind); k++) sim.step(emptyInput(), 1 / 60);
     expect(sim.heists.cased.has(t.kind)).toBe(true);
     expect(sim.waypoint?.ref).toBe(`heist:${i}`);
-    expect(sim.objectiveLine()).toMatch(/Next: phone \(P\) > Plans/);
+    expect(sim.objectiveLine()).toMatch(/Next: phone \(P\) > Work > Plans/);
     expect(mapTarget(sim)).toMatchObject({ x: t.safeX, z: t.safeZ });
     // Buying the drill in Plans: the next line is the safe, with its distance.
     sim.cash = 10000;

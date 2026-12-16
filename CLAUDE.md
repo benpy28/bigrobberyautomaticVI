@@ -11,7 +11,7 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
 - URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
-  Settings menu (title screen, pause menu and the phone's Settings app; schema, defaults and validation pure in
+  Settings menu (title screen, pause menu and the gear on the phone's top bar; schema, defaults and validation pure in
   `src/systems/settings.ts`, saved in localStorage) picks the preset: low = no shadows/AA, 0.8x resolution, shorter
   view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 =
   noon), `?weather=clear|fog|rain`
@@ -128,8 +128,9 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
 - Left thumb: floating stick (rim = sprint; driving: steer, push well up/down = gas/brake). Right thumb: drag to look,
   FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
   RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
-  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, phone apps (tap, tap again to
-  confirm, swipe) and the full map (drag, pinch, ✕) are tappable (44 px rows; the locker menu lists its guns first and
+  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, the phone (tap an app or a tab; tap a
+  row, tap again to confirm; swipe sideways for tabs; on touch it is centred, full height and never scaled, 12 px text
+  floor, 44 px rows, back and ✕ in its top bar) and the full map (drag, pinch, ✕) are tappable (44 px rows; the locker menu lists its guns first and
   has an "Open the locker" row = the inventory screen). Inventory screen on touch (`inventoryUi.ts`, pointer events
   only, rule pure in `inventoryTap.ts` + `tests/inventoryTap.test.ts`): tap-tap: tap a thing, then a key (full or empty),
   the Backpack or the Locker / Home stash column (lit up); lists swipe-scroll, a sideways drag still drags; fills the
@@ -656,7 +657,7 @@ into the locker. Stashes (no weight limit, duplicates kept): the locker, the sam
 `player.locker`, items `player.lockerItems`), and home, the same in every home you own (`player.home`);
 `sim.stashHere()` is the one you're inside. The old locker menu still works (T at the locker, Q picks a gun, a
 number key puts it on that key / with nothing picked puts that key's gun away: `stashSlot` / `takeFromLocker`).
-Inventory screen (`inventoryUi.ts`): I or Tab (the phone's Bag app, a bag button on touch), pauses like the full
+Inventory screen (`inventoryUi.ts`): I or Tab (a bag button on touch), pauses like the full
 map and frees the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
 the stash or back, 1-9 puts the selection on that key, Use / Store / Take / Drop (a dropped gun lands at your
 feet). All changes go through `sim.inventoryOp` (also `PlayerAction` `inv`). Arrest confiscates every gun on your
@@ -736,6 +737,16 @@ map (`fullmap.ts`: pauses the game and lets the mouse go, drag pans, wheel zooms
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
 lives in the inventory screen (I / Tab).
 
+**The phone** (`src/systems/phone/`: `phone.ts` shell + one file per app; the registry `apps.ts` is pure,
+`tests/phoneApps.test.ts`): six apps on a 2 x 3 home screen, merged ones with tabs: Guide; Work (Gigs, Contacts =
+`contactRows`, Plans = `planRows`); Money (Bank, Homes); Record (Record with the reputation tier, Stats); News
+(Headlines, Loopr); Arcade (Rail Dash). No Bag (the inventory is I / Tab / the bag button) and no Settings app (the
+gear in the phone's top bar opens it). `OLD_APP_HOME` says where each of the 13 old apps went; name a place in the
+phone as "Phone > Work > Gigs" (`phonePath`): the test fails on any "Phone > X" path that isn't a real app / tab
+and on "<old app> app" in strings. Keys: home: arrows + Enter; in an app ↑↓ rows, Enter, ←→ tabs (← on the first
+tab: home), Backspace home, X cancels a gig, L likes. The tracked Contacts / Plans row is pinned on top
+(`pinTracked`). Styles `phone/phone.css` on the tokens. It stays LIVE (the game runs; the player's decision).
+
 **HUD layout** (`hud.ts` + `hud.css`; touch sizes in `touch.css`'s HUD block): every piece sits in a zone from
 `src/systems/hudLayout.ts` (pure; hud.ts writes the rects inline on resize / touch / wheel / menu change).
 `tests/hudLayout.test.ts` checks no two zones meet, none meets a touch button (`TOUCH_SPOTS` / `CTX` mirror
@@ -775,7 +786,7 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   `freesPointer`, `capture` (`'all'`: the game gets `screenFrame()` = an empty InputFrame and no keys; `'own'`: a
   LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses) and the phone (live, does not pause:
   the player's decision; its arrows / Enter / Backspace / X / L never reach the game; Esc on desktop, which drops the
-  pointer lock first, closes it instead of pausing; ✕ beside the handset). Opening the pause menu closes every
+  pointer lock first, closes it instead of pausing; ✕ in its top bar). Opening the pause menu closes every
   screen. Open / close screens through the host (`game.screens`), never show / hide directly.
 - **Menus** (step 2; styles `src/ui/menus.css`, screens in the `#menus` layer over the title): the **title screen**
   (`#overlay`, stack id `title`, `stays`: Esc leaves it; only Settings / Controls open over it) is the logo, Play /
@@ -790,7 +801,8 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 
 ## Guide and waypoints
 
-- **Guide** (phone app, first on the home screen): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table
+- **Guide** (phone app, first on the home screen; other places in the phone are named by `phonePath`, e.g. "Phone >
+  Work > Gigs"): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table
   (`GUIDE`) of every activity and service in five groups (money, activities, shops & services, getting around,
   staying alive & the police): 1-4 plain lines each (keys, hours / requirements, risks) and either `where` (a query
   over the sim's own data: locations, dens, chop shops, race meets with "open now", heist targets, ATMs, diners,
@@ -807,7 +819,7 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   (`trackedStep`: "Case the {name} ({district}): hang by the door, gun away", prep, "hold E at the safe"; ask the
   handler, then the contract is tracked by itself, then "collect at the den"; race hours...) and the pin follows
   the step; plain pings and places clear within `ARRIVE` 10 m, activity refs when the job is done or gone
-  (`waypointDone`). Contacts / Plans rows and Guide places show "TRACKING ✓" and "Enter: track it" / "Enter: stop
+  (`waypointDone`). Work > Contacts / Plans rows and Guide places show "TRACKING ✓" and "Enter: track it" / "Enter: stop
   tracking"; texts that offer a job say where to track it. `mapTarget` is what both maps mark: a tinted zone
   (`area`: casing reach, a contract's or order's search area while unseen) and a labelled pin (minimap: held on
   the rim). GPS (`src/systems/gps.ts`): A* on `city.traffic` to the target, recomputed when it moves 30 m or every
@@ -815,7 +827,9 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 - **Full map** (M, pauses and frees the mouse): click / tap a symbol (tracks it, named after it) or any spot (a ping,
   "Your ping, {district}"); right-click pings too; click the pin again to clear. Legend rows (every `ICON_KINDS`
   kind: shops by counter kind, contract dens, chop shops, race meets, heist targets...) toggle that kind on the map
-  (remembered: `bra6-map-hidden`). Pointer-locked, a click acts on the centre cross (`input.consumeMousePress`).
+  (remembered: `bra6-map-hidden`; L shows / hides the legend card, C centres on you; touch rows 44 px). Pointer-locked, a
+  click acts on the centre cross (`input.consumeMousePress`). Every map colour (minimap, full map, symbols) is a
+  token: `MAP` / `MAP_ICON` in `tokens.ts` (`tests/mapicons.test.ts` fails on a colour literal in the map code).
 - **Place hints** (`guideHints.ts`, pure + tested): the first time you pass within `HINT_RANGE` of a kind of place,
   one notice line says what it is and points at the Guide; one per kind ever (`bra6-hints-seen`), at most one per
   `HINT_GAP` s, never while wanted. Settings > HUD > Place hints.
@@ -1026,7 +1040,7 @@ Each runner hangs off `sim` (`contracts`, `chop`, `pickpocket`, `fence`, `street
 Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVITY_ID`, `spawnPedFrom` /
 `spawnVehicleFrom`: the main stream and ambient ids never shift), out of sight (`inView`), kept from despawn by
 `keepsPed` / `keepsVehicle`. Hooks: `activityObjective` (one line; `subtle` = minimap marker, no beam),
-`activityPrompt`, `activityTalk` (T), phone rows (`contactRows` -> Contacts, `planRows` -> Plans; Enter sends
+`activityPrompt`, `activityTalk` (T), phone rows (`contactRows` -> Work > Contacts, `planRows` -> Work > Plans; Enter sends
 `act:<verb>:<what>` to `activityAction`). Tests: `contracts`, `chopshop`, `pickpocket`, `fence`, `streetevents`,
 `races`, `heists`.
 - **Hit contracts** (`contracts.ts`): three handlers in three dens (bar, laundromat, pool hall), tiers 1-3 unlock by
@@ -1039,7 +1053,7 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
   little (cooldown). Shut while wanted.
 - **Pickpocketing** (`pickpocket.ts`): from behind, sneaking (slow walk), hold E `PICK_TIME`; their eyes, a wary mark
   or a watching crowd and you're caught (`theft`). Stolen phones / watches go in the pack, hot `HOT_GOODS_TIME`.
-- **Fence** (`fence.ts`): call Silk from Contacts, meet out of sight a short walk off, T sells all stolen goods at 80%
+- **Fence** (`fence.ts`): call Silk from Work > Contacts, meet out of sight a short walk off, T sells all stolen goods at 80%
   (pawn shops 45%, never while hot, never jewellery). Gone if you're wanted.
 - **Street events** (`streetEvents.ts`): rare, one at a time, heard on the subtitle line: bag snatch (stop the thief:
   no assault; E the bag, T it back for a thank-you or keep it), hold-up (step in / face him down: a thank-you; ignored,
@@ -1051,11 +1065,11 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
   takes the pot (`racePot`). A patrol that sees the crowd (`CROWD_SEEN`, LOS) breaks it up: no stars, entry lost.
 - **Heists** (`heists.ts`): a jeweller's (boutique), the armoured-van depot (harbor warehouse), a club's back office.
   Case it (`casingRate`: on foot by the door or inside, gun away, no stars, not seen by a guard near the safe,
-  `CASE_TIME`) -> the Plans app shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
+  `CASE_TIME`) -> Phone > Work > Plans shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
   from a store). Cased: 1 guard, reported only if seen; blind: 3 guards, the alarm at once; no tool: a slow locked
   safe. One `heist` crime per job (bank-job stars); the take is hot cash (+ fence-only jewellery). Cooldown two days.
   Cased = tracked by itself (`heist:N` waypoint), one step and one place per line (`trackedStep`): no tool: "phone
-  (P) > Plans > buy a drill or charge" (small pin on the safe, no beam); then "Go to the safe in the ..." (beam,
+  (P) > Work > Plans > buy a drill or charge" (small pin on the safe, no beam); then "Go to the safe in the ..." (beam,
   pin and GPS on the SAFE, the distance to the safe), inside "Safe: in the back office...", at it "hold E". Buying
   a tool tracks the nearest cased target; the safe open lets the pin go, and a getaway car bought for it becomes
   the next line ("Get to the getaway car", `fleeCar`) while the take is hot.

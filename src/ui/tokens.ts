@@ -32,6 +32,108 @@ export const COLOR = {
 } as const;
 export type ColorRole = keyof typeof COLOR;
 
+/**
+ * The maps (minimap, full map, their symbols): every colour they draw, by what it shows. The ground is
+ * the city's own palette; the overlays reuse the UI roles where one fits (waypoint and route = warn,
+ * your arrow's outline = accent, your last car = accent-2).
+ */
+export const MAP = {
+  // ground (the pre-rendered base image)
+  water: '#1a6f86',
+  countryside: '#4a5a3c',
+  street: '#2a2833',
+  sand: '#e9d29c',
+  woods: 'rgba(48, 96, 44, 0.85)',
+  scrub: 'rgba(110, 130, 70, 0.55)',
+  park: '#3d8a48',
+  plaza: '#8d8270',
+  shorePath: 'rgba(214, 200, 160, 0.7)',
+  fortYard: '#4b5320',
+  fortHatch: 'rgba(214, 190, 70, 0.35)',
+  fortFence: '#e3d06a',
+  landmark: '#8a8170',
+  pavement: '#6f6a62',
+  building: '#4a4458',
+  door: '#c9b8ff',
+  centreLine: 'rgba(255, 255, 255, 0.25)',
+  hillLight: 'rgba(255, 255, 255, 1)',
+  hillShade: 'rgba(0, 0, 0, 1)',
+  cableCar: '#a4161a',
+  /** Under the minimap's circle where the image ends. */
+  void: '#112233',
+  // overlays
+  search: 'rgba(255, 40, 80, 0.18)',
+  searchEdge: 'rgba(255, 60, 100, 0.75)',
+  target: 'rgba(255, 210, 63, 0.15)',
+  targetEdge: 'rgba(255, 210, 63, 0.8)',
+  route: '#ffd23f',
+  /** Dark casing under routes, labels and symbols. */
+  casing: 'rgba(11, 6, 24, 0.8)',
+  ink: '#0b0618',
+  policeRed: '#ff2a4a',
+  policeBlue: '#3a6bff',
+  copOnFoot: '#5a8cff',
+  coneCar: 'rgba(80, 140, 255, 0.16)',
+  coneSeen: 'rgba(255, 40, 60, 0.28)',
+  coneFoot: 'rgba(80, 140, 255, 0.14)',
+  coneCctv: 'rgba(255, 60, 90, 0.25)',
+  heliLight: 'rgba(220, 240, 255, 0.3)',
+  heliLightSeen: 'rgba(255, 60, 80, 0.4)',
+  wreck: '#555555',
+  traffic: 'rgba(230, 230, 240, 0.75)',
+  trafficWreck: '#444444',
+  armored: '#2ef2a0',
+  witness: '#ffd23f',
+  witnessCalling: '#ff3355',
+  you: '#ffffff',
+  rim: 'rgba(255, 255, 255, 0.6)',
+  cross: 'rgba(255, 255, 255, 0.85)',
+  // labels on the full map
+  district: 'rgba(255, 255, 255, 0.85)',
+  fortLabel: '#e3d06a',
+  fortLabelSub: 'rgba(227, 208, 106, 0.8)',
+  waterLabel: '#9fe8ff',
+  parkLabel: '#b6f5a8',
+  headlandLabel: '#f3e3b0',
+  landmarkLabel: '#f1e2c0',
+  roadLabel: '#e8e2d4',
+  // symbols (mapDraw.ts / mapIcons.ts)
+  iconDim: '#555555',
+  hospital: '#e8213b',
+} as const;
+
+/** Map symbol colours, one per kind of place (mapIcons.ts ICON_COLOR). */
+export const MAP_ICON = {
+  store: '#ff5fb8',
+  bank: '#ffd166',
+  gunstore: '#ff4b2b',
+  dealership: '#ffa200',
+  hospital: '#ffffff',
+  police: '#37b6ff',
+  home: '#7cff6b',
+  metro: '#18f0ff',
+  military: '#c9d36a',
+  tackle: '#4ea8de',
+  pawn: '#b5838d',
+  fishmarket: '#90e0ef',
+  boutique: '#f4a7ff',
+  den: '#9b5de5',
+  chop: '#8d99ae',
+  race: '#e9ecef',
+  heist: '#06d6a0',
+} as const;
+
+/** A packed 0xRRGGBB colour (district / gang data) as CSS. */
+export function hexColor(n: number): string {
+  return `#${(n & 0xffffff).toString(16).padStart(6, '0')}`;
+}
+
+/** A token colour with its alpha replaced (`#rrggbb` or `rgba(...)`). */
+export function withAlpha(c: string, a: number): string {
+  const [r, g, b] = parseColor(c);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+}
+
 /** Type scale in CSS px: desktop and touch (touch is the small landscape phone; 12 px is the floor). */
 export const FONT_SIZE = {
   desktop: { xs: 12, sm: 13, md: 15, lg: 18, xl: 24, hero: 40, title: 48 },

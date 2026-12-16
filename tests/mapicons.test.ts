@@ -66,3 +66,14 @@ describe('Fort Bayview on the map', () => {
     expect(p[0].z).toBeLessThan(fort.yard.maxZ);
   });
 });
+
+describe('map colours come from the design tokens', () => {
+  it('no colour literals in the map code (tokens.ts MAP / MAP_ICON / COLOR)', async () => {
+    const fs = (await import(/* @vite-ignore */ ['node', 'fs'].join(':'))) as { readFileSync(p: URL, e: string): string };
+    for (const f of ['minimap.ts', 'mapDraw.ts', 'fullmap.ts', 'mapIcons.ts']) {
+      const text = fs.readFileSync(new URL(`../src/systems/${f}`, import.meta.url), 'utf8');
+      const code = text.split('\n').filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l)).join('\n');
+      expect(code.match(/['"`]#[0-9a-fA-F]{3,8}['"`]|rgba?\(|hsla?\(|system-ui/g) ?? [], f).toEqual([]);
+    }
+  });
+});

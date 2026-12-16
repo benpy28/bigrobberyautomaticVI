@@ -83,10 +83,3 @@ body.touch .scr-l-full .scr-foot { padding-top: var(--s1); padding-bottom: calc(
 
 /* the city map is a full screen: its own touch close goes (the header ✕ does it) */
 body.scr-on-map .t-mapclose { display: none !important; }
-
-/* a live screen on the shared look: the phone's ✕ (it keeps its handset) */
-.ph-x { position: absolute; top: -10px; right: -10px; z-index: 2; width: 34px; height: 34px; min-width: 0; min-height: 0;
-  background: var(--panel); border-color: var(--line); color: var(--text); box-shadow: var(--shadow-panel); }
-/* touch: the handset is scaled (--phs), so the ✕ sits beside it, sized back up to a full 44 px target */
-body.touch .ph-x { width: calc(var(--tap) / var(--phs, 0.8)); height: calc(var(--tap) / var(--phs, 0.8)); top: 0; right: calc(-12px - var(--tap) / var(--phs, 0.8)); }
-body.touch .ph-x .ui-icon { width: 26px; height: 26px; }

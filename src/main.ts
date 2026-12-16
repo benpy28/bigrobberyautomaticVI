@@ -14,7 +14,8 @@ import { FixedStepper, startLoop, STEP } from './core/loop';
 import { GameRenderer } from './render/renderer';
 import { Hud } from './systems/hud';
 import { AudioFx } from './systems/audio';
-import { Phone } from './systems/phone';
+import { Phone } from './systems/phone/phone';
+import './systems/phone/phone.css';
 import { GuideHints } from './systems/guideHints';
 import { InventoryScreen } from './systems/inventoryUi';
 import type { SaveData } from './game/simulation';
@@ -116,7 +117,7 @@ const input = new InputManager(canvas);
 const hud = new Hud(sim, ui, view);
 const audio = new AudioFx(sim);
 const phone = new Phone(sim, ui, (a) => input.queueAction(a));
-// Inventory (I / Tab, the phone's Bag app, the bag button on touch): the game waits while it's open and the
+// Inventory (I / Tab, the bag button on touch): the game waits while it's open and the
 // mouse is free to click and drag.
 const inventory = new InventoryScreen(sim, ui);
 const toggleInventory = () => {
@@ -140,7 +141,6 @@ function lockPointer(): void {
   if (p instanceof Promise) p.catch(() => {});
 }
 inventory.onClose = toggleInventory;
-phone.onInventory = toggleInventory;
 const touch = new TouchControls({
   sim, input,
   mapEl: () => hud.fullMap.el,
@@ -230,7 +230,7 @@ if (quality === 'ultra') {
     if (ui) ui.style.visibility = view.cinematic ? 'hidden' : '';
   });
 }
-// The settings menu (title screen, pause menu, the phone's Settings app). The graphics preset needs a
+// The settings menu (title screen, pause menu, the gear on the phone). The graphics preset needs a
 // reload (antialiasing is fixed when the renderer is made); its crash notices stay on the title screen.
 const settingsBtn = document.getElementById('settings-btn');
 const onTouch = touchDevice || touch.enabled;
@@ -531,7 +531,7 @@ if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
   sim.weather.timer = 600;
 }
 sim.bus.on('slept', () => save());
-sim.bus.on('arcade', () => phone.openApp('rail'));
+sim.bus.on('arcade', () => phone.openApp('arcade'));
 
 // FPS counter: on by default on Ultra (?fps shows it on any setting). Small, top-centre, updated twice a second.
 // (Settings: FPS counter; ?fps shows it too.)

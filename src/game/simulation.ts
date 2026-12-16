@@ -8198,7 +8198,7 @@ export class Simulation {
   }
 
   /**
-   * The one waypoint: what you picked last in the phone (Contacts, Plans, the Guide), a ping on the full
+   * The one waypoint: what you picked last in the phone (Work > Contacts / Plans, the Guide), a ping on the full
    * map (M), or a contract you just took. `ref` ties it to an activity (tracking.ts: `heist:2`, `den:0`...):
    * the line shows its next step and the marker follows it. Places let go within 10 m, activities when
    * they move on. UI state only (nothing in the game reads it), so the phone and the paused map set it
@@ -8253,7 +8253,7 @@ export class Simulation {
     }
   }
 
-  /** The phone's Contacts app: one row per contact / place (activities add theirs). */
+  /** The phone's Work > Contacts tab: one row per contact / place (activities add theirs). */
   contactRows(): { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] {
     const rows: { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] = [];
     const c = this.contracts.contract;
@@ -8293,13 +8293,13 @@ export class Simulation {
     return rows;
   }
 
-  /** The phone's Plans app: heist targets once cased, and the prep. */
+  /** The phone's Work > Plans tab: heist targets once cased, and the prep. */
   planRows(): { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] {
     return this.heists.planRows();
   }
 
   /**
-   * A Contacts / Plans row was picked (phone): `mark:<ref>` tracks it (tracking.ts; again: stops),
+   * A Work > Contacts / Plans row was picked (phone): `mark:<ref>` tracks it (tracking.ts; again: stops),
    * `drop:contract` / `drop:order` give it up, `call:fence`, and the heist prep.
    */
   private activityAction(id: string): void {
@@ -8320,7 +8320,7 @@ export class Simulation {
         : null;
       if (at) this.track(ref, at.x, at.z, at.label);
     } else if (this.heists.action(verb, what)) {
-      // Prep bought (Plans app).
+      // Prep bought (Work > Plans).
     } else if (verb === 'drop' && what === 'contract') this.contracts.cancel();
     else if (verb === 'drop' && what === 'order') this.chop.drop();
     else if (verb === 'call' && what === 'fence') this.fence.call();

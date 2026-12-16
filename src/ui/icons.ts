@@ -66,6 +66,18 @@ export const ICONS = {
   exit: { d: 'M13 4H19V20H13M4 12H14M8 8L4 12L8 16' },
   // a floppy disk (save)
   save: { d: 'M4 4H17L20 7V20H4ZM8 4V9H15V4M7.5 20V14H16.5V20' },
+  // a compass (the Guide)
+  guide: { d: 'M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3ZM15.5 8.5L13.5 13.5L8.5 15.5L10.5 10.5Z' },
+  // a briefcase (Work)
+  work: { d: 'M3.5 8H20.5V19H3.5ZM9 8V5.5H15V8M3.5 13H20.5M11 13V15H13V13' },
+  // a file with a folded corner and lines (the record)
+  record: { d: 'M6 3H14L19 8V21H6ZM14 3V8H19M9 12H16M9 15.5H16M9 18.5H13' },
+  // a folded newspaper
+  news: { d: 'M4 5H17V19H6A2 2 0 0 1 4 17ZM17 9H20V17A2 2 0 0 1 18 19H17M7 8.5H14M7 12H14M7 15.5H11' },
+  // a game pad (the arcade)
+  arcade: { d: 'M7 8H17A4 4 0 0 1 21 12V14A3 3 0 0 1 15.8 16L15 15H9L8.2 16A3 3 0 0 1 3 14V12A4 4 0 0 1 7 8ZM7.5 10.5V13.5M6 12H9M15 11.5H15.5M17.5 13H18' },
+  // a house (homes)
+  home: { d: 'M3.5 11L12 4L20.5 11M6 9V20H18V9M10 20V14H14V20' },
 } satisfies Record<string, IconDef>;
 
 export type IconName = keyof typeof ICONS;

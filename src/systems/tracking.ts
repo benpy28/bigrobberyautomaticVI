@@ -1,7 +1,7 @@
 /**
  * What you're tracking, and the one objective line (pure over the sim; tests/tracking.test.ts).
  *
- * The waypoint (`sim.waypoint`) is whatever you picked last: a phone row (Contacts, Plans, the Guide), a
+ * The waypoint (`sim.waypoint`) is whatever you picked last: a phone row (Work > Contacts / Plans, the Guide), a
  * ping on the full map, or a contract you just took. A waypoint with a `ref` follows its activity: the
  * line is the NEXT STEP ("Case the Velvet Lantern back office (Canal Ring): hang by the door, gun away"),
  * the marker moves with it (the heist's door, then its safe), and it lets go when the activity no longer
@@ -65,7 +65,7 @@ export function trackedStep(sim: Simulation, ref: string): Objective | null {
     // One step at a time, each line naming one place (and its distance is to that place): get a tool
     // (from the phone: nowhere to go, so a small pin on the safe, no beam), then the safe itself.
     const tool = h.tool();
-    if (tool === 'none') return { label: `${t.name} cased. Next: phone (P) > Plans > buy a safe drill or a thermal charge`, x: t.safeX, z: t.safeZ, marker: false, subtle: true, tracked: true };
+    if (tool === 'none') return { label: `${t.name} cased. Next: phone (P) > Work > Plans > buy a safe drill or a thermal charge`, x: t.safeX, z: t.safeZ, marker: false, subtle: true, tracked: true };
     const verb = tool === 'drill' ? 'drill it' : 'set the charge';
     if (h.atSafe() === n) return { label: `At the safe: hold E to ${verb}`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };
     if (sim.city.buildingAt(sim.px, sim.pz) === t.building) return { label: `Safe: in the back office, hold E at it to ${verb} (${m(sim, t.safeX, t.safeZ)})`, x: t.safeX, z: t.safeZ, marker: true, subtle: false, tracked: true };

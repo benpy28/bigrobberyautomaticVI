@@ -6,6 +6,7 @@
  * cut gem (heist target). `drawWaypointPin` is the waypoint.
  */
 import { ICON_COLOR, MapIconKind } from './mapIcons';
+import { MAP, MAP_ICON } from '../ui/tokens';
 
 /** Draw the symbol for `kind` centred on (x, y) in a disc of radius r (pixels). */
 export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: number, y: number, r: number, dim = false): void {
@@ -14,15 +15,15 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
   // Disc.
   g.beginPath();
   g.arc(0, 0, r, 0, Math.PI * 2);
-  g.fillStyle = dim ? '#555' : kind === 'hospital' ? '#e8213b' : ICON_COLOR[kind];
+  g.fillStyle = dim ? MAP.iconDim : kind === 'hospital' ? MAP.hospital : ICON_COLOR[kind];
   g.fill();
   g.lineWidth = Math.max(1, r * 0.16);
-  g.strokeStyle = 'rgba(11,6,24,0.85)';
+  g.strokeStyle = MAP.casing;
   g.stroke();
   const s = r / 8; // symbol unit: the symbol is drawn on a 16x16 grid
   g.scale(s, s);
-  g.fillStyle = '#0b0618';
-  g.strokeStyle = '#0b0618';
+  g.fillStyle = MAP.ink;
+  g.strokeStyle = MAP.ink;
   g.lineJoin = 'round';
   g.lineCap = 'round';
   switch (kind) {
@@ -81,7 +82,7 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
       g.arc(-3.3, 2.4, 1.9, 0, Math.PI * 2);
       g.arc(3.3, 2.4, 1.9, 0, Math.PI * 2);
       g.fill();
-      g.fillStyle = '#0b0618';
+      g.fillStyle = MAP.ink;
       g.beginPath();
       g.arc(-3.3, 2.4, 1.3, 0, Math.PI * 2);
       g.arc(3.3, 2.4, 1.3, 0, Math.PI * 2);
@@ -89,7 +90,7 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
       break;
     }
     case 'hospital': {
-      g.fillStyle = '#ffffff';
+      g.fillStyle = MAP_ICON.hospital;
       g.fillRect(-1.6, -5, 3.2, 10);
       g.fillRect(-5, -1.6, 10, 3.2);
       break;
@@ -311,12 +312,12 @@ export function drawWaypointPin(g: CanvasRenderingContext2D, x: number, y: numbe
   g.arc(x, cy, r, Math.PI, 0);
   g.bezierCurveTo(x + r, cy + r * 0.6, x + r * 0.4, y - h * 0.3, x, y);
   g.closePath();
-  g.fillStyle = '#ffd23f';
+  g.fillStyle = MAP.route;
   g.fill();
   g.lineWidth = Math.max(1.5, h * 0.07);
-  g.strokeStyle = '#0b0618';
+  g.strokeStyle = MAP.ink;
   g.stroke();
-  g.fillStyle = '#0b0618';
+  g.fillStyle = MAP.ink;
   g.beginPath();
   g.arc(x, cy, r * 0.38, 0, Math.PI * 2);
   g.fill();

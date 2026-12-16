@@ -1,6 +1,6 @@
 /**
  * The settings menu (DOM) on the shared screen frame (src/ui/screen.ts) and the screen stack: opened from the
- * pause menu, the title screen and the phone's Settings app. Five tabs (Graphics, Controls, Audio, Display,
+ * pause menu, the title screen and the gear on the phone's status bar. Five tabs (Graphics, Controls, Audio, Display,
  * Game), laid out by `sectionLayout` (settings.ts, pure): headed groups of rows drawn from SETTINGS_SCHEMA,
  * plus the menu's own pieces (the graphics preset, the key bindings inside Controls on desktop, New save in
  * Game behind a confirm). One close control (the header's ✕, Esc), the body scrolls inside the panel.

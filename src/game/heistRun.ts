@@ -1,7 +1,7 @@
 /**
  * Heists in the running game (heists.ts has the pure rules): casing, the guards on shift (the
  * runner's own Rng stream and id range, inside the building, posted only while you're near and
- * outside), prep from the phone's Plans app, the safe and the take (hot cash; stars as the bank).
+ * outside), prep from the phone (Work > Plans), the safe and the take (hot cash; stars as the bank).
  */
 import { Rng } from '../core/rng';
 import { dist } from '../core/math';
@@ -139,7 +139,7 @@ export class HeistRun {
 
   // ------------------------------------------------------------ phone
 
-  /** The phone's Plans app: one row per target, then the prep you can buy. */
+  /** The phone's Work > Plans tab: one row per target, then the prep you can buy. */
   planRows(): { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] {
     const s = this.sim;
     const rows: { tag: string; title: string; detail: string; action: string | null; shady: boolean }[] = [];
@@ -348,7 +348,7 @@ export class HeistRun {
     this.casing.delete(t.kind);
     // What you're on now: tracked without having to pick it (pin, beam and route follow each step).
     s.setWaypoint(t.safeX, t.safeZ, t.name, `heist:${i}`);
-    s.notify(`You've worked out ${t.name}. Next: phone (P) > Plans > buy a safe drill or a thermal charge.`);
+    s.notify(`You've worked out ${t.name}. Next: phone (P) > Work > Plans > buy a safe drill or a thermal charge.`);
     // You know when the shift's thin now: the extra guards go off (out of your sight).
     const keep = heistPlan(true, 'none').guards;
     const ids = this.guards[i];
