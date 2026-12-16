@@ -33,6 +33,7 @@ import { CIVILIAN_KINDS, POLICE_KINDS, SPECS, VehicleKind } from '../vehicle/spe
 import { BOUTIQUE_NAMES, DEFAULT_OUTFIT, OUTFITS, outfitById } from '../systems/outfits';
 import { garageRefusal, garageSpaces, homePremium, loadCars, type OwnedCar, type OwnedCarSave, pickGarage, saveCars } from '../systems/garage';
 import { beltLine, bodyTop, glassLine } from '../vehicle/bodyBox';
+import { HERO_CHANCE, HERO_REROLL, heroEligible, heroMayRoll, heroSlots } from '../ai/heroes';
 import { personaOf, provoke as provokeLine, talkTo, Persona, TalkContext } from '../systems/dialogue';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { fortDistance, insideBase } from '../world/military';
@@ -1303,6 +1304,38 @@ export class Simulation {
 
   // ---------------------------------------------------------------- crimes
 
+  /** When each bystander last decided whether to step in (heroes.ts). */
+  private heroRolled = new Map<number, number>();
+
+  /** Armed, brave witnesses who may pull a gun on you: capped, once per person per `HERO_REROLL` s. */
+  private heroesStepIn(witnesses: { id: number; heard?: boolean }[]): void {
+    let active = 0;
+    for (const p of this.peds) {
+      if (p.alive && p.role === 'civ' && p.mode === 'fight' && p.fightTarget === -1 && p.gang === undefined && !p.fixed && !p.soldier) active++;
+    }
+    let slots = heroSlots(active);
+    if (slots <= 0) return;
+    const veh = this.mode.mode === 'driving' && this.mode.vehicleId !== null ? this.vehicleById(this.mode.vehicleId) : undefined;
+    const pSpeed = veh ? Math.hypot(veh.vx, veh.vz) : 0;
+    for (const w of witnesses) {
+      if (slots <= 0) break;
+      if (w.heard) continue;
+      const p = this.peds.find((q) => q.id === w.id);
+      if (!p) continue;
+      const cand = {
+        alive: p.alive, role: p.role, armed: p.armed, brave: p.brave, fighting: p.mode === 'fight', fixed: !!p.fixed,
+        gang: p.gang !== undefined, soldier: !!p.soldier, witnessed: true, dist: dist(p.x, p.z, this.px, this.pz),
+      };
+      if (!heroEligible(cand, pSpeed) || !heroMayRoll(this.heroRolled.get(p.id), this.time)) continue;
+      this.heroRolled.set(p.id, this.time);
+      if (this.rng.chance(HERO_CHANCE)) {
+        this.startFight(p, -1);
+        slots--;
+      }
+    }
+    if (this.heroRolled.size > 256) for (const [id, t] of this.heroRolled) if (this.time - t > HERO_REROLL) this.heroRolled.delete(id);
+  }
+
   /** A crime happened. Works out who saw it; police only react to what they know. */
   crime(c: Crime, x = this.px, z = this.pz, extra: { alarm?: boolean; victims?: number[]; loud?: boolean; byCar?: boolean; vehicleId?: number; seatVehicle?: number } = {}): void {
     if (this.death) return;
@@ -1355,13 +1388,8 @@ export class Simulation {
         .slice(0, 3);
       for (const e of ears) peds.push({ id: e.p.id, dist: e.d, heard: true });
     }
-    // Armed bystanders may decide to step in.
-    if (audible || c === 'assault' || c === 'mugging') {
-      for (const p of this.peds) {
-        if (!p.alive || p.role !== 'civ' || !p.armed || !p.brave || p.mode === 'fight') continue;
-        if (dist(p.x, p.z, this.px, this.pz) < 22 && this.rng.chance(0.35)) this.startFight(p, -1);
-      }
-    }
+    // An armed bystander may decide to step in: one or two at most, who saw it (heroes.ts).
+    if (audible || c === 'assault' || c === 'mugging') this.heroesStepIn(peds);
     this.bus.emit('crime', { crime: c, x, z });
     // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
     // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).

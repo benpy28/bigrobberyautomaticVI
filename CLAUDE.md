@@ -585,6 +585,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   old forgiving contact (`AI_DRAG`: knock over, no damage, pass signal poles): their routing clips kerbs at corners
   and solid poles there made pursuits crash (chase measure 0 -> 6 wall crashes). Stood back up once you're 260 m away.
 - Some civilians are brave and fight back when punched (not when a gun is out).
+  Armed bystanders who step in against you (`src/ai/heroes.ts`, `tests/heroes.test.ts`): only ordinary civilians who
+  saw it (no gangs, clerks, soldiers), each decides once per `HERO_REROLL` s, at most `HERO_MAX` (2) at a time, and
+  nobody opens fire on your vehicle above `HERO_MAX_TARGET_SPEED` (they dive clear).
 - Knocked down (`PedState.down`, `knockDownPed` / `stepDownPed` in `peds.ts`): blasts, a hard punch, a car
   over `PED_KNOCKDOWN_SPEED`, thrown props; they slide, lie there (25 s if badly hurt) and get up to flee.
   A car nudging someone hurts them once a second at most (`pedRunOverAt`), one charge per 6 s.
