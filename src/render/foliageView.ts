@@ -143,6 +143,16 @@ const _c = new THREE.Color();
 export const FOLIAGE_CELL = 110;
 /** Past this distance (m, to the chunk's centre) a chunk is drawn from the coarse shells. */
 export const FOLIAGE_FAR = 75;
+/**
+ * Chunks are drawn out to this distance (m, camera to the chunk's edge): past it a hedge is a line a
+ * few pixels tall in the haze (they were drawn to the far plane, 1.7 km on Ultra: ~100 draw calls).
+ */
+export const FOLIAGE_DRAW = 700;
+/**
+ * ...and cast shadows out to this: further out a bush's shadow is a texel or two of the far cascade
+ * (half a metre, softened), and the far cascade drew every chunk in the view.
+ */
+export const FOLIAGE_SHADOW = 200;
 
 /** Which map chunk an item at (x, z) goes in. */
 export function foliageCell(x: number, z: number, cell = FOLIAGE_CELL): string {
@@ -189,6 +199,8 @@ export class FoliageView {
   private foot: { y0: number; y1: number }[] = [];
   private shown = new Set<number>();
   private dirty = new Set<THREE.InstancedMesh>();
+  /** Each chunk's LOD, its two meshes and its ground circle, for the range culling (`cull`). */
+  private chunks: { lod: THREE.LOD; near: THREE.InstancedMesh; far: THREE.InstancedMesh; x: number; z: number; r: number }[] = [];
 
   constructor(private readonly foliage: Foliage, city: City, ultra: boolean) {
     const items = foliage.items;
@@ -243,6 +255,7 @@ export class FoliageView {
       }
       lod.addLevel(near, 0);
       lod.addLevel(far, FOLIAGE_FAR);
+      this.chunks.push({ lod, near, far, x: cx, z: cz, r: near.boundingSphere?.radius ?? 0 });
       near.instanceMatrix.needsUpdate = true;
       if (near.instanceColor) near.instanceColor.needsUpdate = true;
       this.group.add(lod);
@@ -285,6 +298,17 @@ export class FoliageView {
     }
     mesh.setMatrixAt(k, _m);
     this.dirty.add(mesh);
+  }
+
+  /** Range culling from the camera at (x, z): chunks past FOLIAGE_DRAW are hidden, past FOLIAGE_SHADOW cast no shadow. */
+  cull(x: number, z: number): void {
+    for (const c of this.chunks) {
+      const d = Math.hypot(c.x - x, c.z - z) - c.r;
+      c.lod.visible = d < FOLIAGE_DRAW;
+      const cast = d < FOLIAGE_SHADOW;
+      c.near.castShadow = cast;
+      c.far.castShadow = cast;
+    }
   }
 
   update(time: number): void {
