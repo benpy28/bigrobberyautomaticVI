@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { presetLook, hdDetail, HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS } from '../src/render/presetLook';
+import { presetLook, hdDetail, HIGH_CAR_LOD, HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS } from '../src/render/presetLook';
 import { DESKTOP_HIGH, DESKTOP_ULTRA, PHONE_ULTRA } from '../src/render/budget';
 
 describe('what each graphics preset draws', () => {
@@ -47,5 +47,7 @@ describe('what each graphics preset draws', () => {
     expect(hdDetail.range).toBe(1);
     expect(HIGH_DETAIL_RANGE).toBeGreaterThan(0.4);
     expect(HIGH_DETAIL_RANGE).toBeLessThan(1);
+    expect(HIGH_CAR_LOD).toBeGreaterThan(0.5);
+    expect(HIGH_CAR_LOD).toBeLessThanOrEqual(1);
   });
 });

@@ -62,3 +62,8 @@ export const HIGH_SHADOW_RADIUS = 2.5;
 export const hdDetail = { range: 1 };
 /** Desktop High's detail distance scale. */
 export const HIGH_DETAIL_RANGE = 0.6;
+/**
+ * Desktop High's car level-of-detail distance scale: a car switches to its kind's merged copy at
+ * LOD_MID x this and to the far copy at LOD_FAR x this (vehicleLod.ts), nearer than on Ultra.
+ */
+export const HIGH_CAR_LOD = 0.75;

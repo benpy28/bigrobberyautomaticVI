@@ -124,7 +124,8 @@ detailed city (facade relief, `buildingDetail`, `streetHD`, `interiorsHD`, HD gr
 ground at night from the lamp texture, no point lights), the detailed helicopter, and the plain sky baked into a
 PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). Shadows: the small
 casters Ultra keeps for its near cascade cast into High's single map, PCF radius `HIGH_SHADOW_RADIUS`. Small detail
-is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingDetail ranges, streetHD LOD switches).
+is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingDetail ranges, streetHD LOD switches)
+and cars switch level of detail nearer (`HIGH_CAR_LOD` x `LOD_MID` / `LOD_FAR`).
 Drawn straight to the canvas (canvas MSAA, ACES): no post chain, physical sky, cascades, street-lamp lights or
 boosted glows. High on a touch device (an iPad) keeps the old box-built High. Measured in headless SwiftShader at
 960x540 (downtown street): ~2.0 s/frame vs Ultra ~3.6 s (old High ~1.26 s), 170 programs (Ultra 202), none

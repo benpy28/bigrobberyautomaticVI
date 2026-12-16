@@ -44,7 +44,7 @@ import { PART_INDEX, partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
-import { HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS, hdDetail } from './presetLook';
+import { HIGH_CAR_LOD, HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS, hdDetail } from './presetLook';
 import { DESKTOP_ULTRA, KindRefs, ultraShadowSize, uploadStages, type RenderBudget } from './budget';
 import { SAFE_MODE } from './mobilePreset';
 import { canvasFreeing, freeCanvasesOnUpload, freeUploadedCanvases } from './canvasFree';
@@ -2281,7 +2281,8 @@ export class GameRenderer {
           // An untouched parked car is the same picture merged: from closer, and shadows near only.
           // (full detail while a door swings, or near one torn off: the merged copy has its doors shut)
           const doorLive = m.door?.shown || m.doorR?.shown || ((m.door?.open || m.doorR?.open) && camD < 120);
-          lv = lodLevel(st.level, doorLive || (!this.carsHD && (!pristine(v) || (m.body.userData.holes as unknown[] | undefined)?.length)) ? 0 : camD, parked);
+          // (desktop High: the levels switch nearer, HIGH_CAR_LOD)
+          lv = lodLevel(st.level, doorLive || (!this.carsHD && (!pristine(v) || (m.body.userData.holes as unknown[] | undefined)?.length)) ? 0 : this.highHD ? camD / HIGH_CAR_LOD : camD, parked);
         }
         // Near: all of it; past LOD_MID a moving car's lamps (live there, unless parked: its copy has them).
         let mode = NEAR_OFF;
