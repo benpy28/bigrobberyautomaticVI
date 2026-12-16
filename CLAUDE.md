@@ -732,6 +732,23 @@ map (`fullmap.ts`: pauses the game and lets the mouse go, drag pans, wheel zooms
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
 lives in the inventory screen (I / Tab).
 
+**HUD layout** (`hud.ts` + `hud.css`; touch sizes in `touch.css`'s HUD block): every piece sits in a zone from
+`src/systems/hudLayout.ts` (pure; hud.ts writes the rects inline on resize / touch / wheel / menu change).
+`tests/hudLayout.test.ts` checks no two zones meet, none meets a touch button (`TOUCH_SPOTS` / `CTX` mirror
+touch.css, the test reads the stylesheet), the notch or the home bar, at 1600x900, 1280x720, 852x393 (also with
+insets) and 734x343, on foot / at the wheel / with a shop menu. Desktop: top-right = you vs the police (cash, "+$N
+hot", stars as drawn icons, one wanted word + hint (`wantedStatus`), escape bar, detection pills with icons + counts);
+notices on the left (max `MAX_NOTICES` 3, typed by `noticeKind`: info / money / police / error / radio / place,
+`NOTICE_LIFE` s on the HUD clock, then fade; under the status while a shop card covers the left); objective (pin, up
+to 2 lines) and district name top centre, cash pop-ups under them; subtitle above the action prompt at the bottom
+centre (one panel style for objective, prompt, subtitle and notices; the prompt keeps plain `<kbd>` caps, which
+`touchUi` reads, and gets a bar while a hold is under way: `promptProgress`); minimap, health / armour (heart / shield
++ number, armour hidden at 0) and status icons bottom-left; weapon block bottom-right (key cap, name, "Unarmed" with
+fists, "9 / 15" rounds, a key strip only when it says something new: `weaponLine` / `weaponStrip` in `hudModel.ts`,
+tested) or the speedometer. Touch: minimap column top-left, status in 2-3 short rows top-right (shorter at the
+wheel), objective and notices (max 2) right of the system buttons, the district as a notice, subtitle + prompt
+between the thumbs, speedometer bottom centre, no weapon block (the WEAPON button names it); text >= 12 px.
+
 ## UI foundation: tokens, icons, screens (`src/ui/`)
 
 - **Tokens** (`tokens.css`, imported before `style.css`; the same values in `tokens.ts` for canvas UIs, kept in step

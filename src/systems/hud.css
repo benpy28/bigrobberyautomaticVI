@@ -1,0 +1,174 @@
+/*
+ * The in-play HUD, on the design tokens (src/ui/tokens.css). Where each zone sits is not here: hud.ts
+ * places every .hud-zone from hudLayout.ts (left / top / width / height inline), so these rules only say
+ * how the content sits inside its zone. Touch sizes are in touch.css's HUD block. Status only: no glow on
+ * body text, one panel style for the objective, the action prompt, the subtitle and the notices.
+ */
+.hud { position: absolute; inset: 0; color: var(--text); font-family: var(--font-ui); }
+.hud-zone { position: absolute; display: flex; flex-direction: column; pointer-events: none; min-width: 0; }
+.hud-zone[data-align='right'] { align-items: flex-end; text-align: right; }
+.hud-zone[data-align='center'] { align-items: center; text-align: center; }
+.hud-zone[data-align='left'] { align-items: flex-start; text-align: left; }
+.hud-zone.zone-off { display: none !important; }
+.hud-safe { position: fixed; inset: 0; visibility: hidden; pointer-events: none; padding: var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l); }
+.hud .ui-icon { flex: none; }
+@keyframes hud-pulse { 50% { opacity: 0.55; } }
+@keyframes pulse { 50% { opacity: 0.55; } }
+
+/* ---- one line style: objective, action prompt, subtitle, notices */
+.hud-line, .subtitle, .notice { max-width: 100%; padding: 6px var(--s3); border-radius: var(--r-md); background: rgba(14, 9, 30, 0.78);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); font: var(--fw-body) var(--fs-md)/1.3 var(--font-ui); color: var(--text); }
+.hud-line { display: flex; align-items: center; gap: var(--s2); }
+.hud-line > span { min-width: 0; }
+
+/* objective: a pin in the warning colour, up to two lines */
+.objective .obj { border: 1px solid rgba(255, 209, 102, 0.45); font-size: var(--fs-sm); }
+.objective .obj .ui-icon { color: var(--warn); }
+.objective .obj span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* action prompt: key caps inline, a hold bar under it */
+.prompt .act { flex-wrap: wrap; justify-content: center; border: 1px solid rgba(24, 240, 255, 0.45); font-weight: var(--fw-head); }
+.prompt kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; margin: 0 2px; padding: 0 var(--s2);
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--r-sm); background: var(--panel-3); color: var(--accent-2);
+  font: var(--fw-head) var(--fs-xs) var(--font-ui); line-height: 1; vertical-align: middle; }
+.prompt .pbar { flex-basis: 100%; height: 3px; margin-top: 2px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
+.prompt .pbar i { display: block; height: 100%; background: var(--accent-2); }
+
+/* subtitle: above the prompt, anchored to the bottom of its zone */
+.hud-speech { justify-content: flex-end; }
+.subtitle { width: max-content; text-align: center; overflow: hidden; }
+.subtitle b { color: var(--warn); }
+.subtitle .you { margin-bottom: 2px; color: var(--text-2); font-size: var(--fs-sm); }
+.subtitle .you b { color: var(--police); }
+
+/* ---- right column: cash, hot cash, stars, wanted status, detection */
+.hud-status { gap: 2px; }
+.st-top { display: flex; flex-direction: column; align-items: flex-end; }
+.st-top .cash { order: 1; } .st-top .hot-cash { order: 2; } .st-top .stars { order: 3; }
+.cash { font: 900 30px/1.05 var(--font-ui); color: var(--money); text-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), 0 0 8px rgba(0, 0, 0, 0.5); }
+.hot-cash { font: var(--fw-head) var(--fs-md) var(--font-ui); color: var(--hot); text-shadow: 0 1px 2px #000; }
+.hot-cash small { font-size: var(--fs-xs); font-weight: var(--fw-body); letter-spacing: 1px; text-transform: uppercase; }
+.stars { display: flex; gap: 2px; margin-top: 4px; }
+.stars.hidden { display: none; }
+.stars.bump { animation: bump 0.5s; }
+@keyframes bump { 30% { transform: scale(1.3); } }
+.star { display: block; color: rgba(255, 255, 255, 0.2); filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.8)); }
+.star.on { color: var(--text); filter: drop-shadow(0 0 4px var(--warn)) drop-shadow(0 1px 1px #000); }
+.star.dim { color: rgba(255, 255, 255, 0.55); }
+.wanted { display: flex; flex-direction: column; align-items: flex-end; }
+.wanted-text { font: var(--fw-head) var(--fs-sm) var(--font-ui); letter-spacing: 2px; text-shadow: 0 1px 2px #000; }
+.wanted-text:empty, .wanted-hint:empty { display: none; }
+.wanted-text[data-tone='pursuit'], .wanted-text[data-tone='manhunt'] { color: var(--danger); }
+.wanted-text[data-tone='search'] { color: var(--police); }
+.wanted-text[data-tone='coming'] { color: var(--warn); }
+.wanted-hint { font: var(--fw-body) var(--fs-xs) var(--font-ui); color: var(--text-2); text-shadow: 0 1px 2px #000; }
+.escape { display: none; width: 180px; height: 6px; margin-top: 4px; border-radius: 3px; background: rgba(10, 6, 24, 0.7); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); overflow: hidden; }
+.escape-fill { height: 100%; background: linear-gradient(90deg, var(--police), var(--money)); }
+.detect { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-top: 6px; }
+.detect:empty { display: none; }
+.det { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px 3px 8px; border-radius: var(--r-pill); background: rgba(14, 9, 30, 0.8);
+  font: var(--fw-head) var(--fs-sm) var(--font-ui); white-space: nowrap; }
+.det b { font-weight: 900; }
+.det em { font-style: normal; font-weight: var(--fw-body); }
+.det-eye { color: var(--warn); box-shadow: inset 0 0 0 1px rgba(255, 209, 102, 0.7); }
+.det-call { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); animation: hud-pulse 0.8s infinite; }
+.det-cctv { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(255, 74, 104, 0.7); }
+
+/* ---- notices: typed colour bar + icon, capped (hudLayout MAX_NOTICES) and fading */
+.feed { gap: 6px; }
+.notice { display: flex; align-items: flex-start; gap: var(--s2); border-left: 3px solid var(--accent-2); font-size: var(--fs-sm); animation: notice-in 0.25s; transition: opacity 0.5s; }
+.notice > .ui-icon { margin-top: 1px; color: var(--accent-2); }
+.notice > span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notice small { color: var(--text-2); font-size: var(--fs-xs); }
+.notice .si-row { margin: 0; }
+.notice.out { opacity: 0; }
+.n-money { border-left-color: var(--money); } .n-money > .ui-icon { color: var(--money); }
+.n-police { border-left-color: var(--police); } .n-police > .ui-icon { color: var(--police); }
+.n-error { border-left-color: var(--danger); } .n-error > .ui-icon { color: var(--danger); }
+.n-radio { border-left-color: var(--accent); } .n-radio > .ui-icon { color: var(--accent); }
+.n-place { border-left-color: var(--warn); } .n-place > .ui-icon { color: var(--warn); }
+@keyframes notice-in { from { transform: translateY(-4px); opacity: 0; } }
+
+/* ---- top centre: district name, cash pop-ups */
+.district { justify-content: center; font: italic 900 32px var(--font-ui); color: var(--text); opacity: 0; text-shadow: 0 2px 0 #000, 0 0 14px rgba(0, 0, 0, 0.6); white-space: nowrap; }
+.district.show { animation: district 3.5s; }
+@keyframes district { 10%, 75% { opacity: 1; } }
+.popups { gap: 2px; }
+.cash-pop { font: italic 900 26px var(--font-ui); color: var(--money); text-shadow: 0 2px 0 rgba(0, 0, 0, 0.7); animation: rise 2.4s forwards; white-space: nowrap; }
+.cash-pop.neg { color: var(--danger); }
+.cash-pop small { display: block; text-align: center; font: var(--fw-head) var(--fs-sm) var(--font-ui); font-style: normal; color: var(--text); }
+@keyframes rise { 0% { transform: translateY(12px) scale(0.85); opacity: 0; } 12% { transform: none; opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(-14px); opacity: 0; } }
+
+/* ---- bottom-left: minimap, health / armour (labelled by icon, with the number), status icons */
+.minimap { display: block; width: calc(220px * var(--mm, 1)); height: calc(220px * var(--mm, 1)); border-radius: 50%; box-shadow: 0 0 0 3px rgba(10, 6, 24, 0.85), 0 6px 24px rgba(0, 0, 0, 0.5); }
+.hud-vitals { gap: 6px; }
+.bars { display: flex; gap: var(--s3); width: 100%; }
+.vrow { display: flex; align-items: center; gap: 6px; flex: 2; min-width: 0; }
+.vrow.ar { flex: 1.2; }
+.vrow.hp .ui-icon { color: var(--danger); }
+.vrow.ar .ui-icon { color: var(--police); }
+.vnum { min-width: 24px; font: var(--fw-head) var(--fs-xs) var(--font-ui); color: var(--text); text-shadow: 0 1px 2px #000; }
+.bar { flex: 1; height: 8px; border-radius: 4px; overflow: hidden; background: rgba(10, 6, 24, 0.75); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.bar .fill { height: 100%; transition: width 0.2s; }
+.bar.health .fill { background: linear-gradient(90deg, #22c55e, var(--money)); }
+.bar.health.low .fill { background: var(--danger); animation: hud-pulse 0.6s infinite; }
+.bar.armor .fill { background: linear-gradient(90deg, #2563eb, var(--police)); }
+.buffs { display: flex; flex-wrap: wrap; gap: 4px 10px; font: var(--fw-head) var(--fs-sm) var(--font-ui); text-shadow: 0 1px 2px #000; }
+.buffs:empty { display: none; }
+.si-row { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.si { width: 16px; height: 16px; flex: none; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.7)); }
+
+/* ---- bottom-right: weapon block (key cap, name, rounds; key strip) or the speedometer */
+.hud-gear { justify-content: flex-end; }
+.weapon .wline { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); }
+.weapon .wline .ui-icon { color: var(--text-2); filter: drop-shadow(0 1px 1px #000); }
+.weapon .wname { font: 900 var(--fs-xl) var(--font-ui); text-shadow: 0 2px 0 rgba(0, 0, 0, 0.7); }
+.weapon .wammo { font: var(--fw-head) var(--fs-md) var(--font-ui); color: var(--text); text-shadow: 0 1px 2px #000; font-variant-numeric: tabular-nums; }
+.weapon .wline .ui-kbd { min-width: 26px; height: 26px; color: var(--text); background: rgba(14, 9, 30, 0.85); border-color: var(--accent); }
+.weapon .wreload { width: 140px; height: 3px; margin: 4px 0 2px auto; background: rgba(10, 6, 24, 0.6); border-radius: 2px; overflow: hidden; }
+.weapon .wreload div { height: 100%; background: var(--accent-2); }
+.weapon .wslots { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 6px; }
+.weapon .wslots .wlbl { margin-right: 2px; font: var(--fw-body) var(--fs-xs) var(--font-ui); color: var(--text-2); text-shadow: 0 1px 2px #000; }
+.weapon .wslots .ui-kbd { min-width: 22px; height: 22px; padding: 0 6px; color: var(--text-2); background: rgba(14, 9, 30, 0.8); }
+.weapon .wslots .ui-kbd.sel { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.weapon .wslots .ui-kbd.itm { color: var(--warn); }
+.speedo { text-align: right; }
+.speedo .kmh { font: italic 900 52px/1 var(--font-ui); color: var(--text); text-shadow: 0 2px 0 rgba(0, 0, 0, 0.6); }
+.speedo .kmh small { margin-left: 4px; font-size: var(--fs-md); font-style: normal; color: var(--text-2); }
+.speedo .gear { display: inline-block; margin-left: 8px; font: var(--fw-head) var(--fs-lg) var(--font-ui); font-style: normal; color: var(--text-2); vertical-align: top; }
+.speedo .hot { display: inline-block; margin-left: 8px; padding: 1px 6px; font: 900 var(--fs-xs) var(--font-ui); font-style: normal; color: #fff; background: var(--danger); border-radius: 4px; vertical-align: top; }
+.speedo .vname { margin-bottom: 4px; font: var(--fw-head) var(--fs-sm) var(--font-ui); color: var(--accent-2); }
+.vstat { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 3px; }
+.vstat .ui-icon { color: var(--text-2); }
+.vstat .vlbl { font: var(--fw-body) var(--fs-xs) var(--font-ui); color: var(--text-2); }
+.vbar { width: 160px; height: 6px; background: rgba(10, 6, 24, 0.75); border-radius: 3px; overflow: hidden; }
+.vbar .vhp { height: 100%; background: var(--hot); }
+.vbar .nitro { height: 100%; background: linear-gradient(90deg, #18f0ff, #b44dff); }
+.vbar.fuelbar { height: 4px; }
+.vbar .fuel { height: 100%; background: var(--warn); }
+.vbar .fuel.low { background: var(--danger); animation: blink 0.8s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0.3; } }
+
+/* ---- centre: crosshair, tank reticle, death / arrest word */
+.crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid rgba(255, 255, 255, 0.85); border-radius: 50%; box-shadow: 0 0 4px #000; }
+.crosshair::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; background: var(--accent); border-radius: 50%; }
+.crosshair.scope { width: 40px; height: 40px; margin: -20px 0 0 -20px; border-color: rgba(255, 60, 90, 0.9); }
+/* The tank gun's reticle (hud.ts drawTankReticle): a ring on the impact point, filling as the gun reloads. */
+.tankret { display: none; position: absolute; left: 0; top: 0; width: 30px; height: 30px; margin: -15px 0 0 -15px; pointer-events: none; border-radius: 50%;
+  background: conic-gradient(rgba(255, 209, 102, 0.9) var(--reload, 100%), rgba(255, 255, 255, 0.18) 0);
+  -webkit-mask: radial-gradient(circle, transparent 11px, #000 12px); mask: radial-gradient(circle, transparent 11px, #000 12px); filter: drop-shadow(0 0 2px #000); }
+.tankret::before, .tankret::after { content: ''; position: absolute; left: 50%; top: 50%; background: rgba(255, 255, 255, 0.9); }
+.tankret::before { width: 2px; height: 8px; margin: -4px 0 0 -1px; }
+.tankret::after { width: 8px; height: 2px; margin: -1px 0 0 -4px; }
+.tankret.ready { background: rgba(255, 209, 102, 0.95); }
+.tankret.far { opacity: 0.45; }
+.big { position: absolute; left: 0; right: 0; top: 38%; text-align: center; font: italic 900 96px var(--font-ui); letter-spacing: 6px; opacity: 0; transition: opacity 0.6s; text-shadow: 0 0 30px currentColor, 0 4px 0 #000; pointer-events: none; }
+.big.show { opacity: 1; }
+
+/* witness icons over heads: a drawn eye / handset in a ring that fills */
+.icons { position: absolute; inset: 0; }
+.wicon { position: absolute; left: 0; top: 0; display: none; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; color: var(--text);
+  background: conic-gradient(var(--c) var(--fill), rgba(10, 6, 24, 0.8) 0); box-shadow: 0 0 0 2px rgba(10, 6, 24, 0.9); }
+.wicon .ui-icon { filter: drop-shadow(0 1px 1px #000); }
+.wicon.noticing { --c: var(--warn); }
+.wicon.calling { --c: var(--danger); animation: hud-pulse 0.6s infinite; }
