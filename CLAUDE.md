@@ -118,6 +118,13 @@ named `lod-part` (skipped by the lamp rig and hole targets). Dev: `game.view.mer
 Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from the renderer, 3 ms a frame (8 when a chunk
 within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
 chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.
+Rooms are seen from outside only through their front doors (facade windows are the window shader, not glass), so a
+chunk of rooms (Ultra / High `interiorsHD`, Low's furniture batches) is drawn only when the camera is in or right by
+one of its buildings, or one of its doors is in view, faces the camera and has a clear line from it (`interiorCull.ts`,
+pure + `tests/interiorCull.test.ts`: `packDoors` per chunk in `userData.doors`, `OccluderGrid` = 2 m cells wholly inside
+a building with the roof height, desktop only; an alley never blocks). A streamed chunk keeps its never-drawn meshes
+in the scene until three has drawn (uploaded) them once (`keepUndrawn`), so a door coming into view uploads nothing.
+`game.view.cullRoomsOn` (dev switch), `roomsCulled`. The staged upload at load uses the distance alone.
 
 ## High graphics (mid-range desktops)
 
@@ -621,7 +628,8 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   (`blocksPath` via `city.streetBlocks`), a standing hedge stops rounds (`stopsRound`: your hitscan, and police /
   civilian fire at you through one misses); shrubs don't. The camera ignores them. Drawn seated on the slope
   (`footing`: base runs end to end at the lowest ground, sunk 12 cm) with one leaf shader (world-noise lumps, leaf
-  bump, colour patches, soil-dark root; no texture, no tiling).
+  bump, colour patches, soil-dark root; no texture, no tiling). Chunks (110 m) are drawn out to `FOLIAGE_DRAW` (700 m)
+  and cast shadows out to `FOLIAGE_SHADOW` (200 m) from the camera (`FoliageView.cull`, once a frame).
 - **Body parts** (`src/vehicle/parts.ts`): bumpers, bonnet, boot, 4 doors, mirrors, hubcaps and lamps each go intact ->
   dented -> hanging loose (0.45) -> fall off; crashes hit the parts near the contact point, bullets only knock off
   mirrors and lamps (panels capped at `BULLET_PANEL_CAP`). Fallen parts are debris on the road (`DebrisField`, max 30,

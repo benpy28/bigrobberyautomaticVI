@@ -19,6 +19,8 @@ import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
 import { buildStreetDressing } from './streetDressing';
 import { CEILING, InteriorKind } from '../world/interiors';
+import { packDoors } from './interiorCull';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { facadeInfo, facadeMaterial } from './facade';
 import { wallColor } from './wallColor';
 import { forward, right } from '../core/math';
@@ -309,6 +311,9 @@ function addDressing(city: City, furniture: BoxBatch, glowFurn: BoxBatch, dress:
   });
 }
 
+/** Map chunk (m) of the facade and roof batches on desktop (hd); Low / phones keep 180 m. */
+export const FACADE_CELL_HD = 360;
+
 export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, barkLite = false, dress: DressDetail = 'parts'): CityView {
   const group = new THREE.Group();
   group.name = 'city';
@@ -360,7 +365,10 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     }
   }
   const facadeMat = facadeMaterial(uNight, hd);
-  group.add(facade.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
+  // Facade boxes are 12 triangles each (the cost is in the fragment shader), so the chunks can be big:
+  // desktop (hd) draws the whole city out to 1.7 km, where 180 m chunks were ~50-90 draws a frame.
+  const facadeCell = hd ? FACADE_CELL_HD : 180;
+  group.add(facade.buildChunked(BOX, facadeMat, { cast: true, receive: true }, facadeCell));
   // Parapet caps and roof decks share the facade shader (coping stones; tar, gravel, membrane or pavers).
   const roofs = new BoxBatch();
   const rBase = roofs.attr('aBase', 1);
@@ -379,6 +387,17 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const furnGroup = furniture.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 }), { cast: false, receive: true }, 120);
   const glowGroup = glowFurn.buildChunked(BOX, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), { cast: false, receive: false }, 120);
   group.add(furnGroup, glowGroup);
+  // Rooms are seen only through their doors: each chunk keeps the doors of the buildings it reaches (interiorCull.ts).
+  for (const m of [...furnGroup.children, ...glowGroup.children]) {
+    const bs = (m as THREE.InstancedMesh).boundingSphere;
+    if (!bs) continue;
+    const near = city.buildings.filter((b) => {
+      const dx = Math.max(b.box.minX - bs.center.x, 0, bs.center.x - b.box.maxX);
+      const dz = Math.max(b.box.minZ - bs.center.z, 0, bs.center.z - b.box.maxZ);
+      return dx * dx + dz * dz <= bs.radius * bs.radius;
+    });
+    m.userData.doors = packDoors(near);
+  }
 
   section = 'water';
   // ---- Water in the city: canals, the river and lakes, with stone quays and bridge decks.
@@ -531,7 +550,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const interiorsHD = hd ? buildInteriorsHD(city, uNight, budget) : null;
   if (interiorsHD) group.add(interiorsHD.group);
   section = 'roofs';
-  group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }));
+  group.add(roofs.buildChunked(BOX, facadeMat, { cast: true, receive: true }, facadeCell));
   section = 'trim';
   const trimGroup = trim.buildChunked(BOX, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.75 }), { cast: true, receive: true });
   group.add(trimGroup);
@@ -544,6 +563,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   if (hd) group.add(blades.build(BOX, bladeSignMaterial(uNight), { cast: true, receive: true }));
 
   const rings: THREE.Mesh[] = [];
+  const ringItems: THREE.Object3D[] = [];
   section = 'shopSigns';
   // ---- Shop signs (canvas text) above location doors.
   for (const l of city.locations) {
@@ -560,6 +580,10 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     ring.position.set(l.x, l.building.base + 0.12, l.z);
     rings.push(ring);
     group.add(ring);
+    // (inside: seen only through the shop's door, culled like the rooms: renderer cullInteriors)
+    (ring as unknown as { boundingSphere: THREE.Sphere }).boundingSphere = new THREE.Sphere(ring.position.clone(), 1.2);
+    ring.userData.doors = packDoors([l.building]);
+    ringItems.push(ring);
     // Gas pump at the kerb outside every store.
     if (l.kind === 'store') {
       const side = { x: -Math.cos(d.facing), z: Math.sin(d.facing) };
@@ -576,6 +600,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       hose.position.set(0.4, -0.1, 0);
       pump.add(hose);
       group.add(pump);
+      // A 1.7 m box: a few pixels past 400 m (it was drawn to the far plane, three draws a pump).
+      ranged.push(rangeItem(pump, 400));
     }
   }
 
@@ -1052,28 +1078,23 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   // ---- Beach, lifeguard towers, ocean.
   const beach = city.beach;
 
+  // (the white legs and roofs of all four towers are one mesh: they were 20 draws whenever the beach was in view)
+  const whites: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 4; i++) {
     const z = beach.minZ + 60 + i * ((beach.maxZ - beach.minZ - 120) / 3);
     const x = Math.max(beach.minX + 8, city.coastX(z) - 14);
-    const tower = new THREE.Group();
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const leg = new THREE.Mesh(BOX, mat(0xffffff));
-      leg.scale.set(0.15, 2.6, 0.15);
-      leg.position.set(sx * 0.9, 1.3, sz * 0.9);
-      tower.add(leg);
+      whites.push(BOX.clone().scale(0.15, 2.6, 0.15).translate(x + sx * 0.9, 1.3, z + sz * 0.9));
     }
     const hut = new THREE.Mesh(BOX, mat([0xff5fb8, 0x18f0ff, 0xfff04f, 0x2ef2a0][i]));
     hut.scale.set(2.4, 1.8, 2.4);
-    hut.position.y = 3.4;
+    hut.position.set(x, 3.4, z);
     hut.castShadow = true;
-    tower.add(hut);
-    const roof = new THREE.Mesh(CONE, mat(0xffffff));
-    roof.scale.set(2, 1, 2);
-    roof.position.y = 4.8;
-    tower.add(roof);
-    tower.position.set(x, 0, z);
-    group.add(tower);
+    group.add(hut);
+    whites.push(CONE.clone().scale(2, 1, 2).translate(x, 4.8, z));
   }
+  group.add(new THREE.Mesh(mergeGeometries(whites), mat(0xffffff)));
+  for (const g of whites) g.dispose();
   // The bay: a sheet whose west edge follows the curve of the coast (10 m inland, under the sand).
   const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 180).rotateX(-Math.PI / 2);
   {
@@ -1142,5 +1163,5 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? [])], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
 }

@@ -63,6 +63,7 @@ import { programReport, shaderWatch } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
+import { interiorSeen, OccluderGrid, type InteriorDoors } from './interiorCull';
 import { CarBatcher, noteInstancedProgram } from './carBatch';
 import { NEAR_FULL, NEAR_LAMPS, NEAR_OFF, nearBuild, newNearState, nearOff, nearOn, nearRelease, nearProbeMeshes, nearSync, type NearState } from './carNear';
 import { DOOR_CLEAR, PortalCull, doorDistance, doorRect } from './portalCull';
@@ -253,6 +254,15 @@ export class GameRenderer {
    */
   private readonly nearMerge: boolean;
   mergeNear = true;
+  /** Rooms seen only through their doors (interiorCull.ts); dev switch: `game.view.cullRoomsOn = false`. */
+  cullRoomsOn = true;
+  /** Interior chunks in range skipped last frame (no door of theirs in view). */
+  roomsCulled = 0;
+  private roomFrustum = new THREE.Frustum();
+  private roomPS = new THREE.Matrix4();
+  private occGrid: OccluderGrid | null = null;
+  /** The camera is inside a building this frame (no line-of-sight test for rooms from there). */
+  private eyeInside = false;
   /** Indoor culling (portalCull.ts); dev switch: `game.view.cullIndoorsOn = false`. */
   readonly portal = new PortalCull();
   cullIndoorsOn = true;
@@ -285,6 +295,11 @@ export class GameRenderer {
     this.carDraw = this.low ? 180 : this.ultra ? budget.carDraw : 420;
     // (Ultra: past ~150 m a shop window is a few pixels tall; the rooms behind it are ~150 draw calls.)
     this.interiorDraw = this.low ? 70 : this.ultra ? 150 : 160;
+    // Desktop: building footprints for the rooms' line-of-sight test (interiorCull.ts; ~2 MB, not on Low / phones).
+    if (!this.low) {
+      const bd = sim.city.bounds;
+      this.occGrid = new OccluderGrid(sim.city.buildings, bd.minX - 50, bd.minZ - 50, bd.maxX + 50, bd.maxZ + 50);
+    }
     // Ultra antialiases in its own (multisampled) render target, so the canvas doesn't need to.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 'high' && opts.antialias !== false, powerPreference: 'high-performance', stencil: false });
     // Names every shader compile (F3 hitch log): see shaderWatch.ts.
@@ -693,7 +708,7 @@ export class GameRenderer {
           const cam = this.camera.position.clone();
           const p = this.sim.player;
           this.camera.position.set(p.x, p.y + 2, p.z);
-          this.cullInteriors();
+          this.cullInteriors(false);
           this.camera.position.copy(cam);
           const up = await this.uploadInStages(this.budget.uploadStageMB, onProgress, { x: p.x, z: p.z, r: this.camera.far });
           console.info(`[mem] staged upload: ${(up / 1048576).toFixed(0)} MB before the first frame`);
@@ -1626,6 +1641,7 @@ export class GameRenderer {
       const bi = sim.city.buildingAt(cp.x, cp.z);
       const inside = bi >= 0 && cp.y < sim.city.groundHeight(cp.x, cp.z) + sim.city.buildings[bi].height - 0.3;
       this.indoor = damp(this.indoor, inside ? 1 : 0, 6, frameDt);
+      this.eyeInside = inside;
       if (inside) this.setupPortal(bi);
       this.roomPicker?.update(cp.x, cp.z, this.sky.night);
       const gust = w.kind === 'rain' ? w.intensity : 0;
@@ -1638,12 +1654,14 @@ export class GameRenderer {
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
-    this.cullInteriors();
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
     this.cityView.streamInteriors?.(this.camera, frameDt, catching ? CATCH_UP_STREAM_MS : undefined);
+    // (after the stream: it sets its small parts' visibility, which a chunk out of sight overrides)
+    this.cullInteriors();
     this.cityView.updateFar?.(this.camera);
     this.drawFallenProps();
     this.foliageView.update(sim.time);
+    this.foliageView.cull(this.camera.position.x, this.camera.position.z);
     this.debrisView.update(sim);
     this.drawVehicles(frameDt);
     this.nearReady = (this.cityView.interiorsNearMissing?.() ?? 0) === 0 && this.nearCarsPending === 0;
@@ -2036,16 +2054,38 @@ export class GameRenderer {
   /** Ultra: the gun wall displays, one group per gun store. */
   private gunWall: THREE.Group | null = null;
 
-  /** Furniture chunks far from the camera are behind walls anyway: skip them. */
-  private cullInteriors(): void {
+  /**
+   * Furniture chunks far from the camera are behind walls anyway: skip them. Nearer ones are drawn only if
+   * the camera is in one of their buildings or one of their doors is in view from its street side
+   * (interiorCull.ts); `doors` false (the staged upload at load) uses the distance alone.
+   */
+  private cullInteriors(doors = true): void {
     const c = this.camera.position;
     // Guns on a store's wall: only from close by (through the door or the window).
     if (this.gunWall) for (const g of this.gunWall.children) g.visible = (g.userData.center as THREE.Vector3).distanceTo(c) < 70;
+    const useDoors = doors && this.cullRoomsOn;
+    const fr = this.roomFrustum;
+    if (useDoors) {
+      this.camera.updateMatrixWorld();
+      fr.setFromProjectionMatrix(this.roomPS.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    }
+    let culled = 0;
     for (const o of this.cityView.interiors) {
       const bs = (o as THREE.InstancedMesh).boundingSphere;
       if (!bs) continue;
-      o.visible = bs.center.distanceTo(c) - bs.radius < this.interiorDraw;
+      let on = bs.center.distanceTo(c) - bs.radius < this.interiorDraw;
+      const d = o.userData.doors as InteriorDoors | undefined;
+      if (on && useDoors && d && !interiorSeen(d, c.x, c.y, c.z, this.interiorDraw, fr, this.eyeInside ? null : this.occGrid)) {
+        on = false;
+        culled++;
+        // A streamed chunk (Ultra) keeps any mesh never drawn yet in the scene until three has drawn it once
+        // (uploaded its buffers), so a door coming into view doesn't upload a whole chunk in one frame.
+        if (o.userData.streamed && keepUndrawn(o)) continue;
+      }
+      if (o.userData.hidKids && on) showKids(o);
+      o.visible = on;
     }
+    this.roomsCulled = culled;
     // Small street and building detail: hidden past its range (rangeCull.ts).
     cullByRange(this.cityView.ranged, c.x, c.z);
   }
@@ -3140,6 +3180,35 @@ function keepGeometries(root: THREE.Object3D): void {
     const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
     if (g) g.userData.noDispose = true;
   });
+}
+
+/** Module-level (no closure): an interior chunk mesh has been drawn once (its buffers are on the GPU). */
+function markDrawn(this: THREE.Object3D): void {
+  this.userData.drawn = true;
+}
+
+/**
+ * An interior chunk out of sight: hide the meshes three has drawn, keep the rest (never drawn: buffers not
+ * uploaded) in the scene for now. Returns true if any was kept (the chunk stays visible, its drawn ones hidden).
+ */
+function keepUndrawn(chunk: THREE.Object3D): boolean {
+  let kept = false;
+  for (const ch of chunk.children) {
+    if (!(ch as THREE.InstancedMesh).isInstancedMesh || ch.userData.drawn) continue;
+    if (ch.onAfterRender !== markDrawn) ch.onAfterRender = markDrawn;
+    kept = true;
+  }
+  if (!kept) return false;
+  for (const ch of chunk.children) if (!(ch as THREE.InstancedMesh).isInstancedMesh || ch.userData.drawn) ch.visible = false;
+  chunk.userData.hidKids = true;
+  chunk.visible = true;
+  return true;
+}
+
+/** Undo keepUndrawn: the chunk is in sight again (small parts get their own range test from the stream each frame). */
+function showKids(chunk: THREE.Object3D): void {
+  chunk.userData.hidKids = false;
+  for (const ch of chunk.children) if (!ch.userData.small) ch.visible = true;
 }
 
 /**

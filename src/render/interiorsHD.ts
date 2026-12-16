@@ -27,6 +27,7 @@ import { FrameBudget, planStream, type StreamChunk } from './streamPlan';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { faceYaw, type Piece } from '../world/dressing';
 import { lookParts } from './decorLooks';
+import { packDoors } from './interiorCull';
 
 const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
 const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
@@ -2687,6 +2688,9 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
     c.cz = sphere.center.z;
     // The renderer's distance culling reads this.
     (c.group as unknown as { boundingSphere: THREE.Sphere }).boundingSphere = sphere;
+    // ...and its doors: the rooms are only seen through them from outside (interiorCull.ts).
+    c.group.userData.doors = packDoors(c.buildings.map((i) => city.buildings[i]));
+    c.group.userData.streamed = true;
     root.add(c.group);
   }
   const centres: StreamChunk[] = chunks.map((c) => ({ x: c.cx, z: c.cz }));
