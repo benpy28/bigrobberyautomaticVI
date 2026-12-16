@@ -20,6 +20,7 @@
  *  - Rain: GPU-animated streaks (lit by the street lamps and the sky), splashes on the ground and on cars,
  *    mist in heavy rain, low fog banks, spray behind cars on wet roads.
  */
+import { rainFloor } from './rainFloor';
 import * as THREE from 'three';
 import { sinkPose } from './boatSink';
 import type { SinkPose, SinkTracker } from './boatSink';
@@ -1503,8 +1504,10 @@ export class EffectsHD {
         const d = Math.sqrt(Math.random()) * 24;
         const x = cam.x + Math.cos(a) * d;
         const z = cam.z + Math.sin(a) * d;
-        if (city.roofAt(x, z) > -Infinity) continue;
-        this.splash(x, city.terrain(x, z), z, 1);
+        // On the ground, the water or a bridge deck as drawn (not the street-level terrain over a canal).
+        const fy = rainFloor(city, x, z, false);
+        if (fy === -Infinity) continue;
+        this.splash(x, fy, z, 1);
       }
       // Drops bouncing off cars.
       for (const v of sim.vehicles) {

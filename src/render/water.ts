@@ -14,6 +14,7 @@
  */
 import * as THREE from 'three';
 import { coastGLSL } from '../world/coast';
+import { WATER_A0, WATER_FOAM_SPAN } from './groundMark';
 
 export interface WaterLampUniforms {
   uGLamps: { value: THREE.Texture };
@@ -174,9 +175,9 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
         }
         #endif`,
       )
-      // Marks water for the Ultra light pass's reflections (ultra.ts): alpha 0.5, foam towards 1. Every
-      // other opaque surface writes 1; the composer's targets keep alpha, the screen never sees it.
-      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 0.5 + 0.5 * wFoam;')
+      // Marks water for the Ultra light pass's reflections (ultra.ts, groundMark.ts): alpha 0.5, foam towards
+      // 0.7. Every other opaque surface writes 1 (the ground its own band); the screen never sees it.
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>\ngl_FragColor.a = ${WATER_A0.toFixed(2)} + ${WATER_FOAM_SPAN.toFixed(2)} * wFoam;`)
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>

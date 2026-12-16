@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import type { City } from '../world/city';
+import { rainFloor, upwind } from './rainFloor';
 
 const N = 2200;
 const HALF = 35;
@@ -53,23 +54,29 @@ export class RainFx {
     this.group.visible = false;
   }
 
-  /** Where a drop at (x, z) stops: the roof of a building, a bridge deck, the water, or the ground. */
+  /** Where a drop at (x, z) stops: the roof of a building, a bridge deck, the water, or the drawn ground. */
   private floorAt(x: number, z: number): number {
-    const c = this.city;
-    const bi = c.buildingAt(x, z);
-    if (bi >= 0) return c.buildings[bi].base + c.buildings[bi].height;
-    const wl = c.waterLevelAt(x, z);
-    if (wl !== null && !c.isBridge(x, z)) return wl;
-    return c.terrain(x, z);
+    return rainFloor(this.city, x, z);
   }
 
+  /** Wind the drops are being blown along by (m/s), for aiming new drops at their landing spot. */
+  private windX = 0;
+  private windZ = 0;
+
+  /**
+   * A new drop at height y: its landing spot is picked first and the drop starts upwind of it, so it
+   * stops on what is really under where it comes down (a drop that kept the floor of where it started
+   * splashed in mid air at roof height once the wind had carried it out over the street).
+   */
   private spawn(i: number, cam: THREE.Vector3, y: number, leadX: number, leadZ: number): void {
     const x = cam.x + leadX + (Math.random() - 0.5) * HALF * 2;
     const z = cam.z + leadZ + (Math.random() - 0.5) * HALF * 2;
-    this.px[i] = x;
-    this.pz[i] = z;
+    const floor = this.floorAt(x, z);
+    const u = upwind(y, floor, this.windX, this.windZ, FALL);
+    this.px[i] = x + u.dx;
+    this.pz[i] = z + u.dz;
     this.py[i] = y;
-    this.floor[i] = this.floorAt(x, z);
+    this.floor[i] = floor;
   }
 
   private addSplash(x: number, y: number, z: number): void {
@@ -101,6 +108,8 @@ export class RainFx {
       else this.camVel.lerp(this.tmpV.set(vx, vy, vz), Math.min(1, dt * 6));
     }
     this.camPrev.copy(cam);
+    this.windX = windX;
+    this.windZ = windZ;
     this.fade += ((indoor ? 0 : 1) - this.fade) * Math.min(1, dt * 8);
     const show = amount > 0.02 && this.fade > 0.02;
     this.group.visible = show;
@@ -148,6 +157,11 @@ export class RainFx {
           z = cam.z + leadZ + (Math.random() - 0.5) * HALF * 2;
         }
         this.floor[i] = this.floorAt(x, z);
+      }
+      // Landed: on what is under it now (the wind or a gust may have carried it off its aim, e.g. off a roof).
+      if (y < this.floor[i] && y >= cam.y - 12) {
+        const f = this.floorAt(x, z);
+        if (f < y - 0.05) this.floor[i] = f;
       }
       if (y < this.floor[i] || y < cam.y - 12) {
         // Landed: a splash if it's near the camera, then back up top.

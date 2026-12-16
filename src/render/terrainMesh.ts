@@ -13,7 +13,8 @@ import type { WaterLampUniforms } from './water';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { WALL } from '../world/interiors';
-import { cutRooms } from './terrainCut';
+import { cutGround, type WaterCut } from './terrainCut';
+import { shelfHeight } from './rainFloor';
 import { metroStations } from '../world/metro';
 import { HOLE_DEPTH, HOLE_X, HOLE_Z } from './metroStairs';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
@@ -49,61 +50,7 @@ export interface TerrainView {
  * sand on top (sandGLSL.ts); Low keeps the plain painted map.
  */
 export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESKTOP_ULTRA, sand = false): TerrainView {
-  const b = city.bounds;
-  const margin = 170;
-  const minX = b.minX - margin;
-  const maxX = city.bounds.maxX + 40;
-  const minZ = b.minZ - margin;
-  const maxZ = b.maxZ + margin;
-  const W = maxX - minX;
-  const D = maxZ - minZ;
-  const step = 4;
-  const nx = Math.round(W / step);
-  const nz = Math.round(D / step);
-  const geo = groundPlane(minX, minZ, W, D, nx, nz);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    let h = city.terrain(x, z);
-    // Shore slopes down under the bay (rocks on the headland drop away just as steeply).
-    const cxs = city.coastX(z);
-    if (x > cxs - 6) h = Math.min(h, -Math.min(4, (x - (cxs - 6)) * 0.4));
-    // Canals, the river and lakes: a channel under the water (bridges are drawn as decks).
-    const w = city.waterAt(x, z);
-    if (w) h = Math.min(h, w.level - 1.4);
-    pos.setY(i, h);
-  }
-  // The drawn heights, before the rooms are cut out (rows run along +z: vertex ix + iz * (nx + 1)).
-  const heights = new Float32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) heights[i] = pos.getY(i);
-  const grid: GroundGrid = { minX, minZ, cellX: W / nx, cellZ: D / nz, nx, nz, heights };
-  geo.computeVertexNormals();
-  // Keep the ground under building floors: triangles reaching into a room are split along its walls
-  // and the inside lowered (lowering only the grid vertices left slopes rising through the floor).
-  {
-    const cut = cutRooms(
-      {
-        position: pos.array as Float32Array,
-        normal: geo.attributes.normal.array as Float32Array,
-        uv: geo.attributes.uv.array as Float32Array,
-        // (a plane this size is indexed with 32-bit indices already: no copy)
-        index: geo.index!.array instanceof Uint32Array ? geo.index!.array : Uint32Array.from(geo.index!.array),
-      },
-      [
-        ...city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
-        // Metro entrances: the stairwell's opening (metroStairs.ts draws the stairs below it).
-        ...metroStations(city).map((st) => ({ minX: st.x - HOLE_X, maxX: st.x + HOLE_X, minZ: st.z - HOLE_Z, maxZ: st.z + HOLE_Z, below: city.groundHeight(st.x, st.z) - HOLE_DEPTH })),
-      ],
-    );
-    geo.setAttribute('position', new THREE.BufferAttribute(cut.position, 3));
-    geo.setAttribute('normal', new THREE.BufferAttribute(cut.normal, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(cut.uv, 2));
-    geo.setIndex(new THREE.BufferAttribute(cut.index, 1));
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
-  }
-
+  const { geo, grid, minX, maxX, minZ, maxZ } = groundMesh(city);
   const tex = paintGround(city, minX, maxX, minZ, maxZ, hd, hd ? budget.groundPaint : Math.min(3072, budget.groundPaint), budget.freeCanvases);
   if (hd) {
     const { material, uniforms, lamps, lampUniforms } = groundMaterialHD(city, tex, paintMask(city, minX, maxX, minZ, maxZ, budget.groundMask, budget.freeCanvases), { minX, maxX, minZ, maxZ }, PAVING);
@@ -133,6 +80,98 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
       wetU.value = wet;
     },
   };
+}
+
+/**
+ * The ground's geometry (no textures, no DOM: tested in Node): the 4 m terrain grid over the map, the
+ * shore shelving under the bay, the water cut out along its outlines and the rooms and metro stairwells
+ * cut out under their floors. `grid` is the camera's ground check.
+ */
+export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: GroundGrid; minX: number; maxX: number; minZ: number; maxZ: number } {
+  const b = city.bounds;
+  const margin = 170;
+  const minX = b.minX - margin;
+  const maxX = city.bounds.maxX + 40;
+  const minZ = b.minZ - margin;
+  const maxZ = b.maxZ + margin;
+  const W = maxX - minX;
+  const D = maxZ - minZ;
+  const step = 4;
+  const nx = Math.round(W / step);
+  const nz = Math.round(D / step);
+  const geo = groundPlane(minX, minZ, W, D, nx, nz);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    // The terrain; the shore slopes down under the bay (rocks on the headland drop away just as steeply).
+    pos.setY(i, shelfHeight(city, x, z));
+  }
+  // The camera's ground check (rows run along +z: vertex ix + iz * (nx + 1)): the terrain, lowered to
+  // the bed only where the vertex and all eight round it are in the water (the water is cut out along
+  // its exact outline below, so near the edge the drawn bank is the terrain).
+  const heights = new Float32Array(pos.count);
+  {
+    const wet = new Uint8Array(pos.count);
+    const bed = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const w = city.waterAt(pos.getX(i), pos.getZ(i));
+      if (w) {
+        wet[i] = 1;
+        bed[i] = w.level - WATER_BED;
+      }
+    }
+    const row = nx + 1;
+    for (let iz = 0, i = 0; iz <= nz; iz++) {
+      for (let ix = 0; ix <= nx; ix++, i++) {
+        let all = wet[i] === 1;
+        for (let dz = -1; dz <= 1 && all; dz++) for (let dx = -1; dx <= 1 && all; dx++) {
+          const jx = ix + dx;
+          const jz = iz + dz;
+          if (jx >= 0 && jz >= 0 && jx <= nx && jz <= nz && !wet[jx + jz * row]) all = false;
+        }
+        heights[i] = all ? Math.min(pos.getY(i), bed[i]) : pos.getY(i);
+      }
+    }
+  }
+  const grid: GroundGrid = { minX, minZ, cellX: W / nx, cellZ: D / nz, nx, nz, heights };
+  geo.computeVertexNormals();
+  // Canals, the river and lakes: a channel under the water, cut along each one's exact outline (bridges
+  // are drawn as decks). Then keep the ground under building floors: triangles reaching into a room are
+  // split along its walls and the inside lowered (lowering only the grid vertices left slopes rising
+  // through the floor, and round the water sank the bank under the water's edge).
+  {
+    const cut = cutGround(
+      {
+        position: pos.array as Float32Array,
+        normal: geo.attributes.normal.array as Float32Array,
+        uv: geo.attributes.uv.array as Float32Array,
+        // (a plane this size is indexed with 32-bit indices already: no copy)
+        index: geo.index!.array instanceof Uint32Array ? geo.index!.array : Uint32Array.from(geo.index!.array),
+      },
+      [
+        ...city.buildings.map((bd) => ({ minX: bd.box.minX + WALL, maxX: bd.box.maxX - WALL, minZ: bd.box.minZ + WALL, maxZ: bd.box.maxZ - WALL, below: bd.base - 0.2 })),
+        // Metro entrances: the stairwell's opening (metroStairs.ts draws the stairs below it).
+        ...metroStations(city).map((st) => ({ minX: st.x - HOLE_X, maxX: st.x + HOLE_X, minZ: st.z - HOLE_Z, maxZ: st.z + HOLE_Z, below: city.groundHeight(st.x, st.z) - HOLE_DEPTH })),
+      ],
+      waterCuts(city),
+    );
+    geo.setAttribute('position', new THREE.BufferAttribute(cut.position, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(cut.normal, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(cut.uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(cut.index, 1));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+  }
+  return { geo, grid, minX, maxX, minZ, maxZ };
+}
+
+/** How far under the water's surface the ground is cut (the channel / lake bed, m). */
+export const WATER_BED = 1.4;
+
+/** Every body of water as the ground cut takes it: its exact outline and its bed. */
+export function waterCuts(city: City): WaterCut[] {
+  return city.water.map((w) => ({ rings: [w.shape.outer, ...(w.shape.holes ?? [])], below: w.level - WATER_BED }));
 }
 
 /**

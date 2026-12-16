@@ -21,6 +21,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { SKY_AIR_GLSL, setSkyAir, skyAirUniforms } from './atmosphere_glsl';
+import { GROUND_MARK_GLSL } from './groundMark';
 import { GIPass } from './ssgi';
 import { newOwnCar, OWN_CAR_GLSL, ownCarUniforms, setOwnCar, TAAPass, type OwnCar } from './taa';
 import { prof } from './frameProfiler';
@@ -278,6 +279,9 @@ class NormalPass extends Pass {
  *    really there (buildings, lamps, cars), fading back to the sky where the ray leaves the screen;
  *  - aerial perspective: height haze whose colour is the sky behind it, read from the sky table.
  */
+/** Wet-street reflections are held to this many times the brighter of the sky and the street. */
+export const SSR_CAP = 4;
+
 /** How many nearby rooms the light pass keeps the wet reflections out of. */
 export const ROOM_SLOTS = 12;
 
@@ -317,6 +321,7 @@ const LightShader = {
   fragmentShader: /* glsl */ `
     #include <packing>
     ${SKY_AIR_GLSL}
+    ${GROUND_MARK_GLSL}
     uniform float uDebug, uNight;
     uniform vec4 uRooms[${ROOM_SLOTS}];
     uniform vec2 uRoomY[${ROOM_SLOTS}];
@@ -440,7 +445,7 @@ const LightShader = {
       // Inland water, the bay: the water shader marks its pixels with alpha 0.5 (foam towards 1; every
       // other opaque surface writes 1). Its own reflection is the baked sky; swap in what is really
       // across the water (the far bank, boats, bridges, lit windows) where the ray stays on screen.
-      float water = (1.0 - smoothstep(0.56, 0.72, col4.a)) * step(0.3, col4.a) * step(0.9, nW.y) * uWater;
+      float water = waterMark(col4.a) * step(0.9, nW.y) * uWater;
       if (water > 0.01) {
         vec3 V = normalize(P);
         float NoV = max(dot(nV, -V), 0.0);
@@ -490,41 +495,59 @@ const LightShader = {
         col = max(col + k * (refl - skyR), col * 0.3);
       }
 
-      // Wet ground: screen-space reflections. Not on floors indoors: the sky-swap and puddle test are for
-      // the rained-on street, and on a room's boards they came and went with the view (lamps mirrored,
-      // the floor darkened where the ray left the screen).
-      if (uWet > 0.01 && nW.y > 0.7 && water < 0.5 && !inRoom(world)) {
+      // Wet ground: screen-space reflections. Only on the ground (its shader marks it in the alpha, with
+      // how glossy it is wet and its puddles: groundMark.ts): every surface facing up used to get them,
+      // with puddles guessed from brightness, and in the rain the beach and the lawns mirrored the whole
+      // street, car roofs and hedge tops like puddles. Not on floors indoors: the sky-swap is for the
+      // rained-on street, and on a room's boards it came and went with the view.
+      vec3 gm = groundMark(col4.a);
+      float gWet = uWet * gm.x * gm.y;
+      if (gWet > 0.01 && nW.y > 0.7 && water < 0.5 && !inRoom(world)) {
         vec3 V = normalize(P);
         float NoV = max(dot(nV, -V), 0.0);
         float F = 0.03 + 0.97 * pow(1.0 - NoV, 5.0);
         float fr = mod(uFrame, 64.0);
-        // By day a pixel about as bright as the sky it reflects is a puddle (a mirror).
-        vec3 skyR = skyAir(mat3(uCamWorld) * reflect(V, nV));
-        float pud = smoothstep(0.6, 1.2, skyLuma(col) / max(skyLuma(skyR), 1e-6)) * (1.0 - uNight);
+        vec3 R = reflect(V, nV);
+        vec3 rW = mat3(uCamWorld) * R;
+        vec3 skyR = skyAir(rW);
+        // A puddle (the ground's own), mirror-smooth.
+        float pud = gm.z;
         // No per-pixel jitter of the normal (at a grazing angle it scattered the rays into speckled
         // streaks the TAA couldn't settle): the march offset is the same for the whole frame, and the
         // roughness is a short smear along the screen's vertical, longer the farther the reflected thing.
-        vec3 R = reflect(V, nV);
         float ht;
         vec2 occ;
         float dq;
         vec2 hit = ssrMarch(P + nV * 0.05, R, 0.25 * (1.0 + fract(fr * 0.618034) * 0.22), 1.22, 28, ht, occ, dq);
         // A ray that slipped behind a facade's balcony or cornice missed: the sky it left in punched pale
-        // holes and streaks into the building's reflection. Something hides the sky there: use it.
+        // holes and streaks into the building's reflection. Something hides the sky there: use it, but
+        // only if it is close behind the ray's path (ssrMarch) and beyond this point: what stands nearer
+        // the camera than the puddle (a bush, a post, a car in front) can't be in its reflection, and
+        // taking it put copies of it on the wet street behind it.
         float hitW = 1.0;
-        if (hit.x < 0.0 && occ.x >= 0.0) { hit = occ; hitW = 0.85; }
+        if (hit.x < 0.0 && occ.x >= 0.0) {
+          vec3 oW = (uCamWorld * vec4(viewPos(occ, texture2D(tDepth, occ).x), 1.0)).xyz;
+          if (length(oW.xz - uCamPos.xz) > length(world.xz - uCamPos.xz) + 0.5) { hit = occ; hitW = 0.85; }
+        }
         if (hit.x >= 0.0) {
           vec2 e = smoothstep(0.0, 0.08, hit) * smoothstep(1.0, 0.92, hit);
-          float fade = e.x * e.y * (1.0 - smoothstep(60.0, 90.0, ht)) * frontHit(hit, R) * hitW;
+          // Faded at grazing angles to the screen edge and far along the ray, and on a reflected ray
+          // that heads down (it can only meet the ground it left).
+          float fade = e.x * e.y * (1.0 - smoothstep(60.0, 90.0, ht)) * frontHit(hit, R) * hitW * smoothstep(-0.02, 0.06, rW.y);
           float sm = clamp(ht * 0.0005, 0.0015, 0.012) * (1.0 - 0.75 * pud);
           vec3 Lr = texture2D(tDiffuse, hit).rgb * 0.3
             + (texture2D(tDiffuse, hit + vec2(0.0, sm)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm)).rgb) * 0.22
             + (texture2D(tDiffuse, hit + vec2(0.0, sm * 2.2)).rgb + texture2D(tDiffuse, hit - vec2(0.0, sm * 2.2)).rgb) * 0.13;
+          // A wet street is a dull mirror: what it shows is held to a few times the sky and the street
+          // round it (a sun glint or a boosted lamp copied at full strength whited the frame out in the bloom).
+          float cap = ${SSR_CAP.toFixed(1)} * max(skyLuma(skyR), skyLuma(col)) + 1e-4;
+          float lr = skyLuma(Lr);
+          Lr *= cap / max(cap, lr);
           // The ground shader reflects the sky at about 1.8x Fresnel when wet; swap in what's there.
-          float k = min(0.9, F * 1.8) * uWet * fade;
+          float k = min(0.9, F * 1.8) * gWet * fade;
           vec3 wetC = max(col + k * (Lr - skyR), col * 0.15);
           // A puddle: all of it.
-          vec3 pudC = mix(col, Lr * 0.85 + col * 0.04, fade * uWet);
+          vec3 pudC = mix(col, Lr * 0.85 + col * 0.04, fade * gWet);
           col = mix(wetC, pudC, pud);
         }
       }

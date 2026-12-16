@@ -468,7 +468,7 @@ export class GameRenderer {
     const hb = new THREE.Mesh(SPHERE, mat(0x1f2937, { metal: 0.5, rough: 0.4 }));
     hb.scale.set(1.6, 1.4, 2.6);
     this.heli.add(hb);
-    const glassH = new THREE.Mesh(SPHERE, new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.1, metalness: 0.7 }));
+    const glassH = new THREE.Mesh(SPHERE, new THREE.MeshStandardMaterial({ color: 0x223344, roughness: 0.14, metalness: 0.7 }));
     glassH.scale.set(1.3, 1.0, 1.4);
     glassH.position.set(0, 0.2, 1.4);
     this.heli.add(glassH);

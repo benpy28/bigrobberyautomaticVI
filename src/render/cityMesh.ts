@@ -92,6 +92,29 @@ export interface PropInstance {
   hide: boolean;
 }
 
+/** Quay walls stand this far over the bank (a coping stone: never flush with the ground, no gap to it). */
+export const QUAY_LIP = 0.06;
+
+/**
+ * The quay wall along one edge (a to b) of a body of water at `level`: from under the bed up to a stone
+ * lip just over the bank (the ground is cut down along the outline: terrainCut.ts), turned (`ry`, about
+ * y) to run along the edge. The turn used to go in as a tilt about x: on every bending canal, the river
+ * and the lakes the walls leant out of the water like floating slabs and left the cut bank open.
+ */
+export function quayBox(city: Pick<City, 'terrain'>, level: number, a: { x: number; z: number }, b: { x: number; z: number }): { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number } {
+  const top = Math.max(city.terrain(a.x, a.z), city.terrain((a.x + b.x) / 2, (a.z + b.z) / 2), city.terrain(b.x, b.z)) + QUAY_LIP;
+  const bottom = level - 1.8;
+  return {
+    x: (a.x + b.x) / 2,
+    y: (top + bottom) / 2,
+    z: (a.z + b.z) / 2,
+    sx: Math.hypot(b.x - a.x, b.z - a.z) + 0.3,
+    sy: top - bottom,
+    sz: 0.5,
+    ry: Math.atan2(b.x - a.x, b.z - a.z) - Math.PI / 2,
+  };
+}
+
 /**
  * Instanced helper: collects box transforms + colours, then builds one InstancedMesh.
  * Kept as flat arrays (16 floats and a hex colour an instance), not a Matrix4 and a Color object each:
@@ -394,8 +417,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
         if (w.kind !== 'lake' && Math.abs(a.x - b.x) < 0.01 && ((o.minX && Math.abs(a.x - w.box.minX) < 0.01) || (o.maxX && Math.abs(a.x - w.box.maxX) < 0.01))) continue;
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 0.05) continue;
-        const g = city.terrain((a.x + b.x) / 2, (a.z + b.z) / 2);
-        quay.add((a.x + b.x) / 2, (g + w.level) / 2 - 0.9, (a.z + b.z) / 2, len + 0.3, g - w.level + 1.8, 0.5, qc, 0, Math.atan2(b.x - a.x, b.z - a.z) - Math.PI / 2);
+        const q = quayBox(city, w.level, a, b);
+        quay.add(q.x, q.y, q.z, q.sx, q.sy, q.sz, qc, q.ry);
         if (hd) quayLevel.push(w.level);
       }
     }

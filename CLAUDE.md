@@ -71,7 +71,9 @@ Renderer-only, so the sim is identical on every setting. `src/render/ultra.ts`: 
 `ssgi.ts` half-res screen-space bounce + directional occlusion, temporally accumulated -> "light" pass (AO on the
 indirect light only via an albedo estimate, bounce, SSR on wet ground and puddles, aerial haze) -> `taa.ts` TAA
 (camera re-projection, variance clipping; no per-object motion vectors) -> "film" -> bloom -> "camera" (sharpen,
-AgX)). Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
+AgX)). The scene target's alpha says what a pixel is (`groundMark.ts`, tested): the ground's band carries its wet
+gloss and puddles (lawn and sand never mirror), water 0.5-0.7, everything else 1; wet-street SSR goes on the ground
+only, held to `SSR_CAP` x the sky / street, and takes an occluder only if it is beyond the reflecting point. Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
 reflection-map bake adds a "city ring" (sunlit / shaded facades round the horizon) so shade gets directional warm
 bounce. Film (HDR, uses GTAO's depth buffer): per-pixel
 camera motion blur (re-projection with last frame's view-projection; off while aiming), depth of field (focus = player,
@@ -178,7 +180,10 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
     (levels step under the bridges); compare water bodies by `name`, and only `moor` stretches get boats.
     **No water is a rectangle**: every `WaterRegion` has an exact outline (`shape`, polygon + island
     holes; `box` is only its bounding box) and `waterAt` / `waterLevelAt` / quay walls / the minimap /
-    the water meshes all use it (`src/world/shapes.ts`: `blob`, `inShape`, `edgePieces`). Canals and the
+    the water meshes all use it (`src/world/shapes.ts`: `blob`, `inShape`, `edgePieces`). The ground mesh is cut along
+    every outline (`terrainCut.ts` `cutGround`, `tests/groundWater.test.ts`): the bank is the terrain right to the
+    edge, the bed `WATER_BED` under the surface, and the quay wall (`cityMesh.ts` `quayBox`) covers the step.
+    Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
     out across the beach at its mouth); lakes and ponds are seeded blobs with bays. Boats moor at

@@ -85,14 +85,24 @@ function villaHedges(city: Pick<City, 'buildings'>): FoliageItem[] {
   return out;
 }
 
+/** Unit vectors at 45 degree steps (x, z pairs). */
+const DIRS = Float64Array.from({ length: 16 }, (_, i) => (i % 2 ? Math.sin : Math.cos)((Math.floor(i / 2) * Math.PI) / 4));
+
 /** Clumps of shrubs on the park lawns (their own seeded stream: the city's layout is unchanged). */
 function parkBushes(city: City): FoliageItem[] {
   const out: FoliageItem[] = [];
   const rng = new Rng((city.seed * 7919 + 101) >>> 0);
   const palms = city.props.filter((p) => p.kind === 'palm' || p.kind === 'bench');
+  // Lawn all round (8 ways: a bush checked only along the axes hung over a lake shore on the diagonal,
+  // its root in the air over the water), with a hand's room to spare for the quay wall at the edge.
+  const lawn = (x: number, z: number, r: number) => {
+    if (city.groundKind(x, z) !== 'grass') return false;
+    const e = r + 0.3;
+    for (let k = 0; k < 8; k++) if (city.groundKind(x + e * DIRS[k * 2], z + e * DIRS[k * 2 + 1]) !== 'grass') return false;
+    return true;
+  };
   const clear = (x: number, z: number, r: number) =>
-    city.groundKind(x, z) === 'grass' && city.groundKind(x + r, z) === 'grass' && city.groundKind(x - r, z) === 'grass' &&
-    city.groundKind(x, z + r) === 'grass' && city.groundKind(x, z - r) === 'grass' &&
+    lawn(x, z, r) &&
     !palms.some((p) => Math.hypot(p.x - x, p.z - z) < r + 1.8) && !out.some((o) => Math.hypot(o.x - x, o.z - z) < r + o.hw + 0.3);
   for (const blk of city.blocks) {
     if (!blk.park || blk.lake || blk === city.base?.block) continue;

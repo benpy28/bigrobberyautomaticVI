@@ -24,6 +24,7 @@
  * Render-only: reads the City, never changes it.
  */
 import * as THREE from 'three';
+import { GLOSS_ROUGH, GROUND_MARK_GLSL_ENCODE } from './groundMark';
 import { coastGLSL } from '../world/coast';
 import { SAND_GLSL, SAND_WATERLINE } from './sandGLSL';
 import { lampHeads } from './streetHD';
@@ -1460,6 +1461,14 @@ export function groundMaterialHD(
       )
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = gS.rough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = gS.metal;')
+      // Marks the ground for the Ultra light pass's wet reflections (ultra.ts, groundMark.ts): alpha in the
+      // ground band, carrying how glossy the wet surface is (asphalt, paving, kerbs; not lawn or sand) and
+      // its puddles. Every other opaque surface writes 1 (water 0.5..1); the screen never sees it.
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        {
+          float gSheen = 1.0 - smoothstep(${GLOSS_ROUGH[0].toFixed(2)}, ${GLOSS_ROUGH[1].toFixed(2)}, gS.rough);
+          gl_FragColor.a = ${GROUND_MARK_GLSL_ENCODE};
+        }`)
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
