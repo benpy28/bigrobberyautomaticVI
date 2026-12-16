@@ -33,6 +33,7 @@ export const JOBS = [
   // new
   'office', 'banker', 'doctor', 'cabbie', 'bartender', 'realtor', 'plumber', 'gardener', 'cleaner', 'journalist',
   'musician', 'dogwalker', 'retail', 'electrician', 'paramedic_offduty', 'gymrat', 'bookseller', 'hairdresser', 'pilot', 'accountant',
+  'wildcard',
 ] as const;
 export type Job = (typeof JOBS)[number];
 
