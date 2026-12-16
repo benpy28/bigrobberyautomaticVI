@@ -39,6 +39,8 @@ const SUBSTEPS = 4;
 const ROLLING = 0.015;
 /** A tyre sliding well past its peak slip angle keeps this share of its peak grip. */
 const SLIDE_GRIP = 0.8;
+/** Share of the peak slip angle over which a tyre rounds over into its peak (gradual breakaway). */
+const BREAK_SPAN = 0.6;
 /** Slip angle (rad) past the peak over which grip falls to the sliding value. */
 const SLIDE_SPAN = 0.6;
 /** Locked (handbraked) rear tyres: friction along / across the wheel, as a share of mu. */
@@ -166,6 +168,8 @@ export interface VehicleState {
   /** Stopped on the road at a job with someone at the wheel (a fire engine / ambulance at work): traffic
    *  treats it like a parked car and goes round (traffic.ts stationaryObstacle). */
   standing: boolean;
+  /** Front wheel angle this step (rad, + = left): the driver's steering plus the player's counter-steer help. */
+  wheelAngle: number;
 }
 
 export function createVehicle(id: number, kind: VehicleKind, x: number, z: number, heading: number, color?: number): VehicleState {
@@ -178,7 +182,7 @@ export function createVehicle(id: number, kind: VehicleKind, x: number, z: numbe
     wheelSpin: 0, occupantHealth: 100, damage: { front: 0, rear: 0, left: 0, right: 0 }, gear: 1, rpm: 900, shift: 0, ax: 0, wheelspin: false, alarm: 0, slopeF: 0, slopeR: 0, fuel: 1, flats: 0,
     glass: 0, holes: [], leak: 0, rearLock: 0, surface: 'asphalt', bump: 0, wobble: 0, toppled: false, dragging: 0, parts: PARTS.map(() => 0), shed: [],
     kerbs: -1, kerbHit: 0, kerbSeq: 0, kerbPitch: 0, kerbPitchV: 0, kerbRoll: 0, kerbRollV: 0,
-    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0, standing: false,
+    tip: 0, tipRate: 0, overturned: false, overturnedFor: 0, standing: false, wheelAngle: 0,
   };
 }
 
@@ -366,8 +370,12 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   v.handbrake = input.handbrake;
   // Steering rack: quick at parking speeds, slower at speed.
   const sp0 = speed(v);
-  const rate = 4.5 / (1 + sp0 / 30);
-  v.steer = moveTowards(v.steer, clamp(input.steer, -1, 1), dt * (Math.abs(input.steer) > 0.01 ? rate : rate * 1.5));
+  const want = clamp(input.steer, -1, 1);
+  if (v.driver === 'player' && v.spec.body !== 'bike') v.steer = playerSteer(v.steer, want, v.spec, sp0, dt);
+  else {
+    const rate = 4.5 / (1 + sp0 / 30);
+    v.steer = moveTowards(v.steer, want, dt * (Math.abs(input.steer) > 0.01 ? rate : rate * 1.5));
+  }
 
   const boost = input.boost && v.nitro > 0.02 && v.throttle > 0.1 && !v.airborne;
   v.boosting = boost;
@@ -439,9 +447,13 @@ export function stepVehicle(v: VehicleState, input: VehicleInput, dt: number, ci
   springKerb(v, dt);
 
   // Visual body tilt from weight transfer and cornering.
+  // Positive pitch = nose down (dives under braking, squats under power); positive roll = left side up,
+  // so a left-hander leans the body out to the right. Soft cars move further and settle slower.
   const latAcc = v.yawRate * fs;
-  v.pitch = damp(v.pitch, clamp(-v.ax * 0.008, -0.08, 0.08) + (v.airborne ? clamp(-v.vy * 0.012, -0.3, 0.3) : 0), 7, dt);
-  v.roll = damp(v.roll, clamp(-latAcc * 0.008, -0.09, 0.09), 7, dt);
+  const soft = suspensionSoftness(s);
+  const bodyRate = 8 / soft;
+  v.pitch = damp(v.pitch, clamp(-v.ax * 0.008 * soft, -0.08 * soft, 0.08 * soft) + (v.airborne ? clamp(-v.vy * 0.012, -0.3, 0.3) : 0), bodyRate, dt);
+  v.roll = damp(v.roll, s.body === 'bike' ? 0 : clamp(latAcc * 0.007 * soft, -0.08 * soft, 0.08 * soft), bodyRate, dt);
   if (v.bump !== 0) {
     // Rough ground rocks the body a little (deterministic, from the position).
     v.pitch += v.bump * 0.9 * surfaceNoise(v.x * 1.7 + 3.1, v.z * 1.7, 11);
@@ -491,10 +503,18 @@ function offWheels(v: VehicleState, dt: number, city: City | null): void {
  * tyre keeps most of its grip (SLIDE_GRIP of the peak once well past it), so a
  * big slide scrubs speed smoothly instead of grabbing or letting go.
  */
-function lateralForce(C: number, alpha: number, max: number, slide = SLIDE_GRIP): number {
+function lateralForce(C: number, alpha: number, max: number, slide = SLIDE_GRIP, span = 0): number {
   const lin = -C * alpha;
-  if (Math.abs(lin) <= max) return lin;
-  const peak = max / Math.max(1e-6, C);
+  const x = Math.abs(lin) / Math.max(1e-6, max);
+  if (x <= 1 - span / 2) return lin;
+  // Breakaway is gradual (the player's car: `span` = BREAK_SPAN): past (1 - span/2) of the peak the force
+  // rounds over smoothly (a quadratic that meets the line with its slope) to the full peak at
+  // (1 + span/2) x the peak slip angle, and only then falls towards the sliding grip. A car near the
+  // limit squeals and drifts wide before it lets go. Traffic and police keep the sharp knee (span 0):
+  // their driving was tuned on it.
+  const top = 1 + span / 2;
+  if (x < top) return -Math.sign(alpha) * max * (1 - ((top - x) * (top - x)) / (2 * span));
+  const peak = (top * max) / Math.max(1e-6, C);
   const over = clamp((Math.abs(alpha) - peak) / SLIDE_SPAN, 0, 1);
   return -Math.sign(alpha) * max * (1 - (1 - slide) * over);
 }
@@ -520,6 +540,81 @@ function bikeLateral(v: VehicleState, vF: number, vL: number, spd: number, delta
 /** One tyre-model integration sub-step. */
 /** Old cars and bikes: no stability control. */
 const NO_ESC: ReadonlySet<string> = new Set(['muscle', 'bike', 'lowrider', 'buggy', 'hotrod', 'classic', 'scooter', 'chopper', 'rally']);
+
+// ---------------------------------------------------------- the player's steering
+// The player steers with keys (or a stick) and no feel through a wheel, so their car gets the help a
+// driver's hands give: the rack winds on at a rate that suits the car, unwinds quicker than it winds on
+// (self-centring), full lock at speed is what the tyres can use (no more ploughing on a locked-up
+// front or snapping the tail round from one key press), the front wheels follow a slide a little on
+// their own (counter-steer help) and a spin that isn't asked for (no handbrake) is calmed. Traffic and
+// police steer with their own controllers and keep the plain rack.
+
+/** How quick the steering rack is, by kind: light, short, grippy cars turn in sharply, heavy ones slowly. */
+export function steerQuickness(s: VehicleSpec): number {
+  return clamp(Math.pow(1500 / s.mass, 0.3) * Math.pow(2.8 / Math.max(2, s.wheelBase), 0.25) * Math.pow(s.grip / 10, 0.4), 0.6, 1.25);
+}
+
+/** The player's rack: winds on at `STEER_RATE` x quickness (slower at speed), unwinds `STEER_RETURN`x as fast. */
+export const STEER_RATE = 5.5;
+export const STEER_RETURN = 2.2;
+export function playerSteer(cur: number, want: number, s: VehicleSpec, sp: number, dt: number): number {
+  const rate = (STEER_RATE * steerQuickness(s)) / (1 + sp / 40);
+  const back = rate * STEER_RETURN + 2;
+  if (want * cur >= 0 && Math.abs(want) >= Math.abs(cur)) return moveTowards(cur, want, dt * rate);
+  if (want * cur < 0) {
+    // The other way: back to the centre quickly, then on at the winding rate.
+    const c = moveTowards(cur, 0, dt * back);
+    return c !== 0 ? c : moveTowards(0, want, dt * rate * 0.5);
+  }
+  return moveTowards(cur, want, dt * back);
+}
+
+/**
+ * The most front-wheel angle (rad) the player's full lock gives at `spd`: the angle that holds a
+ * corner at the tyres' limit (wheelbase x lateral limit / speed^2) plus most of the front tyres' peak
+ * slip angle. Quick cars get a little more. Parking speeds keep the full rack.
+ */
+export function gripLock(s: VehicleSpec, mu: number, spd: number): number {
+  const v2 = Math.max(4, spd * spd);
+  return (s.wheelBase * mu * GRAVITY * 1.25) / v2 + (mu / 7) * (0.95 + 0.25 * steerQuickness(s));
+}
+
+/** Share of the body's slide angle the front wheels follow on their own (player's car). */
+export const COUNTER_STEER = 0.6;
+/** A yaw rate past this many times what the grip can turn the velocity is calmed (player, no handbrake). */
+export const SPIN_GUARD = 1.25;
+/** Yaw (rad/s per rad of slide, per second) drawing the player's nose back in line with a slide. */
+export const SLIDE_RECOVER = 2.5;
+/** How fast (1/s) that excess yaw is taken out once the rear wheels roll again. */
+export const SPIN_GUARD_RATE = 6;
+
+/** Body softness for the drawn pitch / roll (1 = a saloon; off-roaders wallow, sports cars are stiff). */
+export function suspensionSoftness(s: VehicleSpec): number {
+  switch (s.kind) {
+    case 'offroad':
+    case 'buggy':
+      return 1.6;
+    case 'lowrider':
+    case 'classic':
+    case 'limo':
+      return 1.25;
+    default:
+  }
+  switch (s.body) {
+    case 'super':
+    case 'coupe':
+      return 0.75;
+    case 'suv':
+    case 'van':
+    case 'pickup':
+      return 1.3;
+    case 'bus':
+    case 'truck':
+      return 1.15;
+    default:
+      return 1;
+  }
+}
 
 /** Wheel angle (rad) one fully bent side adds at walking pace; scaled down with speed in tyreStep. */
 export const DAMAGE_PULL = 0.06;
@@ -549,7 +644,21 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   const steerScale = 1 / (1 + (spd * spd) / 700);
   // Also capped so the yaw it asks for is at most DAMAGE_PULL_YAW rad/s per unit of damage.
   const pull = (dmg.right - dmg.left) * Math.min(DAMAGE_PULL * steerScale, (DAMAGE_PULL_YAW * L) / Math.max(1, spd));
-  const delta = -v.steer * s.steerMax * steerScale + pull;
+  const player = v.driver === 'player' && s.body !== 'bike';
+  const rack = s.steerMax * steerScale;
+  // The player's full lock at speed is what the tyres can use; with the handbrake pulled the full rack
+  // comes back (you're throwing the car, not cornering it).
+  const lockMax = player ? Math.min(rack, gripLock(s, mu, spd)) : rack;
+  let delta = -v.steer * (lockMax + (rack - lockMax) * (player ? v.rearLock : 0)) + pull;
+  // Slide angle of the body (+ = going left of where the nose points), forwards only.
+  const beta = vF > 2 ? Math.atan2(vL, vF) : 0;
+  if (player && beta !== 0) {
+    // Counter-steer help: the front wheels follow the slide (fades in past ~2 deg, gone while the
+    // handbrake holds the rear locked, so a handbrake turn still swings round).
+    const on = clamp((Math.abs(beta) - 0.035) / 0.1, 0, 1) * clamp((spd - 4) / 4, 0, 1) * (1 - v.rearLock);
+    delta = clamp(delta + beta * COUNTER_STEER * on, -s.steerMax, s.steerMax);
+  }
+  v.wheelAngle = delta;
   // Direction the wheels roll, smoothed through zero (a car sliding sideways has no
   // clear "forwards": hard sign flips there would make the forces chatter).
   const roll = clamp(vF / 0.5, -1, 1);
@@ -588,7 +697,9 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   // Stability control (modern cars): cut power when the car starts sliding sideways.
   // Old cars and bikes have no stability control.
   const hasEsc = !NO_ESC.has(s.kind);
-  if (hasEsc && !v.handbrake && Fdrive > 0 && Math.abs(vF) > 5 && Math.abs(vL) / Math.abs(vF) > 0.1) Fdrive *= 0.25;
+  // The player's car gets a sport setting: a slide of up to ~11 degrees keeps full power (a drift can be
+  // held on the throttle; its spin guard and counter-steer help catch the rest).
+  if (hasEsc && !v.handbrake && Fdrive > 0 && Math.abs(vF) > 5 && Math.abs(vL) / Math.abs(vF) > (player ? 0.2 : 0.1)) Fdrive *= player ? 0.3 : 0.25;
   const drivenN = dt === 'fwd' ? Nf : dt === 'rwd' ? Nr : Nf + Nr;
   let wheelspin = false;
   if (Math.abs(Fdrive) > mu * drivenN) {
@@ -640,8 +751,9 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
     const maxF = Math.sqrt(Math.max(0, (mu * Nf) ** 2 - FxF * FxF)) * (1 - 0.32 * flatF);
     let maxR = Math.sqrt(Math.max(0, (mu * Nr) ** 2 - FxR * FxR)) * (1 - 0.32 * flatR);
     if (wheelspin && dt !== 'fwd') maxR *= 0.55;
-    FyF = lateralForce(Cf, af, maxF, sg.slide);
-    FyR = lateralForce(Cr, ar, maxR, sg.slide);
+    const span = player ? BREAK_SPAN : 0;
+    FyF = lateralForce(Cf, af, maxF, sg.slide, span);
+    FyR = lateralForce(Cr, ar, maxR, sg.slide, span);
     if (lock > 0 && !parked) FyR += (((-LOCK_LAT * mu * Nr * vrL) / vr) * (1 - 0.32 * flatR) - FyR) * lock;
     FyF *= 1 - kin;
     FyR *= 1 - kin;
@@ -680,6 +792,20 @@ function tyreStep(v: VehicleState, h: number, boost: boolean, sg: SurfaceGrip): 
   if (!bike) w += (((a * (FyF * cd + FxF * sd) - b * FyR) / yawInertia(s)) * (1 - kin)) * h;
   // Light yaw damping (tyre self-aligning, suspension).
   w *= Math.exp(-0.4 * h);
+  if (player && v.rearLock < 1 && beta !== 0 && w * beta < 0 && kin < 1) {
+    // Spin guard: yawing further into a slide well past what the grip can turn the car's path is
+    // eased back (a slide you can hold and catch; a spin needs the handbrake).
+    const wCap = (SPIN_GUARD * mu * GRAVITY) / Math.max(5, spd);
+    if (Math.abs(w) > wCap) w -= Math.sign(w) * (Math.abs(w) - wCap) * Math.min(1, SPIN_GUARD_RATE * (1 - v.rearLock) * h);
+  }
+  if (player && beta !== 0 && kin < 1) {
+    // Slide recovery: the nose is drawn back towards where the car is going, fully while counter-
+    // steering, half with the wheel straight, not at all with full lock into the turn (so a drift can
+    // be held on the throttle and steering, and let go of to straighten up). Never with the handbrake on.
+    const counter = -v.steer * Math.sign(beta);
+    const help = counter >= 0 ? 0.5 + 0.5 * counter : 0.5 * (1 + counter);
+    w += beta * SLIDE_RECOVER * help * (1 - v.rearLock) * clamp((spd - 4) / 4, 0, 1) * h;
+  }
   if (Math.abs(v.throttle) < 0.01 && !v.handbrake && Math.abs(vF) < 0.25 && Math.abs(vL) < 0.5) vF = 0;
 
   v.ax = damp(v.ax, axl, 20, h);

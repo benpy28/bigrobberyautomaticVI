@@ -33,3 +33,30 @@ export function expLag(v: number, dt: number, k: number): number {
   const f = Math.exp(-k * dt);
   return (v * dt * f) / (1 - f);
 }
+
+const smooth = (x: number, a: number, b: number): number => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Share of the slide angle (nose vs. travel) the chase cam swings towards the travel, and its cap (rad). */
+export const CAM_SLIDE_SWING = 0.45;
+export const CAM_SLIDE_MAX = 0.7;
+/** Look-ahead into a turn: seconds of yaw rate the cam leads by, and its cap (rad). */
+export const CAM_TURN_LEAD = 0.18;
+export const CAM_TURN_LEAD_MAX = 0.16;
+
+/**
+ * Where the chase cam wants to look (yaw, the same convention as the car's heading): behind the car,
+ * swung part of the way towards where a sliding car is going (a drift reads from the side), and led a
+ * little into a turn by the yaw rate, so the corner opens up on screen instead of the camera only
+ * catching up with it. Reversing: it looks back. `slide` = travel direction minus heading (rad),
+ * `turn` = yaw rate (rad/s, + = left). Both effects fade in with speed. The angle is an offset from
+ * `heading` (mixing raw angles goes wrong across +-180 degrees).
+ */
+export function chaseYawTarget(heading: number, slide: number, turn: number, speed: number, fwd: number): number {
+  if (fwd < -2) return heading + Math.PI;
+  const s = Math.max(-CAM_SLIDE_MAX, Math.min(CAM_SLIDE_MAX, slide)) * CAM_SLIDE_SWING * smooth(speed, 3, 9);
+  const lead = Math.max(-CAM_TURN_LEAD_MAX, Math.min(CAM_TURN_LEAD_MAX, turn * CAM_TURN_LEAD)) * smooth(speed, 4, 12);
+  return heading + s + lead;
+}

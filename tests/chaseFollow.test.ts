@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expLag, FOLLOW_MAX_SPEED, followStep } from '../src/render/chaseFollow';
+import { CAM_SLIDE_MAX, CAM_SLIDE_SWING, CAM_TURN_LEAD_MAX, chaseYawTarget, expLag, FOLLOW_MAX_SPEED, followStep } from '../src/render/chaseFollow';
 import { Rng } from '../src/core/rng';
 
 /** Drive a target at `speed` with the given frame times; returns the lag (target - camera) per frame. */
@@ -57,5 +57,38 @@ describe('chase camera follow', () => {
 
   it('a paused frame (dt 0) leaves the camera where it is', () => {
     expect(followStep(5, 9, 7, 0, k)).toBe(5);
+  });
+});
+
+describe('chase camera yaw', () => {
+  it('sits behind the car at rest and when driving straight', () => {
+    expect(chaseYawTarget(1, 0, 0, 0, 0)).toBeCloseTo(1);
+    expect(chaseYawTarget(1, 0, 0, 30, 30)).toBeCloseTo(1);
+  });
+
+  it('looks back when reversing', () => {
+    expect(chaseYawTarget(0.5, 0, 0, 5, -5)).toBeCloseTo(0.5 + Math.PI);
+  });
+
+  it('leads into a turn, by a capped amount, faded in with speed', () => {
+    const left = chaseYawTarget(0, 0, 0.6, 20, 20);
+    expect(left).toBeGreaterThan(0.05); // turning left: looks left of the nose
+    expect(chaseYawTarget(0, 0, -0.6, 20, 20)).toBeCloseTo(-left);
+    expect(chaseYawTarget(0, 0, 5, 20, 20)).toBeCloseTo(CAM_TURN_LEAD_MAX);
+    expect(chaseYawTarget(0, 0, 0.6, 2, 2)).toBeCloseTo(0);
+  });
+
+  it('swings towards where a sliding car is going, more than the turn lead, capped', () => {
+    const drift = chaseYawTarget(0, 0.5, 0, 20, 18);
+    expect(drift).toBeCloseTo(0.5 * CAM_SLIDE_SWING);
+    expect(drift).toBeGreaterThan(CAM_TURN_LEAD_MAX);
+    expect(chaseYawTarget(0, 2, 0, 20, 5)).toBeCloseTo(CAM_SLIDE_MAX * CAM_SLIDE_SWING);
+    // Continuous in speed (no snap as the swing fades in).
+    let prev = chaseYawTarget(0, 0.5, 0.5, 0, 0);
+    for (let s = 0.1; s < 15; s += 0.1) {
+      const y = chaseYawTarget(0, 0.5, 0.5, s, s);
+      expect(Math.abs(y - prev)).toBeLessThan(0.02);
+      prev = y;
+    }
   });
 });
