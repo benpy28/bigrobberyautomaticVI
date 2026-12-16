@@ -258,6 +258,15 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   vehicle–vehicle impulses (PIT spin), visual pitch/roll. A slide never stops dead: sliding tyres keep ~80% grip
   and the tyre model runs sideways/backwards too (kinematic model only below ~4 m/s total speed); bikes use a
   grip-capped lean model (`bikeLateral`): stable, no slides, tight low-speed turns.
+  The player's tyres break away gradually (`BREAK_SPAN`: the force rounds over into its peak), and the car (not bikes;
+  traffic and police keep the sharp knee and plain rack) gets driving help: `playerSteer` (rack speed by kind, `steerQuickness`:
+  sports quick, trucks slow; unwinds `STEER_RETURN`x faster), full lock at speed = what the tyres can use
+  (`gripLock`; the handbrake brings the full rack back), counter-steer help (`COUNTER_STEER`), a spin guard
+  (`SPIN_GUARD`, not with the handbrake) and slide recovery (`SLIDE_RECOVER`: none with full lock into the turn, so
+  a drift can be held), and a sport ESC (full power up to ~11 deg of slide). `v.wheelAngle` is the real front-wheel
+  angle. Body pitch (+ = nose down) and roll (+ = left side up: leans out of a turn) scale with
+  `suspensionSoftness`. The chase cam leads into turns and swings with a slide (`chaseYawTarget` in
+  `chaseFollow.ts`). Harness: `tests/handling.test.ts` + `tests/helpers/handling.ts` (`HANDLING=1` prints a table).
   A hillside's cross slope (`sideSlope`) pushes cars sideways only on loose ground for the player's car and police
   cars (paved roads hold them straight, so a pursuer handles like the car it chases); ambient traffic feels it
   everywhere and steers against it (`steerTowards`' slope hold, sized by `sideSlope`).

@@ -66,7 +66,7 @@ import { CarBatcher, noteInstancedProgram } from './carBatch';
 import { NEAR_FULL, NEAR_LAMPS, NEAR_OFF, nearBuild, newNearState, nearOff, nearOn, nearRelease, nearProbeMeshes, nearSync, type NearState } from './carNear';
 import { DOOR_CLEAR, PortalCull, doorDistance, doorRect } from './portalCull';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
-import { followStep } from './chaseFollow';
+import { chaseYawTarget, followStep } from './chaseFollow';
 import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
 import { newOwnCar, type OwnCar } from './taa';
 import { admitBuild, applyLod, BUILD_NOW_DIST, buildOrder, buildStandIn, hasStandIn, LOD_MATERIALS, releaseStandIn, lodFrame, lodLevel, lodInstancedProbes, lodTemplateMeshes, newLodState, prepareTemplate, releaseLodKind, setLodNearCascade, type LodState } from './vehicleLod';
@@ -1380,9 +1380,9 @@ export class GameRenderer {
         // Mostly behind the car, leaning a little into a slide. Blend as an offset from the heading:
         // mixing raw angles goes badly wrong across +-180 degrees (and heading isn't wrapped).
         // The slide lean fades in with speed (it used to switch on at 5 m/s: a small snap).
-        const slip = sp > 3 ? wrapAngle(Math.atan2(v.vx, v.vz) - v.heading) * THREE.MathUtils.smoothstep(sp, 3, 9) : 0;
-        const hd = this.vPose(v)[3];
-        const target = fs < -2 ? hd + Math.PI : hd + Math.max(-0.6, Math.min(0.6, slip)) * 0.35;
+        // It also leads a little into a turn (chaseFollow.ts chaseYawTarget).
+        const slip = sp > 3 ? wrapAngle(Math.atan2(v.vx, v.vz) - v.heading) : 0;
+        const target = chaseYawTarget(this.vPose(v)[3], slip, v.yawRate, sp, fs);
         this.yaw = wrapAngle(this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-dt * 3.2)));
         this.pitch = damp(this.pitch, 0.2, 2, dt);
       }
@@ -2307,7 +2307,10 @@ export class GameRenderer {
           m.wheels[i].position.y = m.wheelRadius * (flat ? 0.7 : 1);
         }
       }
-      for (const w of m.frontWheels) w.rotation.y = -v.steer * v.spec.steerMax;
+      // The player's car shows the real wheel angle (its counter-steer help included), a little
+      // exaggerated so it reads at speed, where the lock is only a few degrees.
+      const wa = v.driver === 'player' ? clamp(v.wheelAngle * 1.6, -v.spec.steerMax, v.spec.steerMax) : -v.steer * v.spec.steerMax;
+      for (const w of m.frontWheels) w.rotation.y = wa;
       // Light bars (emergencyLook.ts): a double flash a side, each car on its own beat; the fire engine
       // and the ambulance flash red and white. Ultra: the nearest two throw real light (SirenLights).
       if (m.sirenRed.length || m.sirenBlue.length) {
