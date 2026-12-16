@@ -110,6 +110,9 @@ export const UNDERWORLD: Bank = {
         "Pay's on delivery. Delivery means done.",
       ],
     },
+    { when: { time: 'night' }, lines: ["Late visit. I like that. Fewer eyes.", "Night's good for business. Mine and yours."] },
+  ],
+  handlerTalkBar: [
     {
       // Vic, at the bar: tier one, gruff, tired, a bartender who has seen everything.
       lines: [
@@ -135,6 +138,8 @@ export const UNDERWORLD: Bank = {
         "No pay. Somebody else got him. Hard luck.",
       ],
     },
+  ],
+  handlerTalkLaundromat: [
     {
       // Mrs. Albescu, at the laundromat: tier two, calm, precise, motherly and cold.
       lines: [
@@ -160,6 +165,8 @@ export const UNDERWORLD: Bank = {
         "Someone else got to him first. A shame. No money today.",
       ],
     },
+  ],
+  handlerTalkPool: [
     {
       // Lonnie, at the pool hall: tier three, slick, amused, the top of the ladder.
       lines: [
@@ -185,7 +192,6 @@ export const UNDERWORLD: Bank = {
         "Rest up. Next one's bigger.",
       ],
     },
-    { when: { time: 'night' }, lines: ["Late visit. I like that. Fewer eyes.", "Night's good for business. Mine and yours."] },
   ],
 
   fenceTalk: [
