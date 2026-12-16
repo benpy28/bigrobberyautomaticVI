@@ -83,3 +83,7 @@ body.touch .scr-l-full .scr-foot { padding-top: var(--s1); padding-bottom: calc(
 
 /* the city map is a full screen: its own touch close goes (the header ✕ does it) */
 body.scr-on-map .t-mapclose { display: none !important; }
+
+/* touch: every tab is a full 44 px target (the bar loses its inset instead) */
+body.touch .ui-tabs { padding: 0; }
+body.touch .ui-tab { min-height: var(--tap); }

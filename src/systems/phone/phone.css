@@ -111,7 +111,7 @@ body.touch .ph-active .ph-touch { display: inline-flex; }
 .lp-blob { width: 140px; height: 140px; background: rgba(255, 255, 255, 0.85); }
 .lp-blob.s0 { border-radius: 50%; } .lp-blob.s1 { border-radius: 30% 70% 60% 40%; } .lp-blob.s2 { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .lp-side { position: absolute; right: var(--s2); bottom: 84px; display: flex; flex-direction: column; align-items: center; min-width: var(--tap); padding: var(--s1);
-  border-radius: var(--r-md); color: var(--text); font: var(--fw-head) var(--fs-xs) var(--font-ui); cursor: pointer; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.8)); }
+  border-radius: var(--r-md); color: var(--text); font: var(--fw-head) var(--fs-xs) var(--font-ui); cursor: pointer; background: rgba(8, 6, 16, 0.6); filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.8)); }
 .lp-side small { font-size: var(--fs-xs); }
 .lp-side.on { color: var(--accent); }
 .lp-cap { position: absolute; left: var(--s3); right: 64px; bottom: var(--s3); font: var(--fw-body) var(--fs-sm) var(--font-ui); line-height: 1.35;
