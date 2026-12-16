@@ -150,4 +150,15 @@ describe('settings menu layout (five tabs, headed groups)', () => {
     const s = parseSettings(old);
     expect([s.minimap, s.subtitles, s.hints, s.blood, s.touchStick, s.sensDrive]).toEqual([1.2, false, false, 'off', 0.8, 1.5]);
   });
+
+  it('has a Voices switch and volume in Audio, validated like the other buses', () => {
+    const rows = visibleRows('audio', { ultra: false, low: false, touch: false }).map((r) => r.key);
+    expect(rows).toContain('voicesOn');
+    expect(rows).toContain('voices');
+    expect(DEFAULT_SETTINGS.voicesOn).toBe(true);
+    const s = parseSettings(JSON.stringify({ voices: 3, voicesOn: 'yes' }));
+    expect(s.voices).toBe(1);
+    expect(s.voicesOn).toBe(true);
+    expect(parseSettings(JSON.stringify({ voices: 0.31, voicesOn: false }))).toMatchObject({ voices: 0.3, voicesOn: false });
+  });
 });

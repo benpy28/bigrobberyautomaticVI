@@ -33,6 +33,8 @@ export const JOBS = [
   // new
   'office', 'banker', 'doctor', 'cabbie', 'bartender', 'realtor', 'plumber', 'gardener', 'cleaner', 'journalist',
   'musician', 'dogwalker', 'retail', 'electrician', 'paramedic_offduty', 'gymrat', 'bookseller', 'hairdresser', 'pilot', 'accountant',
+  // the wired, wildly overconfident street eccentric (~4% of people: lines/wildcards.ts)
+  'wildcard',
 ] as const;
 export type Job = (typeof JOBS)[number];
 
@@ -59,7 +61,15 @@ export interface When {
   maxStars?: number;
   /** Gang crew. */
   crew?: 'rust' | 'verde';
+  /**
+   * The crime behind it (witnessCall / witnessCallHeard / afterCrime / gossip): what the caller saw or
+   * heard. A set without it suits any crime.
+   */
+  crime?: CrimeKind | CrimeKind[];
 }
+
+/** Crimes as people talk about them (the picker maps the sim's crimes onto these). */
+export type CrimeKind = 'shooting' | 'robbery' | 'mugging' | 'carjack' | 'assault' | 'body' | 'other';
 
 export interface LineSet {
   when?: When;

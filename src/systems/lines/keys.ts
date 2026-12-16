@@ -17,7 +17,7 @@ export const KEYS = {
   backOff: 'insulted: they back down',
   squareUp: 'insulted: they want to fight',
   pullGun: 'insulted: an armed one pulls a gun',
-  youProvoke1: 'what the PLAYER says provoking, first time (player is a man ~30)',
+  youProvoke1: 'what the PLAYER says provoking, first time (player is a man ~30; the `when` filter describes the person provoked)',
   youProvoke2: 'player provoking again',
   youProvoke3: 'player provoking a third time',
 
@@ -98,7 +98,10 @@ export const KEYS = {
   driverCrashOut: 'driver getting out after a crash you caused',
   busDriver: 'bus driver: fares, stops, refusing a wanted rider',
   racerTalk: 'street racers and the crowd at a meet',
-  handlerTalk: 'contract handlers in the dens',
+  handlerTalk: 'contract handlers in the dens (generic: mixed in with the den\'s own key)',
+  handlerTalkBar: 'Vic, the handler at the bar (tier 1)',
+  handlerTalkLaundromat: 'Mrs. Albescu, the handler at the laundromat (tier 2)',
+  handlerTalkPool: 'Lonnie, the handler at the pool hall (tier 3)',
   fenceTalk: 'Silk the fence',
 
   // ---- exchanges.ts: people starting conversations -------------------------------------------
@@ -129,5 +132,6 @@ export const TOPICS = {
   oldTimers: 'two old people',
   youngsters: 'two young people',
   parentKid: 'a parent talking to a child on the phone / about kids',
+  wildcard: 'a wildcard (job \'wildcard\') talking to another wildcard or to an ordinary person (lines/wildcards.ts)',
 } as const;
 export type Topic = keyof typeof TOPICS;

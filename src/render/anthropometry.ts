@@ -218,22 +218,9 @@ export const Z_BOUND = PhiInv(P_HI);
 
 // ---------------------------------------------------------------- age
 
-/** Adults out in public (years, share): median ~38, few over 75. */
-export const AGE_BANDS: [number, number, number][] = [
-  [18, 25, 0.18], [25, 35, 0.26], [35, 45, 0.18], [45, 55, 0.14], [55, 65, 0.11], [65, 75, 0.08], [75, 81, 0.05],
-];
-/** Inverse CDF of the age mix. */
-export function adultAge(u: number): number {
-  let acc = 0;
-  for (const [a, b, w] of AGE_BANDS) {
-    if (u <= acc + w) return a + ((u - acc) / w) * (b - a);
-    acc += w;
-  }
-  return 80.99;
-}
-/** The renderer's 0..1 age code (o[29]) <-> years. */
-export const ageCode = (years: number) => Math.min(1, Math.max(0, (years - 18) / 63));
-export const yearsOf = (code: number) => 18 + code * 63;
+// (shared with the simulation's speakers: src/core/personTraits.ts)
+import { AGE_BANDS, adultAge, ageCode, yearsOf } from '../core/personTraits';
+export { AGE_BANDS, adultAge, ageCode, yearsOf };
 
 // ---------------------------------------------------------------- body fat
 

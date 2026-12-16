@@ -129,7 +129,7 @@ export class PickpocketRun {
     this.target = null;
     this.progress = 0;
     t.heading = Math.atan2(s.px - t.x, s.pz - t.z);
-    s.speech = { name: s.speakerName(t), text: this.rng.pick(SHOUTS), t: 2.5 };
+    s.say(this.rng.pick(SHOUTS), { ped: t, t: 2.5, panic: true });
     s.notify('Caught with your hand in their pocket!');
     // They report it (the victim is a witness whatever the cone); the brave swing at you first.
     s.crime('theft', s.px, s.pz, { victims: [t.id] });

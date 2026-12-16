@@ -139,7 +139,7 @@ export class ContractRun {
     const s = this.sim;
     const den = this.dens[d];
     const say = (text: string) => {
-      s.speech = { name: `${den.handler}, ${den.name}`, text, t: 3 + text.length * 0.04 };
+      s.say(text, { name: `${den.handler}, ${den.name}`, t: 3 + text.length * 0.04, prio: 3 });
       p.heading = Math.atan2(s.px - p.x, s.pz - p.z);
     };
     if (s.gunDrawn()) {
@@ -371,7 +371,7 @@ export class ContractRun {
         t.armed = true;
         t.fists = false;
         s.startFight(t, -1);
-        if (this.spotT >= SPOT_TIME) s.speech = { name: c.name, text: this.rng.pick(['I know who sent you!', "You picked the wrong guy.", 'Not today, friend!']), t: 2.4 };
+        if (this.spotT >= SPOT_TIME) s.say(this.rng.pick(['I know who sent you!', "You picked the wrong guy.", 'Not today, friend!']), { name: c.name, ped: t, t: 2.4, panic: true });
         this.spotT = 0;
       }
       return;
@@ -391,7 +391,7 @@ export class ContractRun {
       }
       if (trouble) {
         this.alerted = true;
-        s.speech = { name: 'Bodyguard', text: this.rng.pick(['Get him out of here!', 'Contact! Cover the boss!', 'Down, sir, down!']), t: 2.2 };
+        s.say(this.rng.pick(['Get him out of here!', 'Contact! Cover the boss!', 'Down, sir, down!']), { name: 'Bodyguard', t: 2.2, panic: true });
       }
     }
     if (this.alerted) {
@@ -481,7 +481,7 @@ export class ContractRun {
         s.startFight(g, -1);
         this.guardIds.push(g.id);
       }
-      s.speech = { name: 'Close protection', text: 'Principal under attack! Stay in the car, sir!', t: 2.4 };
+      s.say('Principal under attack! Stay in the car, sir!', { name: 'Close protection', t: 2.4, panic: true });
     }
     for (const id of this.guardIds) {
       const g = this.ped(id);

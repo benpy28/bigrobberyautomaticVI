@@ -62,6 +62,12 @@ export class ServiceRun {
     this.rng = new Rng((sim.city.seed ^ 0x911e) >>> 0);
   }
 
+  /** Is this person a fire / ambulance crew member on a call (their lines: talkRun.ts)? */
+  crewKind(id: number): 'fire' | 'medic' | null {
+    for (const c of this.calls) if (c.crew.includes(id)) return c.kind;
+    return null;
+  }
+
   keepsPed(id: number): boolean {
     for (const c of this.calls) if (c.crew.includes(id) || (c.kind === 'medic' && c.target === id)) return true;
     return false;

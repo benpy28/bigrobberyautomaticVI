@@ -167,11 +167,11 @@ export class RaceRun {
     if (this.state === 'grid') {
       const before = Math.ceil(COUNTDOWN - (this.t - dt));
       const now = Math.ceil(COUNTDOWN - this.t);
-      if (now !== before && now > 0) s.speech = { name: 'Starter', text: `${now}...`, t: 0.9 };
+      if (now !== before && now > 0) s.say(`${now}...`, { name: 'Starter', t: 0.9 });
       if (this.t >= COUNTDOWN) {
         this.state = 'race';
         this.t = 0;
-        s.speech = { name: 'Starter', text: 'Go!', t: 1.2 };
+        s.say('Go!', { name: 'Starter', t: 1.2 });
       }
       return;
     }
@@ -266,15 +266,15 @@ export class RaceRun {
     if (this.progress < 1) return;
     this.progress = 0;
     if (POLICE_KINDS.includes(v!.spec.kind)) {
-      s.speech = { name: 'Racer', text: 'In a cop car? Get lost.', t: 2.4 };
+      s.say('In a cop car? Get lost.', { name: 'Racer', t: 2.4 });
       return;
     }
     if (s.wanted.stars > 0) {
-      s.speech = { name: 'Racer', text: 'You\'re bringing heat. Not tonight.', t: 2.4 };
+      s.say('You\'re bringing heat. Not tonight.', { name: 'Racer', t: 2.4 });
       return;
     }
     if (s.cash < this.entry) {
-      s.speech = { name: 'Racer', text: `It's $${this.entry} to get in. Come back with it.`, t: 2.4 };
+      s.say(`It's $${this.entry} to get in. Come back with it.`, { name: 'Racer', t: 2.4 });
       return;
     }
     s.addCash(-this.entry, 'Race entry');
@@ -323,7 +323,7 @@ export class RaceRun {
         if (this.passed >= r.cps.length) {
           this.wins++;
           s.addCash(this.pot, 'Won a street race');
-          s.speech = { name: 'Racer', text: this.rng.pick(['Damn. Take it, it\'s yours.', 'Lucky. Next time.', 'Nice driving. The pot\'s yours.']), t: 2.6 };
+          s.say(this.rng.pick(['Damn. Take it, it\'s yours.', 'Lucky. Next time.', 'Nice driving. The pot\'s yours.']), { name: 'Racer', t: 2.6 });
           return this.disperse(MEET_AGAIN);
         }
         this.setFlares();

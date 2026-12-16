@@ -12,6 +12,9 @@
  */
 import type { Rng } from '../core/rng';
 import type { DistrictId } from '../world/city';
+import { ageBandOf, sexOfFace, yearsOfFace, type AgeBandId } from '../core/personTraits';
+import type { Job } from './lines/types';
+import type { Key } from './lines/keys';
 
 export interface Archetype {
   id: string;
@@ -357,7 +360,28 @@ export const ARCHETYPES: Archetype[] = [
       "If you see a small shoe on the sidewalk, it's ours. They keep throwing it.",
     ],
     retort: ['I survive tantrums daily. Yours is cute.', "Language. There's a kid right here.", "I'm too tired to be offended."],
-  },
+  },  // The jobs added with the voice-line banks (lines/types.ts JOBS): a few lines each here, the bulk in lines/civTalk.ts.
+  { id: 'office', label: 'office worker', talk: ['Three meetings today about the meeting next week.', 'I eat lunch at my desk so the afternoon feels shorter. It does not.', 'Somebody microwaved fish on our floor again.'], retort: ["I'll circle back to that. Never.", "Noted. Filed. Ignored."] },
+  { id: 'banker', label: 'banker', talk: ['Rates are up, morale is down. Normal week.', 'Everyone wants a loan, nobody wants to hear the word interest.', "I can't talk about work. Legally and also emotionally."], retort: ["You can't afford to talk to me like that.", 'I have seen your type at the counter.'] },
+  { id: 'doctor', label: 'doctor', talk: ["Twenty-hour shift. If I blink too long I'll fall asleep standing.", 'Wear a helmet on those bikes. I am begging this whole city.', 'Half my patients are cable car injuries. Hold on to the rail.'], retort: ["I've had worse bedside manners from a stapler.", 'I hope you have good insurance.'] },
+  { id: 'cabbie', label: 'cab driver', talk: ['Twenty years driving this city and the hills still surprise me.', 'Best fares are after the clubs close. Worst ones too.', 'Every app says take the avenue. Every app is wrong.'], retort: ["I've had drunks in the back with better manners.", 'Meter is running on this conversation.'] },
+  { id: 'bartender', label: 'bartender', talk: ['I hear every secret in this city by midnight.', "If you can't order in one breath, you're not ready to order.", 'Tip jar is next to the register. Just saying.'], retort: ["You're cut off. From me. In general.", "I've thrown out bigger guys than you."] },
+  { id: 'realtor', label: 'estate agent', talk: ["Cosy means small. Characterful means it leaks. You're welcome.", "Palm Crest is a seller's market. Every market is a seller's market.", 'Open house on Sunday. Free cookies, terrible parking.'], retort: ["I'll list your attitude as a fixer-upper.", "I've sold worse than you."] },
+  { id: 'plumber', label: 'plumber', talk: ["Old houses, old pipes. Keeps me in business.", "Don't pour grease down the sink. I'm serious. I've seen things.", "Three call-outs today and they were all the same blocked drain."], retort: ['I fix clogs for a living. You are one.', 'Go on, keep talking. I charge by the hour.'] },
+  { id: 'gardener', label: 'gardener', talk: ['Those hedges in Palm Crest take me a full day each.', 'Fog is good for the ferns. Bad for my knees.', "Everybody wants a lawn, nobody wants to water it."], retort: ['I prune things like you for a living.', 'Weeds talk like that too.'] },
+  { id: 'cleaner', label: 'cleaner', talk: ['I clean offices at night. You would not believe the desks.', 'Nobody sees you when you push a cart. It is restful, honestly.', 'Three buildings tonight, then the bus home at dawn.'], retort: ["I've cleaned up worse than you.", 'Mind the wet floor on your way out.'] },
+  { id: 'journalist', label: 'reporter', talk: ['There is always a story. Usually it is a pothole.', 'Police scanner has been busy tonight. Something is going on.', "Off the record? Everything I say is off the record. Until it isn't."], retort: ["That's going in my notebook.", 'Can I quote you on that?'] },
+  { id: 'musician', label: 'musician', talk: ['Gig tonight at a bar with no stage. We play on the pool table.', 'Rehearsal space costs more than the gigs pay.', 'I have one song people know. I play it last, always.'], retort: ["You're flat. In every sense.", "I've been booed by better crowds."] },
+  { id: 'dogwalker', label: 'dog walker', talk: ['Six dogs, one lead each, zero patience between them.', 'The big one pulls, the small one bites, the middle one is an angel.', 'I know every hydrant in this district personally.'], retort: ['Even the poodle has better manners.', 'Careful. Biscuit bites.'] },
+  { id: 'retail', label: 'shop assistant', talk: ['On my feet nine hours and the customer is always right. Apparently.', 'If one more person asks if we have it in the back...', 'Sale starts tomorrow. Brace yourself.'], retort: ['Can I help you find the exit?', "I'm on break. From you."] },
+  { id: 'electrician', label: 'electrician', talk: ['Half the streetlights downtown are on one old circuit. Do not tell anyone.', "Wiring in these old houses is held together with hope.", "Turned it off and on again. Fixed. Seventy bucks."], retort: ["You're all spark, no current.", 'I deal with live wires all day. You are not one.'] },
+  { id: 'paramedic_offduty', label: 'off-duty paramedic', talk: ['Day off. Do not get hurt near me, I will still help, but I will sigh.', 'Most calls are falls. People forget the hills are steep.', "Always know where the nearest hospital is. Always."], retort: ["I've scraped tougher guys off the road.", 'Keep going. I know where the ambulance parks.'] },
+  { id: 'gymrat', label: 'gym regular', talk: ['Leg day. I can barely walk. Worth it.', 'Protein, sleep, repeat. That is the whole secret.', 'You should come lift sometime. No offence.'], retort: ['Say that to my deadlift.', "I warm up with guys like you."] },
+  { id: 'bookseller', label: 'bookseller', talk: ['Nobody reads anymore, they say. My rent says otherwise, barely.', 'The cat in my shop has more regulars than I do.', 'Every book here was loved once. Some still are.'], retort: ["I've read better villains than you.", 'How very first-draft of you.'] },
+  { id: 'hairdresser', label: 'hairdresser', talk: ['Everyone tells their hairdresser everything. Everything.', 'Fog is the enemy of a good blow-dry.', 'I could fix that hair, you know. Just saying.'], retort: ['Your fringe is the real crime here.', "I've seen split ends with more class."] },
+  { id: 'pilot', label: 'pilot', talk: ['From up there the city looks small and very foggy.', 'Jet lag means it is breakfast time for me. Somewhere.', 'Turbulence? You get used to it. Mostly.'], retort: ['I outrank you at thirty thousand feet.', "I've had rougher landings than this chat."] },
+  { id: 'wildcard', label: 'local character', talk: ["I was the mayor once. For an afternoon. Nobody stopped me.", 'I have a plan for the fog. It involves a very big fan.', "Fear? Never met her. I've met her sister. Lovely woman."], retort: ["Bold words from a man standing near me.", "I've been insulted by seagulls with more style."] },
+  { id: 'accountant', label: 'accountant', talk: ['Tax season. I have not seen daylight in a week.', 'Keep your receipts. All of them. Trust me.', 'Numbers never lie. People do, constantly.'], retort: ['I could audit you in my sleep.', 'Your attitude does not add up.'] },
 ];
 
 /** Shopkeepers and clerks behind counters. */
@@ -471,6 +495,22 @@ const SQUARE_UP = ["You want to go? Let's go.", "Wrong person, wrong day.", "Alr
 const PULL_GUN = ['Back up. Now. I mean it.', "You picked the wrong guy.", "I'm not playing with you.", "One more step."];
 const PATIENCE_OUT = ["Okay, I've got to go.", 'Nice chatting. Bye now.', "I'm late for something. Anything.", "Alright, this is getting weird.", "I'm going to go stand somewhere else."];
 
+/** Fallbacks for the situations the voice-line banks cover (used while a bank key is empty). */
+const SITUATION: Record<string, string[]> = {
+  gunPointed: ['Okay! Okay! Take it, take whatever you want!', "Please don't shoot. Please.", "I'm not moving. See? Not moving."],
+  hurtByYou: ['You did this! Get away from me!', "Why would you do that? Why?", 'Stay back! Somebody help!'],
+  hurtByYouLimb: ['My leg... you shot my leg!', "My arm! I can't feel my arm!", 'Get away! You already shot me!'],
+  pleadForLife: ['Please. Please, I have a family.', "I won't say anything. I swear. Please.", 'Not again. Please, not again.'],
+  hurtOther: ["Somebody hurt me... I need a doctor.", 'Did you see who did this? Call someone, please.', "I'm bleeding. I'm actually bleeding."],
+  downed: ['Ugh... my head...', "Can't... get up...", 'Help... somebody...'],
+  youDisguised: ["Have we met? You look like someone from the news. Sort of.", 'Nice hat. Very... anonymous.'],
+  youInCar: ['Are you lost? You look lost.', "Nice car. Is it yours? Don't answer that."],
+  youSwimming: ["Why are you soaking wet? Actually, don't tell me.", 'You fell in, didn\'t you. Everybody falls in.'],
+  clerkGunOut: ["Whoa. Whoa. Let's all stay calm.", "Please, the till's right there. Just take it."],
+  clerkWantedRefuse: ["Not today. There are police all over looking for you.", "I can't serve you. Please just go."],
+  brushOff: ["Do I know you?", "Not interested.", 'Sorry, busy.', 'No thanks.'],
+};
+
 export type Reaction =
   | 'chat' // stops, faces you, chats
   | 'leave' // politely walks off
@@ -479,7 +519,8 @@ export type Reaction =
   | 'fight' // throws punches
   | 'gun' // pulls a gun
   | 'warn' // (police) a warning
-  | 'arrest'; // (police) you're under arrest
+  | 'arrest' // (police) you're under arrest
+  | 'stay'; // can't go anywhere (lying hurt): says it and stays put
 
 export interface Persona {
   name: string;
@@ -488,6 +529,12 @@ export interface Persona {
   temper: number;
   /** 0 cold .. 1 friendly and chatty. */
   warmth: number;
+  /** As the renderer draws them (core/personTraits.ts): 0 man, 1 woman; age in years and its band. */
+  sex: 0 | 1;
+  years: number;
+  age: AgeBandId;
+  /** Their job (lines/types.ts JOBS): the archetype's id. */
+  job: Job;
 }
 
 export interface TalkContext {
@@ -508,6 +555,17 @@ export interface TalkContext {
   role: 'civ' | 'cop' | 'clerk' | 'gang';
   armed: boolean;
   brave: boolean;
+  /** The gun is pointed at them (not just out). */
+  aiming?: boolean;
+  /** You hurt them lately (and was it an arm or a leg); someone else did; they're lying on the ground. */
+  hurtByYou?: boolean;
+  hurtByYouLimb?: boolean;
+  hurtOther?: boolean;
+  downed?: boolean;
+  /** You: a disguise or a new outfit on; at a car window; soaking wet. */
+  disguised?: boolean;
+  inCar?: boolean;
+  swimming?: boolean;
 }
 
 export interface Exchange {
@@ -515,14 +573,32 @@ export interface Exchange {
   you?: string;
   them: string;
   reaction: Reaction;
+  /** The bank key their line came from (lines/keys.ts), and the player's. */
+  key: Key;
+  youKey?: Key;
 }
 
-const FIRST = [
-  'Marisol', 'Theo', 'Priya', 'Dante', 'Hana', 'Rafael', 'Imani', 'Gus', 'Wen', 'Lucia', 'Omar', 'Bea', 'Kofi', 'Rosa', 'Felix', 'Ana',
-  'Jun', 'Delphine', 'Marcus', 'Ines', 'Tomas', 'Nadia', 'Eli', 'Sol', 'Yusuf', 'Carmen', 'Arlo', 'Mei', 'Hector', 'Zara', 'Bruno',
-  'Lena', 'Desmond', 'Pilar', 'Kenji', 'Aurelia', 'Ivo', 'Farah', 'Lou', 'Esme', 'Ray', 'Mabel', 'Otis', 'Leilani', 'Sam', 'Noor',
-  'Abel', 'Dot', 'Viktor', 'Tallulah', 'Cass', 'Ezra', 'June', 'Malik', 'Rina', 'Joaquin', 'Odette', 'Pete', 'Saoirse', 'Benny',
+/**
+ * Where a line comes from: the voice-line banks (lines/pick.ts) for this speaker, else one of the
+ * fallback lines. `who` is 'you' for the player's own line (provoking). Default: a fallback line.
+ */
+export type Say = (key: Key, fallback: readonly string[], who?: 'them' | 'you') => string;
+
+/** First names by sex (a few work for anyone). */
+export const FIRST_M = [
+  'Theo', 'Dante', 'Rafael', 'Gus', 'Omar', 'Kofi', 'Felix', 'Jun', 'Marcus', 'Tomas', 'Eli', 'Yusuf', 'Arlo', 'Hector', 'Bruno',
+  'Desmond', 'Kenji', 'Ivo', 'Ray', 'Otis', 'Abel', 'Viktor', 'Ezra', 'Malik', 'Joaquin', 'Pete', 'Benny', 'Walter', 'Arturo',
+  'Declan', 'Hamid', 'Rory', 'Stan', 'Lionel', 'Mateo', 'Ibrahim', 'Clive', 'Nico', 'Bernard', 'Teodor', 'Duncan', 'Kwame',
+  'Sam', 'Sol', 'Lou', 'Wen',
 ];
+export const FIRST_F = [
+  'Marisol', 'Priya', 'Hana', 'Imani', 'Lucia', 'Bea', 'Rosa', 'Ana', 'Delphine', 'Ines', 'Nadia', 'Carmen', 'Mei', 'Zara', 'Lena',
+  'Pilar', 'Aurelia', 'Farah', 'Esme', 'Mabel', 'Leilani', 'Noor', 'Dot', 'Tallulah', 'June', 'Rina', 'Odette', 'Saoirse', 'Grace',
+  'Yara', 'Ingrid', 'Maeve', 'Talia', 'Corinne', 'Neha', 'Beatriz', 'Sunny', 'Agnes', 'Ruth', 'Gloria', 'Fatima', 'Keiko', 'Olga',
+  'Sam', 'Cass', 'Lou', 'Wen',
+];
+/** Officers' surnames ("Officer Reyes"). */
+export const SURNAMES = ['Reyes', 'Okafor', 'Brennan', 'Lindqvist', 'Park', 'Mendes', 'Doyle', 'Haddad', 'Novak', 'Fraser', 'Quinn', 'Achebe', 'Sato', 'Varga', 'Moreau', 'Kowalski'];
 
 /** Small integer hash so personas are stable per person and per city. */
 function hash(a: number, b: number): number {
@@ -531,78 +607,163 @@ function hash(a: number, b: number): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
-export function personaOf(id: number, seed: number): Persona {
+/** The archetypes there were before the job list grew: two people in three keep theirs. */
+const OLD_JOBS = 26;
+/** The jobs added after them (the wildcard comes on its own: isWildcard). */
+const NEW_JOBS = 20;
+const BY_ID = new Map(ARCHETYPES.map((a) => [a.id, a]));
+const WILDCARD = BY_ID.get('wildcard')!;
+const NEW_ARCH = ARCHETYPES.slice(OLD_JOBS).filter((a) => a.id !== 'wildcard');
+
+/**
+ * Is this person a wildcard (the wired, fearless street eccentric)? About 4% of people: more on the
+ * Wharf, in Dogpatch and downtown at night, few in Palm Crest. Decided where and when they turn up
+ * (sim.spawnPed), from a hash: no Rng draw.
+ */
+export function isWildcard(id: number, seed: number, district: DistrictId, hour: number): boolean {
+  const night = hour >= 21 || hour < 5;
+  const k = district === 'palmcrest' ? 0.25 : district === 'strip' || district === 'harbor' || district === 'downtown' ? (night ? 2.5 : 1.3) : 0.85;
+  return hash(id ^ 0x3c6ef372, seed) % 10000 < 400 * k;
+}
+
+/** A job that fits the age: no 22-year-old retirees, no 75-year-old students or skaters. */
+function fitJob(id: string, age: AgeBandId): string {
+  if (id === 'retiree' && age !== 'old') return age === 'young' ? 'student' : 'parent';
+  if ((id === 'student' || id === 'skater' || id === 'gamer' || id === 'influencer') && age === 'old') return 'retiree';
+  return id;
+}
+
+/**
+ * Who someone is: name (by sex), job, temper, warmth. `face`: their face seed (core/personTraits.ts
+ * pedFace), so sex and age match what the renderer draws; `law`: an officer (a quarter are women).
+ * Temper and warmth come from the same bits as ever (behaviour is unchanged).
+ */
+export function personaOf(id: number, seed: number, face = id * 31 + 7, law = false, wild = false): Persona {
   const h = hash(id, seed);
+  const sex = sexOfFace(face, law);
+  const years = yearsOfFace(face);
+  const age = ageBandOf(years);
+  const names = sex ? FIRST_F : FIRST_M;
+  let a = ARCHETYPES[(h >>> 8) % OLD_JOBS];
+  if ((h >>> 24) % 3 === 2) a = NEW_ARCH[hash(id ^ 0x5f3759df, seed) % NEW_JOBS];
+  a = wild ? WILDCARD : BY_ID.get(fitJob(a.id, age)) ?? a;
   return {
-    name: FIRST[h % FIRST.length],
-    archetype: ARCHETYPES[(h >>> 8) % ARCHETYPES.length],
+    name: names[hash(id ^ 0x2545f491, seed) % names.length],
+    archetype: a,
     temper: ((h >>> 16) & 255) / 255,
     warmth: ((h >>> 4) & 255) / 255,
+    sex,
+    years,
+    age,
+    job: a.id as Job,
   };
 }
 
-function timeOfDay(hour: number): 'morning' | 'day' | 'evening' | 'night' {
+/** An officer's surname, stable per person. */
+export function surnameOf(id: number, seed: number): string {
+  return SURNAMES[hash(id ^ 0x0ff1ce, seed) % SURNAMES.length];
+}
+
+export function timeOfDay(hour: number): 'morning' | 'day' | 'evening' | 'night' {
   return hour >= 5 && hour < 11 ? 'morning' : hour >= 11 && hour < 17 ? 'day' : hour >= 17 && hour < 21 ? 'evening' : 'night';
 }
 
-/** Have a chat. */
-export function talkTo(p: Persona, c: TalkContext, rng: Rng): Exchange {
+/**
+ * Have a chat. Things about the moment come first (they're hurt, a gun, you're wanted...), then the
+ * usual chat. `say` draws each line from the banks (else a fallback line from `rng`).
+ */
+export function talkTo(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchange {
+  const line: Say = say ?? ((_k, f) => rng.pick(f));
+  const r = (key: Key, fallback: readonly string[], reaction: Reaction): Exchange => ({ them: line(key, fallback), reaction, key });
   if (c.role === 'cop') {
     // No small talk with a wanted suspect.
-    if (c.wanted > 0) return { them: rng.pick(c.gunOut ? COP_WANTED_ARMED : COP_WANTED), reaction: 'warn' };
-    if (c.gunOut) return { them: 'Drop it! Hands where I can see them!', reaction: 'warn' };
-    return { them: rng.pick(COP_TALK), reaction: c.talks >= 3 ? 'leave' : 'chat' };
+    if (c.wanted > 0) return c.gunOut ? r('copWantedArmed', COP_WANTED_ARMED, 'warn') : r('copWanted', COP_WANTED, 'warn');
+    if (c.gunOut) return r('copWantedArmed', ['Drop it! Hands where I can see them!'], 'warn');
+    return r('copChat', COP_TALK, c.talks >= 3 ? 'leave' : 'chat');
   }
   if (c.role === 'gang') {
-    if (c.gunOut) return { them: rng.pick(GANG_ATTACK), reaction: c.armed ? 'gun' : 'fight' };
-    return { them: rng.pick(c.talks >= 2 ? GANG_WARN : GANG_TALK), reaction: c.talks >= 3 ? (c.armed ? 'gun' : 'fight') : 'warn' };
+    if (c.gunOut) return r('gangAttack', GANG_ATTACK, c.armed ? 'gun' : 'fight');
+    return r(c.talks >= 2 ? 'gangWarn' : 'gangTalk', c.talks >= 2 ? GANG_WARN : GANG_TALK, c.talks >= 3 ? (c.armed ? 'gun' : 'fight') : 'warn');
+  }
+  const clerk = c.role === 'clerk';
+  // A wildcard often stands their ground (a gun, a wanted man, even hurt): says their piece and stays.
+  const wild = p.job === 'wildcard' && !clerk;
+  const run = (): Reaction => (wild && rng.chance(0.5) ? 'chat' : 'flee');
+  // Hurt and on the ground: they can't go anywhere.
+  if (c.downed) return r('downed', SITUATION.downed, 'stay');
+  // You did this to them: fear and anger (with the gun still out: pleading).
+  if (c.hurtByYou) {
+    if (c.gunOut) return r('pleadForLife', SITUATION.pleadForLife, run());
+    return c.hurtByYouLimb ? r('hurtByYouLimb', SITUATION.hurtByYouLimb, run()) : r('hurtByYou', SITUATION.hurtByYou, run());
   }
   // Things about you come first: a gun, being wanted, being notorious.
-  if (c.gunOut) return { them: rng.pick(ABOUT_YOU.gun), reaction: 'flee' };
-  if (c.wanted > 0 && rng.chance(0.7)) return { them: rng.pick(ABOUT_YOU.wanted), reaction: 'flee' };
-  if (c.notorious && rng.chance(0.6)) return { them: rng.pick(ABOUT_YOU.notorious), reaction: 'flee' };
-  if (c.role === 'clerk') return { them: rng.pick(CLERK_TALK), reaction: 'chat' };
+  if (c.gunOut) {
+    if (clerk) return r('clerkGunOut', SITUATION.clerkGunOut, 'flee');
+    return c.aiming ? r('gunPointed', SITUATION.gunPointed, run()) : r('seeGun', ABOUT_YOU.gun, run());
+  }
+  if (c.wanted > 0 && rng.chance(0.7)) {
+    if (clerk) return r('clerkWantedRefuse', SITUATION.clerkWantedRefuse, 'flee');
+    return c.wanted >= 4 ? r('knownWantedHigh', ABOUT_YOU.wanted, run()) : r('knownWanted', ABOUT_YOU.wanted, run());
+  }
+  if (c.notorious && rng.chance(0.6)) return r('notorious', ABOUT_YOU.notorious, run());
+  // Someone else hurt them: they want help.
+  if (c.hurtOther) return r('hurtOther', SITUATION.hurtOther, 'chat');
+  if (clerk) return c.talks === 0 ? r('clerkWelcome', CLERK_TALK, 'chat') : r('clerkTalk', CLERK_TALK, 'chat');
   // Patience runs out (friendlier people chat longer).
   const patience = 2 + Math.round(p.warmth * 4);
-  if (c.talks >= patience) return { them: rng.pick(PATIENCE_OUT), reaction: 'leave' };
+  if (c.talks >= patience) return r('patienceOut', PATIENCE_OUT, 'leave');
   if (c.talks === 0) {
-    if (c.hurt && rng.chance(0.7)) return { them: rng.pick(ABOUT_YOU.hurt), reaction: 'chat' };
-    if (p.warmth < 0.2) return { them: rng.pick(["Do I know you?", "Not interested.", 'Sorry, busy.', 'No thanks.']), reaction: 'leave' };
-    const g = rng.pick(GREET[timeOfDay(c.hour)]);
-    return { them: g, reaction: 'chat' };
+    if (c.hurt && rng.chance(0.7)) return r('youHurt', ABOUT_YOU.hurt, 'chat');
+    if (c.swimming) return r('youSwimming', SITUATION.youSwimming, 'chat');
+    if (c.disguised && rng.chance(0.4)) return r('youDisguised', SITUATION.youDisguised, 'chat');
+    if (c.inCar && rng.chance(0.6)) return r('youInCar', SITUATION.youInCar, 'chat');
+    if (p.warmth < 0.2) return r('brushOff', SITUATION.brushOff, 'leave');
+    return r('greet', GREET[timeOfDay(c.hour)], 'chat');
   }
-  if (c.tired && rng.chance(0.15)) return { them: rng.pick(ABOUT_YOU.tired), reaction: 'chat' };
-  if (c.hungry && rng.chance(0.15)) return { them: rng.pick(ABOUT_YOU.hungry), reaction: 'chat' };
-  const r = rng.next();
-  if (r < 0.18) return { them: rng.pick(DISTRICT_TALK[c.district]), reaction: 'chat' };
-  if (r < 0.18 + 0.12 * p.warmth) return { them: rng.pick(TIPS), reaction: 'chat' };
-  return { them: rng.pick(p.archetype.talk), reaction: 'chat' };
+  if (c.tired && rng.chance(0.15)) return r('youTired', ABOUT_YOU.tired, 'chat');
+  if (c.hungry && rng.chance(0.15)) return r('youHungry', ABOUT_YOU.hungry, 'chat');
+  const x = rng.next();
+  if (x < 0.14) return r('district', DISTRICT_TALK[c.district], 'chat');
+  if (x < 0.2) return r('weather', p.archetype.talk, 'chat');
+  if (x < 0.2 + 0.12 * p.warmth) return r('tip', TIPS, 'chat');
+  return r('smalltalk', p.archetype.talk, 'chat');
 }
 
+const PROVOKE_KEYS: Key[] = ['youProvoke1', 'youProvoke2', 'youProvoke3'];
+
 /** Pick a fight (with words). */
-export function provoke(p: Persona, c: TalkContext, rng: Rng): Exchange {
+export function provoke(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchange {
+  const line: Say = say ?? ((_k, f) => rng.pick(f));
   const tier = Math.min(2, c.provokes);
-  const you = rng.pick(YOU_PROVOKE[tier]);
+  const youKey = PROVOKE_KEYS[tier];
+  const you = line(youKey, YOU_PROVOKE[tier], 'you');
+  const r = (key: Key, fallback: readonly string[], reaction: Reaction): Exchange => ({ you, youKey, them: line(key, fallback), reaction, key });
   if (c.role === 'cop') {
-    if (c.wanted > 0) return { you, them: rng.pick(c.gunOut ? COP_WANTED_ARMED : COP_WANTED), reaction: 'warn' };
-    if (c.provokes >= 2) return { you, them: rng.pick(COP_ARREST), reaction: 'arrest' };
-    return { you, them: rng.pick(COP_WARN), reaction: 'warn' };
+    if (c.wanted > 0) return c.gunOut ? r('copWantedArmed', COP_WANTED_ARMED, 'warn') : r('copWanted', COP_WANTED, 'warn');
+    if (c.provokes >= 2) return r('copArrest', COP_ARREST, 'arrest');
+    return r('copWarn', COP_WARN, 'warn');
   }
   if (c.role === 'gang') {
     // They don't back down on their own corner.
-    if (c.provokes >= 1 || c.gunOut) return { you, them: rng.pick(GANG_ATTACK), reaction: c.armed ? 'gun' : 'fight' };
-    return { you, them: rng.pick(GANG_WARN), reaction: 'warn' };
+    if (c.provokes >= 1 || c.gunOut) return r('gangAttack', GANG_ATTACK, c.armed ? 'gun' : 'fight');
+    return r('gangWarn', GANG_WARN, 'warn');
   }
-  if (c.role === 'clerk') return { you, them: c.provokes >= 1 ? 'Get out of my store.' : rng.pick(p.archetype.retort), reaction: 'retort' };
+  if (c.role === 'clerk') return c.provokes >= 1 ? r('retort', ['Get out of my store.'], 'retort') : r('retort', p.archetype.retort, 'retort');
   // Nobody squares up to someone holding a gun.
-  if (c.gunOut) return { you, them: rng.pick(ABOUT_YOU.gun), reaction: 'flee' };
+  if (c.gunOut) return r(c.aiming ? 'gunPointed' : 'seeGun', ABOUT_YOU.gun, 'flee');
   // How likely they escalate: temper, nerve, and how far you've pushed.
   const heat = p.temper * 0.8 + (c.brave ? 0.3 : 0) + c.provokes * 0.22;
-  if (c.armed && heat > 0.9 && rng.chance(0.5 + c.provokes * 0.2)) return { you, them: rng.pick(PULL_GUN), reaction: 'gun' };
-  if (heat > 0.75 && rng.chance(0.4 + c.provokes * 0.25)) return { you, them: rng.pick(SQUARE_UP), reaction: 'fight' };
-  if (p.temper < 0.3 || (c.provokes >= 2 && heat < 0.75)) return { you, them: rng.pick(BACK_OFF), reaction: p.temper < 0.15 ? 'flee' : 'leave' };
-  return { you, them: rng.pick(p.archetype.retort), reaction: 'retort' };
+  if (c.armed && heat > 0.9 && rng.chance(0.5 + c.provokes * 0.2)) return r('pullGun', PULL_GUN, 'gun');
+  if (heat > 0.75 && rng.chance(0.4 + c.provokes * 0.25)) return r('squareUp', SQUARE_UP, 'fight');
+  if (p.temper < 0.3 || (c.provokes >= 2 && heat < 0.75)) return r('backOff', BACK_OFF, p.temper < 0.15 ? 'flee' : 'leave');
+  return r('retort', p.archetype.retort, 'retort');
 }
+
+/** The fallback lines for a bank key (the old built-in lines), for barks before the banks are filled. */
+export function fallbackLines(key: Key): readonly string[] {
+  return SITUATION[key] ?? EMPTY;
+}
+const EMPTY: readonly string[] = [];
 
 /** Rough count of distinct lines available (for the curious). */
 export function lineCount(): number {
@@ -611,6 +772,7 @@ export function lineCount(): number {
   for (const g of Object.values(GREET)) n += g.length;
   for (const d of Object.values(DISTRICT_TALK)) n += d.length;
   for (const l of Object.values(ABOUT_YOU)) n += l.length;
+  for (const l of Object.values(SITUATION)) n += l.length;
   for (const t of YOU_PROVOKE) n += t.length;
   return n;
 }

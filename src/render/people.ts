@@ -5,6 +5,7 @@
  * hands up, phoning the police, lying dead.
  */
 import * as THREE from 'three';
+import { sexOfFace } from '../core/personTraits';
 import { BOX } from './materials';
 import { uploadPrefix } from './instanceUpload';
 import type { WeaponId } from '../player/player';
@@ -454,7 +455,8 @@ export class PeopleRenderer {
       else hide('hairBack');
     }
     // Beards on some, glasses on fewer.
-    if ((b >> 20) % 4 === 0) this.put('beard', i, 0, hy - 0.1, fz - 0.01, 0.28, 0.1, 0.04, tilt, 0, 0, sh, hair);
+    // (beards on men only: the same sex as their voice and name, core/personTraits.ts)
+    if ((b >> 20) % 4 === 0 && sexOfFace(p.face ?? 7, p.hat === 0x0b1640) === 0) this.put('beard', i, 0, hy - 0.1, fz - 0.01, 0.28, 0.1, 0.04, tilt, 0, 0, sh, hair);
     else hide('beard');
     if ((b >> 22) % 6 === 0) this.put('glasses', i, 0, hy + 0.03, fz + 0.012, 0.24, 0.06, 0.01, tilt, 0, 0, sh, 0x0e0e12);
     else hide('glasses');

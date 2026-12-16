@@ -6,6 +6,7 @@
 import { outfitById } from '../systems/outfits';
 import { hasItem } from '../systems/inventory';
 import * as THREE from 'three';
+import { pedFace } from '../core/personTraits';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { KnockTracker } from './knockPose';
@@ -391,7 +392,10 @@ export class GameRenderer {
       const hd = this.people;
       hd.ground = (x, z, y) => sim.city.surfaceAt(x, z, y);
       // (hits reach it through the wound handler below)
-      sim.bus.on('speech', (e) => hd.noteSpeech(e.pedId * 31 + 7));
+      sim.bus.on('speech', (e) => {
+        const sp = sim.peds.find((pp) => pp.id === e.pedId);
+        hd.noteSpeech(sp ? pedFace(sp) : e.pedId * 31 + 7);
+      });
       sim.bus.on('driverEjected', (e) => hd.noteEjected(e.x, e.z));
     }
     // you're hit: the view jolts (by where it landed, which side it came from; a fall bumps it down)
@@ -420,7 +424,7 @@ export class GameRenderer {
         // run down: a stumble or, if it kills, thrown along by the car (harder the faster it was going)
         ws.lastT = this.elapsed;
         ws.lastPart = 'torso';
-        hd?.noteHit(e.pedId * 31 + 7, 'car', dx, dz, Math.min(1, this.hitCar / 20));
+        hd?.noteHit(q ? pedFace(q) : e.pedId * 31 + 7, 'car', dx, dz, Math.min(1, this.hitCar / 20));
         return;
       }
       if (!src && wpn.melee && wpn.id !== 'knife') {
@@ -430,12 +434,12 @@ export class GameRenderer {
         const l = Math.sqrt(dx * dx + dz * dz) || 1;
         ws.lastDX = dx / l;
         ws.lastDZ = dz / l;
-        hd?.noteHit(e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
+        hd?.noteHit(q ? pedFace(q) : e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
         return;
       }
       addWound(ws, e.part, dx, dz, q ? q.heading : 0, e.health, e.maxHealth, this.elapsed);
       const strength = Math.min(2, 0.7 + e.amount / 40);
-      hd?.noteHit(e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
+      hd?.noteHit(q ? pedFace(q) : e.pedId * 31 + 7, e.part, dx, dz, ws.sev);
       this.blood.hit(e.x, e.y, e.z, dx, dz, strength);
     });
     // the driver's door swings open while a driver is dragged out (and a moment after)
@@ -2667,7 +2671,7 @@ export class GameRenderer {
     for (const q of sim.peds) {
       if (q.alive || q.swimming) continue;
       if ((q.x - cam.x) ** 2 + (q.z - cam.z) ** 2 > 80 * 80) continue;
-      const face = q.id * 31 + 7;
+      const face = pedFace(q);
       if (rounds) for (let i = sim.tracers.length - rounds; i < sim.tracers.length; i++) {
         const t = sim.tracers[i];
         // the point of the round's path nearest the body (lying: within ~0.9 m of its middle, low down)
@@ -2777,7 +2781,7 @@ export class GameRenderer {
       d.gun = !down && (q.role === 'cop' || (q.armed && q.mode === 'fight'));
       d.gunSize = 1;
       d.deadTime = kq ? 0 : q.deadTime;
-      d.face = q.id * 31 + 7;
+      d.face = pedFace(q);
       d.weapon = gun;
       d.fire = q.muzzle;
       d.mode = q.mode;

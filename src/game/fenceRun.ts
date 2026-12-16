@@ -81,7 +81,7 @@ export class FenceRun {
     if (p !== this.fence) return false;
     const s = this.sim;
     const say = (text: string) => {
-      s.speech = { name: `${NAME}, fence`, text, t: 3 + text.length * 0.04 };
+      s.say(text, { name: `${NAME}, fence`, ped: p, t: 3 + text.length * 0.04, prio: 3 });
     };
     if (s.wanted.stars > 0) {
       say('Cops? No. We never met.');
