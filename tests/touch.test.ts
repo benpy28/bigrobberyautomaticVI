@@ -167,6 +167,8 @@ describe('context buttons', () => {
     expect(menuDigit('9')).toBe(8);
     expect(menuDigit('0')).toBe(9);
     expect(menuDigit('x')).toBe(-1);
+    expect(menuDigit('')).toBe(-1); // the locker's empty pick column
+    expect(menuDigit('  ')).toBe(-1);
   });
 });
 

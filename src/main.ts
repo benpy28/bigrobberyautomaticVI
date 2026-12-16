@@ -131,7 +131,6 @@ const touch = new TouchControls({
   unlockAudio: () => audio.start(),
 });
 if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · Tap: waypoint · ✕: close';
-if (touch.enabled) inventory.hint = 'Tap: select · drag onto a key, into the backpack or the stash · ✕: close';
 // First-time place hints ("A bait & tackle shop... Guide on your phone"): Settings > HUD switches them off.
 const hints = new GuideHints((() => {
   try {

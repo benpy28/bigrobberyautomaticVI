@@ -125,7 +125,11 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
   FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
   RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
   with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, phone apps (tap, tap again to
-  confirm, swipe) and the full map (drag, pinch, ✕) are tappable.
+  confirm, swipe) and the full map (drag, pinch, ✕) are tappable (44 px rows; the locker menu lists its guns first and
+  has an "Open the locker" row = the inventory screen). Inventory screen on touch (`inventoryUi.ts`, pointer events
+  only, rule pure in `inventoryTap.ts` + `tests/inventoryTap.test.ts`): tap-tap: tap a thing, then a key (full or empty),
+  the Backpack or the Locker / Home stash column (lit up); lists swipe-scroll, a sideways drag still drags; fills the
+  safe area at 852x393. With a mouse a click on a full key still just selects it.
 - Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
   Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables.
 - Boot breadcrumbs (`src/render/bootTrail.ts`, pure + tested; GPU tally `gpuTally.ts` while starting): every startup step
