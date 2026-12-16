@@ -157,16 +157,18 @@ describe('the subtitle and who gets it', () => {
   });
 });
 
+const env = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
+
 describe('a long walk', () => {
   /** Walk the pavement graph for `secs`, logging every new line. */
-  function walk(seed: number, secs: number) {
+  function walk(seed: number, secs: number, real = false) {
     const sim = new Simulation(seed);
-    sim.talk.useBanks([FIX], FIX_EX);
+    if (!real) sim.talk.useBanks([FIX], FIX_EX);
     const g = sim.city.peds;
     let node = g.nearest(sim.player.x, sim.player.z);
     let prev = node;
     const r = new Rng(seed);
-    const log: { t: number; key: string; prio: number; name: string }[] = [];
+    const log: { t: number; key: string; prio: number; name: string; text: string }[] = [];
     let last = -1;
     for (let i = 0; i < secs * 60; i++) {
       const n = g.nodes[node];
@@ -181,7 +183,7 @@ describe('a long walk', () => {
         sim.step({ ...emptyInput(), moveZ: 1, cameraYaw: Math.atan2(dx, dz) }, 1 / 60);
         if (sim.speech && sim.speech.serial !== last) {
           last = sim.speech.serial;
-          log.push({ t: sim.time, key: sim.speech.key ?? '', prio: sim.speech.prio, name: sim.speech.name });
+          log.push({ t: sim.time, key: sim.speech.key ?? '', prio: sim.speech.prio, name: sim.speech.name, text: sim.speech.text });
         }
         continue;
       }
@@ -192,7 +194,7 @@ describe('a long walk', () => {
 
   it('people talk as you pass, without spam, and it is the same every time', () => {
     const { sim, log } = walk(5, 200);
-    if ((globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.TALK) console.log(log.map((l) => `${l.t.toFixed(1)} ${l.key} ${l.name}`).join("\n"), sim.talk.stats);
+    if ((globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.TALK) console.log(log.map((l) => `${l.t.toFixed(1)} ${l.key} ${l.name}: ${l.text}`).join("\n"), sim.talk.stats);
     const barks = log.filter((l) => l.prio < PRIO.convo);
     expect(barks.length).toBeGreaterThan(3);
     // no more than one unprompted line every ~4 s on average
@@ -210,4 +212,13 @@ describe('a long walk', () => {
     // determinism
     expect(walk(5, 60).log).toEqual(log.filter((l) => l.t <= 60 + 1e-9));
   }, 120_000);
+
+  // TALK_REAL=1 (slow, prints the log): a long walk with the real banks; no text twice.
+  it.runIf(!!env.TALK_REAL)('with the real banks', () => {
+    const { sim, log } = walk(7, Number(env.TALK_REAL) > 1 ? Number(env.TALK_REAL) : 400, true);
+    console.log(log.map((l) => `${l.t.toFixed(1)} ${l.key} ${l.name}: ${l.text}`).join('\n'), sim.talk.stats, (globalThis as any).__dbg);
+    expect(log.length).toBeGreaterThan(5);
+    const texts = log.filter((l) => l.key && l.key !== 'phone').map((l) => l.text);
+    expect(new Set(texts).size).toBe(texts.length);
+  }, 600_000);
 });

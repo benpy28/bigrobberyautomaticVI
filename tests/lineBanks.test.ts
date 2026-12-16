@@ -26,27 +26,37 @@ function checkWhen(w: When | undefined, where: string, errs: string[]): void {
 describe('voice-line banks (content validator)', () => {
   it('every key is in KEYS, every line short, tokens valid, no duplicate lines', () => {
     const errs: string[] = [];
-    const seen = new Map<string, string>();
-    const sets: [string, LineSet[]][] = [];
+    // The same line under one key twice, or in two files, is a duplicate. One file may reuse a short line
+    // under two keys ("Watch it." when bumped and when shoved): the picker's memory is per text, so it
+    // still never comes round twice within the window.
+    const seen = new Map<string, { where: string; bank: number; key: string }[]>();
+    const sets: [string, number, string, LineSet[]][] = [];
     BANKS.forEach((b, i) => {
       for (const k of Object.keys(b)) {
         if (!(k in KEYS)) errs.push(`bank ${i}: unknown key ${k}`);
-        sets.push([`bank ${i}.${k}`, b[k]]);
+        sets.push([`bank ${i}.${k}`, i, k, b[k]]);
       }
     });
-    for (const [k, s] of Object.entries(PASSERBY_CONTEXT)) sets.push([`passerby.${k}`, s ?? []]);
-    for (const [where, list] of sets) {
+    // passerby sets live in exchanges.ts (bank 3) and are mixed into passerbyRemark.
+    for (const [k, s] of Object.entries(PASSERBY_CONTEXT)) sets.push([`passerby.${k}`, 3, 'passerbyRemark', s ?? []]);
+    const dups: string[] = [];
+    for (const [where, bank, key, list] of sets) {
       for (const s of list) {
         checkWhen(s.when, where, errs);
         if (!s.lines.length) errs.push(`${where}: a set with no lines`);
         for (const t of s.lines) {
           checkLine(t, where, errs);
-          const prev = seen.get(t);
-          if (prev) errs.push(`${where}: duplicate of ${prev}: ${t}`);
-          seen.set(t, where);
+          const prev = seen.get(t) ?? [];
+          const clash = prev.find((q) => q.bank !== bank || q.key === key);
+          if (clash) { errs.push(`${where}: duplicate of ${clash.where}: ${t}`); dups.push(`${bank}\t${t}`); }
+          prev.push({ where, bank, key });
+          seen.set(t, prev);
         }
       }
     }
+    // DUPS_OUT=file writes the later copies (bank, text) for a clean-up script.
+    const out = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env.DUPS_OUT;
+    if (out) void import(/* @vite-ignore */ ['node', 'fs'].join(':')).then((fs: { writeFileSync(p: string, d: string): void }) => fs.writeFileSync(out, dups.join('\n')));
     expect(errs.slice(0, 30)).toEqual([]);
   });
 

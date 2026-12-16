@@ -585,6 +585,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   old forgiving contact (`AI_DRAG`: knock over, no damage, pass signal poles): their routing clips kerbs at corners
   and solid poles there made pursuits crash (chase measure 0 -> 6 wall crashes). Stood back up once you're 260 m away.
 - Some civilians are brave and fight back when punched (not when a gun is out).
+  Armed bystanders who step in against you (`src/ai/heroes.ts`, `tests/heroes.test.ts`): only ordinary civilians who
+  saw it (no gangs, clerks, soldiers), each decides once per `HERO_REROLL` s, at most `HERO_MAX` (2) at a time, and
+  nobody opens fire on your vehicle above `HERO_MAX_TARGET_SPEED` (they dive clear).
 - Knocked down (`PedState.down`, `knockDownPed` / `stepDownPed` in `peds.ts`): blasts, a hard punch, a car
   over `PED_KNOCKDOWN_SPEED`, thrown props; they slide, lie there (25 s if badly hurt) and get up to flee.
   A car nudging someone hurts them once a second at most (`pedRunOverAt`), one charge per 6 s.
@@ -860,13 +863,40 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   one notice line says what it is and points at the Guide; one per kind ever (`bra6-hints-seen`), at most one per
   `HINT_GAP` s, never while wanted. Settings > HUD > Place hints.
 
-## Conversations
+## Conversations and voice lines
 
-`src/systems/dialogue.ts` (pure): every person has a persona from their id + city seed (name, one of
-~25 archetypes, temper, warmth). T talks, G provokes the person in front of you. Lines depend on the
-persona, district, time of day and your state (hurt, armed, wanted, notorious). Provoking escalates:
-back off / retort / fists / (if armed) a gun. Officers warn twice then charge disorderly conduct.
-Shown as a single subtitle line. All lines are original; add more freely (keep them in this file).
+- **Who is speaking** (`src/core/personTraits.ts`, pure, shared with the renderer): sex and age come from the face
+  seed (`pedFace`: `p.face ?? id*31+7`; a car's driver `driverFace(vehicleId)`, given to the ped when they get out), so
+  the voice, the name and the drawn body agree. `personaOf` (`src/systems/dialogue.ts`): name by sex, one of ~45
+  archetypes (job, see `JOBS` in `lines/types.ts`) fitted to age, temper, warmth. ~4% of civilians are **wildcards**
+  (`isWildcard`: more on the Strip, the harbor and downtown at night, few in Palm Crest; label "local character"):
+  half the time they stand their ground instead of fleeing, and they walk up to you three times as often.
+- **The lines** (`src/systems/lines/`, ~14,000, all original): `keys.ts` is the catalogue (`KEYS` situation keys,
+  `TOPICS` for NPC-to-NPC talk); the content files (`civTalk`, `civSituation`, `roles`, `exchanges`, `wildcards`,
+  `extra`, each a folder of parts) hold `LineSet`s with a `When` filter (sex, age, job, role, district, time, weather,
+  stars, crew, crime...); `index.ts` combines them (sets under one key from several files are pooled). Tokens
+  `{name}` `{other}` `{district}` `{street}`. `tests/lineBanks.test.ts` validates the real banks (known keys / topics /
+  jobs, <= 160 chars, tokens, no line twice under one key or in two files); new content must pass it.
+- **The picker** (`lines/pick.ts`, `tests/linePicker.test.ts`): filters sets by `When` (the more specific a set, the
+  likelier; wildcard-job sets win for a wildcard), never repeats a text within `REPEAT_WINDOW` (16 min; one slot per
+  distinct text, else the least recently used), fills tokens. Its own Rng stream (`city.seed ^ TALK_SEED`).
+- **The talk runner** (`src/game/talkRun.ts`, `sim.talk`, `tests/talk.test.ts`): T / G (`talkTo` / `provoke` take a
+  `say(key, fallback)`; youProvoke filters describe the person provoked) and the ad-hoc lines (carjacks, road rage,
+  mugging, runners' handlers, fence, race meet, bus driver, clerk thanks, arrest) go through bank keys, with the old
+  fixed lines as fallback. Barks: every `SCAN` (0.35 s) the people within `BARK_RANGE` (16 m) are checked for their
+  state (`stateKey`: hurt by you, a witness on the phone, a clerk, fleeing, cowering, a cop chasing / searching / your
+  surrender, soldiers, gang heat, a near miss, a bump, fire, a car alarm...) plus queued reactions (`react`: honked at,
+  hit by a car, a body found, after a blast, an officer down); the best by priority (`PRIO`: overheard < react < you <
+  convo) and distance speaks. Gates: `REACT_GAP` after any line, `AMBIENT_GAP` (+0-6 s) before unprompted lines,
+  `PERSON_GAP` per person, `KEY_GAP` per key; nothing while a screen is open (`sim.quiet`) or you're dead / cuffed.
+  Ambient: strangers walk up (`approachYou` / `approachYouWanted`), passers-by remark (`passerbyRemark` + a
+  `PASSERBY_CONTEXT` situation: in a car, speeding, hurt, carrying a fish, wet, gun out, on a bike), a police car's
+  radio, and two people near you talk (`EXCHANGES` by topic: gossip / afterCrime with the crime behind it, cops,
+  gang, wildcard...; they stop and face each other, turns alternate; you walking off 26 m ends it).
+- **Shown**: `sim.speech` (`Speech`: speaker name, text, your reply, voice, position), one subtitle line naming the
+  speaker. **Spoken** (`src/systems/voices.ts`, renderer side): browser speechSynthesis, a voice per sex and accent
+  (Westgate British), pitch / rate by age, temper and panic, volume by distance; Settings > Audio: Voices on / off and
+  volume. Officers warn twice then charge disorderly conduct.
 
 ## Getting around and hiding
 

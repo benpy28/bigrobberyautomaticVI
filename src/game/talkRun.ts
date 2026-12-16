@@ -101,6 +101,10 @@ export const AMBIENT_GAP = 7;
 export const PERSON_GAP = 22;
 /** The same key from anyone at most this often (s). */
 export const KEY_GAP = 7;
+/** Per scan once the ambient gap is up: the chance a stranger nearby is asked to walk up to you. */
+export const APPROACH_ROLL = 0.04;
+/** A driver yelling at you in the road: at most one this often (s). */
+export const HONK_YELL_GAP = 30;
 /** Overheard talk: the pair stands within this of each other (m), and you within this of them. */
 const PAIR_R = 3.2;
 const PAIR_NEAR = 15;
@@ -175,6 +179,8 @@ export class TalkRun {
       this.crimeKind = crimeKindOf(e.crime, sim.time - sim.lastShotTime < 10);
       this.crimeX = e.x;
       this.crimeZ = e.z;
+      // An officer down: the nearest other officer on foot calls it in.
+      if (e.crime === 'policeKilled') this.officerDown(e.x, e.z);
     });
     sim.bus.on('gunfire', (e) => {
       this.gunfireAt = sim.time;
@@ -383,13 +389,36 @@ export class TalkRun {
       this.pending.length = 0;
       return;
     }
+    // A car honking at you while you stand in the road: its driver yells.
+    if (s.mode.mode === 'onFoot' && s.time >= this.reactAt && s.time - (this.keyAt.get('driverHonk') ?? -1e9) > HONK_YELL_GAP) {
+      const pv = s.playerVehicle;
+      for (const h of s.honks) {
+        if ((pv && h.vehicleId === pv.id) || Math.abs(h.x - s.px) > 14 || Math.abs(h.z - s.pz) > 14 || !this.keyFree('driverHonk')) continue;
+        this.sayKey('driverHonk', h.vehicleId, fallbackLines('driverHonk'), { prio: PRIO.react, bark: 'react' });
+        break;
+      }
+    }
     this.scanT -= dt;
     if (this.scanT > 0) return;
     this.scanT = SCAN;
     this.scan();
   }
 
-  private afterBlast(x: number, z: number): void {
+  private officerDown(x: number, z: number): void {
+    let best: PedState | null = null;
+    let bd = 40;
+    for (const p of this.sim.peds) {
+      if (p.role !== 'cop' || !p.alive || p.soldier) continue;
+      const d = Math.hypot(p.x - x, p.z - z);
+      if (d > 1 && d < bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    if (best) this.react(best, 'copMedicCall', PRIO.react, 0.8, 5);
+  }
+
+    private afterBlast(x: number, z: number): void {
     const s = this.sim;
     let best: PedState | null = null;
     let bd = 30;
@@ -422,6 +451,7 @@ export class TalkRun {
       if (p.soldier) {
         if (s.baseAlarm) set('soldierAlarm', PRIO.react);
         else if (p.soldier.aware > 0.35 && d < 40) set('soldierChallenge', PRIO.you);
+        else if (stars === 0 && d < 12 && p.soldier.aware < 0.05 && this.rng.chance(0.06)) set('soldierChat', PRIO.overheard);
         return;
       }
       if (p.hurtByYouAt !== undefined && now - p.hurtByYouAt < 8) return set('copHurt', PRIO.you);
@@ -458,6 +488,14 @@ export class TalkRun {
       return;
     }
     if (p.mode === 'fight' && p.fightTarget === -1) return set(p.gang !== undefined ? 'gangAttack' : 'squareUp', PRIO.you);
+    if (p.mode === 'fight' && p.gang !== undefined) {
+      // a crew member fighting someone else: the other crew, or the police
+      const foe = this.pedById(p.fightTarget);
+      if (foe && foe.role === 'cop') return set('gangFightPolice', PRIO.react);
+      if (foe && foe.gang !== undefined && foe.gang !== p.gang) return set('gangRival', PRIO.react);
+    }
+    // the crowd at a street-race meet
+    if (p.id >= ACTIVITY_ID_MIN && d < 8 && s.races.keepsPed(p.id) && this.rng.chance(0.25)) return set('racerTalk', PRIO.overheard);
     if (p.mode === 'cower') return set(gun && d < 10 && s.muggingTarget !== p ? 'pleadForLife' : 'cower', PRIO.react);
     if (p.mode === 'flee') return set('flee', PRIO.react);
     if (p.hurtOtherAt !== undefined && now - p.hurtOtherAt < 15) return set('hurtOther', PRIO.react);
@@ -473,7 +511,9 @@ export class TalkRun {
     // Walking into someone.
     if (s.mode.mode === 'onFoot' && d < 0.9 && p.mode !== 'idle') {
       const vx = s.player.vx, vz = s.player.vz;
-      const toMe = ((s.px - p.x) * p.vx + (s.pz - p.z) * p.vz) / (d || 1);
+      // (p.vx / vz is only a shove: a walker moves along their heading)
+      const w = p.mode === 'walk' ? p.walkSpeed : 0;
+      const toMe = ((s.px - p.x) * (p.vx + Math.sin(p.heading) * w) + (s.pz - p.z) * (p.vz + Math.cos(p.heading) * w)) / (d || 1);
       const toThem = ((p.x - s.px) * vx + (p.z - s.pz) * vz) / (d || 1);
       if (toThem > 1 && toThem >= toMe) return set('bumpedByYou', PRIO.you);
       if (toMe > 0.8) return set('bumpIntoYou', PRIO.you);
@@ -562,11 +602,11 @@ export class TalkRun {
     // Ambient: someone walks up to you, a remark, a police radio, two people talking.
     const r = this.rng.next();
     // (wildcards walk up to strangers three times as often)
-    const ap = wildNear ? 0.054 : 0.018;
+    const ap = wildNear ? 3 * APPROACH_ROLL : APPROACH_ROLL;
     if (r < ap) this.tryApproach();
-    else if (r < ap + 0.012) this.tryRemark();
-    else if (r < ap + 0.027) this.tryRadio();
-    else if (r < ap + 0.057) this.tryExchange();
+    else if (r < ap + 0.03) this.tryRemark();
+    else if (r < ap + 0.045) this.tryRadio();
+    else if (r < ap + 0.1) this.tryExchange();
   }
 
   private keyFree(k: string): boolean {
@@ -597,11 +637,11 @@ export class TalkRun {
       const dx = s.px - p.x;
       const dz = s.pz - p.z;
       const d = Math.hypot(dx, dz);
-      if (d < 2.5 || d > 9) continue;
-      const sp = Math.hypot(p.vx, p.vz);
-      if (sp < 0.4 || (dx * p.vx + dz * p.vz) / (d * sp) < 0.6) continue;
+      if (d < 2 || d > 10) continue;
+      // not walking away (a walker moves along their heading)
+      if (dx * Math.sin(p.heading) + dz * Math.cos(p.heading) < 0) continue;
       const per = s.persona(p);
-      if (!p.wild && (per.warmth < 0.45 || per.temper > 0.7)) continue;
+      if (!p.wild && (per.warmth < 0.35 || per.temper > 0.8)) continue;
       const key: Key = wanted ? 'approachYouWanted' : 'approachYou';
       const text = this.line(key, this.speakerOf(p, per), p.x, p.z);
       if (!text) return false;
@@ -641,7 +681,7 @@ export class TalkRun {
     for (const p of this.near) {
       if (!this.free(p) || p.mode !== 'walk') continue;
       const d = Math.hypot(s.px - p.x, s.pz - p.z);
-      if (d > (ctx === 'speeding' ? 9 : 5) || d < 1.2) continue;
+      if (d > (ctx === 'speeding' ? 9 : 7) || d < 1.2) continue;
       const text = this.line('passerbyRemark', this.speakerOf(p), p.x, p.z, undefined, ctx && `passerbyRemark@${ctx}`);
       if (!text) return false;
       return this.show(text, { ped: p, key: 'passerbyRemark', prio: PRIO.overheard, bark: 'ambient' });

@@ -19,6 +19,5 @@ function mergeTopics(...banks: ExchangeBank[]): ExchangeBank {
 
 /** Situations a passer-by may remark on (the picker mixes their sets into passerbyRemark while one holds). */
 export type PasserbyContext = 'inCar' | 'speeding' | 'hurt' | 'fish' | 'wet' | 'gunOut' | 'onBike';
-/** exchanges.ts's PASSERBY_CONTEXT (empty until that bank exports it). */
-export const PASSERBY_CONTEXT: Partial<Record<PasserbyContext, LineSet[]>> =
-  (exchanges as unknown as { PASSERBY_CONTEXT?: Partial<Record<PasserbyContext, LineSet[]>> }).PASSERBY_CONTEXT ?? {};
+/** exchanges.ts's extra passerbyRemark sets by situation. */
+export const PASSERBY_CONTEXT: Partial<Record<PasserbyContext, LineSet[]>> = exchanges.PASSERBY_CONTEXT;
