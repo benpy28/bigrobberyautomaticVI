@@ -728,6 +728,32 @@ map (`fullmap.ts`: pauses the game and lets the mouse go, drag pans, wheel zooms
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
 lives in the inventory screen (I / Tab).
 
+## UI foundation: tokens, icons, screens (`src/ui/`)
+
+- **Tokens** (`tokens.css`, imported before `style.css`; the same values in `tokens.ts` for canvas UIs, kept in step
+  by `tests/uiTokens.test.ts`, which also checks contrast, the 12 px floor and 44 px touch targets): colour ROLES
+  (`--text`/`-2`/`-3`, `--panel`/`-2`/`-3`, `--line`, `--accent` = brand / primary / active, `--accent-2` = info /
+  focus, `--money`, `--hot`, `--warn`, `--danger`, `--police`, `--on-accent`), type scale `--fs-xs..title` (smaller
+  steps under `body.touch`, never under 12 px), `--s1..s6` spacing, `--r-sm/md/lg/pill`, `--tap` (32 / 44 on touch),
+  `--safe-*` insets, one font (`--font-ui`; canvas: `canvasFont()`). Use these in new rules, not raw hex; the old
+  `--pink/--cyan/--gold/--font` now point at them.
+- **Controls** (`components.ts` + `screen.css`): `.ui-btn` (primary / secondary / danger / ghost / icon), `.ui-tabs`,
+  `.ui-row`, `.ui-kbd` (`keycap()` shows the bound key), one state set (hover, `:focus-visible`, `.is-selected`,
+  `.is-active`, `.is-disabled`). **Icons** (`icons.ts`): drawn SVG paths on a 24 grid in `currentColor`, `icon(name)`;
+  no emoji / unicode glyphs in new UI.
+- **Screens**: `Screen` (`screen.ts`): header (title, tabs, ✕), scrolling body, footer of key hints (`Hint`: keys +
+  label; with `run` it is a button, on touch a 44 px button without key caps; `touch: false` hides mouse-only ones).
+  Layout `'panel'` (centred card) or `'full'` (the content fills the screen, bars on top: the city map).
+  **Screen stack** (`screenStack.ts`, pure, `tests/screenStack.test.ts`; DOM in `screenHost.ts`, one capture-phase
+  keydown listener): a screen's key (its keymap action, so rebinds work) toggles it and opens it over another; Esc
+  closes the top one (none open: pause); closing one closes those above it. Per screen in `SCREEN_SPECS`: `pauses`,
+  `freesPointer`, `capture` (`'all'`: the game gets `screenFrame()` = an empty InputFrame and no keys; `'own'`: a
+  LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses) and the phone (live, does not pause:
+  the player's decision; its arrows / Enter / Backspace / X / L never reach the game; Esc on desktop, which drops the
+  pointer lock first, closes it instead of pausing; ✕ beside the handset). Opening the pause menu closes every
+  screen. Next steps move pause, settings, inventory and shops onto `Screen` + the stack (decided: Q no longer turns
+  shop pages, digits still buy). Open / close screens through the host (`game.screens`), never show / hide directly.
+
 ## Guide and waypoints
 
 - **Guide** (phone app, first on the home screen): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table

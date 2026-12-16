@@ -3,6 +3,9 @@
  * renderer, the HUD and audio, using a fixed-timestep loop.
  */
 import { activeKeys, KEYS_KEY, sanitizeBindings, type Bindings } from './core/keymap';
+// Design tokens and the shared screen look first (src/ui/), then the game's own styles on top of them.
+import './ui/tokens.css';
+import './ui/screen.css';
 import './style.css';
 import { Simulation } from './game/simulation';
 import { InputManager } from './core/input';
@@ -27,6 +30,9 @@ import { gpuTally } from './render/gpuTally';
 import { parseSettings, sanitizeSettings, serializeSettings, SETTINGS_KEY } from './systems/settings';
 import type { Settings } from './systems/settings';
 import { SettingsMenu } from './systems/settingsMenu';
+import { Screen } from './ui/screen';
+import { ScreenHost } from './ui/screenHost';
+import { SCREEN_SPECS, screenFrame } from './ui/screenStack';
 
 const params = new URLSearchParams(location.search);
 function showLoading(text: string): void {
@@ -110,18 +116,16 @@ const toggleInventory = () => {
   inventory.toggle();
   input.clearPressed();
   if (inventory.open) {
-    if (phone.open) phone.toggle();
+    screens.close('phone');
     if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (!touch.enabled && !paused) canvas.requestPointerLock?.();
+  } else if (!touch.enabled && !paused) lockPointer();
 };
+/** Take the mouse back (a request outside a click / key press is refused: then a click on the game does it). */
+function lockPointer(): void {
+  const p = canvas.requestPointerLock?.() as unknown;
+  if (p instanceof Promise) p.catch(() => {});
+}
 inventory.onClose = toggleInventory;
-// Full map (M): the game waits; the mouse is let go so you can drag the map and click symbols / the legend.
-const toggleMap = () => {
-  hud.fullMap.toggle();
-  if (hud.fullMap.open) {
-    if (document.pointerLockElement) document.exitPointerLock?.();
-  } else if (!touch.enabled && !paused) canvas.requestPointerLock?.();
-};
 phone.onInventory = toggleInventory;
 const touch = new TouchControls({
   sim, input,
@@ -130,7 +134,76 @@ const touch = new TouchControls({
   pause: () => showOverlay(true),
   unlockAudio: () => audio.start(),
 });
-if (touch.enabled) hud.fullMap.hint = 'Drag: move · Pinch: zoom · Tap: waypoint · ✕: close';
+// Screens (src/ui/): one stack with one set of rules (Esc closes the top one, each one's key toggles it,
+// pausing and input capture per screen: ui/screenStack.ts SCREEN_SPECS). The city map (M) is a full screen
+// on the shared frame: the game waits and the mouse is let go to drag the map and click symbols / the
+// legend. The phone (P) is a LIVE screen: the game runs on, it takes only its own keys.
+const fullMap = hud.fullMap;
+fullMap.legend = !touch.enabled;
+const toggleLegend = () => {
+  fullMap.legend = !fullMap.legend;
+  mapScreen.renderHints();
+};
+const mapScreen = new Screen(ui, {
+  id: 'map',
+  title: 'City map',
+  layout: 'full',
+  hints: () => [
+    { keys: ['Drag'], label: 'Move', touch: 'Drag: move' },
+    { keys: ['Wheel'], label: 'Zoom', touch: 'Pinch: zoom' },
+    { keys: ['Click'], label: 'Waypoint', touch: 'Tap: waypoint' },
+    { keys: ['KeyL'], label: fullMap.legend ? 'Hide legend' : 'Legend', run: toggleLegend, icon: 'legend' },
+    { keys: ['KeyC'], label: 'Centre on me', run: () => fullMap.centre(), icon: 'locate' },
+    { keys: ['map', 'Escape'], label: 'Close', run: () => screens.close('map'), touch: false },
+  ],
+});
+mapScreen.body.appendChild(fullMap.el);
+const screens = new ScreenHost([
+  {
+    spec: SCREEN_SPECS.map,
+    view: {
+      frame: mapScreen,
+      show: () => {
+        mapScreen.show();
+        if (!fullMap.open) fullMap.toggle();
+      },
+      hide: () => {
+        mapScreen.hide();
+        if (fullMap.open) fullMap.toggle();
+      },
+      key: (code) => {
+        if (code === 'KeyL') toggleLegend();
+        if (code === 'KeyC') fullMap.centre();
+      },
+    },
+  },
+  {
+    spec: SCREEN_SPECS.phone,
+    view: {
+      show: () => {
+        if (!phone.open) phone.toggle();
+      },
+      hide: () => {
+        if (phone.open) phone.toggle();
+      },
+      key: (code) => phone.key(code),
+    },
+  },
+], touch.enabled);
+phone.onClose = () => screens.close('phone');
+phone.onOpen = () => screens.open('phone');
+screens.stack.canOpen = () => !paused && !inventory.open;
+screens.onChange = (_opened, closed) => {
+  // Nothing pressed while a screen was up (or that opened / closed it) reaches the game.
+  input.clearPressed();
+  input.phoneOpen = phone.open;
+  if (screens.stack.freesPointer) {
+    if (document.pointerLockElement) document.exitPointerLock?.();
+  } else if (closed.length && !touch.enabled && !paused && !inventory.open && document.pointerLockElement !== canvas) lockPointer();
+};
+screens.onPause = () => {
+  if (!paused) showOverlay(true);
+};
 if (touch.enabled) inventory.hint = 'Tap: select · drag onto a key, into the backpack or the stash · ✕: close';
 // First-time place hints ("A bait & tackle shop... Guide on your phone"): Settings > HUD switches them off.
 const hints = new GuideHints((() => {
@@ -318,7 +391,8 @@ window.addEventListener('keydown', (e) => {
   debug.toggle();
 });
 const stepper = new FixedStepper((dt) => {
-  const frame = input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch);
+  // A screen that captures everything: the game gets an empty frame (live screens' keys never got in).
+  const frame = screenFrame(input.sample(view.yaw, view.pitch, view.aimYaw, view.aimPitch), screens.stack.capture);
   const cr = view.camRay;
   if (Number.isFinite(cr[0])) {
     frame.camX = cr[0];
@@ -343,6 +417,8 @@ const showOverlay = (show: boolean) => {
   overlay.style.display = show ? 'flex' : 'none';
   paused = show;
   if (show) {
+    // The pause menu goes over the game alone: every screen closes (never the phone left up under it).
+    screens.stack.closeAll();
     const s = sim.stats;
     statsEl.innerHTML =
       sim.time > 1
@@ -359,8 +435,12 @@ playBtn.addEventListener('click', () => {
   showOverlay(false);
 });
 document.addEventListener('pointerlockchange', () => {
-  // (the inventory lets the mouse go on purpose)
-  if (document.pointerLockElement !== canvas && !inventory.open && !hud.fullMap.open) showOverlay(true);
+  // (the inventory and the map let the mouse go on purpose)
+  if (document.pointerLockElement === canvas || inventory.open || screens.stack.freesPointer) return;
+  // Esc on desktop drops the pointer lock before the page sees the key: with a live screen up (the phone)
+  // it closes that screen, as Esc does everywhere; leaving the window pauses.
+  if (screens.stack.top && document.hasFocus() && !document.hidden) screens.close();
+  else showOverlay(true);
 });
 
 // ?autoplay skips the menu (screenshots / quick testing); ?time=0.5 sets the time of day.
@@ -451,23 +531,28 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     }
   }
   const m = input.consumeMouse();
-  // Full map (M): the game waits while you read it; the mouse moves the map instead of the camera.
-  if (!paused && !inventory.open && input.consumePressed('KeyM')) toggleMap();
+  // Screen keys tapped on touch (the sys buttons): the same toggles as the keyboard's (ui/screenHost.ts).
+  if (input.consumePressed('KeyM')) screens.toggle('map');
   const invKey = input.consumePressed('KeyI') || input.consumePressed('Tab');
   if (inventory.open && (paused || invKey || input.consumePressed('Escape'))) toggleInventory();
-  else if (!paused && !hud.fullMap.open && invKey) toggleInventory();
-  if (hud.fullMap.open && (paused || input.consumePressed('Escape'))) toggleMap();
-  if (hud.fullMap.open) {
-    hud.fullMap.control(m.dx, m.dy, m.wheel);
-    if (input.consumeMousePress()) hud.fullMap.clickCentre();
-    input.consumePressed('KeyP');
+  else if (!paused && !fullMap.open && invKey) toggleInventory();
+  if (screens.stack.capture === 'all') {
+    // Full map: the mouse moves the map instead of the camera; nothing else reaches the game.
+    if (fullMap.open) {
+      const ins = mapScreen.insets();
+      fullMap.insetTop = ins.top;
+      fullMap.insetBottom = ins.bottom;
+      fullMap.control(m.dx, m.dy, m.wheel);
+      if (input.consumeMousePress()) fullMap.clickCentre();
+    }
+    input.clearPressed();
   } else if (inventory.open) {
     inventory.update();
     input.consumePressed('KeyP');
-  } else if (!paused) {
+  } else if (!paused && !screens.stack.paused) {
     view.look(m.dx, m.dy);
     if (input.consumePressed('KeyN')) settingsMenuSet({ ...settings, muted: !settings.muted });
-    if (input.consumePressed('KeyP')) phone.toggle();
+    if (input.consumePressed('KeyP')) screens.toggle('phone');
     if (sim.playerVehicle && input.consumePressed('KeyR')) hud.notice(audio.cycleStation(), 'radio');
     input.phoneOpen = phone.open;
     const hintLine = hints.update(sim, performance.now() / 1000, touch.enabled);
@@ -477,7 +562,7 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
   }
   const aiming = input.isDown('KeyK') || input.rightDown;
   prof.mark('view');
-  const frozen = paused || hud.fullMap.open || inventory.open;
+  const frozen = paused || screens.stack.paused || inventory.open;
   view.render(frozen ? 0 : frameDt, aiming, frozen ? 1 : alpha);
   // Respawn cut: black over the jump while the new surroundings are built (renderer's respawnCover.ts).
   const cov = view.cover;
@@ -515,7 +600,7 @@ canvas.addEventListener('webglcontextlost', (e) => {
 
 // Exposed for debugging in the browser console.
 (window as unknown as { game: unknown }).game = {
-  sim, view, phone, input, shaderWatch, bootTrail: trail, gpuTally, prof,
+  sim, view, phone, input, screens, shaderWatch, bootTrail: trail, gpuTally, prof,
   // settings: `game.settings()` reads them, `game.setSettings({ blood: 'off' })` changes (and saves) some
   settings: () => settings,
   setSettings: (patch: Partial<Settings>) => settingsMenuSet({ ...settings, ...patch }),

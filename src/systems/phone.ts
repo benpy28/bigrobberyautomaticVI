@@ -21,6 +21,7 @@ import { recordRows, threatLevel, threatScore, THREAT_TIERS } from './record';
 import { CRIME_LABEL } from '../game/simulation';
 import type { PlayerAction } from '../core/input';
 import { swipeDir } from '../core/touch';
+import { icon } from '../ui/icons';
 import { refOfAction } from './tracking';
 import { distanceText, GUIDE_GROUPS, guideList, nearestPlaces, type GuideEntry, type NearPlace } from './guide';
 
@@ -86,7 +87,7 @@ export class Phone {
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly act: (a: PlayerAction) => void) {
     this.el = document.createElement('div');
     this.el.className = 'phone';
-    this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div><div class="phone-touchbar"><span data-k="Backspace">‹ Back</span><span data-k="close">Close</span></div>`;
+    this.el.innerHTML = `<div class="phone-notch"></div><div class="phone-status"><span class="ph-time"></span><span>▂▄▆ 5G ▮</span></div><div class="phone-screen"></div><div class="phone-hint"></div><div class="phone-touchbar"><span data-k="Backspace">‹ Back</span><span data-k="close">Close</span></div><button type="button" class="ui-btn icon ph-x" data-k="close" aria-label="Close" title="Close">${icon('close', 18)}</button>`;
     parent.appendChild(this.el);
     this.screen = this.el.querySelector('.phone-screen')!;
     for (let i = 0; i < 12; i++) this.posts.push(this.randomPost());
@@ -104,7 +105,8 @@ export class Phone {
         you: true,
       });
     });
-    window.addEventListener('keydown', (e) => this.key(e.code));
+    // Keys come from the screen stack (src/ui/screenHost.ts: the phone is a live screen that takes its own
+    // keys: arrows, Enter, Backspace, X, L); Esc / P / ✕ close it through the stack (`onClose`).
     this.touchInput();
   }
 
@@ -130,7 +132,7 @@ export class Phone {
         return;
       }
       const k = (t.closest('[data-k]') as HTMLElement | null)?.dataset.k;
-      if (k === 'close') return this.toggle();
+      if (k === 'close') return this.close();
       if (k) return this.key(k);
       if (this.app === 'rail' && this.game?.over) return this.key('Enter');
       if (this.app === 'loopr' && t.closest('.lp-side')) return this.key('KeyL');
@@ -166,7 +168,10 @@ export class Phone {
 
   /** Open straight into an app (e.g. the arcade cabinet starts Rail Dash). */
   openApp(id: AppId): void {
-    if (!this.open) this.toggle();
+    if (!this.open) {
+      if (this.onOpen) this.onOpen();
+      else this.toggle();
+    }
     this.app = id;
     this.scroll = 0;
     this.guideOpen = null;
@@ -176,13 +181,24 @@ export class Phone {
     }
   }
 
+  /** Close through the screen stack (main.ts sets onClose), else straight away. */
+  close(): void {
+    if (this.onClose) this.onClose();
+    else if (this.open) this.toggle();
+  }
+
+  /** Set by main.ts: closes / opens the phone on the screen stack. */
+  onClose: (() => void) | null = null;
+  onOpen: (() => void) | null = null;
+
   toggle(): void {
     this.open = !this.open;
     this.el.classList.toggle('open', this.open);
     if (!this.open) this.app = 'home';
   }
 
-  private key(k: string): void {
+  /** A key while the phone is up (from the screen stack, and the touch bar / swipes). */
+  key(k: string): void {
     if (!this.open) return;
     if (this.app === 'rail' && this.game) {
       if (k === 'ArrowLeft') this.game.lane(-1);
@@ -211,13 +227,13 @@ export class Phone {
         if (this.app === 'rail') this.game = this.game ?? new RailDash();
         if (this.app === 'settings') {
           this.app = 'home';
-          this.toggle();
+          this.close();
           this.onSettings?.();
         }
         // The Bag app is the inventory screen (I / Tab).
         if (this.app === 'bag') {
           this.app = 'home';
-          this.toggle();
+          this.close();
           this.onInventory?.();
         }
       }

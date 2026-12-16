@@ -1,0 +1,78 @@
+/**
+ * The icon set (pure strings, drawn here; no fonts, emoji or image files). Each icon is SVG path data on a
+ * 24 x 24 grid, drawn with a 2 px round stroke in currentColor (`fill` icons are filled instead), so an
+ * icon takes the colour of its text. `icon(name)` gives the <svg> markup; tests/uiIcons.test.ts checks
+ * every path stays on the grid.
+ */
+
+export interface IconDef {
+  /** SVG path data, 24 x 24. */
+  d: string;
+  /** Filled shape instead of a stroked line. */
+  fill?: boolean;
+}
+
+export const ICONS = {
+  close: { d: 'M6 6L18 18M18 6L6 18' },
+  back: { d: 'M15 5L8 12L15 19' },
+  next: { d: 'M9 5L16 12L9 19' },
+  up: { d: 'M5 15L12 8L19 15' },
+  down: { d: 'M5 9L12 16L19 9' },
+  plus: { d: 'M12 5V19M5 12H19' },
+  minus: { d: 'M5 12H19' },
+  check: { d: 'M5 12.5L10 17.5L19 7' },
+  pause: { d: 'M8 5V19M16 5V19' },
+  play: { d: 'M7 5L19 12L7 19Z', fill: true },
+  // folded paper map, three panels
+  map: { d: 'M3 6L9 4L15 6L21 4V18L15 20L9 18L3 20ZM9 4V18M15 6V20' },
+  // handset with a speaker slot and a home bar
+  phone: { d: 'M8 2.5H16A2 2 0 0 1 18 4.5V19.5A2 2 0 0 1 16 21.5H8A2 2 0 0 1 6 19.5V4.5A2 2 0 0 1 8 2.5ZM10.5 5H13.5M10 18.5H14' },
+  // backpack: body, flap, handle
+  bag: { d: 'M6 9A3 3 0 0 1 9 6H15A3 3 0 0 1 18 9V19A2 2 0 0 1 16 21H8A2 2 0 0 1 6 19ZM9 6V4.5A1.5 1.5 0 0 1 10.5 3H13.5A1.5 1.5 0 0 1 15 4.5V6M6 12H18M10 12V14.5H14V12' },
+  // cog: hub and eight teeth
+  settings: { d: 'M12 8.5A3.5 3.5 0 1 0 12 15.5A3.5 3.5 0 1 0 12 8.5ZM12 2.5V5.5M12 18.5V21.5M2.5 12H5.5M18.5 12H21.5M5.3 5.3L7.4 7.4M16.6 16.6L18.7 18.7M5.3 18.7L7.4 16.6M16.6 7.4L18.7 5.3' },
+  // almond eye with an iris (someone watching)
+  eye: { d: 'M2.5 12C5 7.5 8.3 5.5 12 5.5S19 7.5 21.5 12C19 16.5 15.7 18.5 12 18.5S5 16.5 2.5 12ZM12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9Z' },
+  // handset with call waves (someone phoning it in)
+  call: { d: 'M5 4.5L8.5 4L10 8L8 9.5C9 11.8 12.2 15 14.5 16L16 14L20 15.5L19.5 19C12 19.5 4.5 12 5 4.5ZM14 3.5A6.5 6.5 0 0 1 20.5 10M14 7A3 3 0 0 1 17 10' },
+  // wall-mounted camera
+  cctv: { d: 'M3 8.5L15 5L17 10.5L5 14ZM17 8.5L21 7.5V12.5L17.5 11.5M9 13V18H4M4 15.5V20.5' },
+  // map pin (waypoint)
+  pin: { d: 'M12 21.5C12 21.5 5 14.5 5 9.5A7 7 0 0 1 19 9.5C19 14.5 12 21.5 12 21.5ZM12 7A2.5 2.5 0 1 0 12 12A2.5 2.5 0 1 0 12 7Z' },
+  // a reticle (centre on me)
+  locate: { d: 'M12 5.5A6.5 6.5 0 1 0 12 18.5A6.5 6.5 0 1 0 12 5.5ZM12 2V5.5M12 18.5V22M2 12H5.5M18.5 12H22M12 10.5A1.5 1.5 0 1 0 12 13.5A1.5 1.5 0 1 0 12 10.5Z' },
+  // a list with bullets (legend)
+  legend: { d: 'M9 6.5H20M9 12H20M9 17.5H20M4.5 6.5H5M4.5 12H5M4.5 17.5H5' },
+  search: { d: 'M10.5 4A6.5 6.5 0 1 0 10.5 17A6.5 6.5 0 1 0 10.5 4ZM15.5 15.5L20.5 20.5' },
+  info: { d: 'M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3ZM12 11V16.5M12 7.5V8' },
+  warning: { d: 'M12 3.5L21.5 20H2.5ZM12 10V14M12 17V17.5' },
+  // banknote with a coin mark
+  money: { d: 'M2.5 6.5H21.5V17.5H2.5ZM12 9.5A2.5 2.5 0 1 0 12 14.5A2.5 2.5 0 1 0 12 9.5ZM5.5 9.5V14.5M18.5 9.5V14.5' },
+  star: { d: 'M12 2.8L14.7 8.6L21 9.3L16.3 13.6L17.6 19.9L12 16.7L6.4 19.9L7.7 13.6L3 9.3L9.3 8.6Z', fill: true },
+  heart: { d: 'M12 20C12 20 3.5 14.5 3.5 8.8A4.3 4.3 0 0 1 12 7A4.3 4.3 0 0 1 20.5 8.8C20.5 14.5 12 20 12 20Z', fill: true },
+  shield: { d: 'M12 2.8L19.5 5.5V11.5C19.5 16 16.3 19.5 12 21.2C7.7 19.5 4.5 16 4.5 11.5V5.5Z' },
+  // clenched fist from the side
+  fist: { d: 'M7 9.5V6.5A1.5 1.5 0 0 1 10 6.5V9M10 8.5V5.5A1.5 1.5 0 0 1 13 5.5V9M13 8.5V6A1.5 1.5 0 0 1 16 6V9.5M16 9A1.5 1.5 0 0 1 19 9V14C19 18 16.5 20.5 12.5 20.5C9 20.5 7 18.5 6 15.5L4.5 12A1.5 1.5 0 0 1 7 10.5L8.5 13' },
+  // pistol silhouette
+  gun: { d: 'M3 7H20.5V11H11L9.5 18H5.5L7 11H3ZM11 11V13.5H13.5' },
+  car: { d: 'M3.5 16.5V12.5L5.5 7.5H18.5L20.5 12.5V16.5ZM3.5 12.5H20.5M6 16.5V19M18 16.5V19M6.5 14.2H8M16 14.2H17.5' },
+  radio: { d: 'M3.5 9H20.5V19.5H3.5ZM6.5 9L17 4M15.5 12A2.5 2.5 0 1 0 15.5 17A2.5 2.5 0 1 0 15.5 12ZM6.5 12.5H10.5M6.5 15.5H10.5' },
+  key: { d: 'M8 9.5A4.5 4.5 0 1 0 8 18.5A4.5 4.5 0 1 0 8 9.5ZM11.2 10.8L20 2M17 5L19.5 7.5M14.5 7.5L16.5 9.5' },
+  // two-finger drag (map pan)
+  drag: { d: 'M12 3V21M3 12H21M12 3L9.5 5.5M12 3L14.5 5.5M12 21L9.5 18.5M12 21L14.5 18.5M3 12L5.5 9.5M3 12L5.5 14.5M21 12L18.5 9.5M21 12L18.5 14.5' },
+} satisfies Record<string, IconDef>;
+
+export type IconName = keyof typeof ICONS;
+
+/** The <svg> markup for an icon (`size` in CSS px; it inherits the text colour). */
+export function icon(name: IconName, size = 20, label?: string): string {
+  const def: IconDef = ICONS[name];
+  const paint = def.fill ? 'fill="currentColor" stroke="none"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
+  const a11y = label ? `role="img" aria-label="${label}"` : 'aria-hidden="true"';
+  return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" ${a11y}><path d="${def.d}" ${paint}/></svg>`;
+}
+
+/** Every number in an icon's path data (the test keeps them on the 24 x 24 grid). */
+export function pathNumbers(d: string): number[] {
+  return (d.match(/-?\d*\.?\d+/g) ?? []).map(Number);
+}

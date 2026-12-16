@@ -1,0 +1,71 @@
+/*
+ * Design tokens: the one source of sizes, colours and spacing for every screen (values mirrored in
+ * src/ui/tokens.ts for canvas UIs; tests/uiTokens.test.ts keeps them in step and checks contrast,
+ * the 12 px floor and the 44 px touch targets). Imported before style.css.
+ */
+:root {
+  --font-ui: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, Menlo, Consolas, monospace;
+
+  /* colour roles */
+  --bg-0: #0b0618;
+  --panel: rgba(14, 9, 30, 0.92);
+  --panel-2: rgba(255, 255, 255, 0.06);
+  --panel-3: rgba(255, 255, 255, 0.12);
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #f4f1fb;
+  --text-2: #b9b3c9;
+  --text-3: #a29cb4;
+  --accent: #ff2fa8;
+  --accent-2: #18f0ff;
+  --money: #7dffa6;
+  --hot: #ffb35c;
+  --warn: #ffd166;
+  --danger: #ff4a68;
+  --police: #5aa9ff;
+  --ok: #7dffa6;
+  --on-accent: #0b0618;
+
+  /* type scale (desktop) */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 15px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-hero: 40px;
+  --fs-title: 48px;
+  --fw-body: 600;
+  --fw-head: 800;
+
+  /* space, radius, elevation, hit targets */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+  --shadow-panel: 0 12px 40px rgba(0, 0, 0, 0.5);
+  --tap: 32px;
+
+  /* safe areas (notch, home bar) */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+}
+
+/* touch (small landscape phone): smaller steps, never under 12 px, 44 px targets */
+body.touch {
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-hero: 28px;
+  --fs-title: 30px;
+  --tap: 44px;
+}

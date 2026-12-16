@@ -1,11 +1,12 @@
 :root {
-  --pink: #ff2fa8;
-  --cyan: #18f0ff;
-  --gold: #ffd166;
-  --font: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif;
+  /* the old names, pointed at the design tokens (src/ui/tokens.css): use the token names in new rules */
+  --pink: var(--accent);
+  --cyan: var(--accent-2);
+  --gold: var(--warn);
+  --font: var(--font-ui);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0618; font-family: var(--font); color: #fff; user-select: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-0); font-family: var(--font); color: #fff; user-select: none; }
 #game { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
 #ui { position: fixed; inset: 0; pointer-events: none; }
 kbd { display: inline-block; padding: 1px 6px; border: 1px solid rgba(255, 255, 255, 0.6); border-radius: 4px; background: rgba(255, 255, 255, 0.12); font: 600 12px var(--font); }
