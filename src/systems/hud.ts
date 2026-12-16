@@ -295,9 +295,16 @@ export class Hud {
     // Gun locker.
     if (sim.lockerOpen) {
       const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
-      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}" data-locker="${i}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
-        || '<div class="item">Locker empty. Guns you buy end up on a free key, or here.</div>';
-      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it</div>`);
+      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}" data-locker="${i}"><b>${i === sim.lockerPick ? '&gt;' : ''}</b>${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
+        || '<div class="item"><b></b>Locker empty. Guns you buy end up on a free key, or here.</div>';
+      // Touch: a row opens the inventory screen on the locker (everything in it, tap-tap), the locker's guns come
+      // first (nine key rows pushed them out of the short panel), and the pager names taps.
+      const touch = document.body.classList.contains('touch');
+      const open = touch ? '<div class="item inv-open" data-inv="1"><b>▣</b> Open the locker: guns and items<span>TAP</span></div>' : '';
+      const pager = touch
+        ? `Tap a gun in the locker, then tap a key to put it there${sim.lockerPick < 0 ? " · nothing picked: tap a key to put its gun away" : ''}`
+        : `Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it`;
+      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${open}${touch ? kept + keys : keys + kept}<div class="pager${touch ? ' note' : ''}">${pager}</div>`);
       this.shop.style.display = 'block';
     } else if (sim.inShopMenu()) {
       const { entries, page, pages } = sim.shopPageEntries();

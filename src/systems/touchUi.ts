@@ -186,12 +186,13 @@ export class TouchControls {
       const b = t.closest('.item')?.querySelector('b');
       const dg = b ? menuDigit(b.textContent ?? '') : -1;
       const row = t.closest<HTMLElement>('[data-locker]');
-      if (dg >= 0) this.d.input.virtualTap(dg < 9 ? `Digit${dg + 1}` : 'Digit0');
+      if (t.closest('[data-inv]')) this.d.input.virtualTap('KeyI'); // the locker: everything in it, tap-tap
+      else if (dg >= 0) this.d.input.virtualTap(dg < 9 ? `Digit${dg + 1}` : 'Digit0');
       else if (row && this.d.sim.lockerOpen) {
         // A gun in the locker: pick it (Q steps the pick through the list and back to none).
         const n = this.d.sim.player.locker.length + 1;
         this.lockerTaps = (((Number(row.dataset.locker) - this.d.sim.lockerPick) % n) + n) % n;
-      } else if (t.closest('.pager')) this.d.input.virtualTap('KeyQ');
+      } else if (t.closest('.pager:not(.note)')) this.d.input.virtualTap('KeyQ');
     });
   }
 
@@ -209,8 +210,8 @@ export class TouchControls {
     document.addEventListener(
       'touchmove',
       (e) => {
-        // The start screen (on very short screens) and shop lists may scroll; nothing else does.
-        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .hud .shop')) e.preventDefault();
+        // The start screen (on very short screens), shop lists and the inventory's lists may scroll; nothing else does.
+        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .hud .shop, .inv-grid, .inv-panel')) e.preventDefault();
       },
       { passive: false },
     );
