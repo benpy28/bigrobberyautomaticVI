@@ -128,9 +128,9 @@ chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates t
 - Left thumb: floating stick (rim = sprint; driving: steer, push well up/down = gas/brake). Right thumb: drag to look,
   FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
   RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
-  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, phone apps (tap, tap again to
-  confirm, swipe) and the full map (drag, pinch, ✕) are tappable (44 px rows; the locker menu lists its guns first and
-  has an "Open the locker" row = the inventory screen). Inventory screen on touch (`inventoryUi.ts`, pointer events
+  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop rows (tap selects, tap again buys), phone apps (tap, tap
+  again to confirm, swipe) and the full map (drag, pinch, ✕) are tappable (44 px rows; T at the locker opens the
+  inventory screen on the locker). Inventory screen on touch (`inventoryUi.ts`, pointer events
   only, rule pure in `inventoryTap.ts` + `tests/inventoryTap.test.ts`): tap-tap: tap a thing, then a key (full or empty),
   the Backpack or the Locker / Home stash column (lit up); lists swipe-scroll, a sideways drag still drags; fills the
   safe area at 852x393. With a mouse a click on a full key still just selects it.
@@ -636,6 +636,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 
 Stores, gun stores and dealerships open their menu only after you talk to the clerk (T at the counter,
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
+The menu is the **shop screen** (`src/ui/shopScreen.ts`, stack id `shop`: pauses, frees the mouse; rules pure in
+`src/ui/shopModel.ts`, `tests/shopScreen.test.ts`): Buy / Sell tabs (Sell only where the clerk buys: pawn, fish
+market), rows with icon, price, weight and state ("Need $X more", "All keys taken / Too heavy / Backpack full: goes
+to your locker", already yours, wearing it), your cash and load in the header; wanted = "Closed to wanted
+customers", every row off. Arrows + Enter, 1-9 press that row of the tab (Q no longer pages), Left / Right tabs,
+click / tap selects and a second click / tap buys; buys of `CONFIRM_PRICE` ($1,000)+ and every car ask "Buy X for
+$Y?" first (Esc cancels the confirm, else closes). It buys through `sim.shopBuy(id)` (same rules as the digit path,
+which the sim keeps), Esc / ✕ calls `sim.closeShop()`; main.ts opens it when `sim.shopOpen` turns on.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
 Clerks carry a little cash (looting one never gives items or guns). No clerk left alive (shot, fled for good): no
 robbery (`stepRobbery` says so; the till / safe loot spots still work).
@@ -654,10 +662,12 @@ drink, heal, put on armour: `sim.useFromPack`; kept if it would do nothing, e.g.
 Q cycles fists then each gun key. A new gun goes on the first free key (2..9, then 1) if it isn't too heavy, else
 into the locker. Stashes (no weight limit, duplicates kept): the locker, the same in every gun store (guns
 `player.locker`, items `player.lockerItems`), and home, the same in every home you own (`player.home`);
-`sim.stashHere()` is the one you're inside. The old locker menu still works (T at the locker, Q picks a gun, a
-number key puts it on that key / with nothing picked puts that key's gun away: `stashSlot` / `takeFromLocker`).
-Inventory screen (`inventoryUi.ts`): I or Tab (the phone's Bag app, a bag button on touch), pauses like the full
-map and frees the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
+`sim.stashHere()` is the one you're inside. T at the locker opens the inventory screen on the locker (main.ts sees
+`sim.lockerOpen` and calls `sim.closeLocker()`); the sim's old digit locker path (Q picks, a number key puts it on
+that key: `stashSlot` / `takeFromLocker`) is kept for tests. Inventory screen (`inventoryUi.ts`, on the `Screen`
+frame, stack id `inventory`, styles `src/ui/shops.css`, item kinds drawn with `KIND_ICON` icons): I or Tab (the
+phone's Bag app, a bag button on touch, the pause menu, the shop's Inventory hint, opened over it), pauses and frees
+the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
 the stash or back, 1-9 puts the selection on that key, Use / Store / Take / Drop (a dropped gun lands at your
 feet). All changes go through `sim.inventoryOp` (also `PlayerAction` `inv`). Arrest confiscates every gun on your
 keys; the rest of the backpack and both stashes are safe; death keeps everything (only hot cash is lost). Saves:
@@ -737,13 +747,13 @@ only when relevant. Menus, stats, the criminal record, jobs, bank and homes live
 lives in the inventory screen (I / Tab).
 
 **HUD layout** (`hud.ts` + `hud.css`; touch sizes in `touch.css`'s HUD block): every piece sits in a zone from
-`src/systems/hudLayout.ts` (pure; hud.ts writes the rects inline on resize / touch / wheel / menu change).
+`src/systems/hudLayout.ts` (pure; hud.ts writes the rects inline on resize / touch / wheel change).
 `tests/hudLayout.test.ts` checks no two zones meet, none meets a touch button (`TOUCH_SPOTS` / `CTX` mirror
 touch.css, the test reads the stylesheet), the notch or the home bar, at 1600x900, 1280x720, 852x393 (also with
-insets) and 734x343, on foot / at the wheel / with a shop menu. Desktop: top-right = you vs the police (cash, "+$N
+insets) and 734x343, on foot / at the wheel (shops, the locker and the inventory are screens, not HUD cards). Desktop: top-right = you vs the police (cash, "+$N
 hot", stars as drawn icons, one wanted word + hint (`wantedStatus`), escape bar, detection pills with icons + counts);
 notices on the left (max `MAX_NOTICES` 3, typed by `noticeKind`: info / money / police / error / radio / place,
-`NOTICE_LIFE` s on the HUD clock, then fade; under the status while a shop card covers the left); objective (pin, up
+`NOTICE_LIFE` s on the HUD clock, then fade); objective (pin, up
 to 2 lines) and district name top centre, cash pop-ups under them; subtitle above the action prompt at the bottom
 centre (one panel style for objective, prompt, subtitle and notices; the prompt keeps plain `<kbd>` caps, which
 `touchUi` reads, and gets a bar while a hold is under way: `promptProgress`); minimap, health / armour (heart / shield
@@ -773,7 +783,8 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   keydown listener): a screen's key (its keymap action, so rebinds work) toggles it and opens it over another; Esc
   closes the top one (none open: pause); closing one closes those above it. Per screen in `SCREEN_SPECS`: `pauses`,
   `freesPointer`, `capture` (`'all'`: the game gets `screenFrame()` = an empty InputFrame and no keys; `'own'`: a
-  LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses) and the phone (live, does not pause:
+  LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses), the inventory and the shop (panels,
+  pause; `Screen.setTabs` for per-shop tabs; a view's `grabsKeys` lets the shop's Esc cancel a confirm) and the phone (live, does not pause:
   the player's decision; its arrows / Enter / Backspace / X / L never reach the game; Esc on desktop, which drops the
   pointer lock first, closes it instead of pausing; ✕ beside the handset). Opening the pause menu closes every
   screen. Open / close screens through the host (`game.screens`), never show / hide directly.
@@ -781,12 +792,12 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   (`#overlay`, stack id `title`, `stays`: Esc leaves it; only Settings / Controls open over it) is the logo, Play /
   Continue, Settings, Controls (and Full screen on touch), no controls sheet. The **pause menu** (`pauseMenu.ts`, Esc /
   the touch pause button; saves): Resume, then Map, Phone, Inventory, Settings, Controls, a one-line summary (cash,
-  stars or record tier, time, district: `menuText.ts` `pauseSummary`) and Title screen. Map / Settings / Controls open
-  over it and Esc returns to it; Phone and Inventory go back to the game with that screen up (the phone is live; its
-  key from the pause menu does the same). The **Controls** screen (`helpScreen.ts`) is built from the live bindings on
+  stars or record tier, time, district: `menuText.ts` `pauseSummary`) and Title screen. Map / Settings / Controls / Inventory
+  open over it and Esc returns to it; Phone goes back to the game with the phone up (it is live; its key from the
+  pause menu does the same). The **Controls** screen (`helpScreen.ts`) is built from the live bindings on
   every open (`helpSheet`: every bindable action once, with its bound key; touch: the thumbs and buttons) plus the
   police tips; `tests/menuText.test.ts`. A view's `key()` returning false leaves the browser's own handling (Tab
-  focus, Enter on a button); arrows move the focus in menus (`focusStep`). Next steps: inventory and shops.
+  focus, Enter on a button); arrows move the focus in menus (`focusStep`). Step 4: shops, the locker / stash and the inventory (see "Shops").
 
 ## Guide and waypoints
 

@@ -13,12 +13,11 @@ const NOTCH: Insets = { t: 0, r: 59, b: 21, l: 59 };
 
 function states(w: number, h: number, touch: boolean, safe?: Insets): HudLayoutInput[] {
   return [
-    { w, h, touch, driving: false, menu: false, safe },
-    { w, h, touch, driving: true, menu: false, safe },
-    { w, h, touch, driving: false, menu: true, safe },
+    { w, h, touch, driving: false, safe },
+    { w, h, touch, driving: true, safe },
   ];
 }
-const label = (i: HudLayoutInput) => `${i.w}x${i.h}${i.touch ? ' touch' : ''}${i.driving ? ' driving' : ''}${i.menu ? ' menu' : ''}${i.safe ? ' notch' : ''}`;
+const label = (i: HudLayoutInput) => `${i.w}x${i.h}${i.touch ? ' touch' : ''}${i.driving ? ' driving' : ''}${i.safe ? ' notch' : ''}`;
 
 describe('HUD zones', () => {
   it('overlaps is strict (touching edges do not count)', () => {
@@ -48,17 +47,15 @@ describe('HUD zones', () => {
 
   it('the checker does find a collision (mutation check)', () => {
     // a phone screen too short for the stack between the thumbs
-    expect(layoutProblems({ w: 600, h: 240, touch: true, driving: false, menu: false }).length).toBeGreaterThan(0);
+    expect(layoutProblems({ w: 600, h: 240, touch: true, driving: false }).length).toBeGreaterThan(0);
   });
 
-  it('right column = the police, notices on the left (on the right only while a menu covers the left)', () => {
+  it('right column = the police, notices on the left', () => {
     for (const [w, h] of [...DESKTOP, ...PHONE]) {
       const touch = w < 1000;
-      const z = hudLayout({ w, h, touch, driving: false, menu: false });
+      const z = hudLayout({ w, h, touch, driving: false });
       expect(z.status!.rect.x + z.status!.rect.w).toBeGreaterThan(w * 0.9);
       expect(z.notices!.rect.x).toBeLessThan(w * 0.3);
-      const m = hudLayout({ w, h, touch, driving: false, menu: true });
-      expect(m.notices!.rect.x).toBeGreaterThan(m.menu!.rect.x + m.menu!.rect.w - 1);
     }
   });
 
@@ -66,7 +63,7 @@ describe('HUD zones', () => {
     expect(MAX_NOTICES.desktop).toBe(3);
     expect(MAX_NOTICES.touch).toBe(2);
     for (const [w, h] of DESKTOP) {
-      const n = hudLayout({ w, h, touch: false, driving: false, menu: false }).notices!;
+      const n = hudLayout({ w, h, touch: false, driving: false }).notices!;
       expect(n.max).toBe(3);
       expect(n.rect.h).toBeGreaterThanOrEqual(3 * NOTICE_H.desktop + 2 * NOTICE_GAP);
     }
@@ -82,11 +79,11 @@ describe('HUD zones', () => {
 
   it('touch: the prompt sits between the thumbs, the weapon block is left to the WEAPON button', () => {
     for (const [w, h] of PHONE) {
-      const z = hudLayout({ w, h, touch: true, driving: false, menu: false });
+      const z = hudLayout({ w, h, touch: true, driving: false });
       expect(z.gear).toBeUndefined();
       expect(z.prompt!.rect.y).toBeGreaterThan(h * 0.6);
       expect(z.prompt!.rect.w).toBeGreaterThanOrEqual(200);
-      const d = hudLayout({ w, h, touch: true, driving: true, menu: false });
+      const d = hudLayout({ w, h, touch: true, driving: true });
       expect(d.gear).toBeDefined();
       expect(d.crosshair).toBeUndefined();
       expect(d.speech!.rect.w).toBeGreaterThanOrEqual(180);
@@ -118,7 +115,7 @@ describe('HUD zones', () => {
   });
 
   it('touch reserves nothing off touch', () => {
-    expect(touchReserved({ w: 1600, h: 900, touch: false, driving: false, menu: false })).toEqual([]);
-    expect(touchReserved({ w: 852, h: 393, touch: true, driving: true, menu: false }).length).toBeGreaterThan(5);
+    expect(touchReserved({ w: 1600, h: 900, touch: false, driving: false })).toEqual([]);
+    expect(touchReserved({ w: 852, h: 393, touch: true, driving: true }).length).toBeGreaterThan(5);
   });
 });

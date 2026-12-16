@@ -1,6 +1,7 @@
 /**
  * Shop catalogues. Pure data: the simulation applies purchases.
- * Menus are paged 9 items at a time (keys 1-9, Q = next page).
+ * The shop screen (src/ui/shopScreen.ts) lists them all and buys by id (sim.shopBuy); the sim's own number-key
+ * path still pages 9 at a time (keys 1-9, Q = next page).
  */
 import { WEAPONS } from '../player/player';
 import { DEALER_KINDS, SPECS } from '../vehicle/specs';
@@ -106,6 +107,19 @@ export function shopEntries(kind: LocationKind, name: string): ShopEntry[] {
     return name.startsWith('Prestige') ? all.slice(half - 2) : all.slice(0, half + 1);
   }
   return [];
+}
+
+/**
+ * What a catalogue entry puts in your inventory, and how many (null: not an item: a gun, a car, an outfit,
+ * a sell row). The simulation's buy and the shop screen's weight / "goes to the locker" notes both use it.
+ */
+export function shopGoods(entryId: string): { id: string; n: number } | null {
+  const [kind, arg, n] = entryId.split(':');
+  if (kind === 'item') return { id: arg, n: 1 };
+  if (kind === 'armor') return { id: arg && Number(arg) < ARMOR_AMOUNT ? 'armor_worn' : 'armor', n: 1 };
+  if (kind === 'tool') return { id: 'rod', n: 1 };
+  if (kind === 'bait') return { id: arg === 'worms' ? 'worms' : 'lures', n: Number(n) || (arg === 'worms' ? 10 : 5) };
+  return null;
 }
 
 export function pageOf(entries: ShopEntry[], page: number): ShopEntry[] {

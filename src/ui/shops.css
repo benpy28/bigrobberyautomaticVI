@@ -1,0 +1,122 @@
+/*
+ * The shop screen (src/ui/shopScreen.ts) and the inventory screen with the locker / home stash
+ * (src/systems/inventoryUi.ts), both on the shared screen frame (screen.css) and the tokens (tokens.css).
+ * Touch (body.touch): the panel fills the safe area, every target is at least --tap (44 px), the lists scroll
+ * with a vertical swipe (a sideways drag still drags an inventory item).
+ */
+
+/* ---------- header pills: cash, the load you carry ---------- */
+.shop-pill, .inv-load { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 var(--s3); border-radius: var(--r-pill);
+  background: var(--panel-2); color: var(--text-2); font: var(--fw-head) var(--fs-sm) var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.shop-cash { color: var(--money); }
+.shop-load, .inv-load { color: var(--money); }
+.shop-load[data-load='heavy'], .inv-load[data-load='heavy'] { color: var(--warn); }
+.shop-load[data-load='over'], .inv-load[data-load='over'] { color: var(--danger); }
+.inv-bar { display: block; width: 72px; height: 6px; border-radius: 3px; background: var(--panel-3); overflow: hidden; }
+.inv-bar b { display: block; height: 100%; background: currentColor; }
+
+/* ---------- shop ---------- */
+.shop-scr .scr-panel { width: min(720px, 100%); height: min(640px, 100%); }
+.shop-scr .scr-body { display: flex; flex-direction: column; gap: var(--s2); overflow: hidden; padding: var(--s3) var(--s4); }
+.shop-closed { display: flex; align-items: center; gap: var(--s2); flex: none; padding: var(--s2) var(--s3); border-radius: var(--r-md);
+  background: rgba(255, 74, 104, 0.14); color: var(--danger); font: var(--fw-head) var(--fs-sm) var(--font-ui); }
+.shop-closed[hidden] { display: none; }
+.shop-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--s1); overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 2px; }
+.shop-row { flex: none; width: 100%; min-height: 54px; border: 0; text-align: left; font-family: var(--font-ui); -webkit-tap-highlight-color: transparent; }
+.shop-n { flex: none; width: 24px; display: flex; justify-content: center; }
+.shop-n:empty { display: none; }
+.shop-ic { flex: none; display: flex; color: var(--accent-2); }
+.shop-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.shop-main b { font: var(--fw-head) var(--fs-md) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-main .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-side { flex: none; max-width: 42%; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; }
+.shop-price { color: var(--money); font: var(--fw-head) var(--fs-md) var(--font-ui); font-variant-numeric: tabular-nums; }
+.shop-meta { max-width: 100%; color: var(--text-3); font: var(--fw-body) var(--fs-xs) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-row[data-dest='locker'] .shop-meta { color: var(--warn); }
+.shop-row.is-off .shop-main, .shop-row.is-off .shop-ic { opacity: 0.6; }
+.shop-row.s-poor .shop-price, .shop-row.s-poor .shop-meta { color: var(--danger); }
+.shop-row.s-closed .shop-price { color: var(--text-3); }
+.shop-row.s-owned .shop-meta, .shop-row.s-wearing .shop-meta { color: var(--text-2); }
+.shop-empty { padding: var(--s5) var(--s3); text-align: center; color: var(--text-2); font: var(--fw-body) var(--fs-sm) var(--font-ui); }
+.shop-bar { flex: none; display: flex; align-items: center; gap: var(--s3); min-height: 56px; padding: var(--s2) var(--s3); border-radius: var(--r-md); background: var(--panel-2); }
+.shop-bar.is-confirm { box-shadow: inset 0 0 0 2px var(--accent); }
+.shop-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.shop-info b { font: var(--fw-head) var(--fs-md) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-info span { color: var(--text-2); font: var(--fw-body) var(--fs-sm) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-info span.off { color: var(--warn); }
+.shop-msg { color: var(--warn); font: var(--fw-head) var(--fs-xs) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shop-acts { flex: none; display: flex; gap: var(--s2); }
+
+/* ---------- inventory (and the locker / home stash) ---------- */
+.inv .scr-panel { width: min(900px, 100%); height: min(680px, 100%); }
+.inv .scr-body { display: flex; flex-direction: column; gap: var(--s2); overflow: hidden; padding: var(--s3) var(--s4); }
+.inv-keys { flex: none; display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 6px; }
+.inv-key { position: relative; height: 58px; padding: 22px 6px 4px; border-radius: var(--r-md); background: var(--panel-2); border: 1px dashed var(--line);
+  cursor: pointer; overflow: hidden; touch-action: none; }
+.inv-key:not(.empty) { border-style: solid; }
+.inv-key em { position: absolute; left: 7px; top: 3px; font: var(--fw-head) var(--fs-xs) var(--font-ui); font-style: normal; color: var(--accent); }
+.inv-key .inv-g { position: absolute; left: 22px; top: 3px; }
+.inv-key b { display: block; font: var(--fw-body) var(--fs-xs) / 1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-key i { position: absolute; right: 6px; top: 3px; font: var(--fw-head) var(--fs-xs) var(--font-ui); font-style: normal; color: var(--money); }
+.inv-key.drawn { box-shadow: inset 0 0 0 1px var(--accent); background: rgba(255, 47, 168, 0.18); }
+.inv-body { display: flex; gap: var(--s3); flex: 1; min-height: 0; }
+.inv-col { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: var(--s2); border-radius: var(--r-md); background: rgba(255, 255, 255, 0.03); }
+.inv-stash { background: rgba(24, 240, 255, 0.05); box-shadow: inset 0 0 0 1px rgba(24, 240, 255, 0.25); }
+.inv-col.can-drop { box-shadow: inset 0 0 0 2px var(--accent-2); background: rgba(24, 240, 255, 0.1); }
+.inv-h { display: flex; align-items: center; gap: var(--s2); min-height: 24px; margin: 0 2px var(--s2); color: var(--text); }
+.inv-h b { flex: none; font: var(--fw-head) var(--fs-sm) var(--font-ui); }
+.inv-h span { min-width: 0; color: var(--text-3); font: var(--fw-body) var(--fs-xs) var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-h em { flex: none; margin-left: auto; font: var(--fw-head) var(--fs-xs) var(--font-ui); font-style: normal; color: var(--accent-2); }
+.inv-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); align-content: start; gap: 6px;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+.inv-cell { position: relative; min-height: 44px; display: flex; flex-direction: column; justify-content: center; padding: 5px 8px 5px 34px;
+  border-radius: var(--r-md); background: var(--panel-2); cursor: grab; touch-action: none; color: var(--text); font-family: var(--font-ui); }
+.inv-cell b { display: block; font: var(--fw-head) var(--fs-xs) / 1.2 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-cell i { display: block; font: var(--fw-body) var(--fs-xs) var(--font-ui); font-style: normal; color: var(--text-3); }
+.inv-cell .inv-g { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); }
+.inv-cell .inv-on { position: absolute; right: 5px; top: 4px; padding: 0 5px; border-radius: 4px; font: var(--fw-head) var(--fs-xs) / 16px var(--font-ui);
+  background: var(--accent); color: var(--on-accent); }
+@media (hover: hover) { .inv-cell:hover, .inv-key:hover { background: var(--panel-3); } }
+.inv-cell.sel, .inv-key.sel { background: var(--panel-3); box-shadow: inset 0 0 0 2px var(--accent-2); }
+.inv-g { display: flex; }
+.k-gun .inv-g { color: var(--danger); }
+.k-food .inv-g { color: var(--warn); }
+.k-fish .inv-g { color: var(--accent-2); }
+.k-valuable .inv-g { color: var(--warn); }
+.k-junk .inv-g { color: var(--text-3); }
+.k-tool .inv-g { color: var(--hot); }
+.k-consumable .inv-g { color: var(--money); }
+.k-gear .inv-g { color: var(--police); }
+.k-throwable .inv-g { color: var(--hot); }
+.inv-empty { grid-column: 1 / -1; padding: var(--s3) var(--s1); color: var(--text-2); font: var(--fw-body) var(--fs-xs) var(--font-ui); }
+.inv-detail { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: 52px; padding: var(--s1) var(--s3);
+  border-radius: var(--r-md); background: var(--panel-2); }
+.inv-detail > div:first-child { flex: 1; min-width: 0; }
+.inv-detail b { margin-right: var(--s2); font: var(--fw-head) var(--fs-sm) var(--font-ui); }
+.inv-detail span { color: var(--text-2); font: var(--fw-body) var(--fs-xs) var(--font-ui); }
+.inv-detail i { display: block; color: var(--text-3); font: var(--fw-body) var(--fs-xs) var(--font-ui); font-style: normal; }
+.inv-detail.dim { color: var(--text-2); font: var(--fw-body) var(--fs-sm) var(--font-ui); }
+.inv-acts { flex: none; display: flex; gap: var(--s2); }
+.inv-note { flex: none; color: var(--warn); font: var(--fw-head) var(--fs-xs) var(--font-ui); text-align: center; }
+.inv-ghost { position: fixed; left: 0; top: 0; width: 140px; z-index: 80; pointer-events: none; opacity: 0.85; }
+
+/* ---------- touch: fill the safe area, 44 px targets ---------- */
+body.touch .shop-scr .scr-panel, body.touch .inv .scr-panel { width: min(940px, 100%); height: 100%; }
+body.touch .shop-scr .scr-body, body.touch .inv .scr-body { padding: var(--s2) var(--s3); gap: 6px; }
+body.touch .shop-pill, body.touch .inv-load { min-height: 30px; padding: 0 var(--s2); }
+body.touch .inv-bar { width: 44px; }
+body.touch .shop-row { min-height: 50px; padding: var(--s1) var(--s3); }
+body.touch .shop-bar { min-height: 52px; padding: var(--s1) var(--s2) var(--s1) var(--s3); }
+body.touch .inv-keys { gap: 4px; }
+body.touch .inv-key { height: 46px; padding: 20px 4px 3px; }
+body.touch .inv-key .inv-g { left: 20px; }
+body.touch .inv-body { gap: var(--s2); }
+body.touch .inv-col { padding: var(--s1) 6px 6px; }
+body.touch .inv-h { min-height: 28px; margin-bottom: var(--s1); }
+body.touch .inv-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+body.touch .inv-cell { touch-action: pan-y; }
+body.touch .inv-key:active, body.touch .inv-cell:active { background: rgba(255, 47, 168, 0.3); }
+body.touch .inv-detail { min-height: 48px; padding: 2px var(--s2); }
+body.touch .inv-detail > div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.touch .inv-ghost { width: 120px; }

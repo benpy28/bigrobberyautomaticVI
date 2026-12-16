@@ -87,6 +87,13 @@ export class Screen {
     this.opts.onTab?.(id);
   }
 
+  /** A new set of tabs (a shop's Buy / Sell differ per shop); `active` is shown as current (no onTab call). */
+  setTabs(list: readonly Tab[], active: string): void {
+    this.opts.tabs = list;
+    this.tab = active;
+    this.renderTabs();
+  }
+
   /** Q / E (or [ ]) step through the tabs. */
   stepTab(d: number): void {
     const list = this.opts.tabs ?? [];

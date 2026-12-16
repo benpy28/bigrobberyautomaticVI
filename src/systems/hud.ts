@@ -82,7 +82,6 @@ export class Hud {
   private clock = 0;
   private speedo: HTMLElement;
   private prompt: HTMLElement;
-  private shop: HTMLElement;
   private feed: HTMLElement;
   private popups: HTMLElement;
   private big: HTMLElement;
@@ -161,7 +160,6 @@ export class Hud {
 
     this.crosshair = el('div', 'crosshair', this.root);
     this.tankRet = el('div', 'tankret', this.root);
-    this.shop = el('div', 'shop', this.root);
     this.big = el('div', 'big', this.root);
     // the safe-area insets (notch, home bar) as px, read on resize
     this.safeProbe = el('div', 'hud-safe', this.root);
@@ -191,7 +189,7 @@ export class Hud {
   }
 
   /**
-   * One notice in the feed (left of the screen; right under the status while a shop menu covers the left):
+   * One notice in the feed (left of the screen):
    * typed by its words (colour bar + icon), at most the zone's max at once (the oldest goes), each for
    * NOTICE_LIFE s then a fade. The same line again restarts it instead of stacking a copy.
    */
@@ -227,7 +225,7 @@ export class Hud {
   private popup(amount: number, reason: string): void {
     if (amount === 0) return;
     const text = `${amount > 0 ? '+' : '-'}$${Math.abs(amount).toLocaleString()}`;
-    // touch with a menu open: no room in the middle, the change goes into the notices
+    // (a layout with no pop-up zone: the change goes into the notices)
     if (!this.layout.popups) return this.toast(`${text} <small>${esc(reason)}</small>`, amount > 0 ? 'money' : 'error');
     const t = el('div', `cash-pop ${amount < 0 ? 'neg' : ''}`, this.popups, `${text} <small>${esc(reason)}</small>`);
     setTimeout(() => t.remove(), 2400);
@@ -235,13 +233,13 @@ export class Hud {
     while (this.popups.children.length > max) this.popups.firstChild!.remove();
   }
 
-  /** Place the zones (hudLayout.ts) when the screen, touch, the wheel or a menu changes. */
-  private place(driving: boolean, menu: boolean): void {
+  /** Place the zones (hudLayout.ts) when the screen, touch or the wheel changes. */
+  private place(driving: boolean): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const touch = document.body.classList.contains('touch');
     const mm = Number(document.body.style.getPropertyValue('--mm')) || 1;
-    const key = `${w}|${h}|${touch}|${driving}|${menu}|${mm}`;
+    const key = `${w}|${h}|${touch}|${driving}|${mm}`;
     if (key === this.layoutKey) return;
     const resized = this.layoutKey.split('|').slice(0, 3).join('|') !== key.split('|').slice(0, 3).join('|');
     this.layoutKey = key;
@@ -249,7 +247,7 @@ export class Hud {
       const cs = getComputedStyle(this.safeProbe);
       this.safe = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
     }
-    this.layout = hudLayout({ w, h, touch, driving, menu, mm, safe: this.safe });
+    this.layout = hudLayout({ w, h, touch, driving, mm, safe: this.safe });
     const put = (e: HTMLElement, id: ZoneId) => {
       const z = this.layout[id];
       e.classList.toggle('zone-off', !z);
@@ -262,14 +260,6 @@ export class Hud {
       e.dataset.align = z.align;
     };
     for (const [id, e] of this.zones) put(e, id);
-    // the shop / locker card: only placed here (its look is the shop menu's)
-    const m = this.layout.menu;
-    if (m) {
-      this.shop.style.left = `${m.rect.x}px`;
-      this.shop.style.top = `${m.rect.y}px`;
-      this.shop.style.width = `${m.rect.w}px`;
-      this.shop.style.maxHeight = `${m.rect.h}px`;
-    }
     this.trimNotices();
   }
 
@@ -283,7 +273,7 @@ export class Hud {
   update(cameraYaw: number, dt: number): void {
     const sim = this.sim;
     const p = sim.player;
-    this.place(!!sim.playerVehicle, sim.lockerOpen || sim.inShopMenu());
+    this.place(!!sim.playerVehicle);
     this.stepNotices(dt);
     // Cash counts up smoothly.
     this.displayedCash += (sim.cash - this.displayedCash) * Math.min(1, dt * 6);
@@ -412,31 +402,7 @@ export class Hud {
     setHtml(this.prompt, promptHtml ? `<div class="hud-line act">${promptHtml}${hold !== null ? `<div class="pbar"><i style="width:${Math.round(hold * 100)}%"></i></div>` : ''}</div>` : '');
     this.prompt.style.display = promptHtml ? '' : 'none';
 
-    // Gun locker.
-    if (sim.lockerOpen) {
-      const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
-      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}" data-locker="${i}"><b>${i === sim.lockerPick ? '&gt;' : ''}</b>${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
-        || '<div class="item"><b></b>Locker empty. Guns you buy end up on a free key, or here.</div>';
-      // Touch: a row opens the inventory screen on the locker (everything in it, tap-tap), the locker's guns come
-      // first (nine key rows pushed them out of the short panel), and the pager names taps.
-      const touch = document.body.classList.contains('touch');
-      const open = touch ? '<div class="item inv-open" data-inv="1"><b>▣</b> Open the locker: guns and items<span>TAP</span></div>' : '';
-      const pager = touch
-        ? `Tap a gun in the locker, then tap a key to put it there${sim.lockerPick < 0 ? " · nothing picked: tap a key to put its gun away" : ''}`
-        : `Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it`;
-      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${open}${touch ? kept + keys : keys + kept}<div class="pager${touch ? ' note' : ''}">${pager}</div>`);
-      this.shop.style.display = 'block';
-    } else if (sim.inShopMenu()) {
-      const { entries, page, pages } = sim.shopPageEntries();
-      const l = sim.nearLocation!;
-      setHtml(this.shop, `<div class="shop-title">${l.name}</div>${entries
-        .map((e, i) => {
-          const afford = e.sell || sim.cash >= e.price;
-          return `<div class="item ${afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${e.sell ? '+' : ''}$${e.price.toLocaleString()}</span><em>${e.detail}</em></div>`;
-        })
-        .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`);
-      this.shop.style.display = 'block';
-    } else this.shop.style.display = 'none';
+    // (Shops and the gun locker are screens now: src/ui/shopScreen.ts, the inventory screen.)
 
     // District toast.
     const dist = sim.city.districtAt(sim.px, sim.pz).name;
