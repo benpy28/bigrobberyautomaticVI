@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bloodLook, DEFAULT_SETTINGS, formatValue, lookScale, parseSettings, sanitizeSettings, serializeSettings, SETTINGS_SCHEMA, validValue, visibleRows, needsReload,
+  bloodLook, DEFAULT_SETTINGS, formatValue, groupOf, lookScale, parseSettings, rowVisible, sanitizeSettings, sectionLayout, serializeSettings, SETTINGS_KEY, SETTINGS_SCHEMA,
+  validValue, visibleRows, visibleSections, needsReload,
 } from '../src/systems/settings';
-import type { Settings } from '../src/systems/settings';
+import type { MenuContext, Settings } from '../src/systems/settings';
 
 describe('settings', () => {
   it('has a schema row for every setting and a default for every row', () => {
@@ -89,5 +90,64 @@ describe('settings', () => {
     expect(o.pools).toBe(false);
     expect(o.wounds).toBe(false);
     expect(f.wounds && r.wounds).toBe(true);
+  });
+});
+
+describe('settings menu layout (five tabs, headed groups)', () => {
+  const ctxs: MenuContext[] = [];
+  for (const ultra of [false, true]) for (const low of [false, true]) for (const touch of [false, true]) if (!(ultra && low)) ctxs.push({ ultra, low, touch });
+
+  it('has the five tabs everywhere', () => {
+    for (const c of ctxs) expect(visibleSections(c).map(([id]) => id)).toEqual(['graphics', 'controls', 'audio', 'display', 'game']);
+  });
+
+  it('shows every setting visible here exactly once, in its own tab', () => {
+    for (const c of ctxs) {
+      const seen = new Map<string, number>();
+      for (const [id] of visibleSections(c)) {
+        for (const g of sectionLayout(id, c)) {
+          expect(g.spec.section).toBe(id);
+          for (const r of g.rows) {
+            expect(r.section).toBe(id);
+            seen.set(r.key, (seen.get(r.key) ?? 0) + 1);
+          }
+        }
+      }
+      const want = SETTINGS_SCHEMA.filter((r) => rowVisible(r, c)).map((r) => r.key).sort();
+      expect([...seen.keys()].sort()).toEqual(want);
+      for (const n of seen.values()) expect(n).toBe(1);
+    }
+  });
+
+  it('every schema row is reachable on some device', () => {
+    const all = new Set<string>();
+    for (const c of ctxs) for (const [id] of visibleSections(c)) for (const g of sectionLayout(id, c)) for (const r of g.rows) all.add(r.key);
+    expect([...all].sort()).toEqual(Object.keys(DEFAULT_SETTINGS).sort());
+  });
+
+  it('puts the menu pieces where they belong: preset first in Graphics, Keys in Controls on desktop, New save in Game', () => {
+    const desk = { ultra: false, low: false, touch: false };
+    expect(sectionLayout('graphics', desk)[0].spec.kind).toBe('preset');
+    expect(sectionLayout('controls', desk).map((g) => g.spec.id)).toEqual(['camera', 'keys']);
+    expect(sectionLayout('controls', { ...desk, touch: true }).map((g) => g.spec.id)).toEqual(['camera', 'touch']);
+    expect(sectionLayout('display', desk).map((g) => g.spec.id)).toEqual(['hud', 'content']);
+    expect(sectionLayout('game', desk).map((g) => g.spec.kind)).toEqual(['save']);
+    // No Ultra effects group off Ultra (all its rows are Ultra-only), and it shows on Ultra.
+    expect(sectionLayout('graphics', desk).some((g) => g.spec.id === 'effects')).toBe(false);
+    expect(sectionLayout('graphics', { ...desk, ultra: true }).some((g) => g.spec.id === 'effects')).toBe(true);
+  });
+
+  it('a row with no group (or a stale one) still shows, in its tab', () => {
+    const r = { key: 'fov', section: 'controls', label: 'x', kind: 'range' } as const;
+    expect(groupOf(r)).toBe('camera');
+    expect(groupOf({ ...r, group: 'hud' })).toBe('camera');
+    expect(groupOf({ ...r, section: 'game' })).toBe('game');
+  });
+
+  it('keeps the storage key and the stored values as they were', () => {
+    expect(SETTINGS_KEY).toBe('bra6-settings-v1');
+    const old = JSON.stringify({ minimap: 1.2, subtitles: false, hints: false, blood: 'off', touchStick: 0.8, sensDrive: 1.5 });
+    const s = parseSettings(old);
+    expect([s.minimap, s.subtitles, s.hints, s.blood, s.touchStick, s.sensDrive]).toEqual([1.2, false, false, 'off', 0.8, 1.5]);
   });
 });

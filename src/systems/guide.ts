@@ -106,8 +106,8 @@ export const GUIDE: readonly GuideEntry[] = [
   // ------------------------------------------------------------------ money
   {
     id: 'jobs', group: 'money', title: 'Odd jobs',
-    how: ['Phone (P) > Jobs: rides, courier runs and the odd shady delivery.', 'Pick one (Enter); the marker shows where to go. X in the app cancels.', 'Smuggling runs pay more and draw the police.'],
-    noPlace: 'Phone > Jobs',
+    how: ['Phone (P) > Work > Gigs: rides, courier runs and the odd shady delivery.', 'Pick one (Enter); the marker shows where to go. X there cancels it.', 'Smuggling runs pay more and draw the police.'],
+    noPlace: 'Phone > Work > Gigs',
   },
   {
     id: 'storeRobbery', group: 'money', title: 'Rob a store', step: 'Gun out, hold E at the counter',
@@ -136,8 +136,8 @@ export const GUIDE: readonly GuideEntry[] = [
   },
   {
     id: 'fence', group: 'money', title: 'The fence',
-    how: ['Phone > Contacts > the fence: call, then meet at the spot (a short walk, out of sight).', 'T sells all your stolen goods at 80%, hot or not. Not while you are wanted.', 'Pawn shops pay 45% and never for hot goods or jewellery.'],
-    noPlace: 'Phone > Contacts (call to set up a meet)',
+    how: ['Phone > Work > Contacts > the fence: call, then meet at the spot (a short walk, out of sight).', 'T sells all your stolen goods at 80%, hot or not. Not while you are wanted.', 'Pawn shops pay 45% and never for hot goods or jewellery.'],
+    noPlace: 'Phone > Work > Contacts (call to set up a meet)',
   },
   {
     id: 'pawn', group: 'money', title: 'Pawn shops', step: 'T at the counter to sell',
@@ -146,7 +146,7 @@ export const GUIDE: readonly GuideEntry[] = [
   },
   {
     id: 'bank', group: 'money', title: 'Bank & ATMs', step: 'Hold E at the ATM',
-    how: ['Money in the bank is safe if you are arrested or killed; cash on you is not.', 'Hold E at an ATM to bank all your cash, or use Phone > Bank while standing at one.', 'ATMs are inside stores and the bank.'],
+    how: ['Money in the bank is safe if you are arrested or killed; cash on you is not.', 'Hold E at an ATM to bank all your cash, or use Phone > Money > Bank while standing at one.', 'ATMs are inside stores and the bank.'],
     where: (s) => s.city.machines.filter((m) => m.kind === 'atm').map((m) => ({ x: m.x, z: m.z, label: 'ATM', note: district(s, m.x, m.z) })),
   },
   // ------------------------------------------------------------------ activities
@@ -167,7 +167,7 @@ export const GUIDE: readonly GuideEntry[] = [
   },
   {
     id: 'heists', group: 'activities', title: 'Heists', step: 'Case it: hang by the door, gun away',
-    how: ['Case the place first: stand by the door or inside, gun away, no stars, for about 25 s.', 'Phone > Plans then shows the plan and prep (drill, thermal charge, a getaway car).', 'Blind: three guards and the alarm at once. The take is hot money; bank-job stars.'],
+    how: ['Case the place first: stand by the door or inside, gun away, no stars, for about 25 s.', 'Phone > Work > Plans then shows the plan and prep (drill, thermal charge, a getaway car).', 'Blind: three guards and the alarm at once. The take is hot money; bank-job stars.'],
     where: (s) => s.heists.targets.map((t, i) => ({ x: t.doorX, z: t.doorZ, label: t.name, note: s.heists.cased.has(t.kind) ? 'cased' : 'not cased yet', ref: `heist:${i}` })),
   },
   {
@@ -197,7 +197,7 @@ export const GUIDE: readonly GuideEntry[] = [
   },
   {
     id: 'fun', group: 'activities', title: 'Arcade & jukebox', step: 'Hold E to play ($1)',
-    how: ['Hold E at an arcade cabinet ($1) to play Rail Dash, or at a jukebox ($1) for music.', 'Found in diners and clubs.'],
+    how: ['Hold E at an arcade cabinet ($1) to play Rail Dash (also in Phone > Arcade), or at a jukebox ($1) for music.', 'Found in diners and clubs.'],
     where: (s) => s.city.machines.filter((m) => m.kind === 'arcade' || m.kind === 'jukebox').map((m) => ({ x: m.x, z: m.z, label: m.kind === 'arcade' ? 'Arcade cabinet' : 'Jukebox', note: district(s, m.x, m.z) })),
   },
   // ------------------------------------------------------------------ shops & services
@@ -227,8 +227,8 @@ export const GUIDE: readonly GuideEntry[] = [
     where: (s) => s.diners.map((d) => ({ x: d.x, z: d.z, label: 'Diner', note: district(s, d.x, d.z) })),
   },
   {
-    id: 'homes', group: 'shops', title: 'Homes, sleep & saving', step: 'Buy it in Phone > Homes',
-    how: ['Phone > Homes to buy a flat. Hold E beside your bed: sleep 8 hours, heal and save (not while wanted).', 'Every home you own shares one stash (I, inside).'],
+    id: 'homes', group: 'shops', title: 'Homes, sleep & saving', step: 'Buy it in Phone > Money > Homes',
+    how: ['Phone > Money > Homes to buy a flat. Hold E beside your bed: sleep 8 hours, heal and save (not while wanted).', 'Every home you own shares one stash (I, inside).'],
     where: (s) => s.homeListings().map((l) => {
       const b = s.city.buildings[l.building];
       return { x: b.door.x, z: b.door.z, label: l.name, note: s.homes.has(l.building) ? 'yours' : `$${l.price.toLocaleString()}` };
@@ -237,7 +237,7 @@ export const GUIDE: readonly GuideEntry[] = [
   {
     id: 'inventory', group: 'shops', title: 'Inventory & keys',
     how: ['I or Tab: your bag (40 kg), keys 1-9 and the stash you are at. Click or drag to move things.', 'A gun key draws it, Q cycles guns, R reloads. Item keys eat, drink, heal or put on armour.', 'Arrest takes the guns on your keys; death keeps everything but hot money.'],
-    noPlace: 'I / Tab, or Phone > Bag',
+    noPlace: 'I / Tab (the bag button on touch)',
   },
   {
     id: 'hospital', group: 'shops', title: 'Hospital', step: 'Hold E at the entrance',

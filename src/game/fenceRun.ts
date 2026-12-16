@@ -1,5 +1,5 @@
 /**
- * The fence in the running game (fence.ts has the prices). Call from the phone's Contacts app and
+ * The fence in the running game (fence.ts has the prices). Call from the phone (Work > Contacts) and
  * they name a spot a short walk away; they're there (out of your sight when they arrive) for a few
  * minutes. T sells everything they buy at once. Not while you're wanted: they won't come, and if the
  * heat turns up while they wait they're gone.

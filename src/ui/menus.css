@@ -1,0 +1,123 @@
+/*
+ * The menus on the design tokens: the title screen (#overlay), and the pause menu, Settings and Controls on the
+ * shared screen frame (screen.css). Imported after screen.css. No raw sizes below the type scale; touch
+ * (body.touch) gets the token's smaller steps and 44 px targets.
+ */
+
+/* the layer the menus' screens sit in: above the title screen and the touch controls, below the loader */
+#menus { position: fixed; inset: 0; z-index: 50; pointer-events: none; }
+
+/* a headed group in a screen body */
+.ui-sec + .ui-sec { margin-top: var(--s4); }
+.ui-sec-title { margin: 0 0 var(--s2); font: var(--fw-head) var(--fs-xs) var(--font-ui); letter-spacing: 1.2px; text-transform: uppercase; color: var(--text-3); }
+.ui-sec-body { display: flex; flex-direction: column; }
+
+/* ---------- title screen ---------- */
+#overlay { position: fixed; inset: 0; z-index: 10; display: flex; overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; overscroll-behavior: contain;
+  padding: calc(var(--s4) + var(--safe-t)) calc(var(--s4) + var(--safe-r)) calc(var(--s4) + var(--safe-b)) calc(var(--s4) + var(--safe-l));
+  background: radial-gradient(circle at 50% 30%, rgba(255, 47, 168, 0.22), rgba(11, 6, 24, 0.92) 70%); color: var(--text); font-family: var(--font-ui); }
+#overlay .panel { margin: auto; width: min(560px, 100%); padding: var(--s6) var(--s6) var(--s5); text-align: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-panel); }
+#overlay h1 { margin: 0 0 var(--s2); font: italic 900 var(--fs-title) / 0.95 var(--font-ui); letter-spacing: 2px; color: #fff; text-shadow: 0 0 14px var(--accent), 0 0 32px rgba(255, 47, 168, 0.6); }
+#overlay h1 span { color: var(--accent-2); font-size: 0.8em; text-shadow: 0 0 14px var(--accent-2), 0 0 32px rgba(24, 240, 255, 0.5); }
+#overlay .tag { margin: var(--s2) 0 var(--s5); color: var(--text-2); font: var(--fw-body) var(--fs-md) / 1.4 var(--font-ui); }
+#overlay #play { min-width: 220px; min-height: 52px; font-size: var(--fs-lg); letter-spacing: 1.5px; text-transform: uppercase; box-shadow: 0 0 24px rgba(255, 47, 168, 0.45); }
+#overlay .title-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s2); margin-top: var(--s4); }
+#overlay .title-actions .ui-btn { min-width: 120px; }
+#overlay .ui-btn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+/* start screen notes: the Ultra-on-a-phone warning, the last crash, the full-screen how-to */
+.gfx-warn, .fs-hint { margin: var(--s3) auto 0; max-width: 460px; font: var(--fw-body) var(--fs-xs) / 1.45 var(--font-ui); color: var(--warn); }
+.gfx-warn.boot-line { margin-top: var(--s1); color: var(--hot); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fs-hint { color: var(--text-2); }
+.fs-hint b { color: var(--accent-2); }
+.fs-hint .ui-btn { margin-top: var(--s2); }
+body.touch #overlay .panel { padding: var(--s4) var(--s5); }
+body.touch #overlay .tag { margin: var(--s1) 0 var(--s3); }
+body.touch #overlay #play { min-height: var(--tap); }
+body.touch #overlay .title-actions { margin-top: var(--s3); }
+
+/* panel screens on a phone: use the whole height */
+body.touch .scr-l-panel { padding: calc(var(--s2) + var(--safe-t)) calc(var(--s3) + var(--safe-r)) calc(var(--s2) + var(--safe-b)) calc(var(--s3) + var(--safe-l)); }
+body.touch .scr-l-panel .scr-head { min-height: 0; padding-top: var(--s1); padding-bottom: var(--s1); }
+body.touch .scr-l-panel .scr-body { padding: var(--s3) var(--s4); }
+body.touch .scr-l-panel .scr-foot { min-height: 0; padding-top: var(--s1); padding-bottom: var(--s1); }
+
+/* ---------- pause menu ---------- */
+.pm .scr-panel { width: min(600px, 100%); }
+.pm .scr-body { display: flex; flex-direction: column; gap: var(--s3); }
+.pm .pm-resume { width: 100%; min-height: 48px; font-size: var(--fs-md); }
+.pm-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s2); }
+.pm-tile { flex-direction: column; gap: var(--s1); min-height: 64px; padding: var(--s2) var(--s1); font-size: var(--fs-sm); }
+.pm-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s1) 0; padding: var(--s2) var(--s3);
+  border-radius: var(--r-md); background: var(--panel-2); color: var(--text-2); font: var(--fw-body) var(--fs-sm) var(--font-ui); font-variant-numeric: tabular-nums; }
+.pm-dot { width: 4px; height: 4px; margin: 0 var(--s3); border-radius: 50%; background: var(--text-3); }
+.pm-cash { color: var(--money); font-weight: var(--fw-head); }
+.pm-wanted { display: inline-flex; align-items: center; gap: var(--s1); color: var(--warn); font-weight: var(--fw-head); }
+.pm-stars { display: inline-flex; margin-right: var(--s1); }
+.pm-record { color: var(--text); }
+.pm .pm-title { align-self: center; }
+body.touch .pm-tile { flex-direction: row; min-height: var(--tap); gap: 6px; padding: 0 var(--s1); }
+body.touch .pm .scr-body { gap: var(--s2); }
+body.touch .pm .pm-resume { min-height: var(--tap); }
+@media (max-width: 520px) { .pm-grid { grid-template-columns: repeat(3, 1fr); } }
+
+/* ---------- settings ---------- */
+.st .scr-panel { width: min(760px, 100%); height: min(640px, 100%); }
+.st .scr-body { padding-top: var(--s2); }
+.st-note { margin: 0 0 var(--s2); color: var(--warn); font: var(--fw-body) var(--fs-xs) / 1.4 var(--font-ui); }
+.st-note:empty { display: none; }
+.st-group .ui-sec-title { margin: var(--s3) 0 0; }
+.st-group:first-of-type .ui-sec-title { margin-top: 0; }
+.st-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3) var(--s4); min-height: calc(var(--tap) + var(--s3)); padding: var(--s1) 0;
+  border-bottom: 1px solid var(--line); }
+.st-row:last-child { border-bottom: 0; }
+.st-label { min-width: 0; font: var(--fw-body) var(--fs-md) var(--font-ui); color: var(--text); }
+.st-label small { display: block; margin-top: 2px; font: var(--fw-body) var(--fs-xs) var(--font-ui); color: var(--text-3); }
+.st-ctl { display: flex; align-items: center; gap: var(--s3); flex-shrink: 0; min-width: 0; }
+.st-seg { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; padding: 3px; border-radius: var(--r-md); background: var(--panel-2); }
+.st-btn { min-height: calc(var(--tap) - 4px); min-width: 48px; padding: 0 var(--s3); border: 1px solid transparent; border-radius: calc(var(--r-md) - 3px); cursor: pointer;
+  background: transparent; color: var(--text-2); font: var(--fw-head) var(--fs-sm) var(--font-ui); -webkit-tap-highlight-color: transparent; }
+.st-btn.is-active { background: var(--accent); color: var(--on-accent); }
+.st-toggle { min-width: 64px; border-color: var(--line); background: var(--panel-2); }
+.st-key { min-width: 104px; border-color: var(--line); background: var(--panel-2); color: var(--text); }
+.st-key.st-changed:not(.is-active) { border-color: var(--accent-2); color: var(--accent-2); }
+@media (hover: hover) { .st-btn:not(.is-active):hover { color: var(--text); background: var(--panel-3); } }
+.st-btn:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.st output { min-width: 52px; text-align: right; font: var(--fw-head) var(--fs-sm) var(--font-ui); color: var(--warn); font-variant-numeric: tabular-nums; }
+.st input[type='range'] { -webkit-appearance: none; appearance: none; width: 200px; height: 32px; margin: 0; background: transparent; touch-action: none; cursor: pointer; }
+.st input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.st input[type='range']::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.st input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; margin-top: -8px; border-radius: 50%; background: #fff; box-shadow: 0 0 8px rgba(24, 240, 255, 0.7); }
+.st input[type='range']::-moz-range-thumb { width: 22px; height: 22px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 8px rgba(24, 240, 255, 0.7); }
+.st input[type='range']:disabled { opacity: 0.35; cursor: default; }
+.st input[type='range']:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; border-radius: var(--r-sm); }
+.st-text { margin: 0 0 var(--s2); color: var(--text-2); font: var(--fw-body) var(--fs-sm) / 1.45 var(--font-ui); }
+.st-confirm { margin-top: var(--s2); padding: var(--s3) var(--s4); border: 1px solid rgba(255, 74, 104, 0.5); border-radius: var(--r-md); background: rgba(255, 74, 104, 0.08); }
+.st-confirm p { margin: 0 0 var(--s3); color: var(--text); font: var(--fw-body) var(--fs-sm) / 1.45 var(--font-ui); }
+.st-confirm-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); }
+body.touch .st .scr-panel { height: 100%; }
+body.touch .st-row { min-height: calc(var(--tap) + var(--s1)); padding: 2px 0; }
+body.touch .st-label { font-size: var(--fs-sm); }
+body.touch .st input[type='range'] { width: 170px; height: var(--tap); }
+@media (max-width: 600px) { .st-row { flex-wrap: wrap; } .st-ctl { width: 100%; justify-content: flex-end; } }
+
+/* ---------- controls (help) ---------- */
+.hp .scr-panel { width: min(900px, 100%); max-height: min(720px, 100%); }
+.hp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4) var(--s5); }
+.hp-grid .ui-sec + .ui-sec { margin-top: 0; }
+.hp-row { display: grid; grid-template-columns: 124px minmax(0, 1fr); align-items: center; gap: var(--s3); min-height: 30px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.hp-row:not(:has(.hp-keys)) { grid-template-columns: minmax(0, 1fr); }
+.hp-row:last-child { border-bottom: 0; }
+.hp-keys { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+.hp-label { color: var(--text); font: var(--fw-body) var(--fs-sm) / 1.35 var(--font-ui); }
+.hp-tips { grid-column: 1 / -1; }
+.hp-tips ul { margin: 0; padding-left: var(--s4); color: var(--text-2); font: var(--fw-body) var(--fs-sm) / 1.5 var(--font-ui); }
+body.touch .hp .scr-panel { height: 100%; }
+body.touch .hp-row { min-height: 0; padding: var(--s1) 0; }
+@media (max-width: 640px) { .hp-grid { grid-template-columns: 1fr; } }
+
+/* a card screen with another opened over it (settings over the pause menu): hidden, the top one dims the game */
+.scr-l-panel.scr-under { background: transparent; }
+.scr-l-panel.scr-under .scr-panel { visibility: hidden; }
+/* a screen opened over the title screen hides its card (the logo would show through the dimmed backdrop) */
+body.scr-on-settings #overlay .panel, body.scr-on-help #overlay .panel { visibility: hidden; }

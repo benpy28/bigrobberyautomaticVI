@@ -175,7 +175,7 @@ export class ContractRun {
       this.spotT = 0;
       this.alerted = false;
       this.guardsOut = false;
-      s.notify(`Contract taken: ${this.contract.name} ($${this.contract.pay.toLocaleString()}). Details in your phone.`);
+      s.notify(`Contract taken: ${this.contract.name} ($${this.contract.pay.toLocaleString()}). Details: Phone > Work > Contacts.`);
       say('Half the city owes them money. Nobody will miss them.');
       return true;
     }

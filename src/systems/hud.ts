@@ -3,6 +3,9 @@
  * police), health + armor, weapon / speedometer, contextual prompts, shop
  * menus, notifications, death screens, district toasts and world-space
  * witness icons.
+ *
+ * Where each piece goes is hudLayout.ts (pure, tested: no two zones meet, none under a touch button);
+ * what it says (wanted word, notice kinds, weapon line, key strip, vitals) is hudModel.ts.
  */
 import { activeKeys, promptKey } from '../core/keymap';
 import { countOf, hasItem } from './inventory';
@@ -18,6 +21,10 @@ import { PLAYER_MAX_HEALTH } from '../player/player';
 import { ARMOR_AMOUNT } from '../world/locations';
 import { HitFeedback } from './hitFeedback';
 import { statusIconHtml, type StatusIconKind } from './statusIcons';
+import './hud.css';
+import { icon, type IconName } from '../ui/icons';
+import { hudLayout, NOTICE_FADE, NOTICE_LIFE, type HudLayout, type Insets, type ZoneId } from './hudLayout';
+import { drawnKey, noticeKind, promptProgress, vitals, wantedStatus, weaponLine, weaponStrip, type NoticeKind } from './hudModel';
 
 export interface Projector {
   project(x: number, y: number, z: number): { x: number; y: number } | null;
@@ -51,17 +58,30 @@ export class Hud {
   private starRow: HTMLElement;
   private wantedText: HTMLElement;
   private escapeBar: HTMLElement;
+  private wantedHint: HTMLElement;
   private cash: HTMLElement;
   /** Hot money from a job (sim.hotCash): one small line under the cash, only while there is some. */
   private hot: HTMLElement;
   private detect: HTMLElement;
   private health: HTMLElement;
+  private healthNum: HTMLElement;
   private armor: HTMLElement;
+  private armorNum: HTMLElement;
+  private armorRow: HTMLElement;
   private weapon: HTMLElement;
   private bottomLeft: HTMLElement | null = null;
+  /** Zone containers, placed by hudLayout.ts. */
+  private zones = new Map<ZoneId, HTMLElement>();
+  private layout: HudLayout = {};
+  private layoutKey = '';
+  private safe: Insets = { t: 0, r: 0, b: 0, l: 0 };
+  private safeProbe: HTMLElement;
+  /** Notices on screen (oldest first) with the time they appeared. */
+  private notices: { el: HTMLElement; html: string; t: number; out: boolean }[] = [];
+  /** HUD clock (s): frame time while the HUD updates, so a notice isn't missed while the game is paused. */
+  private clock = 0;
   private speedo: HTMLElement;
   private prompt: HTMLElement;
-  private shop: HTMLElement;
   private feed: HTMLElement;
   private popups: HTMLElement;
   private big: HTMLElement;
@@ -90,42 +110,59 @@ export class Hud {
   constructor(private readonly sim: Simulation, parent: HTMLElement, private readonly projector: Projector) {
     this.root = el('div', 'hud', parent);
     this.icons = el('div', 'icons', this.root);
-    const tr = el('div', 'top-right', this.root);
-    this.cash = el('div', 'cash', tr, '$0');
-    this.hot = el('div', 'hot-cash', tr);
-    this.starRow = el('div', 'stars', tr);
-    for (let i = 0; i < MAX_STARS; i++) this.stars.push(el('span', 'star', this.starRow, '★'));
-    this.wantedText = el('div', 'wanted-text', tr);
-    const eb = el('div', 'escape', tr);
+    const zone = (id: ZoneId, cls: string) => {
+      const z = el('div', `hud-zone ${cls}`, this.root);
+      this.zones.set(id, z);
+      return z;
+    };
+    // right column: you vs the police
+    const st = zone('status', 'hud-status');
+    const top = el('div', 'st-top', st);
+    this.starRow = el('div', 'stars', top);
+    for (let i = 0; i < MAX_STARS; i++) this.stars.push(el('span', 'star', this.starRow, icon('star', 26)));
+    this.cash = el('div', 'cash', top, '$0');
+    this.hot = el('div', 'hot-cash', top);
+    const wanted = el('div', 'wanted', st);
+    this.wantedText = el('div', 'wanted-text', wanted);
+    this.wantedHint = el('div', 'wanted-hint', wanted);
+    const eb = el('div', 'escape', wanted);
     this.escapeBar = el('div', 'escape-fill', eb);
-    this.detect = el('div', 'detect', tr);
-    // Notifications stack under the wanted / detection info, so they never collide.
-    this.feed = el('div', 'feed', tr);
-    this.objective = el('div', 'objective', this.root);
-    this.subtitle = el('div', 'subtitle', this.root);
+    this.detect = el('div', 'detect', st);
+    // notices: left, capped and fading (hudLayout: MAX_NOTICES, NOTICE_LIFE)
+    this.feed = zone('notices', 'feed');
+    this.objective = zone('objective', 'objective');
+    this.district = zone('district', 'district');
+    this.popups = zone('popups', 'popups');
+    const speech = zone('speech', 'hud-speech');
+    this.subtitle = el('div', 'subtitle', speech);
+    // the action prompt keeps its own class (touchUi reads '.hud .prompt' for the context buttons)
+    this.prompt = zone('prompt', 'prompt');
 
-    const bl = el('div', 'bottom-left', this.root);
-    this.bottomLeft = bl;
+    const map = zone('map', 'hud-map');
+    this.bottomLeft = map;
     this.minimap = new Minimap(sim);
-    bl.appendChild(this.minimap.canvas);
-    const bars = el('div', 'bars', bl);
-    const hb = el('div', 'bar health', bars);
+    map.appendChild(this.minimap.canvas);
+    const vit = zone('vitals', 'hud-vitals');
+    const bars = el('div', 'bars', vit);
+    const hr = el('div', 'vrow hp', bars, icon('heart', 14, 'Health'));
+    const hb = el('div', 'bar health', hr);
     this.health = el('div', 'fill', hb);
-    const ab = el('div', 'bar armor', bars);
+    this.healthNum = el('b', 'vnum', hr);
+    this.armorRow = el('div', 'vrow ar', bars, icon('shield', 14, 'Armour'));
+    const ab = el('div', 'bar armor', this.armorRow);
     this.armor = el('div', 'fill', ab);
-    this.buffs = el('div', 'buffs', bl);
+    this.armorNum = el('b', 'vnum', this.armorRow);
+    this.buffs = el('div', 'buffs', vit);
 
-    const br = el('div', 'bottom-right', this.root);
+    const br = zone('gear', 'hud-gear');
     this.weapon = el('div', 'weapon', br);
     this.speedo = el('div', 'speedo', br);
 
     this.crosshair = el('div', 'crosshair', this.root);
     this.tankRet = el('div', 'tankret', this.root);
-    this.prompt = el('div', 'prompt', this.root);
-    this.shop = el('div', 'shop', this.root);
-    this.popups = el('div', 'popups', this.root);
     this.big = el('div', 'big', this.root);
-    this.district = el('div', 'district', this.root);
+    // the safe-area insets (notch, home bar) as px, read on resize
+    this.safeProbe = el('div', 'hud-safe', this.root);
     this.fullMap = new FullMap(sim, this.minimap, parent);
     this.feedback = new HitFeedback(sim, this.root);
 
@@ -141,27 +178,89 @@ export class Hud {
   }
 
   /** A notice with a drawn icon (e.g. the radio station). */
-  notice(text: string, icon: StatusIconKind): void {
-    this.toast(statusIconHtml(icon, esc(text)));
+  notice(text: string, ico: StatusIconKind): void {
+    if (ico === 'radio') this.toast(esc(text), 'radio');
+    else this.toast(statusIconHtml(ico, esc(text)));
   }
 
   /** A first-time place hint (guideHints.ts): one plain line in the notice feed. */
   hint(text: string): void {
-    this.toast(esc(text));
+    this.toast(esc(text), 'place');
   }
 
-  private toast(text: string): void {
-    const t = el('div', 'toast', this.feed, text);
-    setTimeout(() => t.classList.add('out'), 3800);
-    setTimeout(() => t.remove(), 4400);
-    while (this.feed.children.length > 6) this.feed.firstChild!.remove();
+  /**
+   * One notice in the feed (left of the screen):
+   * typed by its words (colour bar + icon), at most the zone's max at once (the oldest goes), each for
+   * NOTICE_LIFE s then a fade. The same line again restarts it instead of stacking a copy.
+   */
+  private toast(text: string, kind: NoticeKind = noticeKind(text)): void {
+    const now = this.clock;
+    for (let i = this.notices.length - 1; i >= 0; i--) if (this.notices[i].html === text) (this.notices[i].el.remove(), this.notices.splice(i, 1));
+    const e = el('div', `notice n-${kind}`, this.feed, `${icon(NOTICE_ICON[kind], 16)}<span>${text}</span>`);
+    this.notices.push({ el: e, html: text, t: now, out: false });
+    this.trimNotices();
+  }
+
+  private trimNotices(): void {
+    const max = this.layout.notices?.max ?? 3;
+    while (this.notices.length > max) this.notices.shift()!.el.remove();
+  }
+
+  /** Notices fade after their life and go (a frame check, no timers). */
+  private stepNotices(dt: number): void {
+    const now = (this.clock += Math.min(dt, 0.1));
+    for (let i = 0; i < this.notices.length; i++) {
+      const n = this.notices[i];
+      const age = now - n.t;
+      if (age > NOTICE_LIFE + NOTICE_FADE) {
+        n.el.remove();
+        this.notices.splice(i--, 1);
+      } else if (age > NOTICE_LIFE && !n.out) {
+        n.out = true;
+        n.el.classList.add('out');
+      }
+    }
   }
 
   private popup(amount: number, reason: string): void {
     if (amount === 0) return;
-    const t = el('div', `cash-pop ${amount < 0 ? 'neg' : ''}`, this.popups, `${amount > 0 ? '+' : '-'}$${Math.abs(amount).toLocaleString()} <small>${reason}</small>`);
+    const text = `${amount > 0 ? '+' : '-'}$${Math.abs(amount).toLocaleString()}`;
+    // (a layout with no pop-up zone: the change goes into the notices)
+    if (!this.layout.popups) return this.toast(`${text} <small>${esc(reason)}</small>`, amount > 0 ? 'money' : 'error');
+    const t = el('div', `cash-pop ${amount < 0 ? 'neg' : ''}`, this.popups, `${text} <small>${esc(reason)}</small>`);
     setTimeout(() => t.remove(), 2400);
-    while (this.popups.children.length > 4) this.popups.firstChild!.remove();
+    const max = this.layout.popups.max;
+    while (this.popups.children.length > max) this.popups.firstChild!.remove();
+  }
+
+  /** Place the zones (hudLayout.ts) when the screen, touch or the wheel changes. */
+  private place(driving: boolean): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const touch = document.body.classList.contains('touch');
+    const mm = Number(document.body.style.getPropertyValue('--mm')) || 1;
+    const key = `${w}|${h}|${touch}|${driving}|${mm}`;
+    if (key === this.layoutKey) return;
+    const resized = this.layoutKey.split('|').slice(0, 3).join('|') !== key.split('|').slice(0, 3).join('|');
+    this.layoutKey = key;
+    if (resized) {
+      const cs = getComputedStyle(this.safeProbe);
+      this.safe = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+    }
+    this.layout = hudLayout({ w, h, touch, driving, mm, safe: this.safe });
+    const put = (e: HTMLElement, id: ZoneId) => {
+      const z = this.layout[id];
+      e.classList.toggle('zone-off', !z);
+      if (!z) return;
+      const r = z.rect;
+      e.style.left = `${r.x}px`;
+      e.style.top = `${r.y}px`;
+      e.style.width = `${r.w}px`;
+      e.style.height = `${r.h}px`;
+      e.dataset.align = z.align;
+    };
+    for (const [id, e] of this.zones) put(e, id);
+    this.trimNotices();
   }
 
   private showBig(text: string, color: string): void {
@@ -174,13 +273,15 @@ export class Hud {
   update(cameraYaw: number, dt: number): void {
     const sim = this.sim;
     const p = sim.player;
+    this.place(!!sim.playerVehicle);
+    this.stepNotices(dt);
     // Cash counts up smoothly.
     this.displayedCash += (sim.cash - this.displayedCash) * Math.min(1, dt * 6);
     if (Math.abs(sim.cash - this.displayedCash) < 1) this.displayedCash = sim.cash;
     setText(this.cash, `$${Math.round(this.displayedCash).toLocaleString()}`);
     const hot = sim.hotCash.amount;
-    this.hot.style.display = hot > 0 ? 'block' : 'none';
-    if (hot > 0) setText(this.hot, `+$${hot.toLocaleString()} hot`);
+    this.hot.style.display = hot > 0 ? '' : 'none';
+    if (hot > 0) setHtml(this.hot, `+$${hot.toLocaleString()} <small>hot</small>`);
 
     // Stars.
     const w = sim.wanted;
@@ -190,29 +291,31 @@ export class Hud {
       s.classList.toggle('dim', i < w.stars && blink);
     });
     this.starRow.classList.toggle('hidden', w.stars === 0 && w.heat < 1);
-    const searchingArea = sim.policeSearchingArea();
-    setText(this.wantedText,
-      w.stars === 0 ? ''
-      : w.stars >= 6 ? (sim.liveFix ? 'MANHUNT - no escape' : 'MANHUNT - they will not stop looking')
-      : sim.liveFix ? 'PURSUIT'
-      : searchingArea ? 'SEARCHING - stay out of sight'
-      : 'Police on their way');
-    this.wantedText.className = `wanted-text ${sim.liveFix ? 'hot' : 'cool'}`;
-    (this.escapeBar.parentElement as HTMLElement).style.display = w.stars > 0 && w.stars < 6 && !sim.liveFix ? 'block' : 'none';
+    const ws = wantedStatus(w.stars, sim.liveFix, sim.policeSearchingArea());
+    setText(this.wantedText, ws.word);
+    setText(this.wantedHint, ws.hint);
+    if (this.wantedText.dataset.tone !== ws.tone) this.wantedText.dataset.tone = ws.tone;
+    (this.escapeBar.parentElement as HTMLElement).style.display = ws.escapeBar ? 'block' : 'none';
     this.escapeBar.style.width = `${w.escapeProgress * 100}%`;
 
-    // Detection panel.
+    // Detection: drawn icons with a count (the word goes on touch).
     const d = sim.detectionSummary();
     const parts: string[] = [];
-    if (d.noticing) parts.push(`<span class="det-eye">👁 ${d.noticing} watching</span>`);
-    if (d.calling) parts.push(`<span class="det-call">📞 ${d.calling} calling the cops${isFinite(d.nextCall) && hasItem(p, 'scanner') ? ` · ${d.nextCall.toFixed(1)}s` : ''}</span>`);
-    if (d.cctv) parts.push(`<span class="det-cctv">● REC CCTV sending footage</span>`);
+    if (d.noticing) parts.push(`<span class="det det-eye" title="People watching you">${icon('eye', 16)}<b>${d.noticing}</b><em>watching</em></span>`);
+    if (d.calling) parts.push(`<span class="det det-call" title="Calling the police">${icon('call', 16)}<b>${d.calling}</b><em>calling police${isFinite(d.nextCall) && hasItem(p, 'scanner') ? ` · ${d.nextCall.toFixed(1)}s` : ''}</em></span>`);
+    if (d.cctv) parts.push(`<span class="det det-cctv" title="CCTV is sending footage">${icon('cctv', 16)}<em>CCTV</em></span>`);
     setHtml(this.detect, parts.join(''));
 
-    // Health / armor.
-    this.health.style.width = `${(p.health / PLAYER_MAX_HEALTH) * 100}%`;
-    this.armor.style.width = `${(p.armor / ARMOR_AMOUNT) * 100}%`;
-    this.health.parentElement!.classList.toggle('low', p.health < 30);
+    // Health / armour: labelled by icon, with the number.
+    const vt = vitals(p.health, PLAYER_MAX_HEALTH, p.armor, ARMOR_AMOUNT);
+    this.health.style.width = `${vt.hpPct}%`;
+    setText(this.healthNum, String(vt.hp));
+    this.health.parentElement!.classList.toggle('low', vt.low);
+    this.armorRow.style.display = vt.armor ? '' : 'none';
+    if (vt.armor) {
+      this.armor.style.width = `${vt.armor.pct}%`;
+      setText(this.armorNum, String(vt.armor.value));
+    }
     const b = p.buffs;
     const bl: string[] = [];
     // Drawn icons (statusIcons.ts, the minimap's style), not emoji.
@@ -222,8 +325,8 @@ export class Hud {
     if (b.damage > 0) bl.push(statusIconHtml('adrenaline', `${Math.ceil(b.damage)}s`));
     if (hasItem(p, 'scanner')) bl.push(statusIconHtml('scanner'));
     // Needs only show up when they matter.
-    if (p.hunger < 30) bl.push(statusIconHtml('hunger', p.hunger <= 0 ? 'starving (slower)' : 'hungry'));
-    if (p.energy < 25) bl.push(statusIconHtml('tired', p.energy <= 12 ? 'exhausted' : 'tired'));
+    if (p.hunger < 30) bl.push(statusIconHtml('hunger', p.hunger <= 0 ? 'starving (slower)' : 'hungry', true));
+    if (p.energy < 25) bl.push(statusIconHtml('tired', p.energy <= 12 ? 'exhausted' : 'tired', true));
     setHtml(this.buffs, bl.join(''));
 
     // Weapon / vehicle.
@@ -233,20 +336,26 @@ export class Hud {
       const kmh = Math.round(Math.abs(forwardSpeed(v)) * 3.6);
       const hot = sim.hotVehicles.has(v.id) ? '<span class="hot">HOT</span>' : '';
       setHtml(this.speedo, `<div class="kmh">${kmh}<small>km/h</small><span class="gear">${v.gear < 0 ? 'R' : v.gear}</span>${hot}</div><div class="vname">${v.spec.label}</div>
-        <div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div>
-        <div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div>`);
+        <div class="vstat">${icon('car', 14, 'Vehicle')}<div class="vbar"><div style="width:${(v.health / v.spec.maxHealth) * 100}%" class="vhp"></div></div></div>
+        <div class="vstat"><span class="vlbl">Fuel</span><div class="vbar fuelbar"><div style="width:${v.fuel * 100}%" class="fuel ${v.fuel < 0.15 ? 'low' : ''}"></div></div></div>`);
       this.speedo.style.display = 'block';
       this.weapon.style.display = 'none';
     } else {
       this.speedo.style.display = 'none';
       this.weapon.style.display = 'block';
-      const owned = p.slots.map((g, k) => (g >= 0 ? `<span class="${g === p.weapon ? 'sel' : ''}">${k + 1}</span>` : p.keyItems[k] ? `<span class="itm">${k + 1}</span>` : '')).join('');
-      // Rounds in the magazine / unlimited reserve, and a thin line while reloading.
+      // The weapon line explains itself: the key it's on as a key cap, its name ("Unarmed" with fists), the
+      // rounds in the magazine; the key strip under it only when it says something new.
       const cap = magCapacity(wpn.id);
       const prog = reloadProgress(p);
-      const ammo = cap > 0 ? ` <span class="wammo">${p.mags[p.weapon]} / ∞</span>` : '';
+      const key = drawnKey(p.slots, p.weapon);
+      const wl = weaponLine({ label: wpn.label, melee: wpn.melee, cap, mag: p.mags[p.weapon], reloading: prog >= 0, key, throwLabel: sim.throws.hudLabel() });
+      const strip = weaponStrip(p.slots, p.keyItems, p.weapon)
+        .map((k) => `<kbd class="ui-kbd${k.drawn ? ' sel' : ''}${k.kind === 'item' ? ' itm' : ''}">${k.key}</kbd>`)
+        .join('');
       const reload = prog >= 0 ? `<div class="wreload"><div style="width:${Math.round(prog * 50) * 2}%"></div></div>` : '';
-      setHtml(this.weapon, `<div class="wname">${sim.throws.hudLabel() ?? wpn.label}${sim.throws.ready ? '' : ammo}</div>${reload}<div class="wslots">${owned}</div>`);
+      const ico: IconName = sim.throws.ready ? 'bag' : wpn.melee ? 'fist' : 'gun';
+      const ammo = wl.ammo && !sim.throws.ready ? `<span class="wammo">${wl.ammo}</span>` : '';
+      setHtml(this.weapon, `<div class="wline">${wl.key ? `<kbd class="ui-kbd">${wl.key}</kbd>` : ''}${icon(ico, 18)}<span class="wname">${esc(wl.name)}</span>${ammo}</div>${reload}${strip ? `<div class="wslots"><span class="wlbl">Keys</span>${strip}</div>` : ''}`);
     }
     this.crosshair.style.display = !v && !sim.death && !wpn.melee ? 'block' : 'none';
     this.crosshair.classList.toggle('scope', wpn.zoom > 2);
@@ -278,49 +387,41 @@ export class Hud {
     const gunKey = p.slots.findIndex((g) => g >= 0 && !WEAPONS[g].melee);
     const drawHint = !v && sim.time < 40 && wpn.melee && gunKey >= 0 && !sim.death ? `Your ${WEAPONS[p.slots[gunKey]].label.toLowerCase()} is holstered: ${document.body.classList.contains('touch') ? 'tap the weapon button' : `press ${gunKey + 1} or Q`} to draw it` : '';
     const line = sim.objectiveLine() || hunt || drawHint;
-    setText(this.objective, line);
-    this.objective.style.display = line ? 'block' : 'none';
+    setHtml(this.objective, line ? `<div class="hud-line obj">${icon('pin', 16)}<span>${esc(line)}</span></div>` : '');
     // One subtitle line for conversations.
     const sp = this.subtitles ? sim.speech : null;
-    this.subtitle.style.display = sp ? 'block' : 'none';
+    this.subtitle.style.display = sp ? '' : 'none';
     if (sp) {
-      setHtml(this.subtitle, `${sp.you ? `<div class="you">You: ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`);
+      setHtml(this.subtitle, `${sp.you ? `<div class="you"><b>You:</b> ${esc(sp.you)}</div>` : ''}<div><b>${esc(sp.name)}:</b> ${esc(sp.text)}</div>`);
       this.subtitle.style.opacity = String(Math.min(1, sp.t * 2));
     }
     // Context prompt.
+    // Context prompt: key caps inline, and a bar under it while a hold is under way.
     const promptHtml = rebindPrompt(this.promptText());
-    setHtml(this.prompt, promptHtml);
-    this.prompt.style.display = promptHtml ? 'block' : 'none';
+    const hold = promptHtml ? promptProgress(promptHtml) : null;
+    setHtml(this.prompt, promptHtml ? `<div class="hud-line act">${promptHtml}${hold !== null ? `<div class="pbar"><i style="width:${Math.round(hold * 100)}%"></i></div>` : ''}</div>` : '');
+    this.prompt.style.display = promptHtml ? '' : 'none';
 
-    // Gun locker.
-    if (sim.lockerOpen) {
-      const keys = p.slots.map((g, k) => `<div class="item ${g >= 0 ? 'owned' : ''}"><b>${k + 1}</b> ${g >= 0 ? WEAPONS[g].label : '-'}<span>${g >= 0 ? 'ON KEY' : ''}</span></div>`).join('');
-      const kept = p.locker.map((g, i) => `<div class="item ${i === sim.lockerPick ? 'owned' : ''}" data-locker="${i}">${i === sim.lockerPick ? '&gt; ' : ''}${WEAPONS[g].label}<span>${i === sim.lockerPick ? 'PICKED' : 'IN LOCKER'}</span></div>`).join('')
-        || '<div class="item">Locker empty. Guns you buy end up on a free key, or here.</div>';
-      setHtml(this.shop, `<div class="shop-title">Your gun locker</div>${keys}${kept}<div class="pager">Q pick a gun · number key: put it on that key${sim.lockerPick < 0 ? " / put that key's gun away" : ''} · <kbd>I</kbd> everything in it</div>`);
-      this.shop.style.display = 'block';
-    } else if (sim.inShopMenu()) {
-      const { entries, page, pages } = sim.shopPageEntries();
-      const l = sim.nearLocation!;
-      setHtml(this.shop, `<div class="shop-title">${l.name}</div>${entries
-        .map((e, i) => {
-          const afford = e.sell || sim.cash >= e.price;
-          return `<div class="item ${afford ? '' : 'poor'}"><b>${i + 1}</b> ${e.label}<span>${e.sell ? '+' : ''}$${e.price.toLocaleString()}</span><em>${e.detail}</em></div>`;
-        })
-        .join('')}${pages > 1 ? `<div class="pager">Q · page ${page + 1}/${pages}</div>` : ''}${sim.wanted.stars > 0 ? '<div class="warn">Closed to wanted customers</div>' : ''}`);
-      this.shop.style.display = 'block';
-    } else this.shop.style.display = 'none';
+    // (Shops and the gun locker are screens now: src/ui/shopScreen.ts, the inventory screen.)
 
     // District toast.
     const dist = sim.city.districtAt(sim.px, sim.pz).name;
     if (dist !== this.lastDistrict) {
       this.lastDistrict = dist;
+      // touch: the district comes as a notice (no big title over the middle of a small screen)
+      if (!this.layout.district) {
+        this.toast(esc(dist), 'place');
+        return this.finish(cameraYaw, dt);
+      }
       setText(this.district, dist);
       this.district.classList.remove('show');
       void this.district.offsetWidth;
       this.district.classList.add('show');
     }
+    this.finish(cameraYaw, dt);
+  }
 
+  private finish(cameraYaw: number, dt: number): void {
     this.feedback.update(cameraYaw, dt);
     this.minimap.draw(cameraYaw);
     this.fullMap.draw();
@@ -417,7 +518,7 @@ export class Hud {
 
   private cornerBoxes(): DOMRect[] {
     const out: DOMRect[] = [];
-    for (const e of [this.weapon.parentElement, this.bottomLeft]) {
+    for (const e of [this.zones.get('gear'), this.bottomLeft, this.zones.get('vitals')]) {
       if (!e) continue;
       const r = e.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) out.push(r);
@@ -439,23 +540,21 @@ export class Hud {
       if (!s) continue;
       boxes ??= this.cornerBoxes();
       s.y = iconClear(s.x, s.y, boxes);
-      let icon = this.iconPool[n];
-      if (!icon) {
-        icon = el('div', 'wicon', this.icons);
-        this.iconPool.push(icon);
+      let ic = this.iconPool[n];
+      if (!ic) {
+        ic = el('div', 'wicon', this.icons);
+        this.iconPool.push(ic);
       }
       n++;
-      icon.style.display = 'flex';
-      icon.style.transform = `translate(${s.x - 16}px, ${s.y - 16}px)`;
+      ic.style.display = 'flex';
+      ic.style.transform = `translate(${s.x - 16}px, ${s.y - 16}px)`;
       if (w.state !== 'calling') {
         // Staring at you, or (fleeing) knows who you are and is getting away before calling.
-        icon.className = 'wicon noticing';
-        icon.style.setProperty('--fill', `${Math.round(w.awareness * 100)}%`);
-        icon.textContent = '👁';
+        if (ic.className !== 'wicon noticing') (ic.className = 'wicon noticing'), (ic.innerHTML = WICON_EYE);
+        ic.style.setProperty('--fill', `${Math.round(w.awareness * 100)}%`);
       } else {
-        icon.className = 'wicon calling';
-        icon.style.setProperty('--fill', `${Math.round((1 - w.callTimer / w.callDuration) * 100)}%`);
-        icon.textContent = '📞';
+        if (ic.className !== 'wicon calling') (ic.className = 'wicon calling'), (ic.innerHTML = WICON_CALL);
+        ic.style.setProperty('--fill', `${Math.round((1 - w.callTimer / w.callDuration) * 100)}%`);
       }
     }
     for (let i = n; i < this.iconPool.length; i++) this.iconPool[i].style.display = 'none';
@@ -470,6 +569,10 @@ export function iconClear(x: number, y: number, boxes: readonly { left: number; 
   }
   return y;
 }
+
+const NOTICE_ICON: Record<NoticeKind, IconName> = { info: 'info', money: 'money', police: 'star', error: 'warning', radio: 'radio', place: 'pin' };
+const WICON_EYE = icon('eye', 18);
+const WICON_CALL = icon('call', 18);
 
 function esc(t: string): string {
   return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

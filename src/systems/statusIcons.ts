@@ -176,7 +176,10 @@ export function statusIconUrl(kind: StatusIconKind): string {
   return u;
 }
 
-/** HTML for an icon followed by an optional short label. */
-export function statusIconHtml(kind: StatusIconKind, label = ''): string {
-  return `<span class="si-row"><img class="si" alt="" src="${statusIconUrl(kind)}">${label}</span>`;
+/**
+ * HTML for an icon followed by an optional short label. A `word` label (hungry, tired) is left out on
+ * touch (icon only, the HUD's small-screen rule); numbers (12s) always show.
+ */
+export function statusIconHtml(kind: StatusIconKind, label = '', word = false): string {
+  return `<span class="si-row"><img class="si" alt="" src="${statusIconUrl(kind)}">${label ? `<span class="si-l${word ? ' word' : ''}">${label}</span>` : ''}</span>`;
 }

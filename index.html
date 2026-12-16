@@ -17,31 +17,14 @@
     <div id="loading"><div class="spin"></div><div id="loading-text">Building the city…</div><small>This can take a little while on Ultra, especially on a phone.</small></div>
     <canvas id="game"></canvas>
     <div id="ui"></div>
+    <!-- The title screen (bottom of the screen stack while it's up; styles: src/ui/menus.css). The pause menu,
+         Settings and Controls are built in script on the shared screen frame (src/ui/). -->
     <div id="overlay">
       <div class="panel">
         <h1>BIG ROBBERY<br /><span>AUTOMATIC VI</span></h1>
         <p class="tag">A neon coastal crime sandbox. No story. Just you, a city, and consequences.</p>
-        <div class="controls">
-          <div><kbd>W A S D</kbd> move / drive</div>
-          <div><kbd>Mouse</kbd> look</div>
-          <div><kbd>Shift</kbd> sprint</div>
-          <div><kbd>Space</kbd> jump · handbrake</div>
-          <div><kbd>Left click</kbd> shoot / punch</div>
-          <div><kbd>Right click</kbd> aim / scope</div>
-          <div><kbd>F</kbd> enter · jack · exit car</div>
-          <div><kbd>E</kbd> hold: rob · loot · safes</div>
-          <div><kbd>T</kbd> talk · <kbd>G</kbd> provoke · <kbd>H</kbd> horn / hold on foot: hands up</div>
-          <div><kbd>1-9 0</kbd> weapons (1 = holster) · shop</div>
-          <div><kbd>Q</kbd> next weapon · shop page · <kbd>R</kbd> reload</div>
-          <div><kbd>P</kbd> phone (arrows use it) · <kbd>R</kbd> car radio (driving)</div>
-          <div><kbd>M</kbd> map · <kbd>N</kbd> mute · <kbd>Esc</kbd> pause</div>
-        </div>
-        <p class="tip">Your gun starts holstered. Drawing it in public gets noticed; point it at someone up close to mug them.
-          Police only come if they know. Witnesses stare to identify you, then run and call it in. Stop them or get out of sight.
-          CCTV watches the stores and the bank, so shoot the cameras first. Shops won't serve you while you're wanted.</p>
-        <div class="stats" id="stats"></div>
-        <button id="play">CLICK TO PLAY</button>
-        <div><button id="settings-btn" class="small">Settings</button> <button id="newsave" class="small">New save</button></div>
+        <button id="play" type="button" class="ui-btn primary">Play</button>
+        <div class="title-actions"><button id="settings-btn" type="button" class="ui-btn secondary">Settings</button><button id="help-btn" type="button" class="ui-btn secondary">Controls</button></div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

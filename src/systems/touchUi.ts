@@ -12,7 +12,7 @@
  *  - context buttons (F / E / T / G) only while the HUD prompt offers that key, labelled
  *    with the prompt's verb ("Jack", "Rob", "Talk"...),
  *  - top-left, beside the minimap: pause, map, phone, inventory.
- * Shop / locker rows and the full map are tappable; the map pans with one finger and pinches to zoom.
+ * The full map pans with one finger and pinches to zoom (shops, the locker and the inventory are screens).
  *
  * Only built on touch devices (coarse pointer, or the first real touch); desktop is untouched.
  */
@@ -26,7 +26,7 @@ import { THROW_KINDS } from './throwables';
 
 const THROW_IDS: ReadonlySet<string> = new Set(THROW_KINDS);
 import {
-  applyTouchMove, clampKnob, emptyPad, isTap, menuDigit, pinchToWheel, promptActions, stickVector, STICK_RADIUS,
+  applyTouchMove, clampKnob, emptyPad, pinchToWheel, promptActions, stickVector, STICK_RADIUS,
   touchButtons, touchLook, type TouchButton,
 } from '../core/touch';
 import { detectTouch } from '../render/mobilePreset';
@@ -174,29 +174,9 @@ export class TouchControls {
     map.addEventListener('touchend', (e) => this.mapTouch(e), { passive: false });
     map.addEventListener('touchcancel', (e) => this.mapTouch(e), { passive: false });
 
-    // Shop and gun-locker rows: tap a row = its number key; the pager = Q. A drag scrolls the list instead.
-    let down: { x: number; y: number; t: number } | null = null;
-    document.addEventListener('pointerdown', (e) => {
-      down = (e.target as HTMLElement | null)?.closest?.('.hud .shop') ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
-    });
-    document.addEventListener('pointerup', (e) => {
-      const t = e.target as HTMLElement | null;
-      if (!down || !t?.closest?.('.hud .shop') || !isTap(Math.hypot(e.clientX - down.x, e.clientY - down.y), Math.min(250, performance.now() - down.t))) return;
-      down = null;
-      const b = t.closest('.item')?.querySelector('b');
-      const dg = b ? menuDigit(b.textContent ?? '') : -1;
-      const row = t.closest<HTMLElement>('[data-locker]');
-      if (dg >= 0) this.d.input.virtualTap(dg < 9 ? `Digit${dg + 1}` : 'Digit0');
-      else if (row && this.d.sim.lockerOpen) {
-        // A gun in the locker: pick it (Q steps the pick through the list and back to none).
-        const n = this.d.sim.player.locker.length + 1;
-        this.lockerTaps = (((Number(row.dataset.locker) - this.d.sim.lockerPick) % n) + n) % n;
-      } else if (t.closest('.pager')) this.d.input.virtualTap('KeyQ');
-    });
+    // (Shops, the gun locker and the inventory are screens: their rows are buttons, src/ui/.)
   }
 
-  /** Q presses still to send to move the locker pick to the tapped row (one per sim step). */
-  private lockerTaps = 0;
   private sysFns = new Map<string, () => void>();
 
   /** No page scroll, pinch-zoom, double-tap zoom, long-press callouts or text selection. */
@@ -209,8 +189,9 @@ export class TouchControls {
     document.addEventListener(
       'touchmove',
       (e) => {
-        // The start screen (on very short screens) and shop lists may scroll; nothing else does.
-        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .hud .shop')) e.preventDefault();
+        // The title screen (on very short screens), a menu screen's body (settings, controls), shop lists and
+        // the inventory's lists may scroll; nothing else does.
+        if (!(e.target as HTMLElement | null)?.closest?.('#overlay, .scr-l-panel .scr-body, .shop-list, .inv-grid')) e.preventDefault();
       },
       { passive: false },
     );
@@ -224,26 +205,18 @@ export class TouchControls {
     });
   }
 
-  /** Start screen: touch wording, look sensitivity, fullscreen + landscape on play. */
+  /** Title screen: fullscreen + landscape on play, a Full screen button (the thumbs' help: Controls). */
   private startScreen(): void {
     const play = document.getElementById('play');
-    if (play) {
-      play.textContent = 'TAP TO PLAY';
-      play.addEventListener('click', () => this.goFullscreen());
-    }
+    if (play) play.addEventListener('click', () => this.goFullscreen());
     const panel = document.querySelector('#overlay .panel');
     if (panel) {
-      const help = document.createElement('div');
-      help.className = 'touch-help';
-      help.innerHTML =
-        '<div><b>Left thumb</b> move · push to the edge to sprint · steer</div><div><b>Right thumb</b> drag to look · buttons appear when you can use them</div>';
-      panel.querySelector('.controls')?.after(help);
-      // (Look speed lives in Settings now: Camera & controls.)
       const row = panel.querySelector('#settings-btn')?.parentElement;
       if (row) {
         if (!isStandalone()) {
           const fs = document.createElement('button');
-          fs.className = 'small';
+          fs.type = 'button';
+          fs.className = 'ui-btn secondary';
           fs.textContent = 'Full screen';
           const hint = document.createElement('p');
           hint.className = 'fs-hint';
@@ -257,7 +230,8 @@ export class TouchControls {
               : 'On iPhone: tap <b>Share</b> (the square with the arrow) → <b>Add to Home Screen</b>, then start the game from the new icon. It runs full screen, no browser bars.';
             if (framed) {
               const open = document.createElement('button');
-              open.className = 'small';
+              open.type = 'button';
+              open.className = 'ui-btn secondary';
               open.textContent = 'Open on its own';
               open.addEventListener('click', () => window.open(location.href, '_blank'));
               hint.appendChild(document.createElement('br'));
@@ -265,7 +239,6 @@ export class TouchControls {
             }
             hint.hidden = false;
           });
-          row.appendChild(document.createTextNode(' '));
           row.appendChild(fs);
           row.after(hint);
         }
@@ -461,11 +434,6 @@ export class TouchControls {
   update(): void {
     if (!this.enabled) return;
     const sim = this.d.sim;
-    if (!sim.lockerOpen) this.lockerTaps = 0;
-    else if (this.lockerTaps > 0 && !this.d.input.wasPressed('KeyQ')) {
-      this.d.input.virtualTap('KeyQ');
-      this.lockerTaps--;
-    }
     const p = sim.player;
     const mode = sim.mode.mode;
     const promptEl = document.querySelector('.hud .prompt') as HTMLElement | null;

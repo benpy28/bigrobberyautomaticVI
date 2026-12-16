@@ -213,6 +213,7 @@ export function touchButtons(c: TouchContext): TouchButton[] {
  * key in the row's `<b>`: "1".."9" are digits 0..8 and "0" is digit 9.
  */
 export function menuDigit(label: string): number {
+  if (!label.trim()) return -1; // an empty marker column (Number('') is 0)
   const n = Number(label.trim());
   if (!Number.isInteger(n) || n < 0 || n > 9) return -1;
   return n === 0 ? 9 : n - 1;

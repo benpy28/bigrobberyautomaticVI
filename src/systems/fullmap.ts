@@ -11,6 +11,7 @@ import { clampMapZoom, ICON_KINDS, ICON_LABEL, legendColumns, MapIconKind, pickP
 import { drawMapIcon, drawWaypointPin } from './mapDraw';
 import { mapPlaces, Minimap, SCALE } from './minimap';
 import { mapTarget } from './tracking';
+import { canvasFont, COLOR, MAP, RADIUS, SPACE, TAP, WEIGHT } from '../ui/tokens';
 
 const FILTER_KEY = 'bra6-map-hidden';
 
@@ -18,8 +19,11 @@ export class FullMap {
   readonly el: HTMLCanvasElement;
   private g: CanvasRenderingContext2D;
   open = false;
-  /** Help line under the legend (touch screens get their own wording). */
-  hint = 'Drag: move · Wheel: zoom · Click: waypoint · M: close';
+  /** The legend is shown (L / the footer's Legend button; starts hidden on a small touch screen). */
+  legend = true;
+  /** CSS px kept clear at the top and bottom (the screen frame's header and footer bars). */
+  insetTop = 0;
+  insetBottom = 0;
   /** Pixels per metre, and the world point at the centre of the screen. */
   private zoom = 0;
   private cx = 0;
@@ -109,6 +113,12 @@ export class FullMap {
     else sim.setWaypoint(wx, wz, `Your ping, ${sim.city.districtAt(wx, wz).name}`);
   }
 
+  /** Back to where you are. */
+  centre(): void {
+    this.cx = this.sim.px;
+    this.cz = this.sim.pz;
+  }
+
   private fit(): number {
     const b = this.sim.city.bounds;
     return Math.min(this.el.width / (b.maxX - b.minX + 120), this.el.height / (b.maxZ - b.minZ + 120));
@@ -155,7 +165,7 @@ export class FullMap {
     // World -> screen: X mirrored so it matches the game view looking north.
     const sx = (x: number) => W / 2 - (x - this.cx) * z;
     const sy = (wz: number) => H / 2 - (wz - this.cz) * z;
-    g.fillStyle = '#0b0618';
+    g.fillStyle = COLOR['bg-0'];
     g.fillRect(0, 0, W, H);
     g.save();
     g.translate(sx(mini.ox), sy(mini.oz) - mini.base.height * (z / SCALE));
@@ -166,8 +176,8 @@ export class FullMap {
     // Search area.
     if (sim.wanted.stars > 0 && sim.wanted.stars < 5 && !sim.liveFix) {
       const c = sim.searchCentre();
-      g.fillStyle = 'rgba(255,40,80,0.18)';
-      g.strokeStyle = 'rgba(255,60,100,0.8)';
+      g.fillStyle = MAP.search;
+      g.strokeStyle = MAP.searchEdge;
       g.lineWidth = 2 * dpr;
       g.beginPath();
       g.arc(sx(c.x), sy(c.z), sim.searchRadius() * z, 0, Math.PI * 2);
@@ -183,21 +193,21 @@ export class FullMap {
     const flash = Math.floor(performance.now() / 250) % 2 === 0;
     for (const [id] of sim.police) {
       const v = sim.vehicleById(id);
-      if (v?.alive) dot(v.x, v.z, 4, flash ? '#ff2a4a' : '#3a6bff');
+      if (v?.alive) dot(v.x, v.z, 4, flash ? MAP.policeRed : MAP.policeBlue);
     }
-    if (sim.heli?.alive) dot(sim.heli.x, sim.heli.z, 5, flash ? '#ff2a4a' : '#3a6bff');
+    if (sim.heli?.alive) dot(sim.heli.x, sim.heli.z, 5, flash ? MAP.policeRed : MAP.policeBlue);
     const last = sim.vehicleById(sim.lastVehicleId);
     if (last && last.driver !== 'player') {
-      dot(last.x, last.z, 5, '#18f0ff');
-      g.strokeStyle = '#0b0618';
+      dot(last.x, last.z, 5, COLOR['accent-2']);
+      g.strokeStyle = MAP.ink;
       g.lineWidth = 1.5 * dpr;
       g.stroke();
     }
     // What you're after (tracking.ts): its zone, and the GPS route the minimap keeps (gps.ts).
     const target = mapTarget(sim);
     if (target?.area) {
-      g.fillStyle = 'rgba(255,210,63,0.16)';
-      g.strokeStyle = 'rgba(255,210,63,0.8)';
+      g.fillStyle = MAP.target;
+      g.strokeStyle = MAP.targetEdge;
       g.lineWidth = 2 * dpr;
       g.beginPath();
       g.arc(sx(target.x), sy(target.z), target.area * z, 0, Math.PI * 2);
@@ -208,7 +218,7 @@ export class FullMap {
     if (target && route.length >= 2) {
       g.lineJoin = 'round';
       g.lineCap = 'round';
-      for (const [w, col] of [[7, 'rgba(11,6,24,0.75)'], [3.5, '#ffd23f']] as const) {
+      for (const [w, col] of [[7, MAP.casing], [3.5, MAP.route]] as const) {
         g.strokeStyle = col;
         g.lineWidth = w * dpr;
         g.beginPath();
@@ -238,14 +248,14 @@ export class FullMap {
       const tx = sx(target.x);
       const ty = sy(target.z);
       drawWaypointPin(g, tx, ty, 30 * dpr);
-      g.font = `bold ${Math.round(12 * dpr)}px system-ui, sans-serif`;
+      g.font = canvasFont(12 * dpr, WEIGHT.head);
       g.textAlign = 'center';
       g.textBaseline = 'bottom';
       const text = target.label.length > 60 ? `${target.label.slice(0, 58)}…` : target.label;
       g.lineWidth = 4 * dpr;
-      g.strokeStyle = 'rgba(11,6,24,0.9)';
+      g.strokeStyle = MAP.casing;
       g.strokeText(text, tx, ty - 32 * dpr);
-      g.fillStyle = '#ffd23f';
+      g.fillStyle = MAP.route;
       g.fillText(text, tx, ty - 32 * dpr);
     }
     // You: an arrow pointing where you face (heading 0 = north = up).
@@ -255,8 +265,8 @@ export class FullMap {
     g.translate(sx(sim.px), sy(sim.pz));
     g.rotate(-heading);
     g.scale(dpr * 1.4, dpr * 1.4);
-    g.fillStyle = '#ffffff';
-    g.strokeStyle = '#ff2fa8';
+    g.fillStyle = MAP.you;
+    g.strokeStyle = COLOR.accent;
     g.lineWidth = 2;
     g.beginPath();
     g.moveTo(0, -9);
@@ -269,7 +279,7 @@ export class FullMap {
     g.restore();
 
     // District names.
-    g.font = `bold ${Math.round(13 * dpr)}px system-ui, sans-serif`;
+    g.font = canvasFont(13 * dpr, WEIGHT.head);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     const seen = new Map<string, { x: number; z: number; n: number }>();
@@ -289,11 +299,11 @@ export class FullMap {
       const fx = sx((fort.yard.minX + fort.yard.maxX) / 2);
       // Just outside the fence (south), so the name never covers the yard or its symbol.
       const fy = sy(fort.yard.minZ) + 14 * dpr;
-      for (const [text, dy, color] of [['FORT BAYVIEW', 0, '#e3d06a'], ['ARMY - NO ENTRY', 15 * dpr, 'rgba(227,208,106,0.8)']] as const) {
+      for (const [text, dy, color] of [['FORT BAYVIEW', 0, MAP.fortLabel], ['ARMY - NO ENTRY', 15 * dpr, MAP.fortLabelSub]] as const) {
         const w = g.measureText(text).width / 2 + 6 * dpr;
         placed.push({ x0: fx - w, x1: fx + w, y0: fy + dy - 10 * dpr, y1: fy + dy + 10 * dpr });
         g.lineWidth = 4 * dpr;
-        g.strokeStyle = 'rgba(11,6,24,0.85)';
+        g.strokeStyle = MAP.casing;
         g.strokeText(text, fx, fy + dy);
         g.fillStyle = color;
         g.fillText(text, fx, fy + dy);
@@ -307,15 +317,15 @@ export class FullMap {
       if (placed.some((q) => q.x0 < box.x1 && box.x0 < q.x1 && q.y0 < box.y1 && box.y0 < q.y1)) continue;
       placed.push(box);
       g.lineWidth = 4 * dpr;
-      g.strokeStyle = 'rgba(11,6,24,0.85)';
+      g.strokeStyle = MAP.casing;
       g.strokeText(name.toUpperCase(), x, y);
-      g.fillStyle = 'rgba(255,255,255,0.85)';
+      g.fillStyle = MAP.district;
       g.fillText(name.toUpperCase(), x, y);
     }
 
     // Parks, lakes and the river, in italics (only once zoomed in a little).
     if (z > this.fit() * 1.4) {
-      g.font = `italic ${Math.round(12 * dpr)}px system-ui, sans-serif`;
+      g.font = canvasFont(12 * dpr, WEIGHT.body, true);
       const label = (text: string, x: number, wz: number, color: string) => {
         const px = sx(x);
         const py = sy(wz);
@@ -324,7 +334,7 @@ export class FullMap {
         if (placed.some((q) => q.x0 < box.x1 && box.x0 < q.x1 && q.y0 < box.y1 && box.y0 < q.y1)) return;
         placed.push(box);
         g.lineWidth = 3 * dpr;
-        g.strokeStyle = 'rgba(11,6,24,0.8)';
+        g.strokeStyle = MAP.casing;
         g.strokeText(text, px, py);
         g.fillStyle = color;
         g.fillText(text, px, py);
@@ -334,32 +344,32 @@ export class FullMap {
         const lake = sim.city.water.find((w) => w.sb && w.name === q.name);
         // Lakes with islands: put the name on open water in the south of the lake, not on an island.
         const at = lake ? { x: (lake.box.minX + lake.box.maxX) / 2, z: lake.box.minZ + (lake.box.maxZ - lake.box.minZ) * (q.island ? 0.22 : 0.5) } : { x: (b.minX + b.maxX) / 2, z: (b.minZ + b.maxZ) / 2 };
-        label(q.name, at.x, at.z, q.kind === 'lake' ? '#9fe8ff' : '#b6f5a8');
+        label(q.name, at.x, at.z, q.kind === 'lake' ? MAP.waterLabel : MAP.parkLabel);
       }
       // Headlands on the land side of the coast, coves out on the water.
       for (const k of COAST_BUMPS) {
         if (!k.name) continue;
         const cx = sim.city.coastX(k.z);
-        label(k.name, k.amp > 0 ? cx - 30 : cx + 45, k.z, k.amp > 0 ? '#f3e3b0' : '#9fe8ff');
+        label(k.name, k.amp > 0 ? cx - 30 : cx + 45, k.z, k.amp > 0 ? MAP.headlandLabel : MAP.waterLabel);
       }
       const river = sim.city.water.filter((w) => w.kind === 'river');
       for (const k of [3, 12, 20]) {
         const w = river[k];
-        if (w) label('River Wend', (w.box.minX + w.box.maxX) / 2, (w.box.minZ + w.box.maxZ) / 2, '#9fe8ff');
+        if (w) label('River Wend', (w.box.minX + w.box.maxX) / 2, (w.box.minZ + w.box.maxZ) / 2, MAP.waterLabel);
       }
       // The civic landmarks, the roundabouts and the boulevard.
-      for (const l of sim.city.landmarks) label(l.name, (l.site.minX + l.site.maxX) / 2, (l.site.minZ + l.site.maxZ) / 2, '#f1e2c0');
-      for (const r of sim.city.roundabouts) label(r.name, r.x, r.z - r.outer - 10, '#e8e2d4');
+      for (const l of sim.city.landmarks) label(l.name, (l.site.minX + l.site.maxX) / 2, (l.site.minZ + l.site.maxZ) / 2, MAP.landmarkLabel);
+      for (const r of sim.city.roundabouts) label(r.name, r.x, r.z - r.outer - 10, MAP.roadLabel);
       for (const bv of sim.city.boulevards) {
         const a = bv.pts[1] ?? bv.pts[0];
         const b = bv.pts[2] ?? bv.pts[bv.pts.length - 1];
-        label(bv.name, (a.x + b.x) / 2, (a.z + b.z) / 2, '#e8e2d4');
+        label(bv.name, (a.x + b.x) / 2, (a.z + b.z) / 2, MAP.roadLabel);
       }
     }
 
     // Pointer-locked mouse: a cross in the middle marks where a click lands.
     if (document.pointerLockElement) {
-      g.strokeStyle = 'rgba(255,255,255,0.85)';
+      g.strokeStyle = MAP.cross;
       g.lineWidth = 1.5 * dpr;
       g.beginPath();
       g.moveTo(W / 2 - 9 * dpr, H / 2);
@@ -369,48 +379,79 @@ export class FullMap {
       g.stroke();
     }
 
-    // Legend (each row toggles its kind) and help.
-    const row = 22 * dpr;
-    const colW = 168 * dpr;
-    const top = 8 * dpr;
-    const { perCol, cols } = legendColumns(ICON_KINDS.length, H - top * 2 - 70 * dpr, row);
-    const boxH = row * perCol + 12 * dpr;
-    g.fillStyle = 'rgba(11,6,24,0.8)';
-    g.fillRect(top, top, colW * cols + 8 * dpr, boxH + (target ? 40 : 22) * dpr);
-    g.textAlign = 'left';
-    g.font = `${Math.round(13 * dpr)}px system-ui, sans-serif`;
+    // Legend (each row toggles its kind) and the tracked target: cards on the screen frame's look (panel,
+    // line, radius), below the header bar; the help is the frame's footer. Rows are 44 px on touch.
+    const touch = document.body.classList.contains('touch');
+    let row = (touch ? TAP.touch : 26) * dpr;
+    const pad = SPACE.s2 * dpr;
+    const inner = SPACE.s3 * dpr;
+    const head = 26 * dpr;
+    const top = this.insetTop * dpr + pad;
+    const card = (x: number, y: number, w: number, h: number) => {
+      g.beginPath();
+      g.roundRect(x, y, w, h, RADIUS.lg * dpr);
+      g.fillStyle = COLOR.panel;
+      g.fill();
+      g.lineWidth = 1 * dpr;
+      g.strokeStyle = COLOR.line;
+      g.stroke();
+    };
     this.legendRows = [];
-    ICON_KINDS.forEach((k, i) => {
-      const lx = top + 10 * dpr + Math.floor(i / perCol) * colW;
-      const ly = top + 6 * dpr + (i % perCol) * row;
-      const off = this.hidden.has(k);
-      g.globalAlpha = off ? 0.35 : 1;
-      drawMapIcon(g, k, lx + 8 * dpr, ly + row / 2, 8.5 * dpr);
-      g.fillStyle = '#fff';
-      g.fillText(ICON_LABEL[k], lx + 22 * dpr, ly + row / 2);
-      if (off) {
-        g.strokeStyle = 'rgba(255,255,255,0.7)';
-        g.lineWidth = 1 * dpr;
-        g.beginPath();
-        g.moveTo(lx + 22 * dpr, ly + row / 2);
-        g.lineTo(lx + 22 * dpr + g.measureText(ICON_LABEL[k]).width, ly + row / 2);
-        g.stroke();
+    let y = top;
+    if (this.legend) {
+      // On a small touch screen the legend takes the room the target card would (the pin is labelled on the map).
+      const room = H - top - this.insetBottom * dpr - pad - head - (target && !touch ? 52 * dpr : 0);
+      g.font = canvasFont(13 * dpr);
+      const colW = Math.max(...ICON_KINDS.map((k) => g.measureText(ICON_LABEL[k]).width)) + 44 * dpr;
+      // As many columns as fit across; rows shrink (not under 30 px) before the card runs off the screen.
+      const maxCols = Math.max(1, Math.floor((W - 2 * pad - inner) / colW));
+      let { perCol, cols } = legendColumns(ICON_KINDS.length, room - inner, row);
+      if (cols > maxCols) {
+        row = Math.max(30 * dpr, (room - inner) / Math.ceil(ICON_KINDS.length / maxCols));
+        ({ perCol, cols } = legendColumns(ICON_KINDS.length, room - inner, row));
       }
-      g.globalAlpha = 1;
-      this.legendRows.push({ kind: k, x0: lx, y0: ly, x1: lx + colW - 6 * dpr, y1: ly + row });
-    });
-    let ly = top + boxH + 4 * dpr;
-    const lx = top + 10 * dpr;
-    if (target) {
-      const d = Math.hypot(target.x - sim.px, target.z - sim.pz);
-      drawWaypointPin(g, lx + 8 * dpr, ly + 15 * dpr, 16 * dpr);
-      g.fillStyle = '#ffd23f';
-      g.font = `${Math.round(12 * dpr)}px system-ui, sans-serif`;
-      g.fillText(`${target.label.length > 34 ? `${target.label.slice(0, 32)}…` : target.label} · ${d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1)} km`}`, lx + 22 * dpr, ly + 8 * dpr);
-      ly += 18 * dpr;
+      const boxW = colW * cols + inner;
+      const boxH = head + row * perCol + inner / 2;
+      card(pad, y, boxW, boxH);
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.font = canvasFont(12 * dpr, WEIGHT.head);
+      g.fillStyle = COLOR['text-2'];
+      g.fillText('SHOW ON MAP', pad + inner, y + head / 2 + 3 * dpr);
+      g.font = canvasFont(13 * dpr);
+      ICON_KINDS.forEach((k, i) => {
+        const lx = pad + inner / 2 + Math.floor(i / perCol) * colW;
+        const ly = y + head + (i % perCol) * row;
+        const off = this.hidden.has(k);
+        g.globalAlpha = off ? 0.4 : 1;
+        drawMapIcon(g, k, lx + 14 * dpr, ly + row / 2, 9 * dpr);
+        g.fillStyle = off ? COLOR['text-3'] : COLOR.text;
+        g.fillText(ICON_LABEL[k], lx + 30 * dpr, ly + row / 2);
+        if (off) {
+          g.strokeStyle = COLOR['text-3'];
+          g.lineWidth = 1.5 * dpr;
+          g.beginPath();
+          g.moveTo(lx + 30 * dpr, ly + row / 2);
+          g.lineTo(lx + 30 * dpr + g.measureText(ICON_LABEL[k]).width, ly + row / 2);
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+        this.legendRows.push({ kind: k, x0: lx, y0: ly, x1: lx + colW - 4 * dpr, y1: ly + row });
+      });
+      y += boxH + pad;
     }
-    g.fillStyle = 'rgba(255,255,255,0.6)';
-    g.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
-    g.fillText(this.hint, lx, ly + 8 * dpr);
+    if (target && !(touch && this.legend)) {
+      const d = Math.hypot(target.x - sim.px, target.z - sim.pz);
+      g.font = canvasFont(13 * dpr, WEIGHT.head);
+      const max = 46;
+      const text = `${target.label.length > max ? `${target.label.slice(0, max - 2)}…` : target.label} · ${d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1)} km`}`;
+      const h = 40 * dpr;
+      card(pad, y, Math.min(W - 2 * pad, g.measureText(text).width + 52 * dpr), h);
+      drawWaypointPin(g, pad + 20 * dpr, y + h / 2 + 9 * dpr, 20 * dpr);
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillStyle = COLOR.warn;
+      g.fillText(text, pad + 36 * dpr, y + h / 2);
+    }
   }
 }

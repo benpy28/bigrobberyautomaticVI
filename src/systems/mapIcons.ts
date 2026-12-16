@@ -6,6 +6,8 @@
  *    and only the nearest of each kind, so the rim never fills up.
  *  - Everything further away is hidden: the full map (M) shows the whole city.
  */
+import { MAP_ICON } from '../ui/tokens';
+
 export type MapIconKind =
   | 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military'
   | 'tackle' | 'pawn' | 'fishmarket' | 'boutique' | 'den' | 'chop' | 'race' | 'heist';
@@ -42,25 +44,8 @@ export interface ShownPlace extends MapPlace {
 /** Metres beyond which a place is not on the minimap at all. */
 export const RIM_RANGE = 230;
 
-export const ICON_COLOR: Record<MapIconKind, string> = {
-  store: '#ff5fb8',
-  bank: '#ffd166',
-  gunstore: '#ff4b2b',
-  dealership: '#ffa200',
-  hospital: '#ffffff',
-  police: '#37b6ff',
-  home: '#7cff6b',
-  metro: '#18f0ff',
-  military: '#c9d36a',
-  tackle: '#4ea8de',
-  pawn: '#b5838d',
-  fishmarket: '#90e0ef',
-  boutique: '#f4a7ff',
-  den: '#9b5de5',
-  chop: '#8d99ae',
-  race: '#e9ecef',
-  heist: '#06d6a0',
-};
+/** Each kind's colour (the design tokens' map palette). */
+export const ICON_COLOR: Record<MapIconKind, string> = MAP_ICON;
 
 export const ICON_LABEL: Record<MapIconKind, string> = {
   store: 'Store / fuel',

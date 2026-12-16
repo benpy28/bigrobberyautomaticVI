@@ -11,17 +11,21 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
 - `npm run build` — `tsc --noEmit` + production build into `dist/`
 - `npx vitest run` / `npm test` — headless unit tests (Node, no WebGL)
 - URL params: `?seed=N` (city seed), `?autoplay` (skip menu), `?low` / `?high` / `?ultra` (graphics detail; also the
-  Settings menu (start / pause screen and the phone's Settings app; schema, defaults and validation pure in
+  Settings menu (title screen, pause menu and the gear on the phone's top bar; schema, defaults and validation pure in
   `src/systems/settings.ts`, saved in localStorage) picks the preset: low = no shadows/AA, 0.8x resolution, shorter
   view; ultra = see "Ultra graphics" below; `?phone` = the phone preset, see "Mobile"), `?time=0..1` (time of day, 0.5 =
   noon), `?weather=clear|fog|rain`
-- Settings menu tabs: Graphics (preset, render scale, view distance, shadows, AA, Ultra post toggles, FPS cap /
-  counter; rows marked "after a reload" need one), Camera & controls (sensitivities, invert Y, FOV, shake, stick
-  size), Keys (rebinding, keyboard only: `src/core/keymap.ts`, pure + `tests/keymap.test.ts`; the InputManager turns a
-  rebound key into the default code the game reads, a key in use swaps, HUD `<kbd>` prompts show the bound key; Esc,
-  Tab, digits and F keys are fixed; stored under `bra6-keys-v1`), Audio (mute, remembered and toggled by N; master /
-  effects / radio / ambience buses; the jukebox never changes your car radio's station), HUD, Content (blood Full / Reduced / Off: Off also hides
-  wounds and bullet holes on people; car holes stay). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
+- Settings menu (a `Screen` in the stack: one ✕ / Esc, the body scrolls; Q / E switch tabs) has five tabs, laid out
+  by `sectionLayout` (settings.ts, pure: `GROUPS`, each row's `group`; `tests/settings.test.ts` checks every visible
+  row shows exactly once): Graphics (preset, then Quality: render scale, view distance, shadows, AA; Ultra effects;
+  Performance: FPS cap / counter; rows marked "after a reload" need one), Controls (Camera: sensitivities, invert Y,
+  FOV, shake; Touch: stick size; Keys on desktop: rebinding, `src/core/keymap.ts`, pure + `tests/keymap.test.ts`; the
+  InputManager turns a rebound key into the default code the game reads, a key in use swaps, HUD `<kbd>` prompts show
+  the bound key; Esc, Tab, digits and F keys are fixed; stored under `bra6-keys-v1`; while it waits for a key the
+  menu `grabsKeys`), Audio (mute, remembered and toggled by N; master / effects / radio / ambience buses; the jukebox
+  never changes your car radio's station), Display (HUD: minimap, subtitles, place hints; Content: blood Full /
+  Reduced / Off: Off also hides wounds and bullet holes on people; car holes stay), Game (New save, behind a confirm;
+  the page stops saving before it reloads). Renderer-only. Console: `game.settings()` / `game.setSettings()`.
 - Pointer-lock mouse deltas go through `src/core/mouseFilter.ts` (drops the bogus jumps Chromium sends after a lock,
   focus or visibility change, and lone spikes far above recent motion).
 - Browser console: `window.game.sim` / `window.game.view` for debugging
@@ -140,8 +144,13 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
 - Left thumb: floating stick (rim = sprint; driving: steer, push well up/down = gas/brake). Right thumb: drag to look,
   FIRE (drag it to aim too), JUMP, AIM toggle, WEAPON (tap next / hold holster); driving: GAS, BRAKE, DRIFT, HORN,
   RADIO, Exit. F/E/T/G buttons appear only while the HUD prompt names that key (read from its `<kbd>` tags, labelled
-  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, phone apps (tap, tap again to
-  confirm, swipe) and the full map (drag, pinch, ✕) are tappable.
+  with the prompt's verb). Pause / map / phone / inventory beside the minimap. Shop and locker rows, the phone (tap an app or a tab; tap a
+  row, tap again to confirm; swipe sideways for tabs; on touch it is centred, full height and never scaled, 12 px text
+  floor, 44 px rows, back and ✕ in its top bar) and the full map (drag, pinch, ✕) are tappable (44 px rows; shop rows: tap selects, tap again buys; T at the locker opens the
+  inventory screen on the locker). Inventory screen on touch (`inventoryUi.ts`, pointer events
+  only, rule pure in `inventoryTap.ts` + `tests/inventoryTap.test.ts`): tap-tap: tap a thing, then a key (full or empty),
+  the Backpack or the Locker / Home stash column (lit up); lists swipe-scroll, a sideways drag still drags; fills the
+  safe area at 852x393. With a mouse a click on a full key still just selects it.
 - Graphics preset "Phone" (`src/render/mobilePreset.ts`): Low + pixel ratio 1.3 with an FPS governor (0.75-1.5).
   Auto-selected on touch devices unless a setting was saved; Ultra never auto-enables.
 - Boot breadcrumbs (`src/render/bootTrail.ts`, pure + tested; GPU tally `gpuTally.ts` while starting): every startup step
@@ -644,6 +653,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 
 Stores, gun stores and dealerships open their menu only after you talk to the clerk (T at the counter,
 gun away); walking off or drawing a gun closes it. With a gun out, E at a store counter is a robbery.
+The menu is the **shop screen** (`src/ui/shopScreen.ts`, stack id `shop`: pauses, frees the mouse; rules pure in
+`src/ui/shopModel.ts`, `tests/shopScreen.test.ts`): Buy / Sell tabs (Sell only where the clerk buys: pawn, fish
+market), rows with icon, price, weight and state ("Need $X more", "All keys taken / Too heavy / Backpack full: goes
+to your locker", already yours, wearing it), your cash and load in the header; wanted = "Closed to wanted
+customers", every row off. Arrows + Enter, 1-9 press that row of the tab (Q no longer pages), Left / Right tabs,
+click / tap selects and a second click / tap buys; buys of `CONFIRM_PRICE` ($1,000)+ and every car ask "Buy X for
+$Y?" first (Esc cancels the confirm, else closes). It buys through `sim.shopBuy(id)` (same rules as the digit path,
+which the sim keeps), Esc / ✕ calls `sim.closeShop()`; main.ts opens it when `sim.shopOpen` turns on.
 Shelves show the stock (store aisles and fridges, the gun wall and ammo shelf, clothes on rails).
 Clerks carry a little cash (looting one never gives items or guns). No clerk left alive (shot, fled for good): no
 robbery (`stepRobbery` says so; the till / safe loot spots still work).
@@ -662,10 +679,11 @@ drink, heal, put on armour: `sim.useFromPack`; kept if it would do nothing, e.g.
 Q cycles fists then each gun key. A new gun goes on the first free key (2..9, then 1) if it isn't too heavy, else
 into the locker. Stashes (no weight limit, duplicates kept): the locker, the same in every gun store (guns
 `player.locker`, items `player.lockerItems`), and home, the same in every home you own (`player.home`);
-`sim.stashHere()` is the one you're inside. The old locker menu still works (T at the locker, Q picks a gun, a
-number key puts it on that key / with nothing picked puts that key's gun away: `stashSlot` / `takeFromLocker`).
-Inventory screen (`inventoryUi.ts`): I or Tab (the phone's Bag app, a bag button on touch), pauses like the full
-map and frees the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
+`sim.stashHere()` is the one you're inside. T at the locker opens the inventory screen on the locker (main.ts sees
+`sim.lockerOpen` and calls `sim.closeLocker()`); the sim's old digit locker path (Q picks, a number key puts it on
+that key: `stashSlot` / `takeFromLocker`) is kept for tests. Inventory screen (`inventoryUi.ts`, on the `Screen`
+frame, stack id `inventory`, styles `src/ui/shops.css`, item kinds drawn with `KIND_ICON` icons): I or Tab (a bag button on touch, the pause menu, the shop's Inventory hint, opened over it), pauses and frees
+the mouse: backpack grid with weights, keys, the stash you're at; click or drag onto a key, into
 the stash or back, 1-9 puts the selection on that key, Use / Store / Take / Drop (a dropped gun lands at your
 feet). All changes go through `sim.inventoryOp` (also `PlayerAction` `inv`). Arrest confiscates every gun on your
 keys; the rest of the backpack and both stashes are safe; death keeps everything (only hot cash is lost). Saves:
@@ -744,9 +762,73 @@ map (`fullmap.ts`: pauses the game and lets the mouse go, drag pans, wheel zooms
 only when relevant. Menus, stats, the criminal record, jobs, bank and homes live in the phone (P); what you carry
 lives in the inventory screen (I / Tab).
 
+**The phone** (`src/systems/phone/`: `phone.ts` shell + one file per app; the registry `apps.ts` is pure,
+`tests/phoneApps.test.ts`): six apps on a 2 x 3 home screen, merged ones with tabs: Guide; Work (Gigs, Contacts =
+`contactRows`, Plans = `planRows`); Money (Bank, Homes); Record (Record with the reputation tier, Stats); News
+(Headlines, Loopr); Arcade (Rail Dash). No Bag (the inventory is I / Tab / the bag button) and no Settings app (the
+gear in the phone's top bar opens it). `OLD_APP_HOME` says where each of the 13 old apps went; name a place in the
+phone as "Phone > Work > Gigs" (`phonePath`): the test fails on any "Phone > X" path that isn't a real app / tab
+and on "<old app> app" in strings. Keys: home: arrows + Enter; in an app ↑↓ rows, Enter, ←→ tabs (← on the first
+tab: home), Backspace home, X cancels a gig, L likes. The tracked Contacts / Plans row is pinned on top
+(`pinTracked`). Styles `phone/phone.css` on the tokens. It stays LIVE (the game runs; the player's decision).
+
+**HUD layout** (`hud.ts` + `hud.css`; touch sizes in `touch.css`'s HUD block): every piece sits in a zone from
+`src/systems/hudLayout.ts` (pure; hud.ts writes the rects inline on resize / touch / wheel change).
+`tests/hudLayout.test.ts` checks no two zones meet, none meets a touch button (`TOUCH_SPOTS` / `CTX` mirror
+touch.css, the test reads the stylesheet), the notch or the home bar, at 1600x900, 1280x720, 852x393 (also with
+insets) and 734x343, on foot / at the wheel (shops, the locker and the inventory are screens, not HUD cards). Desktop: top-right = you vs the police (cash, "+$N
+hot", stars as drawn icons, one wanted word + hint (`wantedStatus`), escape bar, detection pills with icons + counts);
+notices on the left (max `MAX_NOTICES` 3, typed by `noticeKind`: info / money / police / error / radio / place,
+`NOTICE_LIFE` s on the HUD clock, then fade); objective (pin, up
+to 2 lines) and district name top centre, cash pop-ups under them; subtitle above the action prompt at the bottom
+centre (one panel style for objective, prompt, subtitle and notices; the prompt keeps plain `<kbd>` caps, which
+`touchUi` reads, and gets a bar while a hold is under way: `promptProgress`); minimap, health / armour (heart / shield
++ number, armour hidden at 0) and status icons bottom-left; weapon block bottom-right (key cap, name, "Unarmed" with
+fists, "9 / 15" rounds, a key strip only when it says something new: `weaponLine` / `weaponStrip` in `hudModel.ts`,
+tested) or the speedometer. Touch: minimap column top-left, status in 2-3 short rows top-right (shorter at the
+wheel), objective and notices (max 2) right of the system buttons, the district as a notice, subtitle + prompt
+between the thumbs, speedometer bottom centre, no weapon block (the WEAPON button names it); text >= 12 px.
+
+## UI foundation: tokens, icons, screens (`src/ui/`)
+
+- **Tokens** (`tokens.css`, imported before `style.css`; the same values in `tokens.ts` for canvas UIs, kept in step
+  by `tests/uiTokens.test.ts`, which also checks contrast, the 12 px floor and 44 px touch targets): colour ROLES
+  (`--text`/`-2`/`-3`, `--panel`/`-2`/`-3`, `--line`, `--accent` = brand / primary / active, `--accent-2` = info /
+  focus, `--money`, `--hot`, `--warn`, `--danger`, `--police`, `--on-accent`), type scale `--fs-xs..title` (smaller
+  steps under `body.touch`, never under 12 px), `--s1..s6` spacing, `--r-sm/md/lg/pill`, `--tap` (32 / 44 on touch),
+  `--safe-*` insets, one font (`--font-ui`; canvas: `canvasFont()`). Use these in new rules, not raw hex; the old
+  `--pink/--cyan/--gold/--font` now point at them.
+- **Controls** (`components.ts` + `screen.css`): `.ui-btn` (primary / secondary / danger / ghost / icon), `.ui-tabs`,
+  `.ui-row`, `.ui-kbd` (`keycap()` shows the bound key), one state set (hover, `:focus-visible`, `.is-selected`,
+  `.is-active`, `.is-disabled`). **Icons** (`icons.ts`): drawn SVG paths on a 24 grid in `currentColor`, `icon(name)`;
+  no emoji / unicode glyphs in new UI.
+- **Screens**: `Screen` (`screen.ts`): header (title, tabs, ✕), scrolling body, footer of key hints (`Hint`: keys +
+  label; with `run` it is a button, on touch a 44 px button without key caps; `touch: false` hides mouse-only ones).
+  Layout `'panel'` (centred card) or `'full'` (the content fills the screen, bars on top: the city map).
+  **Screen stack** (`screenStack.ts`, pure, `tests/screenStack.test.ts`; DOM in `screenHost.ts`, one capture-phase
+  keydown listener): a screen's key (its keymap action, so rebinds work) toggles it and opens it over another; Esc
+  closes the top one (none open: pause); closing one closes those above it. Per screen in `SCREEN_SPECS`: `pauses`,
+  `freesPointer`, `capture` (`'all'`: the game gets `screenFrame()` = an empty InputFrame and no keys; `'own'`: a
+  LIVE screen that takes only its `ownKeys`). Wired: the city map (full, pauses), the inventory and the shop (panels,
+  pause; `Screen.setTabs` for per-shop tabs; a view's `grabsKeys` lets the shop's Esc cancel a confirm) and the phone (live, does not pause:
+  the player's decision; its arrows / Enter / Backspace / X / L never reach the game; Esc on desktop, which drops the
+  pointer lock first, closes it instead of pausing; ✕ in its top bar). Opening the pause menu closes every
+  screen. Open / close screens through the host (`game.screens`), never show / hide directly.
+- **Menus** (step 2; styles `src/ui/menus.css`, screens in the `#menus` layer over the title): the **title screen**
+  (`#overlay`, stack id `title`, `stays`: Esc leaves it; only Settings / Controls open over it) is the logo, Play /
+  Continue, Settings, Controls (and Full screen on touch), no controls sheet. The **pause menu** (`pauseMenu.ts`, Esc /
+  the touch pause button; saves): Resume, then Map, Phone, Inventory, Settings, Controls, a one-line summary (cash,
+  stars or record tier, time, district: `menuText.ts` `pauseSummary`) and Title screen. Map / Settings / Controls / Inventory
+  open over it and Esc returns to it; Phone goes back to the game with the phone up (it is live; its key from the
+  pause menu does the same). The **Controls** screen (`helpScreen.ts`) is built from the live bindings on
+  every open (`helpSheet`: every bindable action once, with its bound key; touch: the thumbs and buttons) plus the
+  police tips; `tests/menuText.test.ts`. A view's `key()` returning false leaves the browser's own handling (Tab
+  focus, Enter on a button); arrows move the focus in menus (`focusStep`). Step 4: shops, the locker / stash and the inventory (see "Shops").
+
 ## Guide and waypoints
 
-- **Guide** (phone app, first on the home screen): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table
+- **Guide** (phone app, first on the home screen; other places in the phone are named by `phonePath`, e.g. "Phone >
+  Work > Gigs"): `src/systems/guide.ts` (pure, `tests/guide.test.ts`) is one table
   (`GUIDE`) of every activity and service in five groups (money, activities, shops & services, getting around,
   staying alive & the police): 1-4 plain lines each (keys, hours / requirements, risks) and either `where` (a query
   over the sim's own data: locations, dens, chop shops, race meets with "open now", heist targets, ATMs, diners,
@@ -763,7 +845,7 @@ lives in the inventory screen (I / Tab).
   (`trackedStep`: "Case the {name} ({district}): hang by the door, gun away", prep, "hold E at the safe"; ask the
   handler, then the contract is tracked by itself, then "collect at the den"; race hours...) and the pin follows
   the step; plain pings and places clear within `ARRIVE` 10 m, activity refs when the job is done or gone
-  (`waypointDone`). Contacts / Plans rows and Guide places show "TRACKING ✓" and "Enter: track it" / "Enter: stop
+  (`waypointDone`). Work > Contacts / Plans rows and Guide places show "TRACKING ✓" and "Enter: track it" / "Enter: stop
   tracking"; texts that offer a job say where to track it. `mapTarget` is what both maps mark: a tinted zone
   (`area`: casing reach, a contract's or order's search area while unseen) and a labelled pin (minimap: held on
   the rim). GPS (`src/systems/gps.ts`): A* on `city.traffic` to the target, recomputed when it moves 30 m or every
@@ -771,7 +853,9 @@ lives in the inventory screen (I / Tab).
 - **Full map** (M, pauses and frees the mouse): click / tap a symbol (tracks it, named after it) or any spot (a ping,
   "Your ping, {district}"); right-click pings too; click the pin again to clear. Legend rows (every `ICON_KINDS`
   kind: shops by counter kind, contract dens, chop shops, race meets, heist targets...) toggle that kind on the map
-  (remembered: `bra6-map-hidden`). Pointer-locked, a click acts on the centre cross (`input.consumeMousePress`).
+  (remembered: `bra6-map-hidden`; L shows / hides the legend card, C centres on you; touch rows 44 px). Pointer-locked, a
+  click acts on the centre cross (`input.consumeMousePress`). Every map colour (minimap, full map, symbols) is a
+  token: `MAP` / `MAP_ICON` in `tokens.ts` (`tests/mapicons.test.ts` fails on a colour literal in the map code).
 - **Place hints** (`guideHints.ts`, pure + tested): the first time you pass within `HINT_RANGE` of a kind of place,
   one notice line says what it is and points at the Guide; one per kind ever (`bra6-hints-seen`), at most one per
   `HINT_GAP` s, never while wanted. Settings > HUD > Place hints.
@@ -982,7 +1066,7 @@ Each runner hangs off `sim` (`contracts`, `chop`, `pickpocket`, `fence`, `street
 Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVITY_ID`, `spawnPedFrom` /
 `spawnVehicleFrom`: the main stream and ambient ids never shift), out of sight (`inView`), kept from despawn by
 `keepsPed` / `keepsVehicle`. Hooks: `activityObjective` (one line; `subtle` = minimap marker, no beam),
-`activityPrompt`, `activityTalk` (T), phone rows (`contactRows` -> Contacts, `planRows` -> Plans; Enter sends
+`activityPrompt`, `activityTalk` (T), phone rows (`contactRows` -> Work > Contacts, `planRows` -> Work > Plans; Enter sends
 `act:<verb>:<what>` to `activityAction`). Tests: `contracts`, `chopshop`, `pickpocket`, `fence`, `streetevents`,
 `races`, `heists`.
 - **Hit contracts** (`contracts.ts`): three handlers in three dens (bar, laundromat, pool hall), tiers 1-3 unlock by
@@ -995,7 +1079,7 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
   little (cooldown). Shut while wanted.
 - **Pickpocketing** (`pickpocket.ts`): from behind, sneaking (slow walk), hold E `PICK_TIME`; their eyes, a wary mark
   or a watching crowd and you're caught (`theft`). Stolen phones / watches go in the pack, hot `HOT_GOODS_TIME`.
-- **Fence** (`fence.ts`): call Silk from Contacts, meet out of sight a short walk off, T sells all stolen goods at 80%
+- **Fence** (`fence.ts`): call Silk from Work > Contacts, meet out of sight a short walk off, T sells all stolen goods at 80%
   (pawn shops 45%, never while hot, never jewellery). Gone if you're wanted.
 - **Street events** (`streetEvents.ts`): rare, one at a time, heard on the subtitle line: bag snatch (stop the thief:
   no assault; E the bag, T it back for a thank-you or keep it), hold-up (step in / face him down: a thank-you; ignored,
@@ -1007,11 +1091,11 @@ Rng stream (`city.seed ^ const`) and spawns from the activity id range (`ACTIVIT
   takes the pot (`racePot`). A patrol that sees the crowd (`CROWD_SEEN`, LOS) breaks it up: no stars, entry lost.
 - **Heists** (`heists.ts`): a jeweller's (boutique), the armoured-van depot (harbor warehouse), a club's back office.
   Case it (`casingRate`: on foot by the door or inside, gun away, no stars, not seen by a guard near the safe,
-  `CASE_TIME`) -> the Plans app shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
+  `CASE_TIME`) -> Phone > Work > Plans shows the plan and prep (drill, thermal charge, getaway car at a kerb; disguise kit
   from a store). Cased: 1 guard, reported only if seen; blind: 3 guards, the alarm at once; no tool: a slow locked
   safe. One `heist` crime per job (bank-job stars); the take is hot cash (+ fence-only jewellery). Cooldown two days.
   Cased = tracked by itself (`heist:N` waypoint), one step and one place per line (`trackedStep`): no tool: "phone
-  (P) > Plans > buy a drill or charge" (small pin on the safe, no beam); then "Go to the safe in the ..." (beam,
+  (P) > Work > Plans > buy a drill or charge" (small pin on the safe, no beam); then "Go to the safe in the ..." (beam,
   pin and GPS on the SAFE, the distance to the safe), inside "Safe: in the back office...", at it "hold E". Buying
   a tool tracks the nearest cased target; the safe open lets the pin go, and a getaway car bought for it becomes
   the next line ("Get to the getaway car", `fleeCar`) while the take is hot.

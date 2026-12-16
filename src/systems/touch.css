@@ -72,66 +72,63 @@ body.touch #game, #touch, body.touch .fullmap { touch-action: none; }
   align-items: center; justify-content: center; border-radius: 50%; font: 900 20px var(--font); color: #fff; background: rgba(11, 6, 24, 0.8);
   border: 2px solid #ff2fa8; pointer-events: auto; }
 
-/* ---- HUD on a small landscape screen: nothing under the thumbs, the notch or the home bar */
-body.touch .bottom-left { left: calc(var(--sl) + 10px); top: calc(var(--st) + 8px); bottom: auto; }
+/* ---- HUD on a small landscape screen: hud.ts places every zone from hudLayout.ts (clear of these buttons,
+   the notch and the home bar; tests/hudLayout.test.ts); these rules only size the content, never under 12 px */
 body.touch .minimap { width: calc(100px * var(--mm, 1)); height: calc(100px * var(--mm, 1)); }
-body.touch .bars { width: 100px; margin-top: 6px; }
-body.touch .bar { height: 7px; }
-body.touch .buffs { font-size: 11px; max-width: 150px; }
-body.touch .top-right { top: calc(var(--st) + 6px); right: calc(var(--sr) + 12px); }
-body.touch .cash { font-size: 22px; }
-body.touch .stars { font-size: 18px; }
-body.touch .wanted-text { font-size: 10px; letter-spacing: 1px; }
-body.touch .escape { width: 120px; }
-body.touch .detect { font-size: 11px; margin-top: 4px; }
-body.touch .feed { margin-top: 6px; }
-body.touch .toast { max-width: 250px; font-size: 12px; padding: 5px 9px; }
-body.touch .feed .toast:nth-last-child(n + 4) { display: none; }
-body.touch .objective { top: calc(var(--st) + 6px); font-size: 11px; max-width: 48vw; overflow: hidden; text-overflow: ellipsis; padding: 3px 10px; }
-body.touch .district { top: calc(var(--st) + 30px); font-size: 20px; }
+body.touch .hud-vitals { gap: 3px; }
+body.touch .bars { flex-direction: column; gap: 3px; }
+body.touch .vrow { gap: 4px; }
+body.touch .vrow .ui-icon { width: 12px; height: 12px; }
+body.touch .bar { height: 6px; }
+body.touch .vnum { min-width: 20px; font-size: 12px; }
+body.touch .buffs { gap: 2px 6px; font-size: 12px; }
+body.touch .si-l.word { display: none; }
+/* status: stars and cash on one row, then hot cash, the wanted word, the escape bar and the detection counts */
+body.touch .hud-status { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; align-items: center; gap: 2px 8px; }
+body.touch .st-top { flex-basis: 100%; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 7px; }
+body.touch .st-top .stars { order: 1; } body.touch .st-top .hot-cash { order: 2; } body.touch .st-top .cash { order: 3; }
+body.touch .cash { font-size: 20px; }
+body.touch .stars { margin: 0; gap: 1px; }
+body.touch .star .ui-icon { width: 14px; height: 14px; }
+body.touch .hot-cash { font-size: 13px; }
+body.touch .hot-cash small { font-size: 12px; letter-spacing: 0; text-transform: none; }
+body.touch .wanted { flex-direction: row; align-items: center; gap: 6px; }
+body.touch .wanted-text { font-size: 12px; letter-spacing: 1px; }
+body.touch .wanted-hint { display: none; }
+body.touch .escape { width: 56px; margin: 0; }
+body.touch .detect { flex-direction: row; margin: 0; gap: 4px; }
+body.touch .det { padding: 1px 7px 1px 5px; gap: 3px; font-size: 12px; }
+body.touch .det .ui-icon { width: 14px; height: 14px; }
+body.touch .det em { display: none; }
+/* text lines: 12-13 px, tighter panels */
+body.touch .hud-line, body.touch .subtitle, body.touch .notice { padding: 4px 9px; font-size: 13px; border-radius: 8px; }
+body.touch .notice { font-size: 12px; line-height: 1.25; }
+body.touch .notice > .ui-icon { width: 14px; height: 14px; }
+body.touch .objective .obj { font-size: 12px; padding: 3px 9px; }
+body.touch .objective .obj span { display: block; white-space: nowrap; text-overflow: ellipsis; }
+body.touch .objective .obj .ui-icon { width: 14px; height: 14px; }
+body.touch .subtitle { font-size: 12px; line-height: 1.25; }
+body.touch .subtitle .you { font-size: 12px; }
+body.touch .prompt { justify-content: flex-end; }
+body.touch .prompt .act { padding: 4px 10px; }
+body.touch .prompt kbd { min-width: 20px; height: 20px; padding: 0 5px; border-color: rgba(24, 240, 255, 0.8); }
+body.touch .cash-pop { font-size: 18px; }
+body.touch .cash-pop small { display: inline; margin-left: 6px; font-size: 12px; }
 body.touch .big { font-size: 46px; letter-spacing: 3px; }
-body.touch .cash-pop { font-size: 20px; }
-body.touch .popups { top: 16%; }
 body.touch .weapon { display: none !important; } /* the WEAPON button names it */
-body.touch .bottom-right { right: auto; left: 50%; bottom: calc(var(--sb) + 4px); transform: translateX(-50%); text-align: center; }
-body.touch .speedo .kmh { font-size: 30px; }
-body.touch .speedo .kmh small { font-size: 11px; }
+body.touch .speedo { text-align: center; }
+body.touch .speedo .kmh { font-size: 28px; }
+body.touch .speedo .kmh small { font-size: 12px; }
 body.touch .speedo .gear { font-size: 13px; }
-body.touch .speedo .vname { font-size: 10px; margin-bottom: 2px; }
-body.touch .vbar { width: 110px; margin: 3px auto 0; }
-body.touch .prompt { top: auto; bottom: calc(var(--sb) + 76px); font-size: 13px; padding: 5px 12px; max-width: 44vw; white-space: normal; text-align: center; }
-body.touch .prompt kbd { font-size: 10px; padding: 0 4px; border-color: rgba(24, 240, 255, 0.8); }
-body.touch .subtitle { bottom: calc(var(--sb) + 128px); max-width: 46vw; font-size: 12px; padding: 4px 10px; }
-body.touch .subtitle .you { font-size: 11px; }
+body.touch .speedo .vname { font-size: 12px; margin-bottom: 2px; }
+body.touch .speedo .vlbl { display: none; }
+body.touch .vstat { justify-content: center; margin-top: 2px; }
+body.touch .vstat .ui-icon { display: none; }
+body.touch .vbar { width: 110px; }
 body.touch .wicon { transform-origin: center; }
 
-/* shop and gun locker: tappable rows, clear of the stick at the bottom-left */
-body.touch .hud .shop { pointer-events: auto; left: calc(var(--sl) + 164px); top: calc(var(--st) + 8px); width: min(340px, 42vw); max-height: calc(100vh - var(--st) - 150px);
-  overflow-y: auto; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding: 8px 10px; }
-body.touch .shop-title { font-size: 16px; margin-bottom: 4px; }
-body.touch .shop .item { min-height: 34px; align-items: center; padding: 6px; font-size: 13px; }
-body.touch .shop .item:active { background: rgba(255, 47, 168, 0.35); }
-body.touch .shop .item em { font-size: 10px; }
-body.touch .shop .pager { padding: 8px; text-align: center; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 8px; }
 
-/* the phone: centred and scaled to the screen height, tap and swipe */
-body.touch .phone { pointer-events: auto; right: auto; left: 50%; top: 50%; bottom: auto; transform: translate(-50%, 80vh) scale(var(--phs, 0.8)); transition: transform 0.28s ease; }
-body.touch .phone.open { bottom: auto; transform: translate(-50%, -50%) scale(var(--phs, 0.8)); }
-body.touch .phone-hint { display: none; }
-.phone-touchbar { display: none; }
-body.touch .phone-touchbar { display: flex; justify-content: space-between; margin-top: 6px; }
-.phone-touchbar span { padding: 4px 14px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); font: 700 12px var(--font); color: #ddd; }
-
-/* start screen */
-.touch-help { display: none; }
-body.touch #overlay { padding: calc(var(--st) + 8px) calc(var(--sr) + 8px) calc(var(--sb) + 8px) calc(var(--sl) + 8px); }
-body.touch #overlay .panel { max-height: 100%; overflow-y: auto; padding: 14px 22px; }
-body.touch #overlay h1 { font-size: 30px; }
-body.touch #overlay h1 span { font-size: 24px; }
-body.touch #overlay .tag { font-size: 12px; margin: 4px 0 8px; }
-body.touch #overlay .controls, body.touch #overlay .tip { display: none; }
-body.touch .touch-help { display: block; font-size: 12px; line-height: 1.5; opacity: 0.85; }
-body.touch .touch-help b { color: #18f0ff; }
+/* start screen: src/ui/menus.css (body.touch rules there) */
 #rotate { display: none; }
 @media (orientation: portrait) {
   body.touch #rotate { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
@@ -139,19 +136,5 @@ body.touch .touch-help b { color: #18f0ff; }
 }
 .rot-phone { width: 46px; height: 80px; border: 4px solid #18f0ff; border-radius: 10px; animation: rot 2s ease-in-out infinite; }
 @keyframes rot { 40%, 100% { transform: rotate(-90deg); } }
-.phone .ph-touch { display: none !important; }
-body.touch .phone .ph-touch { display: inline-block !important; margin-top: 4px; padding: 2px 10px; border-radius: 999px; background: rgba(255, 51, 85, 0.5); color: #fff; }
 
-/* Start screen notes: the Ultra-on-a-phone warning and the full-screen how-to. */
-.gfx-warn, .fs-hint { margin: 6px auto 0; max-width: 460px; font-size: 12px; line-height: 1.45; color: #ffcf6a; }
-.gfx-warn.boot-line { margin-top: 2px; font-size: 11px; color: #ffb38a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fs-hint { color: #cfe9ff; }
-.fs-hint b { color: #18f0ff; }
-.fs-hint button { margin-top: 6px; }
-
-/* the inventory screen: tighter, finger-sized */
-body.touch .inv-panel { padding: 10px; gap: 6px; max-height: calc(100vh - var(--st) - var(--sb) - 12px); }
-body.touch .inv-key { height: 46px; }
-body.touch .inv-grid { max-height: 30vh; }
-body.touch .inv-acts button { padding: 8px 14px; }
-body.touch .inv-x { width: 40px; height: 40px; }
+/* (the inventory, the locker / home stash and the shops are screens: src/ui/shops.css) */
