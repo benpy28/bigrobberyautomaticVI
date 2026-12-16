@@ -277,21 +277,67 @@ float sh_f(vec3 p) { return sh_n(p) * 0.5 + sh_n(p * 2.03) * 0.25 + sh_n(p * 4.0
  * Object-space surface shader: `color` runs after the base colour is known (diffuseColor, vOP =
  * object position, vON = object normal) and may set sRough / sMetal (added to roughness/metalness).
  */
-function surface<M extends THREE.MeshStandardMaterial>(m: M, key: string, color: string, uniforms: Record<string, THREE.IUniform> = {}, decl = ''): M {
+function surface<M extends THREE.MeshStandardMaterial>(m: M, key: string, color: string, uniforms: Record<string, THREE.IUniform> = {}, decl = '', look = ''): M {
+  // `look` (clear-coated paint only): instanced (a batch of far copies, carBatch.ts) the colour, metalness,
+  // roughness, clear coat and grime come per instance (PAINT_LOOK), as the car paint's do.
+  const inst = look !== '';
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vOP;\nvarying vec3 vON;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOP = position;\nvON = objectNormal;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOP;\nvarying vec3 vON;' + (inst ? LOOK_VERT : ''))
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOP = position;\nvON = objectNormal;' + (inst ? LOOK_VERT_MAIN : ''));
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vOP;\nvarying vec3 vON;\n' + decl + NOISE)
-      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat sRough = 0.0;\nfloat sMetal = 0.0;\n' + color)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor + sRough, 0.12, 1.0);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = clamp(metalnessFactor + sMetal, 0.0, 1.0);');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vOP;\nvarying vec3 vON;\n' + (inst ? LOOK_FRAG : '') + decl + NOISE)
+      .replace('#include <color_fragment>', '#include <color_fragment>\nfloat sRough = 0.0;\nfloat sMetal = 0.0;\n' + (inst ? look : '') + color)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + (inst ? 'if ( pInst ) roughnessFactor = vPkD.y;\n' : '') + 'roughnessFactor = clamp(roughnessFactor + sRough, 0.12, 1.0);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n' + (inst ? 'if ( pInst ) metalnessFactor = vPkD.x;\n' : '') + 'metalnessFactor = clamp(metalnessFactor + sMetal, 0.0, 1.0);');
+    if (inst) s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_fragment>', LOOK_CLEARCOAT);
   };
   m.customProgramCacheKey = () => 'shd-' + key;
   return m;
 }
+
+/** Per-instance look (carBatch.ts `PAINT_LOOK`): A = colour, -; B = grime (as uGrime); D = metalness, roughness, clear coat, its roughness. */
+const LOOK_VERT = `
+varying vec4 vPkA;
+varying vec4 vPkB;
+varying vec4 vPkD;
+#ifdef USE_INSTANCING
+attribute vec4 iPaintA;
+attribute vec4 iPaintB;
+attribute vec4 iPaintD;
+#endif
+`;
+const LOOK_VERT_MAIN = `
+#ifdef USE_INSTANCING
+vPkA = iPaintA;
+vPkB = iPaintB;
+vPkD = iPaintD;
+#else
+vPkA = vec4( 0.0 );
+vPkB = vec4( 0.0 );
+vPkD = vec4( -1.0 );
+#endif
+`;
+const LOOK_FRAG = `
+varying vec4 vPkA;
+varying vec4 vPkB;
+varying vec4 vPkD;
+`;
+const LOOK_CLEARCOAT = `#include <lights_physical_fragment>
+#ifdef USE_CLEARCOAT
+if ( pInst ) {
+  material.clearcoat = saturate( vPkD.z );
+  material.clearcoatRoughness = min( max( vPkD.w, 0.045 ) + geometryRoughness, 1.0 );
+}
+#endif
+`;
+/** The grime look of an instanced paint: colour and grime per instance (`kGrime` in place of `uGrime`). */
+const PAINT_LOOK_GRIME = `
+bool pInst = vPkD.x >= 0.0;
+if ( pInst ) diffuseColor.rgb = vPkA.rgb;
+vec4 kGrime = pInst ? vPkB : uGrime;
+`;
 
 /** Road/sea grime: darker and rougher low down and in blotches. */
 const GRIME = (amount: number, yLow: number, yHigh: number, scale = 3.0) => `
@@ -347,9 +393,14 @@ function pbr(color: number, rough: number, metal = 0, grime = 0, lo = 0.1, hi = 
 
 /** Clear-coated paint (bike tanks, buggy cage, boat graphics). */
 function paint(color: number, grime = 0.25, metal = 0.25, side: THREE.Side = THREE.FrontSide): THREE.MeshPhysicalMaterial {
-  return cached(`paint|${color}|${grime}|${metal}|${side}`, () =>
-    surface(new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: metal, clearcoat: 1, clearcoatRoughness: 0.14, side }), 'paintGrime', GRIME_U, grimeU(grime, 0.15, 0.7, 4), GRIME_DECL),
-  );
+  return cached(`paint|${color}|${grime}|${metal}|${side}`, () => {
+    const m = surface(new THREE.MeshPhysicalMaterial({ color, roughness: 0.32, metalness: metal, clearcoat: 1, clearcoatRoughness: 0.14, side }), 'paintGrime', GRIME_U.replaceAll('uGrime', 'kGrime'), grimeU(grime, 0.15, 0.7, 4), GRIME_DECL, PAINT_LOOK_GRIME);
+    // Far copies (carBatch.ts): every colour, metalness and grime of it shares a batch, the look per instance
+    // (slots as the car paint's: A.w unused, B = uGrime, C unused).
+    m.userData.paintLook = [0, grime, 0.15, 0.7, 4, 0, 0, 0, 0, 0];
+    m.userData.batchFamily = `shd-paintGrime|${side}`;
+    return m;
+  });
 }
 
 const CHROME = () => pbr(0xe8e8e8, 0.13, 1);

@@ -397,9 +397,24 @@ varying float vWinB;
 varying vec3 vUpV;
 varying vec3 vFwdV;
 varying vec3 vSideV;
+varying vec4 vPkA;
+varying vec4 vPkB;
+varying vec4 vPkC;
+varying vec4 vPkD;
+#ifdef USE_INSTANCING
+// A far copy drawn instanced across cars (carBatch.ts): each car's paint look (PAINT_LOOK).
+attribute vec4 iPaintA;
+attribute vec4 iPaintB;
+attribute vec4 iPaintC;
+attribute vec4 iPaintD;
+#endif
 `;
 
 const PAINT_FRAG_PARS = /* glsl */ `
+varying vec4 vPkA;
+varying vec4 vPkB;
+varying vec4 vPkC;
+varying vec4 vPkD;
 varying vec3 vBP;
 varying vec3 vBN;
 varying float vWinA;
@@ -440,6 +455,14 @@ float gapLine( float d, float w ) {
 `;
 
 const PAINT_COLOR = /* glsl */ `
+// Instanced (a batch of far cars): this car's look comes per instance, else from the uniforms.
+bool pInst = vPkD.x >= 0.0;
+if ( pInst ) diffuseColor.rgb = vPkA.rgb;
+float kDirt = pInst ? vPkA.w : uDirt;
+vec4 kWear = pInst ? vPkB : uWear;
+float kFlake = pInst ? step( 1.5, vPkC.w ) : uWear2.w;
+vec4 kWear2 = pInst ? vec4( vPkC.xyz, kFlake ) : uWear2;
+float kChrome = pInst ? step( 0.5, vPkC.w - 2.0 * kFlake ) : uFrame.z;
 float pGap = 0.0;
 float pDirt = 0.0;
 float pFrame = 0.0;
@@ -514,9 +537,9 @@ if ( vWin > 0.0 ) discard;
   arch = ( 1.0 - smoothstep( uArch.z, uArch.z + 0.22 + 0.1 * n2, da ) ) * smoothstep( 0.6, 0.9, abs( vBN.x ) );
   float tail = ( 1.0 - smoothstep( -0.4, -0.7, -vBN.z ) * 0.0 ) * smoothstep( -0.45, -0.8, vBN.z ) * ( 1.0 - smoothstep( uBody.y, uBody.z, bp.y ) );
   float streak = smoothstep( 0.35, 0.8, vnoise( bp * vec3( 30.0, 1.5, 30.0 ) ) ) * ( 1.0 - smoothstep( uBody.y, uBody.z + 0.2, bp.y ) );
-  pDirt = clamp( uDirt * ( low * ( 0.55 + 0.45 * n2 ) + arch * 0.8 + tail * 0.6 + streak * 0.25 ), 0.0, 0.92 );
+  pDirt = clamp( kDirt * ( low * ( 0.55 + 0.45 * n2 ) + arch * 0.8 + tail * 0.6 + streak * 0.25 ), 0.0, 0.92 );
   // Sun-faded paint on old cars: chalky and flat, worst on the roof and bonnet.
-  pFade = uWear.w * ( 0.5 + 0.5 * top ) * ( 0.7 + 0.6 * vnoise( bp * 2.3 ) );
+  pFade = kWear.w * ( 0.5 + 0.5 * top ) * ( 0.7 + 0.6 * vnoise( bp * 2.3 ) );
   float lum = dot( diffuseColor.rgb, vec3( 0.3, 0.59, 0.11 ) );
   diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( lum ), vec3( 0.32 ), 0.35 ), clamp( pFade * 0.75, 0.0, 0.8 ) );
   diffuseColor.rgb = mix( diffuseColor.rgb, uDirtCol, pDirt );
@@ -525,25 +548,25 @@ if ( vWin > 0.0 ) discard;
   float dLow = 1.0 - smoothstep( uBody.y + 0.05, uBody.z - 0.05 + 0.12 * dn, bp.y );
   float dTail = smoothstep( -0.3, -0.75, vBN.z );
   float dTop = top * ( 0.3 + 0.7 * vnoise( bp * vec3( 4.0, 4.0, 2.5 ) + 5.0 ) );
-  float pDust = clamp( uWear.x * ( dLow * ( 0.45 + 0.55 * dn ) + dTail * ( 0.35 + 0.4 * n2 ) + dTop * 0.45 ), 0.0, 0.75 ) * ( 1.0 - pDirt );
+  float pDust = clamp( kWear.x * ( dLow * ( 0.45 + 0.55 * dn ) + dTail * ( 0.35 + 0.4 * n2 ) + dTop * 0.45 ), 0.0, 0.75 ) * ( 1.0 - pDirt );
   diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.27, 0.24, 0.2 ), pDust );
   // Squashed insects on the nose.
   float fr = smoothstep( 0.4, 0.8, vBN.z ) * smoothstep( uBody.w - 0.7, uBody.w - 0.15, bp.z );
   float bug = smoothstep( 0.78, 0.88, vnoise( bp * 85.0 ) ) * smoothstep( 0.35, 0.65, vnoise( bp * 7.0 + 3.0 ) );
-  float pBug = uWear.y * fr * bug;
+  float pBug = kWear.y * fr * bug;
   diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.03, 0.028, 0.012 ), pBug * 0.9 );
   // Scuffed bumper corners: scratched-through clear coat and rubber marks; door-edge hairlines.
   float corner = smoothstep( uBody.w - 0.5, uBody.w - 0.12, abs( bp.z ) ) * smoothstep( uBody.x - 0.4, uBody.x - 0.08, ax ) * ( 1.0 - smoothstep( uBump.x + 0.02, uBump.x + 0.22, bp.y ) );
   float hair = smoothstep( 0.8, 0.86, vnoise( vec3( bp.y * 320.0, bp.z * 9.0 + bp.x * 9.0, bp.x * 3.0 ) ) );
   float scr = hair * smoothstep( 0.4, 0.7, vnoise( bp * 11.0 + 1.7 ) );
   float scuff = smoothstep( 0.55, 0.72, vnoise( bp * vec3( 16.0, 30.0, 16.0 ) + 7.0 ) );
-  float pScr = uWear.z * corner * max( scr, scuff * 0.7 );
-  float pLine = uWear.z * 0.5 * side * hair * smoothstep( 0.62, 0.75, vnoise( bp * 4.0 + 11.0 ) ) * step( uSeam2.x + 0.1, bp.y ) * step( bp.y, uSeam2.z - 0.08 );
+  float pScr = kWear.z * corner * max( scr, scuff * 0.7 );
+  float pLine = kWear.z * 0.5 * side * hair * smoothstep( 0.62, 0.75, vnoise( bp * 4.0 + 11.0 ) ) * step( uSeam2.x + 0.1, bp.y ) * step( bp.y, uSeam2.z - 0.08 );
   diffuseColor.rgb = mix( diffuseColor.rgb, scuff > scr ? vec3( 0.04 ) : diffuseColor.rgb * 0.4 + vec3( 0.28 ), max( pScr, pLine ) );
   // A bird's visit on the roof or bonnet.
   float pBird = 0.0;
-  if ( uWear2.z > 0.5 ) {
-    vec2 q = vec2( bp.x - uWear2.x, bp.z - uWear2.y );
+  if ( kWear2.z > 0.5 ) {
+    vec2 q = vec2( bp.x - kWear2.x, bp.z - kWear2.y );
     float r = length( q * vec2( 1.0, 0.75 ) ) + 0.02 * vnoise( bp * 45.0 );
     float r2 = length( q - vec2( 0.09, -0.06 ) ) + 0.01 * vnoise( bp * 60.0 );
     pBird = max( 1.0 - smoothstep( 0.03, 0.04, r ), 1.0 - smoothstep( 0.012, 0.018, r2 ) ) * smoothstep( 0.4, 0.7, vBN.y );
@@ -554,7 +577,7 @@ if ( vWin > 0.0 ) discard;
   // Window surrounds: a black (or chrome) frame round every pane.
   float fw = max( fwidth( vWin ), 1e-5 );
   pFrame = clamp( ( vWin + uFrame.x ) / fw + 0.5, 0.0, 1.0 );
-  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( uFrame.z > 0.5 ? 0.8 : 0.012 ), pFrame );
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( kChrome > 0.5 ? 0.8 : 0.012 ), pFrame );
   pDirt *= 1.0 - pFrame;
 }
 `;
@@ -598,7 +621,7 @@ vec3 pShapeD = vec3( 0.0 );
     pShapeD += vUpV * 0.35 * rl * endF * ( 1.0 - smoothstep( 0.5, 0.75, vBN.y ) );
     normal = normalize( normal + pShapeD );
   }
-  if ( uWear2.w > 0.5 ) {
+  if ( kWear2.w > 0.5 ) {
     // Metallic flake: tiny tilted mirrors in the base coat, under the clear coat.
     float fp = length( fwidth( vBP ) );
     float kf = 1.0 - smoothstep( 0.0004, 0.0018, fp );
@@ -608,6 +631,15 @@ vec3 pShapeD = vec3( 0.0 );
   }
 }
 `;
+
+/** One number per kind template's paint layout (a kind rebuilt gets a new one: its paints never batch with the old). */
+const infoIds = new WeakMap<PaintInfo, number>();
+let infoNext = 1;
+function infoSerial(info: PaintInfo): number {
+  let n = infoIds.get(info);
+  if (n === undefined) infoIds.set(info, (n = infoNext++));
+  return n;
+}
 
 function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THREE.Texture | null, finish: 'metal' | 'solid' | 'matte', look: Look): THREE.MeshPhysicalMaterial {
   const key = `${kind}|${color}|${finish}|${look.wear}|${look.chrome ? 1 : 0}`;
@@ -648,12 +680,12 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader
       .replace('void main() {', PAINT_VERT + 'void main() {')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nmat3 pNM = normalMatrix;\n#ifdef USE_INSTANCING\npNM = normalMatrix * mat3( instanceMatrix );\n#endif\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;\nvUpV = normalize( pNM * vec3( 0.0, 1.0, 0.0 ) );\nvFwdV = normalize( pNM * vec3( 0.0, 0.0, 1.0 ) );\nvSideV = normalize( pNM * vec3( 1.0, 0.0, 0.0 ) );');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nmat3 pNM = normalMatrix;\n#ifdef USE_INSTANCING\npNM = normalMatrix * mat3( instanceMatrix );\n#endif\nvBP = bodyPos;\nvBN = bodyN;\nvWinA = win;\nvWinB = win2;\nvUpV = normalize( pNM * vec3( 0.0, 1.0, 0.0 ) );\nvFwdV = normalize( pNM * vec3( 0.0, 0.0, 1.0 ) );\nvSideV = normalize( pNM * vec3( 1.0, 0.0, 0.0 ) );\n#ifdef USE_INSTANCING\nvPkA = iPaintA;\nvPkB = iPaintB;\nvPkC = iPaintC;\nvPkD = iPaintD;\n#else\nvPkA = vec4( 0.0 );\nvPkB = vec4( 0.0 );\nvPkC = vec4( 0.0 );\nvPkD = vec4( -1.0 );\n#endif');
     sh.fragmentShader = sh.fragmentShader
       .replace('void main() {', PAINT_FRAG_PARS + 'void main() {')
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + PAINT_COLOR)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix( roughnessFactor, 0.9, max( pDirt, pGap ) );\nroughnessFactor = mix( roughnessFactor, 0.78, pWear );')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - max( max( pDirt, pGap ), pWear );\nmetalnessFactor = mix( metalnessFactor, uFrame.z, pFrame );\nroughnessFactor = mix( roughnessFactor, uFrame.z > 0.5 ? 0.14 : 0.25, pFrame );')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif ( pInst ) roughnessFactor = vPkD.y;\nroughnessFactor = mix( roughnessFactor, 0.9, max( pDirt, pGap ) );\nroughnessFactor = mix( roughnessFactor, 0.78, pWear );')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nif ( pInst ) metalnessFactor = vPkD.x;\nmetalnessFactor *= 1.0 - max( max( pDirt, pGap ), pWear );\nmetalnessFactor = mix( metalnessFactor, kChrome, pFrame );\nroughnessFactor = mix( roughnessFactor, kChrome > 0.5 ? 0.14 : 0.25, pFrame );')
       .replace(
         '#include <clearcoat_normal_fragment_begin>',
         `#include <clearcoat_normal_fragment_begin>
@@ -670,10 +702,15 @@ function paintMaterial(kind: string, color: number, info: PaintInfo, livery: THR
         #endif`,
       )
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + PAINT_SHAPE)
-      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat *= 1.0 - max( max( pDirt * 0.85, pGap ), max( pWear * 0.9, pFade * 0.7 ) );\nmaterial.clearcoatRoughness = mix( material.clearcoatRoughness, 0.45, pFade );')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nif ( pInst ) {\n  material.clearcoat = saturate( vPkD.z );\n  material.clearcoatRoughness = min( max( vPkD.w, 0.045 ) + geometryRoughness, 1.0 );\n}\n#endif\nmaterial.clearcoat *= 1.0 - max( max( pDirt * 0.85, pGap ), max( pWear * 0.9, pFade * 0.7 ) );\nmaterial.clearcoatRoughness = mix( material.clearcoatRoughness, 0.45, pFade );')
       .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\n' + GROUND_GLSL);
   };
   m.customProgramCacheKey = () => 'carpaint';
+  // Far copies drawn instanced (carBatch.ts): what differs between this kind's paints (colour, finish,
+  // wear, chrome) goes per instance (PAINT_LOOK), so all of them share one batch per kind. Plain numbers:
+  // a clone (dentPaint) carries them.
+  m.userData.paintLook = [dirt, look.dust, look.bugs, look.scratch, look.fade, look.bird[0], look.bird[1], look.bird[2], look.chrome ? 1 : 0, finish === 'metal' ? 1 : 0];
+  m.userData.batchFamily = `carpaint|${kind}|${infoSerial(info)}`;
   paintCache.set(key, m);
   return m;
 }
@@ -3378,6 +3415,8 @@ export function dentPaint(base: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalM
       .replace('#include <project_vertex>', DENT_VERT + '#include <project_vertex>');
   };
   m.customProgramCacheKey = () => 'carpaint-dent';
+  // (its dents are its own uniforms: never batched with the kind's other paints; its look still goes per instance)
+  delete m.userData.batchFamily;
   return m;
 }
 

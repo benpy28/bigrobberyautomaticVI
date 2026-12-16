@@ -24,12 +24,12 @@ beforeAll(async () => {
 });
 
 /** A merged far copy of a car of `kind`, as the renderer holds it. */
-function farCar(kind: 'hatch' | 'sedan', color: number, level = 2) {
+function farCar(kind: 'hatch' | 'sedan' | 'bike' | 'scooter', color: number, level = 2, parked = true) {
   const spec = SPECS[kind];
   const m = buildVehicle(spec, color, true);
   const st = L.newLodState();
   L.lodFrame();
-  expect(L.applyLod(spec, m, st, level, false, true)).toBe(true);
+  expect(L.applyLod(spec, m, st, level, false, parked)).toBe(true);
   return { m, st, meshes: [...st.proxyMeshes, ...st.lampMeshes] };
 }
 
@@ -135,6 +135,160 @@ describe('instanced far cars (carBatch.ts)', () => {
     }
     expect(total).toBe(shown * 20);
     expect(most).toBeGreaterThan(8); // past the first capacity (8)
+  });
+
+  it('one paint batch per kind: colours, finishes and wear go per instance (PAINT_LOOK)', () => {
+    B.clearInstancedPrograms();
+    const colors = SPECS.sedan.colors;
+    const cars = Array.from({ length: 24 }, (_, i) => farCar('sedan', colors[i % colors.length]));
+    const same = Array.from({ length: 3 }, () => farCar('sedan', colors[0]));
+    for (const p of L.lodInstancedProbes([])) B.noteInstancedProgram(p.userData.instSig as string);
+    const paints = new Set(cars.map((c) => c.m.paint[0].material as THREE.MeshPhysicalMaterial));
+    // (more than one look among them, or the test proves nothing)
+    expect(paints.size).toBeGreaterThan(3);
+    expect(new Set([...paints].map((m) => m.metalness)).size).toBeGreaterThan(1);
+    const cb = new B.CarBatcher();
+    const mats = cars.map((_, i) => new THREE.Matrix4().makeTranslation(i * 9, 0, 0));
+    cb.begin();
+    cars.forEach((car, i) => cb.addCar(car.meshes, mats[i].elements));
+    cb.commit();
+    const many = cb.size;
+    // As many draws as three cars of one colour (other per-car looks, trim and rims, may add a few).
+    const one = new B.CarBatcher();
+    one.begin();
+    same.forEach((car, i) => one.addCar(car.meshes, mats[i].elements));
+    one.commit();
+    const paintBatches = (cb.group.children as THREE.InstancedMesh[]).filter((im) => im.visible && im.geometry.attributes.iPaintA);
+    const paintSlots = cars[0].meshes.filter((m) => m.visible && B.hasPaintLook(m.material as THREE.Material)).length;
+    expect(paintSlots).toBeGreaterThan(0);
+    expect(paintBatches.length).toBe(paintSlots);
+    expect(many).toBeLessThanOrEqual(one.size + 4);
+    // Each instance carries its own car's look, in the order the cars went in.
+    for (const im of paintBatches) {
+      expect(im.count).toBe(cars.length);
+      const a = im.geometry.attributes.iPaintA as THREE.InterleavedBufferAttribute;
+      const d = im.geometry.attributes.iPaintD as THREE.InterleavedBufferAttribute;
+      const c = im.geometry.attributes.iPaintC as THREE.InterleavedBufferAttribute;
+      cars.forEach((car, i) => {
+        const pm = car.m.paint[0].material as THREE.MeshPhysicalMaterial;
+        const look = pm.userData.paintLook as number[];
+        expect([a.getX(i), a.getY(i), a.getZ(i)]).toEqual([pm.color.r, pm.color.g, pm.color.b].map(Math.fround));
+        expect(a.getW(i)).toBe(Math.fround(look[0]));
+        expect([d.getX(i), d.getY(i), d.getZ(i), d.getW(i)]).toEqual([pm.metalness, pm.roughness, pm.clearcoat, pm.clearcoatRoughness].map(Math.fround));
+        expect(c.getW(i)).toBe(look[8] + 2 * look[9]);
+        const got = new THREE.Matrix4();
+        im.getMatrixAt(i, got);
+        expect(got.elements[12]).toBe(i * 9);
+      });
+    }
+    // Nothing changed: nothing re-sent.
+    const v = paintBatches.map((im) => (im.geometry.attributes.iPaintA as THREE.InterleavedBufferAttribute).data.version);
+    cb.begin();
+    cars.forEach((car, i) => cb.addCar(car.meshes, mats[i].elements));
+    cb.commit();
+    expect(paintBatches.map((im) => (im.geometry.attributes.iPaintA as THREE.InterleavedBufferAttribute).data.version)).toEqual(v);
+  });
+
+  it('paint batches are per kind, and a dented paint (its own dent uniforms) keeps a batch of its own', async () => {
+    const { dentPaint } = await import('../src/render/vehicleHD');
+    B.clearInstancedPrograms();
+    const s1 = farCar('sedan', SPECS.sedan.colors[0]);
+    const s2 = farCar('sedan', SPECS.sedan.colors[1]);
+    const h = farCar('hatch', SPECS.hatch.colors[0]);
+    const d = farCar('sedan', SPECS.sedan.colors[2]);
+    const base = d.m.paint[0].material as THREE.MeshPhysicalMaterial;
+    const dented = dentPaint(base);
+    expect(dented.userData.paintLook).toEqual(base.userData.paintLook);
+    expect(dented.userData.batchFamily).toBeUndefined();
+    for (const pm of d.meshes) if (pm.material === base) pm.material = dented;
+    for (const p of L.lodInstancedProbes([dented])) B.noteInstancedProgram(p.userData.instSig as string);
+    const cb = new B.CarBatcher();
+    cb.begin();
+    [s1, s2, h, d].forEach((car, i) => cb.addCar(car.meshes, new THREE.Matrix4().makeTranslation(i * 9, 0, 0).elements));
+    cb.commit();
+    const paint = (cb.group.children as THREE.InstancedMesh[]).filter((im) => im.visible && im.geometry.attributes.iPaintA);
+    // sedan (both colours), hatch, the dented sedan
+    expect(paint.map((im) => im.count).sort()).toEqual([1, 1, 2]);
+  });
+
+  it('drops an idle batch that shares its template buffers without touching them', () => {
+    B.clearInstancedPrograms();
+    const car = farCar('sedan', SPECS.sedan.colors[0]);
+    for (const p of L.lodInstancedProbes([])) B.noteInstancedProgram(p.userData.instSig as string);
+    const cb = new B.CarBatcher();
+    cb.begin();
+    cb.addCar(car.meshes, new THREE.Matrix4().elements);
+    cb.commit();
+    const shared = (cb.group.children as THREE.InstancedMesh[]).filter((im) => im.geometry.attributes.iPaintA || im.geometry.attributes.gcar);
+    expect(shared.length).toBeGreaterThan(0);
+    const bases = car.meshes.filter((m) => m.visible && (m.userData.lodBase as THREE.BufferGeometry).attributes.position).map((m) => m.userData.lodBase as THREE.BufferGeometry);
+    const before = bases.map((g) => Object.keys(g.attributes).length);
+    let disposedBase = 0;
+    for (const g of bases) g.addEventListener('dispose', () => disposedBase++);
+    for (let f = 0; f < 1805; f++) {
+      cb.begin();
+      cb.commit();
+    }
+    expect(cb.group.children.length).toBe(0);
+    for (const im of shared) expect(Object.keys(im.geometry.attributes).every((n) => n === 'gcar' || n.startsWith('iPaint'))).toBe(true);
+    expect(bases.map((g) => Object.keys(g.attributes).length)).toEqual(before);
+    expect(disposedBase).toBe(0);
+  });
+
+  it('motorbikes: their clear-coated paint in every colour shares a batch too', () => {
+    B.clearInstancedPrograms();
+    const bikes = SPECS.bike.colors.map((c) => farCar('bike', c));
+    for (const p of L.lodInstancedProbes([])) B.noteInstancedProgram(p.userData.instSig as string);
+    const paints = new Set(bikes.map((b) => b.m.paint[0].material as THREE.Material));
+    expect(paints.size).toBe(SPECS.bike.colors.length);
+    for (const m of paints) expect(B.hasPaintLook(m)).toBe(true);
+    const cb = new B.CarBatcher();
+    cb.begin();
+    bikes.forEach((b, i) => cb.addCar(b.meshes, new THREE.Matrix4().makeTranslation(i * 9, 0, 0).elements));
+    cb.commit();
+    const paint = (cb.group.children as THREE.InstancedMesh[]).filter((im) => im.visible && im.geometry.attributes.iPaintA);
+    expect(paint.length).toBeGreaterThan(0);
+    for (const im of paint) expect(im.count).toBe(bikes.length);
+    // Every bike shows the same parts: as many draws as one bike.
+    const one = new B.CarBatcher();
+    one.begin();
+    one.addCar(bikes[0].meshes, new THREE.Matrix4().elements);
+    one.commit();
+    expect(cb.size).toBe(one.size);
+  });
+
+  it('main pass and shadows batch apart: one main draw per part whatever its car casts', async () => {
+    const { SHADOW_ONLY_LAYER, SHADOW_ONLY_NEAR_LAYER } = await import('../src/render/portalCull');
+    B.clearInstancedPrograms();
+    const c = SPECS.sedan.colors[0];
+    // a moving car at the middle level (casts into both cascades), a parked one (near cascade only), a far one (none)
+    const cars = [farCar('sedan', c, 1, false), farCar('sedan', c, 1, true), farCar('sedan', c, 2, false)];
+    for (const p of L.lodInstancedProbes([])) B.noteInstancedProgram(p.userData.instSig as string);
+    const cb = new B.CarBatcher();
+    cb.begin();
+    cars.forEach((car, i) => cb.addCar(car.meshes, new THREE.Matrix4().makeTranslation(i * 9, 0, 0).elements));
+    cb.commit();
+    const shown = (car: (typeof cars)[number]) => car.meshes.filter((m) => m.visible);
+    const live = (cb.group.children as THREE.InstancedMesh[]).filter((im) => im.visible);
+    const main = live.filter((im) => !im.castShadow);
+    const shadow = live.filter((im) => im.castShadow);
+    // Main pass: every shown part once per car, on the view's layer, no part split by how it casts.
+    for (const im of main) expect(im.layers.mask).toBe(1);
+    expect(main.reduce((a, im) => a + im.count, 0)).toBe(cars.reduce((a, car) => a + shown(car).length, 0));
+    const parts = new Set(cars.flatMap((car) => shown(car).map((m) => m.userData.lodBase as THREE.BufferGeometry)));
+    expect(main.length).toBeLessThanOrEqual(parts.size);
+    expect(cb.size).toBe(main.length);
+    // Shadows: exactly the casting parts, into the cascades their layer casts into; never in the main pass.
+    const castMid = shown(cars[0]).filter((m) => m.castShadow).length;
+    const castParked = shown(cars[1]).filter((m) => m.castShadow).length;
+    expect(castMid).toBeGreaterThan(0);
+    expect(shown(cars[2]).filter((m) => m.castShadow).length).toBe(0);
+    const on = (layer: number) => shadow.filter((im) => im.layers.mask === 1 << layer).reduce((a, im) => a + im.count, 0);
+    expect(on(SHADOW_ONLY_LAYER)).toBe(castMid);
+    expect(on(SHADOW_ONLY_NEAR_LAYER)).toBe(castParked);
+    expect(on(SHADOW_ONLY_LAYER) + on(SHADOW_ONLY_NEAR_LAYER)).toBe(shadow.reduce((a, im) => a + im.count, 0));
+    expect(cb.shadowSize).toBe(shadow.length);
+    for (const im of shadow) expect(im.receiveShadow).toBe(false);
   });
 
   it('draws with a view of the material: own identity for three.js, settings read through', () => {

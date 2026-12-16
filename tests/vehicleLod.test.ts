@@ -316,3 +316,65 @@ describe('wheels on the merged far copy', () => {
     }
   });
 });
+
+describe('paint looks for the instanced far copies (carBatch.ts)', () => {
+  it("a kind's paints share a batch family; each carries its look; the probe is laid out as the batch", async () => {
+    const B = await import('../src/render/carBatch');
+    const fam = (k: VehicleKind, c: number) => {
+      const pm = buildVehicle(SPECS[k], c, true).paint[0].material as import('three').MeshPhysicalMaterial;
+      return pm;
+    };
+    const a = fam('sedan', SPECS.sedan.colors[0]);
+    const b = fam('sedan', SPECS.sedan.colors[1]);
+    const h = fam('hatch', SPECS.hatch.colors[0]);
+    expect(a).not.toBe(b);
+    expect(a.userData.batchFamily).toBe(b.userData.batchFamily);
+    expect(h.userData.batchFamily).not.toBe(a.userData.batchFamily);
+    // Same program: only values differ (a family member compiles nothing new).
+    expect(a.customProgramCacheKey()).toBe(b.customProgramCacheKey());
+    expect(B.hasPaintLook(a)).toBe(true);
+    expect((a.userData.paintLook as number[]).length).toBe(10);
+    // The paint probes carry the per-instance look attributes, filled from their material.
+    const probes = L.lodInstancedProbes([]).filter((p) => B.hasPaintLook(p.material as import('three').Material));
+    expect(probes.length).toBeGreaterThan(0);
+    for (const p of probes) {
+      for (const n of B.PAINT_LOOK) expect(p.geometry.attributes[n]).toBeTruthy();
+      const pa = p.geometry.attributes.iPaintA as import('three').InterleavedBufferAttribute;
+      const mt = p.material as import('three').MeshPhysicalMaterial;
+      expect(pa.getX(0)).toBe(Math.fround(mt.color.r));
+      expect(pa.data).toBeInstanceOf((await import('three')).InstancedInterleavedBuffer);
+    }
+  });
+});
+
+describe('per-instance look in the shaders', () => {
+  it('every vehicle shader that reads the instanced look declares it (a stray chunk would fail to compile)', async () => {
+    const THREE = await import('three');
+    const kinds: VehicleKind[] = ['sedan', 'hatch', 'bus', 'van', 'bike', 'scooter', 'buggy'];
+    const mats = new Set<import('three').Material>();
+    for (const k of kinds) {
+      const m = buildVehicle(SPECS[k], SPECS[k].colors[0], true);
+      m.root.traverse((o) => {
+        const mt = (o as import('three').Mesh).material;
+        if (mt && !Array.isArray(mt)) mats.add(mt as import('three').Material);
+      });
+    }
+    let looked = 0;
+    for (const mt of mats) {
+      const lib = mt.type === 'MeshBasicMaterial' ? THREE.ShaderLib.basic : mt.type === 'MeshPhysicalMaterial' ? THREE.ShaderLib.physical : mt.type === 'MeshStandardMaterial' ? THREE.ShaderLib.standard : null;
+      if (!lib) continue;
+      const sh = { vertexShader: lib.vertexShader, fragmentShader: lib.fragmentShader, uniforms: {} as Record<string, unknown> };
+      mt.onBeforeCompile(sh as never, null as never);
+      const f = sh.fragmentShader;
+      const v = sh.vertexShader;
+      if (f.includes('pInst')) expect(f).toContain('bool pInst');
+      if (f.includes('vPkD')) expect(f).toContain('varying vec4 vPkD');
+      if (v.includes('iPaintA')) expect(v).toContain('attribute vec4 iPaintA');
+      // A material that takes its look per instance must read it; one that reads it must take it.
+      const B = await import('../src/render/carBatch');
+      expect(f.includes('vPkD')).toBe(B.hasPaintLook(mt));
+      if (B.hasPaintLook(mt)) looked++;
+    }
+    expect(looked).toBeGreaterThanOrEqual(2); // the car paint and the motorbikes' paint
+  });
+});

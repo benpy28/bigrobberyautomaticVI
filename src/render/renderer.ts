@@ -67,7 +67,7 @@ import { captureDraws, type DrawReport } from './drawStats';
 import { interiorSeen, OccluderGrid, type InteriorDoors } from './interiorCull';
 import { CarBatcher, noteInstancedProgram } from './carBatch';
 import { NEAR_FULL, NEAR_LAMPS, NEAR_OFF, nearBuild, newNearState, nearOff, nearOn, nearRelease, nearProbeMeshes, nearSync, type NearState } from './carNear';
-import { DOOR_CLEAR, PortalCull, doorDistance, doorRect } from './portalCull';
+import { DOOR_CLEAR, PortalCull, SHADOW_ONLY_LAYER, SHADOW_ONLY_NEAR_LAYER, doorDistance, doorRect } from './portalCull';
 import { CATCH_UP_CARS_MS, CATCH_UP_STREAM_MS, catchingUp, COVER_LEAD, CUT_DIST, newCover, stepCover } from './respawnCover';
 import { chaseYawTarget, followStep } from './chaseFollow';
 import { LAMP_PICK_R, lampScore, lampView, stepLampSlots, type LampView } from './lampPick';
@@ -379,6 +379,15 @@ export class GameRenderer {
       sh.mapSize.set(budget.shadowMap, budget.shadowMap);
       sh.camera.layers.enable(NEAR_SHADOW_LAYER);
       sh.radius = HIGH_SHADOW_RADIUS;
+    }
+    if (this.carBatch && !this.ultra) {
+      // The far cars' shadow-only batches (carBatch.ts) sit on the shadow-only layers (Ultra's cascades
+      // enable them). With any layer past 0 set three draws the map with these layers, not the view's:
+      // the view's near-shadow layer goes with them.
+      const ly = this.sky.sun.shadow.camera.layers;
+      ly.enable(NEAR_SHADOW_LAYER);
+      ly.enable(SHADOW_ONLY_LAYER);
+      ly.enable(SHADOW_ONLY_NEAR_LAYER);
     }
     if (!this.low && opts.shadows && opts.shadows !== 'auto') {
       // Settings (applied at start: switching shadows off changes every lit shader). High's sun map is 2048.

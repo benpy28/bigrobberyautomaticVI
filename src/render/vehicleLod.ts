@@ -22,7 +22,7 @@ import { darkLampMaterial, isLampMesh } from './carLamps';
 import { prof } from './frameProfiler';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { farGeometry } from './vehicleHD';
-import { instancedSignature, type SigMaterial } from './carBatch';
+import { addPaintLook, hasPaintLook, instancedSignature, writePaintLook, type PaintLookMaterial, type SigMaterial } from './carBatch';
 import { bakePart, CAR_GLOW, CAR_PLAIN, glowColor, plainLook, type PlainLook } from './carPlain';
 
 export const LOD_MID = 38;
@@ -639,11 +639,14 @@ export function lodInstancedProbes(looks: THREE.Material[], unbatched: (kind: st
     if (seen.has(sig)) return;
     seen.add(sig);
     let g = geo;
-    if (gcar) {
+    const look = hasPaintLook(mat);
+    if (gcar || look) {
+      // (laid out as the batch draws it: carBatch.ts)
       g = new THREE.BufferGeometry();
       for (const [name, a] of Object.entries(geo.attributes)) if (name !== 'gcar') g.setAttribute(name, a);
       if (geo.index) g.setIndex(geo.index);
-      g.setAttribute('gcar', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
+      if (gcar) g.setAttribute('gcar', new THREE.InstancedBufferAttribute(new Float32Array(2), 2));
+      if (look) writePaintLook(mat as unknown as PaintLookMaterial, addPaintLook(g, 1).array as Float32Array, 0);
       g.boundingSphere = geo.boundingSphere;
     }
     const im = new THREE.InstancedMesh(g, mat, 1);

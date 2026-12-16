@@ -104,7 +104,12 @@ Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, sho
 spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
-instanced across cars (`carBatch.ts`, only programs the precompile built). Every plain part of a copy (any opaque,
+instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's
+paints (colour, finish, wear, chrome) share one batch (`userData.batchFamily`), each car's look in instanced
+attributes (`PAINT_LOOK`, from `userData.paintLook`; the paint shader reads them only when instanced: same programs); a
+dented paint (own dent uniforms) keeps its own batch. The main pass and the shadow maps batch apart: one main batch
+per part (no shadow, layer 0) whatever its cars cast, and shadow-only batches (`SHADOW_ONLY_LAYER` /
+`SHADOW_ONLY_NEAR_LAYER`, on High enabled on the sun's shadow camera) with just the casting cars. Every plain part of a copy (any opaque,
 untextured stock Standard / Physical look: trim, rubber, chrome, clear-coated black trim, lamp lenses, screens,
 two-sided cabin trim) shares ONE material, `CAR_PLAIN` (`carPlain.ts`: colour, roughness, metalness, clear coat and
 glow per vertex), the opaque lamp emitters one `CAR_GLOW`, a parked car's dark lamps one mesh; small parts sit at the
