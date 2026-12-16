@@ -124,7 +124,12 @@ one of its buildings, or one of its doors is in view, faces the camera and has a
 pure + `tests/interiorCull.test.ts`: `packDoors` per chunk in `userData.doors`, `OccluderGrid` = 2 m cells wholly inside
 a building with the roof height, desktop only; an alley never blocks). A streamed chunk keeps its never-drawn meshes
 in the scene until three has drawn (uploaded) them once (`keepUndrawn`), so a door coming into view uploads nothing.
-`game.view.cullRoomsOn` (dev switch), `roomsCulled`. The staged upload at load uses the distance alone.
+`game.view.cullRoomsOn` (dev switch), `roomsCulled`. The staged upload at load uses the distance alone. A door seen
+from so far to the side that its jambs close it (`JAMB_B` + `JAMB_K` x distance in front: a 1.7 m gap in a 0.6 m wall)
+doesn't count, so most doors along a street don't. The shops' floor rings go through the same test; fuel pumps have a
+400 m range. Desktop facade and roof batches are chunked by `FACADE_CELL_HD` (360 m; boxes are cheap, draws aren't).
+Measured (headless, Ultra 960x540, before -> after; main / shadow draws): Canal Ring 1261 / 717 -> 1003 / 555, downtown
+avenue 955 / 542 -> 817 / 459, Wharf at night 1234 / 886 -> 1061 / 674, at a shop door 2123 / 533 -> 1686 / 451.
 
 ## High graphics (mid-range desktops)
 

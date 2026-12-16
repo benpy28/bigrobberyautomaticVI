@@ -88,13 +88,13 @@ export class OccluderGrid {
     return r === NO_ROOF ? -Infinity : r / 4;
   }
 
-  /** Does the segment pass no building below its roof? Sampled every half cell (a miss only ever says clear). */
+  /** Does the segment pass no building below its roof? Sampled once a cell (a miss only ever says clear). */
   clear(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
     const dx = x1 - x0;
     const dy = y1 - y0;
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
-    const n = Math.floor(len / (this.cell * 0.5));
+    const n = Math.floor(len / this.cell);
     const inv = 1 / this.cell;
     const roof = this.roof;
     const nx = this.nx;
