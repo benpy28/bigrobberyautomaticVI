@@ -627,8 +627,11 @@ export function lodTemplates(): number {
  * template slot's and merged lamp's material, and the looks a slot can take on later (`looks`: burnt
  * and dented paint, cracked glass) — for the precompile, which compiles them (shadow depth included)
  * and records their signatures so only those are batched in play.
+ * `unbatched(kind)`: kinds left out (their own materials get no instanced program; far away they are
+ * drawn the old way, a merged copy of their own): rare sights whose materials no other kind shares
+ * (boats, the tank, the cable car), not worth a lit program each to compile behind the loading screen.
  */
-export function lodInstancedProbes(looks: THREE.Material[]): THREE.InstancedMesh[] {
+export function lodInstancedProbes(looks: THREE.Material[], unbatched: (kind: string) => boolean = () => false): THREE.InstancedMesh[] {
   const out: THREE.InstancedMesh[] = [];
   const seen = new Set<string>();
   const add = (geo: THREE.BufferGeometry, mat: THREE.Material, receive: boolean, gcar: boolean) => {
@@ -650,8 +653,9 @@ export function lodInstancedProbes(looks: THREE.Material[]): THREE.InstancedMesh
     im.name = 'batch-probe';
     out.push(im);
   };
-  for (const t of templates.values()) {
-    if (!t) continue;
+  for (const [k, t] of templates) {
+    // (a car is batched whole or not at all: carBatch.canBatch)
+    if (!t || unbatched(kindOf(k))) continue;
     for (const s of t.slots) {
       add(s.geo, s.shared ?? s.mat, true, s.gcar);
       if (s.paint || s.gcar) for (const l of looks) add(s.geo, l, true, s.gcar);

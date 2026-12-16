@@ -138,6 +138,7 @@ uniform float uGNight;
 uniform sampler2D uGLamps;
 uniform vec4 uGLampGrid; // minX, minZ, 1/cell, unused
 uniform vec2 uGLampN;    // cells along x, z
+uniform int uGLoop0;     // never set: 0 (keeps the lamp loop a loop: one inlined BRDF, not 8)
 uniform sampler2D uGText;  // road stencil atlas, 4 x 2 cells
 uniform sampler2D uGDist;  // per block: district id, age, random, park
 // The road plan (roadPlan.ts): roundabouts (x, z, island, outer), boulevard stretches (ax, az, bx, bz),
@@ -1487,7 +1488,7 @@ export function groundMaterialHD(
         `#include <lights_fragment_end>
         if (uGNight > 0.01) {
           ivec2 gCellI = clamp(ivec2(floor((vGPos.xz - uGLampGrid.xy) * uGLampGrid.z)), ivec2(0), ivec2(uGLampN) - 1);
-          for (int k = 0; k < ${LAMP_K}; k++) {
+          for (int k = uGLoop0; k < ${LAMP_K}; k++) {
             vec4 L = texelFetch(uGLamps, ivec2(gCellI.x * ${LAMP_K} + k, gCellI.y), 0);
             if (L.w <= 0.0) continue;
             vec3 lw = L.xyz - vGPos;

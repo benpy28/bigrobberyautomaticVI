@@ -42,7 +42,8 @@ export const LAMP_LIGHT_RANGE = 34;
  * flashes, explosions) still count.
  */
 export function withoutPointLights(fs: string): string {
-  const begin = THREE.ShaderChunk.lights_fragment_begin.replace(
+  // (every copy: lightLoops.ts keeps three's unrolled loop beside its own)
+  const begin = THREE.ShaderChunk.lights_fragment_begin.replaceAll(
     'getPointLightInfo( pointLight, geometryPosition, directLight );',
     `getPointLightInfo( pointLight, geometryPosition, directLight );
 		if ( abs( pointLight.distance - ${LAMP_LIGHT_RANGE.toFixed(1)} ) < 0.01 ) directLight.color = vec3( 0.0 );`,
@@ -111,7 +112,7 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
         varying vec3 vWPos;
         uniform float uWTime, uWNight, uWBank, uWChop;
         ${bay ? coastGLSL(opts.coast!) : ''}
-        ${lamps ? 'uniform sampler2D uGLamps;\nuniform vec4 uGLampGrid;\nuniform vec2 uGLampN;' : ''}
+        ${lamps ? 'uniform sampler2D uGLamps;\nuniform vec4 uGLampGrid;\nuniform vec2 uGLampN;\nuniform int uWLoop0; // never set: 0 (keeps the lamp loop a loop)' : ''}
         ${RIPPLES}`,
       )
       .replace(
@@ -185,7 +186,7 @@ export function waterMaterial(opts: WaterOptions, time: { value: number }, night
           // Street lamps glitter on the ripples.
           vec2 wc = (vWPos.xz - uGLampGrid.xy) * uGLampGrid.z;
           ivec2 gCellI = clamp(ivec2(floor(wc)), ivec2(0), ivec2(uGLampN) - 1);
-          for (int k = 0; k < 8; k++) {
+          for (int k = uWLoop0; k < 8; k++) {
             vec4 L = texelFetch(uGLamps, ivec2(gCellI.x * 8 + k, gCellI.y), 0);
             if (L.w <= 0.0) continue;
             vec3 lw = L.xyz - vWPos;

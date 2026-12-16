@@ -99,6 +99,7 @@ vICol = vec3(1.0);
 
 const FRAG_PARS = /* glsl */ `
 uniform float uINight;
+uniform int uILoop0; // never set: 0 (keeps the lamp loop a loop, see lampGLSL)
 uniform float uITime;
 flat varying vec4 vRoomA;
 flat varying vec4 vRoomB;
@@ -344,9 +345,11 @@ function lampGLSL(): string {
   vec2 sp = rs / nn;
   vec2 cell = clamp(floor((vIW.xz - rmin) / sp), vec2(0.0), nn - 1.0);
   float ly = vRoomB.x + ${LAMP_Y.toFixed(3)};
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      vec2 cc = cell + vec2(float(i), float(j));
+  // The 3 x 3 lamps round the fragment's cell, row by row, as ONE loop from a uniform nobody sets (0):
+  // nested constant loops were unrolled into nine inlined copies of the lighting maths per program.
+  for (int k = uILoop0; k < 9; k++) {
+    {
+      vec2 cc = cell + vec2(float(k - (k / 3) * 3 - 1), float(k / 3 - 1));
       if (cc.x < 0.0 || cc.y < 0.0 || cc.x > nn.x - 1.0 || cc.y > nn.y - 1.0) continue;
       vec2 lxz = rmin + (cc + 0.5) * sp;
       vec3 L = vec3(lxz.x, ly, lxz.y) - vIW;

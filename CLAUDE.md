@@ -40,8 +40,18 @@ carjacking, arcade driving, ambient traffic/pedestrians, robberies/shops, and a 
   car or person per step: GC pauses), declare optional `PedState` fields in `spawnPed`, and do one-off builds (like
   the kerb spots) in the constructor, not on a first tick.
 - Shaders (`src/render/shaderWatch.ts`, `GameRenderer.precompile`): the loading screen compiles one object per program
-  (every car kind, damage looks, interiors, effects) into the render target the scene really uses (Ultra: the linear
-  half-float target, NOT the screen: that is a different, tone-mapped program), then draws a warm-up frame (shadow
+  (every car kind, damage looks, interiors, effects; one per `objectProgramKey`: materials + type + instancing, skinning,
+  receiveShadow, colour width: an InstancedMesh's `type` is plain 'Mesh') into the render target the scene really uses
+  (Ultra: the linear half-float target, NOT the screen: that is a different, tone-mapped program). Every program is
+  issued first (the city's before the car stand-ins are built; Ultra's post chain by a dry run of the composer,
+  `issuePostPrograms`) and only then waited on (`programsReady` polls `isReady`), so KHR_parallel_shader_compile
+  compiles them side by side (the phone budget keeps its slice-by-slice path). Programs are kept small for ANGLE/D3D,
+  whose compile time grows faster than the code: point / spot lights run in a real loop instead of three's unrolled
+  copies (`lightLoops.ts`, imported first in main.ts; `tests/lightLoops.test.ts`), and the room / street lamp loops
+  (`roomLight.ts`: one `RE_Direct`), interior, ground and water lamp loops start at a never-set uniform (`uRoomLoop0`,
+  `uILoop0`, `uGLoop0`, `uWLoop0`, `lightLoopStart`: 0, but the compiler can't unroll them). Boats, the tank and the
+  cable car get no far-car instanced probes (never batched). Low draws its first frame (and compiles the effect
+  sprites) behind the loader. Then it draws a warm-up frame (shadow
   depth, post passes, uploads), then settles the scene at the spawn (`GameRenderer.settle`): the reflection map is
   re-baked from the real sky (the first bake runs before the sky is set up; it used to wait ~5 s of play and the whole
   city's ambient light snapped), the interiors around the spawn are built, 36 real frames are drawn with the exposure

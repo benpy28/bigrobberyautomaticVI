@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { describeProgramKey, materialLabel, objectPath, programFamilies } from '../src/render/shaderWatch';
+import { describeProgramKey, materialLabel, objectPath, objectProgramKey, programFamilies } from '../src/render/shaderWatch';
 
 describe('shader compile labels', () => {
   it('names a material by type, name and custom key', () => {
@@ -53,5 +53,36 @@ describe('shader compile labels', () => {
     const fam = programFamilies(keys);
     expect(fam).toHaveLength(4);
     expect(programFamilies(keys.slice(1)).reduce((a, f) => a + f.count, 0)).toBe(3);
+  });
+});
+
+describe('objectProgramKey', () => {
+  const mat = new THREE.MeshStandardMaterial();
+  const geo = new THREE.BoxGeometry();
+  it('keeps an instanced draw apart from a plain one (InstancedMesh.type is "Mesh")', () => {
+    const plain = new THREE.Mesh(geo, mat);
+    const inst = new THREE.InstancedMesh(geo, mat, 2);
+    expect(inst.type).toBe(plain.type);
+    expect(objectProgramKey(inst)).not.toBe(objectProgramKey(plain));
+    inst.setColorAt(0, new THREE.Color(1, 0, 0));
+    const tinted = objectProgramKey(inst);
+    expect(tinted).not.toBe(objectProgramKey(new THREE.InstancedMesh(geo, mat, 2)));
+  });
+  it('splits on receiving shadows and on colour width', () => {
+    const a = new THREE.Mesh(geo, mat);
+    const b = new THREE.Mesh(geo, mat);
+    expect(objectProgramKey(a)).toBe(objectProgramKey(b));
+    b.receiveShadow = true;
+    expect(objectProgramKey(a)).not.toBe(objectProgramKey(b));
+    const g3 = new THREE.BoxGeometry();
+    g3.setAttribute('color', new THREE.BufferAttribute(new Float32Array(72), 3));
+    const g4 = new THREE.BoxGeometry();
+    g4.setAttribute('color', new THREE.BufferAttribute(new Float32Array(96), 4));
+    expect(objectProgramKey(new THREE.Mesh(g3, mat))).not.toBe(objectProgramKey(new THREE.Mesh(g4, mat)));
+  });
+  it('splits on material and skinning', () => {
+    expect(objectProgramKey(new THREE.Mesh(geo, mat))).not.toBe(objectProgramKey(new THREE.Mesh(geo, new THREE.MeshStandardMaterial())));
+    const sk = new THREE.SkinnedMesh(geo, mat);
+    expect(objectProgramKey(sk)).not.toBe(objectProgramKey(new THREE.Mesh(geo, mat)));
   });
 });

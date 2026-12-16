@@ -60,7 +60,7 @@ import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
 import { prof } from './frameProfiler';
-import { programReport, shaderWatch } from './shaderWatch';
+import { objectProgramKey, programReport, shaderWatch, type ProgramObjectLike } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
@@ -673,18 +673,35 @@ export class GameRenderer {
    * 1. The reflection map is baked first (materials compile with it in place).
    * 2. One hidden model of every vehicle kind (and each look a car can take on: burnt, bullet holes,
    *    cracked glass, dead lamps, sirens, far-detail LOD) is built as a stand-in.
-   * 3. One object per program (material x object type x geometry flags) from the whole scene, hidden
-   *    or not, plus the stand-ins, is compiled with compileAsync (parallel where the browser offers
-   *    KHR_parallel_shader_compile), in slices so the progress text moves. Ultra draws the scene into
-   *    its own linear HDR target, and three makes a different program for that than for the screen
-   *    (no sRGB output, no tone mapping), so it compiles with that target bound: before, the
-   *    precompile built the screen variants and every one was compiled again in play.
+   * 3. One object per program (`objectProgramKey`: materials x object type x instancing / skinning /
+   *    shadow / attribute flags) from the whole scene, hidden or not, plus the stand-ins and the far
+   *    cars' instanced probes. Every program is ISSUED first and only then waited on (`programsReady`
+   *    polls `isReady`), so with KHR_parallel_shader_compile the driver compiles them all side by side:
+   *    the city's programs are issued before the stand-ins are even built, and on Ultra the post chain's
+   *    (`issuePostPrograms`: one dry run of the composer that compiles instead of drawing). Under the
+   *    phone budget (`streamVehicles`) the old path stays: one kind at a time, each slice waited on.
+   *    Ultra draws the scene into its own linear HDR target, and three makes a different program for
+   *    that than for the screen (no sRGB output, no tone mapping), so it compiles with that target bound.
+   *    The programs themselves are smaller: point / spot lights loop instead of being unrolled
+   *    (`lightLoops.ts`), as do the room / street lamp, interior, ground and water lamp loops.
    * 4. A warm-up frame draws a stand-in of each of those objects through the real pipeline, shadow
    *    pass included (both cascades), which builds the shadow-depth programs (custom depth materials,
-   *    instanced / skinned variants) and the post chain's.
+   *    instanced / skinned variants) and anything the passes above missed.
    * 5. Two real frames at the player's spawn: camera placed, interiors streamed, textures uploaded.
-   * Low (phones) skips it all.
+   * Low (phones) skips it all: it compiles its few small programs in one frame drawn behind the loader.
    */
+  /** Low: the smoke / fire sprites' programs (nothing draws one until something burns), compiled now. */
+  private compileEffectSprites(): void {
+    try {
+      const g = new THREE.Group();
+      for (const sp of effectSprites()) g.add(sp);
+      // Kept, never disposed: disposing the materials would free the programs again.
+      this.renderer.compile(g, this.camera, this.scene);
+    } catch (err) {
+      console.warn('precompile (low sprites)', err);
+    }
+  }
+
   async precompile(onProgress?: (text: string) => void): Promise<void> {
     if (this.low) {
       // Low compiles in its first frame. On a phone (the phone budget) the city still goes to the GPU in
@@ -710,7 +727,17 @@ export class GameRenderer {
         } catch (err) {
           console.warn('precompile (low)', err);
         }
+      } else {
+        // Its first frame still behind the loader: its few small programs compile here, not in play.
+        try {
+          onProgress?.('Warming up…');
+          crumb('frames', { step: [1, 1] });
+          this.render(1 / 60, false, 1);
+        } catch (err) {
+          console.warn('precompile (low)', err);
+        }
       }
+      this.compileEffectSprites();
       shaderWatch.phase = 'play';
       return;
     }
@@ -736,17 +763,48 @@ export class GameRenderer {
     const kinds = Object.keys(SPECS) as VehicleKind[];
     // Compile, in the render target the scene is really drawn into.
     const target = this.cine?.sceneTarget ?? null;
-    const compile = async (objs: THREE.Object3D[]) => {
+    // Hand objects' programs to the driver without waiting for them (KHR_parallel_shader_compile: the
+    // driver compiles them on its own threads; ANGLE on Windows runs several D3D compiles at once).
+    const issue = (objs: THREE.Object3D[]) => {
       const prev = this.renderer.getRenderTarget();
       this.renderer.setRenderTarget(target);
-      let done: Promise<unknown> = Promise.resolve();
       try {
-        done = this.renderer.compileAsync(objectList(objs), this.camera, this.scene);
+        this.renderer.compile(objectList(objs), this.camera, this.scene);
       } catch (err) {
         console.warn('precompile', err);
+      } finally {
+        this.renderer.setRenderTarget(prev);
       }
-      this.renderer.setRenderTarget(prev);
-      await done.catch((err) => console.warn('precompile', err));
+    };
+    const compile = async (objs: THREE.Object3D[]) => {
+      issue(objs);
+      await this.programsReady();
+    };
+    // One object per program: thousands of meshes share a few hundred materials.
+    const list: THREE.Object3D[] = [];
+    const seen = new Set<string>();
+    const take = (o: THREE.Object3D) => {
+      if (!((o as THREE.Mesh).isMesh || (o as THREE.Sprite).isSprite || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
+      if (!(o as THREE.Mesh).material) return;
+      const k = programKey(o);
+      if (seen.has(k)) return;
+      seen.add(k);
+      list.push(o);
+    };
+    // Every compile is issued without waiting (in slices, so the crumbs name the batches), and all are
+    // waited for together at the end: the driver works through them in parallel, where waiting slice by
+    // slice left its threads idle at the end of each slice. The city's programs go first, so the driver
+    // compiles them while the vehicle models below are built.
+    const SLICE = 24;
+    const before = programs();
+    const issueFrom = async (start: number, what: string) => {
+      const slices = Math.ceil((list.length - start) / SLICE);
+      for (let k = start, n = 1; k < list.length; k += SLICE, n++) {
+        const batch = list.slice(k, k + SLICE);
+        crumb('compile', { step: [n, slices], detail: `${what}: ${batchName(batch)}` });
+        issue(batch);
+      }
+      await yieldUi();
     };
     // Phone budget (budget.ts): the models are built one kind at a time and compiled straight away; a
     // kind that brought no program of its own is freed at once, so the detailed models and far copies of
@@ -754,6 +812,13 @@ export class GameRenderer {
     // the warm-up frame (shadow-depth variants) and are freed after it.
     const carHD = (hd || this.highHD) && this.carsHD;
     const stream = carHD && this.budget.streamVehicles;
+    if (!stream) {
+      this.scene.traverse(take);
+      onProgress?.('Compiling shaders…');
+      await issueFrom(0, 'city');
+      // Ultra's post chain too (phones build it pass by pass above instead).
+      if (hd && !this.budget.progressivePost) this.issuePostPrograms();
+    }
     const lods = new THREE.Group();
     const cracked = new Set<THREE.Material>();
     let paint: THREE.MeshPhysicalMaterial | null = null;
@@ -816,7 +881,10 @@ export class GameRenderer {
     if (dented) looks.push(dented);
     // The far copies drawn instanced (carBatch.ts): one probe per program they can use, so batching
     // never brings a new program into play; the signatures compiled here are the ones it may batch.
-    const probes = this.carBatch ? lodInstancedProbes([BURNT, ...(dented ? [dented] : []), ...cracked]) : [];
+    // Boats, the tank and the cable car are left out: rare far away, materials of their own (a dozen lit
+    // programs); drawn the old way (carBatch.canBatch says no).
+    const unbatched = (kind: string) => UNBATCHED_BODIES.has(SPECS[kind as VehicleKind]?.body);
+    const probes = this.carBatch ? lodInstancedProbes([BURNT, ...(dented ? [dented] : []), ...cracked], unbatched) : [];
     probes.forEach((p, j) => {
       p.position.set((j % 20) * 1.2, 3, -8 - Math.floor(j / 20) * 1.2);
       extra.add(p);
@@ -838,35 +906,30 @@ export class GameRenderer {
     for (const o of this.cityView.interiorStandIns?.() ?? []) extra.add(o);
     // Effects that only exist while something burns or blows up: sprites (smoke, fire) compile to
     // the same programs as these stand-ins.
-    const dot = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    dot.needsUpdate = true;
-    for (const tm of [true, false]) extra.add(new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm })));
+    for (const sp of effectSprites()) extra.add(sp);
     extra.updateMatrixWorld(true);
 
-    // One object per program: thousands of meshes share a few hundred materials.
-    const list: THREE.Object3D[] = [];
-    const seen = new Set<string>();
-    const take = (o: THREE.Object3D) => {
-      if (!((o as THREE.Mesh).isMesh || (o as THREE.Sprite).isSprite || (o as THREE.Points).isPoints || (o as THREE.Line).isLine)) return;
-      if (!(o as THREE.Mesh).material) return;
-      const k = programKey(o);
-      if (seen.has(k)) return;
-      seen.add(k);
-      list.push(o);
-    };
-    this.scene.traverse(take);
+    // The vehicles' and stand-ins' programs (the city's went first, unless streaming).
+    const fromExtra = list.length;
+    if (stream) this.scene.traverse(take);
     extra.traverse(take);
     // (streamed: the far copies kept as stand-ins compile with the rest, and draw in the warm-up frame)
     if (stream) lods.traverse(take);
 
-    const SLICE = 24;
-    const slices = Math.ceil(list.length / SLICE);
-    for (let k = 0; k < list.length; k += SLICE) {
-      onProgress?.(`Compiling shaders ${Math.round((k / list.length) * 100)}%`);
-      await yieldUi();
-      const batch = list.slice(k, k + SLICE);
-      crumb('compile', { step: [k / SLICE + 1, slices], detail: batchName(batch) });
-      await compile(batch);
+    if (stream) {
+      // Phones (the phone budget) wait slice by slice: fewer programs in flight at once, less memory.
+      const slices = Math.ceil(list.length / SLICE);
+      for (let k = 0; k < list.length; k += SLICE) {
+        const batch = list.slice(k, k + SLICE);
+        onProgress?.(`Compiling shaders ${Math.round((k / list.length) * 100)}%`);
+        await yieldUi();
+        crumb('compile', { step: [k / SLICE + 1, slices], detail: batchName(batch) });
+        await compile(batch);
+      }
+    } else {
+      await issueFrom(fromExtra, 'vehicles');
+      crumb('compile', { detail: `waiting for ${programs() - before} programs` });
+      await this.programsReady((ready, total) => onProgress?.(`Compiling shaders ${Math.round((ready / Math.max(1, total)) * 100)}%`));
     }
     const tCompiled = performance.now();
     const compiled = programs();
@@ -934,6 +997,28 @@ export class GameRenderer {
         ', ' +
         `+${programs() - compiled} in the warm-up frames: ${(tWarm - tCompiled).toFixed(0)} + ${(performance.now() - tWarm).toFixed(0)} ms)`,
     );
+  }
+
+  /**
+   * Resolves once the driver has finished every program three has (KHR_parallel_shader_compile's
+   * COMPLETION_STATUS, polled; without the extension a program counts as ready at once and its compile
+   * lands on its first draw, the warm-up frame). `progress(ready, total)` is told as they finish.
+   */
+  private async programsReady(progress?: (ready: number, total: number) => void): Promise<void> {
+    type Prog = { isReady(): boolean };
+    const all = (this.renderer.info.programs ?? []) as unknown as Prog[];
+    const pending = all.filter((p) => !p.isReady());
+    const total = all.length;
+    let last = -1;
+    while (pending.length) {
+      for (let i = pending.length - 1; i >= 0; i--) if (pending[i].isReady()) pending.splice(i, 1);
+      const ready = total - pending.length;
+      if (ready !== last) {
+        last = ready;
+        progress?.(ready, total);
+      }
+      if (pending.length) await new Promise((r) => setTimeout(r, 16));
+    }
   }
 
   /**
@@ -1040,6 +1125,35 @@ export class GameRenderer {
       this.camera.layers.mask = mask;
       this.renderer.shadowMap.needsUpdate = shadowsDue;
       cine.resetExposure();
+    }
+  }
+
+  /**
+   * Ultra: hand the post chain's programs to the driver without drawing anything, so they compile in
+   * parallel with the rest instead of one by one when the warm-up frame first draws each pass. One
+   * pass through the chain with the renderer's draw swapped for `compile` (which builds exactly the
+   * program a draw into the bound target would: linear and untouched into a render target, tone-mapped
+   * to the screen). The scene pass is skipped (its programs were issued already); nothing is drawn, so
+   * no history or exposure state moves (and the settle frames restart those anyway).
+   */
+  private issuePostPrograms(): void {
+    const cine = this.cine;
+    if (!cine || !this.psky) return;
+    crumb('compile', { detail: 'post chain' });
+    const r = this.renderer as unknown as { render: (s: THREE.Object3D, c: THREE.Camera) => void };
+    const real = r.render;
+    const scene = this.scene;
+    const shadowsDue = this.renderer.shadowMap.needsUpdate;
+    r.render = (s: THREE.Object3D, c: THREE.Camera) => {
+      if (s !== scene) this.renderer.compile(s, c);
+    };
+    try {
+      cine.render(1 / 60, { speed: 0, night: this.sky.night, wet: 0, focus: 6, dof: 1, motion: 0, bars: 0, atmos: this.psky.atmos, indoor: 0 });
+    } catch (err) {
+      console.warn('post chain precompile', err);
+    } finally {
+      r.render = real;
+      this.renderer.shadowMap.needsUpdate = shadowsDue;
     }
   }
 
@@ -3423,16 +3537,21 @@ function applyDamage(m: VehicleModel, v: import('../vehicle/vehicle').VehicleSta
 
 /** A stand-in root for renderer.compile(): exactly these objects (compile walks its root with traverse). */
 /** What decides which program an object gets: its materials, its type and its geometry's attributes. */
+/** Vehicle bodies whose far copies are not drawn instanced (no instanced programs compiled for them). */
+/** Stand-ins for the effect sprites (smoke, fire): the same programs, toned and not. */
+function effectSprites(): THREE.Sprite[] {
+  const dot = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  dot.needsUpdate = true;
+  return [true, false].map((tm) => new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, depthWrite: false, toneMapped: tm })));
+}
+
+const UNBATCHED_BODIES = new Set<string | undefined>(['boat', 'tank', 'cablecar']);
+
 /** A car model's root (High: 'car'; Ultra: 'car0'..'car2' by level). */
 const CAR_ROOT = /^car[012]?$/;
 
 function programKey(o: THREE.Object3D): string {
-  const m = o as THREE.Mesh;
-  const mats = Array.isArray(m.material) ? m.material : [m.material];
-  const im = o as THREE.InstancedMesh;
-  const g = m.geometry as THREE.BufferGeometry | undefined;
-  const attrs = g ? Object.keys(g.attributes).join(',') + (g.morphAttributes.position ? 'm' : '') : '';
-  return `${o.type}|${mats.map((x) => x?.uuid).join(',')}|${im.isInstancedMesh && im.instanceColor ? 'c' : ''}|${attrs}`;
+  return objectProgramKey(o as unknown as ProgramObjectLike);
 }
 
 function objectList(list: THREE.Object3D[]): THREE.Object3D {

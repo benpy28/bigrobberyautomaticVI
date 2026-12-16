@@ -2,6 +2,8 @@
  * Browser entry point: wires the pure Simulation to input, the Three.js
  * renderer, the HUD and audio, using a fixed-timestep loop.
  */
+// First: patches three's light loops before any module copies the chunks (render/lightLoops.ts).
+import './render/lightLoops';
 import { activeKeys, KEYS_KEY, sanitizeBindings, type Bindings } from './core/keymap';
 // Design tokens and the shared screen look first (src/ui/), then the game's own styles on top of them.
 import './ui/tokens.css';

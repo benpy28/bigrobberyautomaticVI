@@ -108,6 +108,47 @@ export function programFamilies(keys: string[]): { family: string; count: number
   return [...m.entries()].map(([family, count]) => ({ family, count })).sort((a, b) => b.count - a.count);
 }
 
+/** What `objectProgramKey` reads (structural, so tests can pass plain objects). */
+export interface ProgramObjectLike {
+  type?: string;
+  material?: { uuid: string } | ({ uuid: string } | null | undefined)[] | null;
+  geometry?: { attributes: Record<string, { itemSize?: number }>; morphAttributes?: Record<string, unknown> } | null;
+  isInstancedMesh?: boolean;
+  isSkinnedMesh?: boolean;
+  isBatchedMesh?: boolean;
+  instanceColor?: unknown;
+  morphTexture?: unknown;
+  receiveShadow?: boolean;
+}
+
+/**
+ * Two objects with the same key get the same programs from three (for the precompile: one object per
+ * key is compiled and drawn in the warm-up frame). Everything three reads off the OBJECT for a program:
+ * its type, its materials, instancing (an InstancedMesh's `type` is plain 'Mesh': keyed on type alone,
+ * an instanced draw of a material was taken for the plain one, never precompiled, and compiled
+ * synchronously when the warm-up frame drew it, 30 lit programs on High), instance colours / morphs,
+ * skinning, batching, receiving shadows, and the geometry's attributes (colour width, morph targets).
+ */
+export function objectProgramKey(o: ProgramObjectLike): string {
+  const mm = o.material;
+  const mats = Array.isArray(mm) ? mm : [mm];
+  const g = o.geometry;
+  let attrs = '';
+  if (g) {
+    for (const k of Object.keys(g.attributes)) attrs += k === 'color' ? `color${g.attributes[k].itemSize ?? 3},` : k + ',';
+    const ma = g.morphAttributes ?? {};
+    for (const k of ['position', 'normal', 'color']) if (ma[k]) attrs += 'm' + k[0];
+  }
+  const flags =
+    (o.isInstancedMesh ? 'i' : '') +
+    (o.isInstancedMesh && o.instanceColor ? 'c' : '') +
+    (o.isInstancedMesh && o.morphTexture ? 'm' : '') +
+    (o.isSkinnedMesh ? 's' : '') +
+    (o.isBatchedMesh ? 'b' : '') +
+    (o.receiveShadow ? 'r' : '');
+  return `${o.type}|${mats.map((x) => x?.uuid).join(',')}|${flags}|${attrs}`;
+}
+
 class ShaderWatch {
   phase: CompilePhase = 'load';
   readonly events: CompileEvent[] = [];

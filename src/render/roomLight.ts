@@ -66,28 +66,56 @@ uniform vec4 uRoomB[${ROOM_N}];
 uniform float uRoomNight;
 uniform sampler2D uSLamps;
 uniform vec4 uSLampGrid;
-uniform vec2 uSLampN;`;
+uniform vec2 uSLampN;
+uniform int uRoomLoop0; // never set: 0 (keeps the light loop a loop, see ROOM_LIGHT_FRAG)`;
 
 /**
  * The lighting (inserted before `#include <lights_fragment_end>` of a physical/standard shader):
  * scales the outdoor light the way the room's own surfaces do and adds the room's lamps.
+ *
+ * Every lamp goes through ONE call of the lighting maths (`RE_Direct`, inlined whole by the shader
+ * compiler): the room is looked up first, then one loop runs over its 3 x 3 nearest ceiling lamps, or
+ * outside over the street lamps of the fragment's grid cell. Written as a loop per room with a nested
+ * 3 x 3 (and a second loop for the street), the compilers unrolled it to 4 x 9 + 8 copies of the
+ * maths: the people's programs took seconds each to compile on Windows. The loop starts at a uniform
+ * nobody sets (0), so it can't be unrolled again. Same lamps, same order, same light.
  */
 export const ROOM_LIGHT_FRAG = /* glsl */ `
 {
   vec3 rwp = cameraPosition + (vec4(-vViewPosition, 0.0) * viewMatrix).xyz;
-  bool rInside = false;
+  // The room this fragment is in (the first that holds it).
+  int rIdx = -1;
+  vec4 rA = vec4(0.0);
+  vec4 rB = vec4(0.0);
   for (int ri = 0; ri < ${ROOM_N}; ri++) {
-    vec4 rA = uRoomA[ri];
-    vec4 rB = uRoomB[ri];
-    if (rwp.x < rA.x || rwp.x > rA.z || rwp.z < rA.y || rwp.z > rA.w || rwp.y < rB.x - 0.3 || rwp.y > rB.x + ${CEILING.toFixed(2)}) continue;
-    rInside = true;
+    vec4 a = uRoomA[ri];
+    vec4 b = uRoomB[ri];
+    if (rwp.x < a.x || rwp.x > a.z || rwp.z < a.y || rwp.z > a.w || rwp.y < b.x - 0.3 || rwp.y > b.x + ${CEILING.toFixed(2)}) continue;
+    rIdx = ri;
+    rA = a;
+    rB = b;
+    break;
+  }
+  bool rInside = rIdx >= 0;
+  vec3 lc = vec3(0.0);
+  float spc = 1.0;
+  float lPend = 0.0;
+  vec2 rmin = vec2(0.0);
+  vec2 nn = vec2(1.0);
+  vec2 sp = vec2(1.0);
+  vec2 cell = vec2(0.0);
+  float ly = 0.0;
+  ivec2 sCell = ivec2(0);
+  int nLamps = 0;
+  if (rInside) {
     int lk = int(rB.z + 0.5);
     float LSP[12] = ${arr(LAMP_SPACING)};
     float LLV[12] = ${arr(LAMP_LEVEL)};
     float LPD[12] = ${arr(LAMP_PENDANT)};
     vec3 LCL[12] = vec3[12](${LAMP_COLOR.map((c) => `vec3(${c.map((v) => v.toFixed(3)).join(',')})`).join(',')});
-    float spc = LSP[lk];
-    vec3 lc = LCL[lk] * LLV[lk] * mix(${LAMP_DAY.toFixed(2)}, ${LAMP_NIGHT.toFixed(2)}, uRoomNight);
+    spc = LSP[lk];
+    lPend = LPD[lk];
+    lc = LCL[lk] * LLV[lk] * mix(${LAMP_DAY.toFixed(2)}, ${LAMP_NIGHT.toFixed(2)}, uRoomNight);
     float sd = rB.y;
     float dF = sd < 0.5 ? rwp.x - rA.x : sd < 1.5 ? rA.z - rwp.x : sd < 2.5 ? rwp.z - rA.y : rA.w - rwp.z;
     float rIn = mix(0.14, 0.8, exp(-max(dF, 0.0) / 2.0));
@@ -96,54 +124,51 @@ export const ROOM_LIGHT_FRAG = /* glsl */ `
     iblIrradiance *= rIn;
     radiance *= rIn;
     #endif
-    vec2 rmin = rA.xy;
+    rmin = rA.xy;
     vec2 rs = max(rA.zw - rA.xy, vec2(0.5));
-    vec2 nn = max(vec2(1.0), floor(rs / spc + 0.5));
-    vec2 sp = rs / nn;
-    vec2 cell = clamp(floor((rwp.xz - rmin) / sp), vec2(0.0), nn - 1.0);
-    float ly = rB.x + ${LAMP_Y.toFixed(3)};
-    for (int j = -1; j <= 1; j++) {
-      for (int i = -1; i <= 1; i++) {
-        vec2 cc = cell + vec2(float(i), float(j));
-        if (cc.x < 0.0 || cc.y < 0.0 || cc.x > nn.x - 1.0 || cc.y > nn.y - 1.0) continue;
-        vec2 lxz = rmin + (cc + 0.5) * sp;
-        vec3 L = vec3(lxz.x, ly, lxz.y) - rwp;
-        float r2 = dot(L, L);
-        vec3 ld = L * inversesqrt(max(r2, 1e-4));
-        float em = LPD[lk] > 0.5 ? 0.3 + 0.7 * max(ld.y, 0.0) : max(ld.y, 0.0);
-        IncidentLight il;
-        il.color = lc * em / (r2 + 0.45);
-        il.direction = normalize((viewMatrix * vec4(ld, 0.0)).xyz);
-        il.visible = true;
-        RE_Direct(il, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-      }
-    }
+    nn = max(vec2(1.0), floor(rs / spc + 0.5));
+    sp = rs / nn;
+    cell = clamp(floor((rwp.xz - rmin) / sp), vec2(0.0), nn - 1.0);
+    ly = rB.x + ${LAMP_Y.toFixed(3)};
     // Bounce off the floor, walls and ceiling (the room's own surfaces use the same term).
     vec3 rwn = (vec4(geometryNormal, 0.0) * viewMatrix).xyz;
     irradiance += lc * (3.6 / (spc * spc)) * (0.56 + 0.24 * rwn.y);
-    break;
+    nLamps = 9;
+  } else if (uRoomNight > 0.01) {
+    // Street lamps at night: the same grid, optics and falloff as the ground under your feet, so a
+    // person in a pool of lamplight is lit like the pavement round them (the pooled point lights near
+    // the camera are left out of these shaders, as they are of the ground's).
+    sCell = clamp(ivec2(floor((rwp.xz - uSLampGrid.xy) * uSLampGrid.z)), ivec2(0), ivec2(uSLampN) - 1);
+    nLamps = ${STREET_K};
   }
-  // Street lamps at night: the same grid, optics and falloff as the ground under your feet, so a person
-  // in a pool of lamplight is lit like the pavement round them (the pooled point lights near the camera
-  // are left out of these shaders, as they are of the ground's).
-  if (!rInside && uRoomNight > 0.01) {
-    ivec2 sCell = clamp(ivec2(floor((rwp.xz - uSLampGrid.xy) * uSLampGrid.z)), ivec2(0), ivec2(uSLampN) - 1);
-    for (int k = 0; k < ${STREET_K}; k++) {
+  for (int k = uRoomLoop0; k < nLamps; k++) {
+    IncidentLight il;
+    vec3 ldir;
+    if (rInside) {
+      // the 3 x 3 ceiling lamps round the fragment's cell, row by row
+      vec2 cc = cell + vec2(float(k - (k / 3) * 3 - 1), float(k / 3 - 1));
+      if (cc.x < 0.0 || cc.y < 0.0 || cc.x > nn.x - 1.0 || cc.y > nn.y - 1.0) continue;
+      vec2 lxz = rmin + (cc + 0.5) * sp;
+      vec3 L = vec3(lxz.x, ly, lxz.y) - rwp;
+      float r2 = dot(L, L);
+      ldir = L * inversesqrt(max(r2, 1e-4));
+      float em = lPend > 0.5 ? 0.3 + 0.7 * max(ldir.y, 0.0) : max(ldir.y, 0.0);
+      il.color = lc * em / (r2 + 0.45);
+    } else {
       vec4 L = texelFetch(uSLamps, ivec2(sCell.x * ${STREET_K} + k, sCell.y), 0);
       if (L.w <= 0.0) continue;
       vec3 lw = L.xyz - rwp;
       float d2 = dot(lw, lw);
       if (d2 > ${(STREET_R * STREET_R).toFixed(1)}) continue;
-      vec3 ln = lw * inversesqrt(d2);
-      float cone = smoothstep(0.12, 0.55, ln.y) * pow(ln.y, 2.2);
+      ldir = lw * inversesqrt(d2);
+      float cone = smoothstep(0.12, 0.55, ldir.y) * pow(ldir.y, 2.2);
       float win = 1.0 - d2 / ${(STREET_R * STREET_R).toFixed(1)};
       win *= win;
-      IncidentLight il;
       il.color = vec3(1.0, 0.68, 0.38) * (L.w * uRoomNight * cone * win / max(d2, 1.0));
-      il.direction = normalize((viewMatrix * vec4(ln, 0.0)).xyz);
-      il.visible = true;
-      RE_Direct(il, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
     }
+    il.direction = normalize((viewMatrix * vec4(ldir, 0.0)).xyz);
+    il.visible = true;
+    RE_Direct(il, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
   }
 }
 #include <lights_fragment_end>`;
