@@ -128,8 +128,8 @@ is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingD
 and cars switch level of detail nearer (`HIGH_CAR_LOD` x `LOD_MID` / `LOD_FAR`).
 Drawn straight to the canvas (canvas MSAA, ACES): no post chain, physical sky, cascades, street-lamp lights or
 boosted glows. High on a touch device (an iPad) keeps the old box-built High. Measured in headless SwiftShader at
-960x540 (downtown street): ~2.0 s/frame vs Ultra ~3.6 s (old High ~1.26 s), 170 programs (Ultra 202), none
-compiled in play.
+960x540 over 7 spots: ~2.3 s/frame vs Ultra ~3.5 s (old High ~1.2 s), ~860 draws / 6.7M tris / 1.7M shadow tris vs
+Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 44), none compiled in play.
 
 ## Mobile (phones / tablets, landscape)
 
