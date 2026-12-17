@@ -426,7 +426,7 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
     c = mix(c, vec3(0.028, 0.027, 0.03), oil * 0.6);
     r -= 0.26 * track + 0.2 * oil;
     h *= 1.0 - 0.6 * track;
-    dep += 0.05 * track;
+    dep += 0.12 * track;
   }
 
   // Repair patches (one cell per 9 m per side of the road) and trenches across it.
@@ -797,10 +797,10 @@ GSurf gRoad(vec2 p, vec4 RX, vec4 RZ, vec2 q, float sd0, float fw) {
   // Contact shadow at the foot of the kerb.
   c *= mix(0.3, 1.0, smoothstep(0.0, 0.12, gk));
 
-  // Rain: porous asphalt darkens a lot and turns glossy.
+  // Rain: porous asphalt darkens a lot and turns glossy (a film of water in the worn wheel paths).
   float wet = uWet;
   c *= mix(1.0, 0.5, wet);
-  r = mix(r, 0.42 - 0.1 * track, wet * 0.85);
+  r = mix(r, 0.37 - 0.08 * track, wet * 0.85);
   s.col = c;
   s.rough = r;
   s.h = h;
@@ -944,10 +944,11 @@ GSurf gPave(vec2 p, float across, float along, vec2 blk, int style, vec3 tint, f
   float tiltAmt = style == 1 ? 0.05 : (style == 5 ? 0.008 : 0.025);
   s.tilt = (hs2 - 0.5) * tiltAmt * (heave ? 5.0 : 1.0) * (1.0 - tar);
   s.h = -0.012 * soft - 0.006 * joint + (n1 - 0.5) * 0.0016 - 0.008 * crk - 0.003 * lidM + 0.003 * weed;
-  s.pud = hs * 0.16 + 0.05 * soft;
-  // Rain: concrete darkens less than asphalt; bricks a lot.
+  s.pud = 0.06 * smoothstep(0.75, 1.0, hs) + 0.08 * soft;
+  // Rain: concrete darkens less than asphalt; bricks a lot. Paving soaks it up: wet, but a duller
+  // sheen than the road (groundMark: less gloss, so the Ultra reflections are weaker and blurrier).
   s.col *= mix(1.0, style == 1 ? 0.55 : 0.62, uWet);
-  s.rough = mix(s.rough, 0.34, uWet * 0.8);
+  s.rough = mix(s.rough, 0.37, uWet * 0.8);
   return s;
 }
 
@@ -1127,6 +1128,8 @@ GSurf gGround(vec3 baseMap, float fw) {
   GSurf s;
   s.col = vec3(0.0); s.rough = 0.0; s.metal = 0.0; s.h = 0.0; s.tilt = vec2(0.0); s.pud = 0.0;
   vec2 nIn = gSdDir(wp, RX, RZ);
+  // How much of this is hard ground (road, paving, kerb stones): only that holds puddles.
+  float gHard = wRoad;
 
   if (wRoad > 0.001) gAdd(s, gRoad(wp, RX, RZ, q, sd0, fw), wRoad);
   if (wRoad > 0.001 && gPlanMute > 0.5) {
@@ -1190,6 +1193,7 @@ GSurf gGround(vec3 baseMap, float fw) {
       wP -= kerbTop;
     }
     float wS = clamp(1.0 - wG - wP - kerbTop, 0.0, 1.0);
+    gHard += (wP + kerbTop) * wRaised;
     if (wP > 0.001) {
       int st = style == 3 ? 0 : style;
       GSurf pv = gPave(p, inBand ? p.x : across, inBand ? p.y : along, vec2(float(bx), float(bz)), st, style == 3 ? tint * 1.05 : tint, fw);
@@ -1259,12 +1263,19 @@ GSurf gGround(vec3 baseMap, float fw) {
     if (wS > 0.001) gAdd(s, gSand(wp, baseMap, fw), wS * wRaised);
   }
 
-  // Puddles in the dips once it has rained a while.
+  // Puddles once it has rained a while: small and irregular, in the low spots of a slowly sagging
+  // surface (broad noise), along the gutter, in the worn wheel paths, potholes and sunk slabs (s.pud),
+  // with ragged edges (fine noise). They used to cover a third of the street as mirrors.
   float wet = uWet;
   if (wet > 0.01) {
-    float field = gFbm(wp * 0.16 + 3.7, fw * 0.16) + s.pud;
+    float field = gFbm(wp * 0.075 + 3.7, fw * 0.075) * 0.62 + gFbm(wp * 0.6 + 11.3, fw * 0.6) * 0.38 + s.pud * 0.55;
     // Puddles shrink back into the deepest dips as the street dries (they outlast the rain).
-    float pud = smoothstep(0.58, 0.65, field + (wet - 1.0) * 0.14) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace);
+    float tp = 0.65 - (wet - 1.0) * 0.1;
+    float pud = smoothstep(tp, tp + 0.03, field) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace) * smoothstep(0.5, 0.9, gHard);
+    // A darker, still damp margin round each one (the water soaks out into the asphalt).
+    float damp = smoothstep(tp - 0.07, tp, field) * (1.0 - pud) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace) * gHard;
+    s.col *= mix(1.0, 0.78, damp);
+    s.rough = mix(s.rough, s.rough * 0.85, damp);
     s.col *= mix(1.0, 0.45, pud);
     s.rough = mix(s.rough, 0.16, pud);
     s.h *= 1.0 - pud;
