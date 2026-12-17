@@ -596,7 +596,7 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
         }`,
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;' + (lobby ? '' : SHELF_GLSL))
       // Shop windows seen along the street mirror the buildings across it, not the bright sky.
       .replace('radiance *= uEnvK;', 'radiance *= uEnvK;\n{ vec3 bdR = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix); radiance *= mix(0.3, 1.0, smoothstep(0.05, 0.5, bdR.y)); }')
       // A pure-blue instance colour marks an empty unit (see buildingDetail): neutral light, whitewashed glass.
@@ -625,6 +625,25 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
   });
 }
 
+/** One shelf of stock in a shop window's room: `u` along the shelf (m), `sh` 0..1 up one 0.42 m shelf. */
+const SHELF_GLSL = /* glsl */ `
+vec3 bdShelf(float u, float sh, float row, float seed, vec3 wall) {
+  float rw = 0.065 + 0.07 * fract(sin(row * 3.7 + seed * 13.0) * 437.5);
+  float q = u / rw + row * 0.37;
+  float r = fract(sin(floor(q) * 12.9898 + row * 78.233 + seed * 91.7) * 43758.5453);
+  float ix = fract(q);
+  float ht = 0.4 + 0.42 * fract(r * 5.3);
+  float pk = step(0.1, sh) * step(sh, 0.1 + ht) * step(r, 0.9) * step(0.07, ix) * step(ix, 0.95);
+  vec3 hue = mix(vec3(0.52, 0.48, 0.43), vec3(r, fract(r * 7.13), fract(r * 3.71)), 0.42);
+  // Packs are lit from the ceiling: brighter tops, a label band, darker at the sides.
+  float sy = (sh - 0.1) / max(ht, 0.01);
+  vec3 goods = hue * (0.65 + 0.3 * sy) * (1.0 - 0.25 * smoothstep(0.3, 0.5, abs(ix - 0.51)));
+  goods = mix(goods, vec3(0.85, 0.83, 0.78), step(abs(sy - 0.45), 0.12) * step(0.5, fract(r * 9.1)) * 0.7);
+  vec3 c = mix(wall * 0.3, goods, pk);
+  c = mix(c, vec3(0.8, 0.79, 0.76), 1.0 - step(0.045, sh));
+  float fw = fwidth(q);
+  return mix(c, mix(wall * 0.3, vec3(0.42, 0.4, 0.36), 0.55), smoothstep(0.25, 0.7, fw));
+}`;
 /** Behind a shop window: a 4.2 m deep shop (shelves, a bar or clothes rails, a counter). */
 const SHOP_GLSL = /* glsl */ `
           vec3 ro = vLP;
@@ -655,16 +674,14 @@ const SHOP_GLSL = /* glsl */ `
           } else if (t == tz) {
             float yy = h.y - yb;
             if (kind == 0.0) {
-              // Shelves of goods.
+              // Shelves of goods: packs of one width per shelf with gaps between them, the shelf's back in
+              // shadow, a pale lip, labels; packs smaller than a pixel or two fade to the shelf's average
+              // (whole-cell blocks of random colour read as a mosaic, not stock).
               float row = floor(yy / 0.42);
               float sh = fract(yy / 0.42);
-              float item = floor(h.x / 0.19 + row * 0.37);
-              float r = fract(sin(item * 12.9898 + row * 78.233 + vSeed * 91.7) * 43758.5453);
-              vec3 goods = mix(vec3(0.55), vec3(r, fract(r * 7.13), fract(r * 3.71)), 0.55) * (0.7 + 0.5 * fract(r * 11.0));
               float shelf = step(0.25, yy) * step(yy, 2.35);
-              float hasItem = step(0.1, sh) * step(sh, 0.45 + 0.45 * fract(r * 5.3)) * step(r, 0.85) * step(0.06, fract(h.x / 0.19));
-              col = mix(wall * 0.8, goods, hasItem * shelf);
-              col = mix(col, vec3(0.86), (1.0 - step(0.05, sh)) * shelf);
+              col = bdShelf(h.x, sh, row, vSeed, wall);
+              col = mix(wall * 0.8, col, shelf);
             } else if (kind == 1.0) {
               // Back bar with bottles and a lit menu board.
               float bar = step(yy, 1.05);
@@ -694,11 +711,9 @@ const SHOP_GLSL = /* glsl */ `
             // Side walls: shelving or panelling seen at an angle, darker than the lit back wall.
             float yy2 = h.y - yb;
             float sr = floor(yy2 / 0.42);
-            float it = fract(sin(floor(h.z / 0.23) * 12.9898 + sr * 78.233 + vSeed * 31.0) * 43758.5453);
-            vec3 stock = mix(vec3(0.5), vec3(it, fract(it * 7.13), fract(it * 3.71)), 0.5) * (0.5 + 0.5 * fract(it * 11.0));
             float shelfOn = step(0.25, yy2) * step(yy2, 2.2) * step(kind, 0.5);
             col = wall * 0.55 * (0.85 + 0.15 * step(0.5, fract(h.z * 0.8)));
-            col = mix(col, stock * 0.7, shelfOn * step(0.12, fract(yy2 / 0.42)) * step(it, 0.8));
+            col = mix(col, bdShelf(h.z, fract(yy2 / 0.42), sr + 7.0, vSeed + 0.31, wall) * 0.75, shelfOn);
           }
           // Light from the ceiling: brighter up high and near the window.
           col *= exp(-t * 0.16) * (0.55 + 0.45 * smoothstep(yb, yt, h.y));
