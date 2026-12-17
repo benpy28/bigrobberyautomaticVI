@@ -11,7 +11,8 @@ import { CLIMB_REACH, landingNear, LOW_BANK, swimSurfaceAt } from '../src/player
 import { corridorClear } from '../src/ai/navigation';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput } from '../src/core/input';
-import { distToPoly, type Pt } from '../src/world/shapes';
+import { distToPoly, distToSeg, type Pt } from '../src/world/shapes';
+import { LAKE_PATH_HALF, LAKE_SPUR_HALF } from '../src/world/city';
 
 /** Points every `step` m round a ring, with the unit normal pointing onto the land. */
 function shorePoints(city: City, ring: readonly Pt[], step: number): { x: number; z: number; nx: number; nz: number }[] {
@@ -66,6 +67,46 @@ describe('natural lake shores', () => {
       const quays = walls.filter((s) => s.box.maxX > b.minX - 1 && s.box.minX < b.maxX + 1 && s.box.maxZ > b.minZ - 1 && s.box.minZ < b.maxZ + 1);
       expect(quays.length, w.name).toBeGreaterThan(4);
     }
+  });
+
+  it('no stepped stone wall round any lake on other seeds either', () => {
+    for (const seed of [1, 7]) {
+      const c = new City(seed);
+      const walls = c.solids.filter((s) => s.kind === 'wall' && s.building < 0);
+      for (const w of c.water.filter((q) => q.kind === 'lake')) {
+        const near = walls.filter((s) => {
+          const cx = (s.box.minX + s.box.maxX) / 2;
+          const cz = (s.box.minZ + s.box.maxZ) / 2;
+          return [w.shape.outer, ...(w.shape.holes ?? [])].some((r) => distToPoly(r, cx, cz) < 1.5);
+        });
+        expect(near.length, `${seed} ${w.name}`).toBe(0);
+      }
+    }
+  });
+
+  it("a lake's park is one lawn: gravel only on the shore path and the paths in, no paving or corner paths down the bank", () => {
+    const parks = city.shoreFields.filter((f) => !f.lawn);
+    expect(parks.length).toBe(2);
+    expect(city.lakeSpurs.length).toBeGreaterThan(8);
+    let lawn = 0;
+    let path = 0;
+    const bad: string[] = [];
+    for (const f of parks) {
+      const q = f.inner;
+      for (let x = q.minX + 0.7; x < q.maxX; x += 2.3) {
+        for (let z = q.minZ + 0.7; z < q.maxZ; z += 2.3) {
+          const k = city.groundKind(x, z);
+          if (k === 'water' || k === 'sand' || k === 'mud' || (k === 'dirt' && Math.abs(city.shoreDistance(x, z)) < 4)) continue;
+          const onPath = city.lakePaths.some((r) => distToPoly(r, x, z) < LAKE_PATH_HALF) || city.lakeSpurs.some(([a, b]) => distToSeg(x, z, a, b) < LAKE_SPUR_HALF);
+          if (k === 'grass' && !onPath) lawn++;
+          else if (k === 'dirt' && onPath) path++;
+          else bad.push(`${x.toFixed(0)},${z.toFixed(0)} ${k} path=${onPath}`);
+        }
+      }
+    }
+    expect(bad.slice(0, 10)).toEqual([]);
+    expect(lawn).toBeGreaterThan(path * 10);
+    expect(path).toBeGreaterThan(100);
   });
 
   it('the ground meets the water at the waterline and climbs the bank without a step or a cliff', () => {

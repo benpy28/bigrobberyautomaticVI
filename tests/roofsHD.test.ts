@@ -95,7 +95,7 @@ describe('roofsHD geometry', () => {
       expect(s.coveredDown, b.style).toBe(0);
       const top = b.base + b.height;
       if (b.style !== 'clocktower') {
-        // covers the walls (eaves past them, or inside the parapet for the warehouses' sawtooth)
+        // covers the walls (eaves past them, or inside the parapet for the warehouses' bays)
         const inset = b.style === 'warehouse' ? 0.6 : b.style === 'canalhouse' ? 0.35 : -0.1;
         expect(s.minX, b.style).toBeLessThan(b.box.minX + inset);
         expect(s.maxX, b.style).toBeGreaterThan(b.box.maxX - inset);

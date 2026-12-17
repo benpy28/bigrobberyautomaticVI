@@ -11,7 +11,7 @@
  * run past the walls as eaves (soffit underneath), with a fascia board and a gutter along each eave, barge
  * boards on the verges, a ridge / hip cap along every ridge and hip, the gable triangles closed in the wall's
  * own colour, and chimneys where the style has them. Hip roofs (villas), flared two-tier hips with turned-up
- * corners (the lantern district), pyramid spires with eaves, sawtooth north-light roofs (warehouses), stone
+ * corners (the lantern district), pyramid spires with eaves, ridge-and-furrow factory roofs with roof glazing (warehouses), stone
  * pediments and barrel vaults (the fort's hangars) all come from the same few parts.
  *
  * Nothing here is walkable: the simulation's roofs are the flat decks of `roofProps.flatRoofStyle` buildings,
@@ -411,29 +411,6 @@ export function chimney(k: RoofKit, x: number, z: number, y0: number, y1: number
 }
 
 /**
- * A sawtooth (north-light) roof: `n` teeth across a W x L plan (z = depth), each a glazed upright face
- * looking to z- and a covered slope falling to z+; the triangle ends clad.
- */
-export function sawtoothRoof(k: RoofKit, W: number, L: number, n: number, h: number, look: RoofLook, glass: number): void {
-  const p = L / n;
-  const A = W / 2;
-  for (let i = 0; i < n; i++) {
-    const za = -L / 2 + i * p; // the upright (glazed) side
-    const zb = za + p;
-    // glazing, set back a little under the slope's lip, with a sill
-    k.face([[-A, 0, za + 0.05], [A, 0, za + 0.05], [A, h - 0.12, za + 0.05], [-A, h - 0.12, za + 0.05]], [0, h / 3, za + p / 2], glass, COVER.glass);
-    k.board([-A, 0.18, za + 0.02], [A, 0.18, za + 0.02], 0.12, 0.18, look.trim, 0);
-    // slope with eaves at the low side
-    k.slab([[-A - 0.15, h + 0.05, za - 0.1], [A + 0.15, h + 0.05, za - 0.1], [A + 0.15, 0.12, zb + 0.15], [-A - 0.15, 0.12, zb + 0.15]], 0.12, look.cover, look.coverCol, look.trim, look.trim);
-    k.cap([-A - 0.15, h + 0.06, za - 0.1], [A + 0.15, h + 0.06, za - 0.1], 0.1, 0.05, look.capCol);
-    // gutter in the valley
-    k.board([-A, 0.1, zb + 0.08], [A, 0.1, zb + 0.08], 0.25, 0.1, look.gutter, 0);
-    // clad triangle ends
-    for (const s of [-1, 1]) k.face([[s * A, 0, za], [s * A, h, za], [s * A, 0, zb]], [0, h / 3, (za + zb) / 2], look.coverCol, COVER.corrugated, [0, 1]);
-  }
-}
-
-/**
  * A barrel vault over a W x L plan (z = length), `rise` high at the crown, `segs` facets, the ends closed
  * in the wall colour, a fascia along both eaves.
  */
@@ -537,7 +514,7 @@ export function roofCoverMaterial(): THREE.MeshStandardMaterial {
         vec2 rUV = vCov.xy;
         float rSeed = vCov.w;
         vec2 rFw = fwidth(rUV) + 1e-5;
-        float rDet = 1.0 - smoothstep(0.03, 0.12, max(rFw.x, rFw.y));
+        float rDet = 1.0 - smoothstep(0.02, 0.08, max(rFw.x, rFw.y));
         float rHgt = 0.0;
         float rRough = 0.82;
         float rMetal = 0.0;
@@ -634,10 +611,10 @@ export function roofCoverMaterial(): THREE.MeshStandardMaterial {
           float eave = 1.0 - smoothstep(0.0, 1.4, rUV.y);
           float streak = rN(vec2(rUV.x * 1.6, rUV.y * 0.1 + rSeed * 50.0));
           float blotch = rN(rUV * 0.45 + rSeed * 91.0);
-          c *= 1.0 - (0.16 + 0.14 * age) * eave - 0.14 * age * smoothstep(0.5, 0.85, streak) - 0.1 * (blotch - 0.5);
+          c *= 1.0 - (0.16 + 0.14 * age) * eave - 0.14 * age * smoothstep(0.5, 0.85, streak) - 0.05 * (blotch - 0.5);
           if (wet > 0.5) {
-            float moss = smoothstep(0.62 - 0.2 * age, 0.9, rN(rUV * 0.9 + rSeed * 17.0) + 0.25 * eave) * age;
-            c = mix(c, vec3(0.13, 0.15, 0.07), moss * 0.55);
+            float moss = smoothstep(0.7, 0.95, rN(rUV * 1.3 + rSeed * 17.0) + 0.2 * eave) * smoothstep(0.4, 1.0, age);
+            c = mix(c, c * vec3(0.55, 0.68, 0.38), moss * 0.6);
             rRough = mix(rRough, 0.95, moss);
           }
           if (rT == 4.0 || rT == 5.0) {
@@ -809,12 +786,36 @@ export function buildingRoof(k: RoofKit, b: RoofSite, wall: number, hash: (key: 
       break;
     }
     case 'warehouse': {
-      // Sawtooth north lights in corrugated sheet behind the parapet (cityMesh's cap; its deck is 0.66 up).
-      const n = Math.max(2, Math.round((L - 0.9) / 7));
+      // Ridge-and-furrow factory roof (the same three bays as landmarks.ts draws on Low): corrugated or
+      // standing-seam sheet, ridge caps, gable ends clad, a valley gutter between bays, and a strip of roof
+      // glazing on each back slope; inside cityMesh's parapet.
+      const bay = (L - 0.4) / 3;
+      const rise = Math.min(2.2, bay * 0.6);
+      const len = W - 0.3;
       const sc = pick(SHEET, hash(3));
-      const look: RoofLook = { cover: hash(4) < 0.5 ? COVER.corrugated : COVER.seam, coverCol: sc, trim: 0x55595d, wall, capCol: shadeHex(sc, 0.8), gutter: 0x4a4e52 };
-      k.frame(bx, top + 0.66, bz, d.facing);
-      sawtoothRoof(k, W - 1.0, L - 1.0, n, Math.min(2.4, (L - 1) / n * 0.42), look, 0x2f3a42);
+      const look: RoofLook = { cover: hash(4) < 0.5 ? COVER.corrugated : COVER.seam, coverCol: sc, trim: 0x55595d, wall: sc, capCol: shadeHex(sc, 0.8), gutter: 0x4a4e52 };
+      const fx = Math.sin(d.facing);
+      const fz = Math.cos(d.facing);
+      for (let i = 0; i < 3; i++) {
+        const t = (i - 1) * bay;
+        // local +x = away from the street, local z along the front
+        k.frame(bx - fx * t, top, bz - fz * t, d.facing + Math.PI / 2);
+        gableRoof(k, bay, len, rise, look, { eave: 0.06, verge0: 0.08, verge1: 0.08, close0: true, close1: true, gutters: false, thick: 0.12 });
+        for (const zs of [-1, 1]) {
+          const zz = zs * (len / 2 + 0.005);
+          k.face([[-bay / 2 + 0.05, 0, zz], [bay / 2 - 0.05, 0, zz], [0, rise - 0.15, zz]], [0, rise * 0.3, 0], sc, COVER.corrugated, [1, 0]);
+        }
+        // roof glazing on the back slope: panes lying on the sheet, a frame round them
+        const x0 = bay * 0.1;
+        const x1 = bay * 0.4;
+        const yAt = (x: number) => rise * (1 - x / (bay / 2)) + 0.04;
+        const z0 = -len / 2 + 0.6;
+        const z1 = len / 2 - 0.6;
+        k.face([[x0, yAt(x0), z0], [x1, yAt(x1), z0], [x1, yAt(x1), z1], [x0, yAt(x0), z1]], [bay / 4, -1, 0], 0x2f3a42, COVER.glass, [0, 1]);
+        for (const x of [x0, x1]) k.board([x, yAt(x) + 0.05, z0], [x, yAt(x) + 0.05, z1], 0.08, 0.09, 0x3a3e42, 1);
+        // valley gutter on the back eave (the last bay's runs along the parapet)
+        k.board([bay / 2 + 0.02, -0.02, -len / 2], [bay / 2 + 0.02, -0.02, len / 2], 0.3, 0.12, look.gutter, 0);
+      }
       break;
     }
     case 'clocktower': {

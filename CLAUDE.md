@@ -105,7 +105,10 @@ spoked wheels; `roundBox` replaces box() for the other body styles; lorries get 
 grille panel, low lamps, a deep bumper, entry steps, grab handles and mirrors on arms (`lorryCabHD`), heavies twin
 rear tyres (`wheelHD(..., dual)`, in the wheel's own group), the fire engine a crew cab and its pumper body
 (`fireEngineHD`), the ambulance a box module behind the van cab (`ambulanceModuleHD`); all into the kit's material
-buckets, existing materials only), facade relief (frames, mullions, sills, bricks).
+buckets, existing materials only), facade relief (frames, mullions, sills, bricks). Warehouse windows are steel factory
+sashes (`facade.ts` class `industrial`: 4 cm bars, panes nearly coplanar so the reflection doesn't jump pane to pane,
+whitewashed lower rows / odd milky panes / pivot vents per window); their roofs are ridge-and-furrow gables inside the
+walls (`landmarks.ts`). Shop windows' stock (`bdShelf`) is packs with gaps, fading to an average under ~2 px.
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
 instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's
@@ -248,7 +251,8 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     the camera clamp and rain all follow it; lake water shallower than `WADE_DEPTH` is wading, you walk out anywhere
     (`city.onBank`, `lakeOnLine` keeps AI shortcuts off the water). The ground mesh pins the cut to the waterline and
     to `shoreContours` (bank / shelf lines at the terrain), sand / pebbles / mud band (`shoreBand`), reeds and rocks
-    in the deck batch: no new draws or programs.
+    in the deck batch: no new draws or programs. A lake's park is one lawn (`city.lakeParkKind`, painted the same): gravel only
+    on the shore path and the paths in from the corners (`city.lakeSpurs`), no block pavements or corner paths down the bank.
     Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
