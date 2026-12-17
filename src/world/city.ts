@@ -17,9 +17,18 @@ import { Rng } from '../core/rng';
 import { AABB, clamp, segmentVsAABB } from '../core/math';
 import { StaticGrid } from './spatial';
 import { GraphNode, WaypointGraph } from './graph';
-import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
+import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, partitionSolids, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { dressRoom, type DressVariant, type Dressing } from './dressing';
+import { planFloor, roomFrame, type FloorPlan } from './floorPlan';
+
+/** Placeholder until the city plans the floor (after the interiors are settled). */
+const EMPTY_PLAN: FloorPlan = { rooms: [], walls: [], doors: [], ceiling: 4.2, bed: null, bedSide: null, safe: null, home: null, staffDoor: null };
+
+/** A building's floor-plan stream: its own, never the city's main one. */
+export function planSeed(citySeed: number, building: number): number {
+  return (Math.imul(citySeed | 0, 0x2545f491) ^ Math.imul(building + 7, 0x9e3779b1) ^ 0x51a7e) >>> 0;
+}
 import { pickStripClub, type StripClub } from './stripClub';
 import { pickDens } from '../systems/contracts';
 import { pickChopShops } from '../systems/chopShop';
@@ -174,7 +183,16 @@ export interface Building {
   /** Roof detail flag for the renderer (water tank / antenna / sign). */
   roof: 0 | 1 | 2 | 3;
   door: DoorInfo;
+  /** The whole ground floor (inner faces of the outer walls). */
   frame: Frame;
+  /**
+   * The room the front door opens into (floorPlan.ts rooms[0]: the shop floor, a home's hall or living
+   * room, a lobby): same axes as `frame`, origin at its own front middle. The counter, clerk, machines and
+   * the old room maths run in this.
+   */
+  room: Frame;
+  /** The ground floor's rooms, partitions and doors (floorPlan.ts). */
+  plan: FloorPlan;
   interior: InteriorKind;
   /** Behind-the-counter clerk spot (if the interior has a counter). */
   clerk: { x: number; z: number; facing: number } | null;
@@ -467,6 +485,13 @@ export class City {
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
   readonly solids: Solid[] = [];
   readonly grid: StaticGrid<Solid>;
+  /**
+   * `forEachSolidNear`'s own split of the same solids: the shells, doorways and everything outdoors on the
+   * 24 m grid, the rooms' furniture and partitions on a finer one, so a car or a person on the street
+   * beside a building no longer walks every piece of furniture in the 24 m cells it touches.
+   */
+  private readonly outerGrid: StaticGrid<Solid>;
+  private readonly innerGrid: StaticGrid<Solid>;
   /** The furniture solids the lived-in dressing pass added (dressing.ts): the renderers draw them from `dressing(i)`. */
   readonly dressed = new Set<Solid>();
   /** The Strip's empty club (stripClub.ts): furnished, nobody in it, nothing to do. */
@@ -603,8 +628,12 @@ export class City {
         this.terrain(b.box.minX, b.box.minZ), this.terrain(b.box.maxX, b.box.minZ),
         this.terrain(b.box.minX, b.box.maxZ), this.terrain(b.box.maxX, b.box.maxZ),
       );
-      this.solids.push(...shellSolids(b.box, b.door.side, b.height, b.color, i, b.base, b.groundMin));
-      const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + i * 104729) >>> 0), i, b.base);
+      // The rooms (floorPlan.ts, own stream): partitions are solids that block people, rounds and sight.
+      b.plan = planFloor(b.interior, b.frame.width, b.frame.depth, planSeed(seed, i), b.landmark !== undefined);
+      b.room = roomFrame(b.frame, b.plan);
+      this.solids.push(...shellSolids(b.box, b.door.side, b.height, b.color, i, b.base, b.groundMin, b.plan.ceiling));
+      this.solids.push(...partitionSolids(b.frame, b.plan, b.base, i));
+      const res = furnish(b.interior, b.room, new Rng((seed * 7919 + i * 104729) >>> 0), i, b.base, true, b.plan.staffDoor);
       this.solids.push(...res.solids);
       this.machines.push(...res.machines);
       b.clerk = res.clerk;
@@ -650,6 +679,9 @@ export class City {
       }
     }
     this.grid = new StaticGrid(this.solids, 24);
+    const inner = (q: Solid) => q.kind === 'furniture' || q.kind === 'partition';
+    this.outerGrid = new StaticGrid(this.solids.filter((q) => !inner(q)), 24);
+    this.innerGrid = new StaticGrid(this.solids.filter(inner), 6);
   }
 
   /**
@@ -668,10 +700,14 @@ export class City {
     if (!this.club) return;
     const ci = this.club.building;
     const b = this.buildings[ci];
-    for (let k = this.solids.length - 1; k >= 0; k--) if (this.solids[k].building === ci && this.solids[k].kind === 'furniture') this.solids.splice(k, 1);
+    // One open lounge (no back rooms): the venue stays as it was built.
+    for (let k = this.solids.length - 1; k >= 0; k--) if (this.solids[k].building === ci && (this.solids[k].kind === 'furniture' || this.solids[k].kind === 'partition')) this.solids.splice(k, 1);
     for (let k = this.machines.length - 1; k >= 0; k--) if (this.machines[k].building === ci) this.machines.splice(k, 1);
+    b.plan = planFloor(b.interior, b.frame.width, b.frame.depth, planSeed(seed, ci), true);
+    b.room = b.frame;
     const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + ci * 104729) >>> 0), ci, b.base, false);
     this.solids.push(...res.solids);
+    b.marker = res.marker;
   }
 
   /** Dress every room (dressing.ts, its own Rng streams): the big pieces become furniture solids. */
@@ -696,7 +732,9 @@ export class City {
       if (loc && (loc.kind === 'tackle' || loc.kind === 'pawn' || loc.kind === 'fishmarket')) variant = loc.kind;
       else if (this.club?.building === i) variant = 'lounge';
     }
-    return { kind: b.interior, frame: b.frame, base: b.base, building: i, seed: this.seed, existing, variant };
+    // Homes are dressed room by room over the whole floor; a shop's legacy pass works on its shop floor.
+    const frame = b.interior === 'apartment' ? b.frame : b.room;
+    return { kind: b.interior, frame, whole: b.frame, plan: b.plan, base: b.base, building: i, seed: this.seed, existing, variant };
   }
 
   /**
@@ -720,9 +758,10 @@ export class City {
         this.loot.push({ id: this.loot.length, kind: 'register', x: b.clerk.x, z: b.clerk.z, building: i, min: 60, max: 420, time: 1.6, cooldown: 0, progress: 0 });
       }
       if (safeKinds.includes(b.interior)) {
+        // In the plan's place (a home's bedroom, the back office), else the back-left corner as before.
         const f = b.frame;
-        const u = -f.width / 2 + 0.9;
-        const d = f.depth - 0.9;
+        const u = b.plan.safe ? b.plan.safe.u : -f.width / 2 + 0.9;
+        const d = b.plan.safe ? b.plan.safe.d : f.depth - 0.9;
         const p = { x: f.ox + f.ux * u + f.ix * d, z: f.oz + f.uz * u + f.iz * d };
         const rich = b.interior === 'office' || b.interior === 'police';
         this.loot.push({ id: this.loot.length, kind: 'safe', x: p.x, z: p.z, building: i, min: rich ? 600 : 200, max: rich ? 3200 : 1400, time: 5, cooldown: 0, progress: 0 });
@@ -1389,6 +1428,8 @@ export class City {
           roof: rng.int(0, 3) as 0 | 1 | 2 | 3,
           door,
           frame,
+          room: frame,
+          plan: EMPTY_PLAN,
           interior: defaultInterior(districtId, pick),
           clerk: null,
           marker: { x: door.x, z: door.z },
@@ -1449,6 +1490,8 @@ export class City {
             roof: rng.int(0, 3) as 0 | 1 | 2 | 3,
             door,
             frame,
+            room: frame,
+            plan: EMPTY_PLAN,
             interior: defaultInterior(districtId, pick),
             clerk: null,
             marker: { x: door.x, z: door.z },
@@ -1780,7 +1823,7 @@ export class City {
     const make = (box: AABB, side: Side, height: number, color: number, district: DistrictId, style: BuildingStyle, interior: InteriorKind, neon: number | null): Building => {
       const door = doorFor(box, side);
       return {
-        box, height, color, neon, district, roof: 0, door, frame: frameFor(box, side), interior, clerk: null,
+        box, height, color, neon, district, roof: 0, door, frame: frameFor(box, side), room: frameFor(box, side), plan: EMPTY_PLAN, interior, clerk: null,
         marker: { x: door.x, z: door.z }, cameraMounts: [], pick: rng.next(), base: 0, groundMin: 0, style,
       };
     };
@@ -2653,11 +2696,13 @@ export class City {
     return DISTRICTS[this.districtFor(bx, bz)];
   }
 
-  /** True if no wall blocks the straight line between two points at head height (2D). */
+  /** True if no wall (or a room's partition: not the lintel over its doorway) blocks the straight line between two points at head height (2D). */
   lineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
     let blocked = false;
-    this.grid.forEachIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), (b) => {
-      if (!blocked && b.kind === 'wall' && segmentVsAABB(ax, az, bx, bz, b.box) >= 0) blocked = true;
+    this.grid.forEachAlong(ax, az, bx, bz, (b) => {
+      const solid = b.kind === 'wall' || (b.kind === 'partition' && b.minY < this.buildings[b.building].base + 0.5);
+      if (solid && segmentVsAABB(ax, az, bx, bz, b.box) >= 0) blocked = true;
+      return blocked;
     });
     return !blocked;
   }
@@ -2667,7 +2712,7 @@ export class City {
     const ex = ox + dx * max;
     const ez = oz + dz * max;
     let best = max;
-    this.grid.forEachIn(Math.min(ox, ex), Math.min(oz, ez), Math.max(ox, ex), Math.max(oz, ez), (b) => {
+    this.grid.forEachAlong(ox, oz, ex, ez, (b) => {
       if (b.kind !== 'wall') return;
       const t = segmentVsAABB(ox, oz, ex, ez, b.box);
       if (t >= 0 && t * max < best) best = t * max;
@@ -2681,11 +2726,13 @@ export class City {
    * when you pass underneath them.
    */
   forEachSolidNear(x: number, z: number, r: number, y0: number, y1: number, fn: (s: Solid) => void, blockDoorways = false): void {
-    this.grid.forEachIn(x - r, z - r, x + r, z + r, (s) => {
+    const visit = (s: Solid) => {
       if (!s.collide || y1 <= s.minY || y0 >= s.maxY) return;
       if (s.kind === 'doorway' && !blockDoorways) return;
       fn(s);
-    });
+    };
+    this.outerGrid.forEachIn(x - r, z - r, x + r, z + r, visit);
+    this.innerGrid.forEachIn(x - r, z - r, x + r, z + r, visit);
   }
 
   /** Building whose interior contains the point, or -1. Uses a per-block index (fast). */

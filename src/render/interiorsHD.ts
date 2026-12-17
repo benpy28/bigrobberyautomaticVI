@@ -19,7 +19,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { Building, City } from '../world/city';
-import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL, type Interactable, type InteriorKind, type Solid } from '../world/interiors';
+import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL, type Interactable, type Solid } from '../world/interiors';
 import { buildVehicle } from './vehicleModel';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { prof } from './frameProfiler';
@@ -28,25 +28,32 @@ import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { faceYaw, type Piece } from '../world/dressing';
 import { lookParts } from './decorLooks';
 import { packDoors } from './interiorCull';
+import { HOME_CEILING, PART, roomAt, type FloorPlan } from '../world/floorPlan';
+import { KINDS, LAMP_KINDS, K_BACK, K_BATH, K_BEDROOM, K_HALL, K_KITCHEN, planned, roomZones, type RoomZone } from './roomZones';
 
-const KINDS: InteriorKind[] = ['store', 'bank', 'gunstore', 'dealership', 'hospital', 'police', 'diner', 'club', 'office', 'apartment', 'warehouse', 'boutique'];
-const KIND_INDEX = new Map(KINDS.map((k, i) => [k, i]));
-/** Index of an interior kind in the lamp tables (the shaders' room kind). */
-export const interiorKindIndex = (k: InteriorKind): number => KIND_INDEX.get(k) ?? 0;
-const SIDE_INDEX = { 'x-': 0, 'x+': 1, 'z-': 2, 'z+': 3 } as const;
+export { interiorKindIndex } from './roomZones';
+import { interiorKindIndex } from './roomZones';
 
-/** Ceiling light spacing (m), relative brightness, colour, and whether the fitting is a pendant (also lights sideways). */
-export const LAMP_SPACING = [3.0, 2.6, 3.0, 3.2, 3.0, 3.0, 2.4, 3.0, 3.0, 3.6, 5.0, 2.0];
-export const LAMP_LEVEL = [1.15, 0.95, 0.9, 1.35, 1.15, 1.0, 0.95, 0.35, 1.05, 0.7, 0.95, 0.8];
+/**
+ * Ceiling light spacing (m), relative brightness, colour, and whether the fitting is a pendant (also lights
+ * sideways), by lamp kind (roomZones.ts): the 12 interior kinds, then a home's kitchen (spots), bathroom / WC
+ * (a tube over the mirror), bedroom (one pendant), hall / lobby, and the back of a shop (fluorescent).
+ * Living rooms (apartment) get one pendant per ~6 m.
+ */
+export const LAMP_SPACING = [3.0, 2.6, 3.0, 3.2, 3.0, 3.0, 2.4, 3.0, 3.0, 6.0, 5.0, 2.0, 1.7, 20.0, 20.0, 3.2, 3.4];
+export const LAMP_LEVEL = [1.15, 0.95, 0.9, 1.35, 1.15, 1.0, 0.95, 0.35, 1.05, 0.95, 0.95, 0.8, 0.5, 1.0, 0.85, 0.75, 1.0];
 export const LAMP_COLOR: [number, number, number][] = [
   [1.0, 0.97, 0.93], [1.0, 0.88, 0.72], [1.0, 0.9, 0.8], [1.0, 0.98, 0.95], [0.97, 0.99, 1.0], [0.96, 0.98, 1.0],
   [1.0, 0.8, 0.58], [0.8, 0.4, 1.0], [1.0, 0.96, 0.9], [1.0, 0.78, 0.55], [1.0, 0.93, 0.82], [1.0, 0.86, 0.68],
+  [1.0, 0.9, 0.78], [0.95, 0.98, 1.0], [1.0, 0.8, 0.6], [1.0, 0.86, 0.7], [0.94, 0.98, 1.0],
 ];
-export const LAMP_PENDANT = [0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0];
+export const LAMP_PENDANT = [0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0];
 /** Ceiling light intensity by day / by night (the exposure opens up at night, so lamps read brighter). */
 export const LAMP_DAY = 3.6;
 export const LAMP_NIGHT = 1.7;
 export const LAMP_Y = CEILING - 0.08;
+/** Lamp height in a home (floorPlan.ts HOME_CEILING): roomB.y carries CODE_LOW. */
+export const LAMP_Y_LOW = HOME_CEILING - 0.08;
 
 /** Lamp grid of a room: the same formula as the shader. */
 function lampGrid(kind: number, minX: number, minZ: number, maxX: number, maxZ: number): { x: number; z: number }[] {
@@ -60,7 +67,7 @@ function lampGrid(kind: number, minX: number, minZ: number, maxX: number, maxZ: 
   return out;
 }
 
-const glslArr = (a: number[]) => `float[12](${a.map((v) => v.toFixed(3)).join(',')})`;
+const glslArr = (a: number[]) => `float[${a.length}](${a.map((v) => v.toFixed(3)).join(',')})`;
 
 // ---------------------------------------------------------------------------------------------
 // Shaders
@@ -228,12 +235,53 @@ vec4 iFloor(int k, vec2 w, float seed, bool alongX) {
     float plank = floor(along / len);
     float h = iH(vec2(row, plank));
     vec3 wood = k == 9 ? mix(vec3(0.42, 0.27, 0.15), vec3(0.55, 0.37, 0.21), h) : mix(vec3(0.72, 0.6, 0.45), vec3(0.8, 0.69, 0.54), h);
+    // homes: the boards' tone by room (dark walnut .. pale oak)
+    if (k == 9) wood = mix(wood, mix(vec3(0.7, 0.56, 0.4), vec3(0.3, 0.19, 0.12), step(0.5, seed)) * (0.9 + 0.2 * h), abs(seed - 0.5) * 1.2);
     float g = iN(vec2(q.x * 60.0, along * 2.0 + h * 10.0));
     wood *= 0.85 + 0.25 * g;
     wood *= 0.9 + 0.1 * sin(along * 14.0 + iN(vec2(q.x * 30.0, along)) * 6.0);
     float seam = max(iLine(q.x, bw, 0.003), iLine(along, len, 0.003));
     c = mix(wood, wood * 0.4, seam);
     r = k == 9 ? 0.4 : 0.34;
+  } else if (k == 12) { // kitchen: ceramic tiles, colour and size by room (cream, grey, terracotta, a black and white check)
+    float ts = seed < 0.5 ? 0.3 : 0.45;
+    vec2 t = floor(q / ts);
+    float sv = fract(seed * 7.0);
+    vec3 a = sv < 0.25 ? vec3(0.86, 0.82, 0.74) : sv < 0.5 ? vec3(0.62, 0.62, 0.6) : sv < 0.75 ? vec3(0.66, 0.38, 0.26) : vec3(0.9, 0.9, 0.88);
+    vec3 b2 = sv >= 0.75 ? vec3(0.08, 0.08, 0.09) : a * 0.93;
+    c = mix(a, b2, sv >= 0.75 ? mod(t.x + t.y, 2.0) : step(0.6, iH(t + seed)));
+    c *= 0.95 + 0.08 * iN(q * 7.0 + t);
+    c = mix(c, vec3(0.42, 0.4, 0.38), max(iLine(q.x, ts, 0.005), iLine(q.y, ts, 0.005)) * 0.7);
+    r = 0.28;
+  } else if (k == 13) { // bathroom: small mosaic tiles (white, pale blue, sea green, slate)
+    vec2 t = floor(q / 0.1);
+    float sv = fract(seed * 5.0);
+    vec3 a = sv < 0.3 ? vec3(0.92, 0.92, 0.9) : sv < 0.55 ? vec3(0.7, 0.8, 0.86) : sv < 0.8 ? vec3(0.62, 0.78, 0.72) : vec3(0.36, 0.38, 0.42);
+    c = a * (0.9 + 0.12 * iH(t + seed));
+    c = mix(c, vec3(0.75, 0.75, 0.72), max(iLine(q.x, 0.1, 0.004), iLine(q.y, 0.1, 0.004)) * 0.8 * (1.0 - smoothstep(0.008, 0.025, max(fwidth(q.x), fwidth(q.y)))));
+    r = 0.22;
+  } else if (k == 14) { // bedroom: carpet (oatmeal, grey-blue, sage, dusky rose)
+    float sv = fract(seed * 3.0);
+    vec3 a = sv < 0.3 ? vec3(0.7, 0.64, 0.55) : sv < 0.55 ? vec3(0.5, 0.55, 0.62) : sv < 0.8 ? vec3(0.55, 0.6, 0.5) : vec3(0.66, 0.52, 0.52);
+    float fib = iN(q * 70.0) * 0.6 + iN(q * 23.0) * 0.4;
+    c = a * (0.86 + 0.24 * fib) * (0.95 + 0.08 * iF(q * 0.6 + seed));
+    r = 0.97;
+  } else if (k == 15) { // hall / lobby: terrazzo, or a black and white hall check
+    if (seed < 0.5) {
+      vec3 a = vec3(0.78, 0.76, 0.72);
+      float ch = step(0.86, iH(floor(q * 45.0)));
+      c = mix(a * (0.94 + 0.08 * iN(q * 3.0)), mix(vec3(0.35, 0.32, 0.3), vec3(0.6, 0.45, 0.35), iH(floor(q * 45.0) + 3.0)), ch * 0.7);
+      c = mix(c, vec3(0.55, 0.5, 0.42), max(iLine(q.x, 1.0, 0.004), iLine(q.y, 1.0, 0.004)) * 0.6);
+      r = 0.2;
+    } else {
+      vec2 t = floor((q + q.yx * vec2(1.0, -1.0)) / 0.36);
+      c = mix(vec3(0.88, 0.86, 0.82), vec3(0.1, 0.1, 0.11), mod(t.x + t.y, 2.0)) * (0.94 + 0.08 * iN(q * 5.0));
+      r = 0.24;
+    }
+  } else if (k == 16) { // back of house: scuffed safety vinyl
+    c = vec3(0.42, 0.46, 0.44) * (0.9 + 0.12 * iN(q * 1.5 + seed)) * (0.95 + 0.08 * step(0.9, iH(floor(q * 50.0))));
+    c *= 1.0 - 0.15 * smoothstep(0.55, 0.8, iF(q * 0.4 + 5.0));
+    r = 0.5;
   } else { // warehouse: power-floated concrete with saw cuts and stains, a yellow aisle line
     float n = iF(q * 0.5 + seed * 7.0);
     c = vec3(0.47, 0.46, 0.44) * (0.75 + 0.45 * n);
@@ -278,7 +326,46 @@ vec4 iWall(int k, vec3 base, float u, float y, float seed) {
   } else if (k == 5) {
     if (y < 1.2) { c = vec3(0.24, 0.3, 0.4) * (0.95 + 0.05 * iN(vec2(u * 4.0, y * 4.0))); ov = true; }
     if (abs(y - 1.2) < 0.03) { c = vec3(0.12); ov = true; }
-  } else if (k == 10 || k == 2) {
+  } else if (k == 13) {
+    // Bathroom: tiles to 1.2 m (or to the ceiling), colour by room.
+    float top = seed > 0.55 ? 9.0 : 1.2;
+    if (y < top) {
+      float sv = fract(seed * 5.0);
+      vec3 tc = sv < 0.4 ? vec3(0.93, 0.93, 0.91) : sv < 0.6 ? vec3(0.72, 0.82, 0.86) : sv < 0.8 ? vec3(0.66, 0.8, 0.74) : vec3(0.32, 0.34, 0.38);
+      float row = floor(y / 0.15);
+      float uu = u + mod(row, 2.0) * (seed > 0.3 ? 0.15 : 0.0);
+      vec3 tile = tc * (0.95 + 0.05 * iH(vec2(floor(uu / 0.3), row)));
+      // (grout fades out once a tile is a few pixels: it beat into broad stripes)
+      float gr = max(iLine(uu, 0.3, 0.004), iLine(y, 0.15, 0.004)) * (1.0 - smoothstep(0.012, 0.04, fwidth(y)));
+      c = mix(tile, vec3(0.7, 0.7, 0.68), gr);
+      r = 0.18 + 0.5 * gr;
+      ov = true;
+    }
+    if (top < 2.0 && abs(y - top) < 0.025) { c = vec3(0.85); r = 0.3; ov = true; }
+  } else if (k == 12 && y > 0.9 && y < 1.5 && seed < 0.6) {
+    // Kitchen: a tiled splashback band behind the worktops.
+    float row = floor(y / 0.075);
+    float uu = u + mod(row, 2.0) * 0.075;
+    vec3 tile = mix(vec3(0.93, 0.93, 0.9), vec3(0.5, 0.62, 0.6), step(0.3, seed)) * (0.95 + 0.06 * iH(vec2(floor(uu / 0.15), row)));
+    c = mix(tile, vec3(0.62), max(iLine(uu, 0.15, 0.004), iLine(y, 0.075, 0.004)) * (1.0 - smoothstep(0.006, 0.02, fwidth(y))));
+    r = 0.2;
+    ov = true;
+  } else if (k == 14 && seed < 0.6) {
+    // Bedroom wallpaper: a small floral repeat or broad stripes.
+    if (seed < 0.3) {
+      vec2 m = vec2(fract(u / 0.24 + 0.5 * step(0.5, fract(y / 0.48))) - 0.5, fract(y / 0.24) - 0.5);
+      float fl = 1.0 - smoothstep(0.06, 0.1, length(m) + 0.03 * sin(atan(m.y, m.x) * 5.0));
+      c = mix(c, c * vec3(0.78, 0.72, 0.8), fl * 0.6);
+    } else {
+      c *= 0.9 + 0.1 * step(0.5, fract(u / 0.5));
+      c *= 1.0 - 0.08 * iLine(u, 0.5, 0.01);
+    }
+    r = 0.82;
+  } else if (k == 15 && seed > 0.35) {
+    // Hall: darker paint below a dado rail.
+    if (y < 0.95) c *= 0.62;
+    if (abs(y - 0.95) < 0.025) { c = vec3(0.92, 0.9, 0.86); r = 0.35; ov = true; }
+  } else if (k == 10 || k == 2 || k == 16) {
     // Painted blockwork.
     float row = floor(y / 0.2);
     float uu = u + mod(row, 2.0) * 0.2;
@@ -290,6 +377,12 @@ vec4 iWall(int k, vec3 base, float u, float y, float seed) {
     float j = max(iLine(u, 1.2, 0.012), iLine(y, 0.6, 0.012));
     c *= (0.85 + 0.3 * iN(vec2(u * 30.0, y * 30.0))) * (1.0 - 0.6 * j);
     r = 0.95;
+  } else if (k == 9 && seed < 0.2) {
+    // Wallpaper: a damask-like lozenge repeat.
+    vec2 m = vec2(fract(u / 0.36) - 0.5, fract(y / 0.5 + 0.5 * step(0.5, fract(u / 0.72))) - 0.5);
+    float lz = 1.0 - smoothstep(0.18, 0.22, abs(m.x) * 1.4 + abs(m.y));
+    c *= 0.9 + 0.1 * lz;
+    r = 0.8;
   } else if (k == 9 && seed < 0.5) {
     // Wallpaper: soft stripes with a small repeat motif.
     float s = smoothstep(0.3, 0.5, abs(fract(u / 0.16) - 0.5) * 2.0);
@@ -306,7 +399,7 @@ vec4 iWall(int k, vec3 base, float u, float y, float seed) {
 const CEIL_GLSL = /* glsl */ `
 vec4 iCeil(int k, vec2 w) {
   vec3 c; float r = 0.9;
-  if (k == 0 || k == 2 || k == 4 || k == 5 || k == 8) {
+  if (k == 0 || k == 2 || k == 4 || k == 5 || k == 8 || k == 16) {
     // Suspended ceiling: mineral tiles on a T-bar grid.
     vec2 t = floor(w / 0.6);
     c = vec3(0.86, 0.86, 0.84) * (0.92 + 0.08 * iN(w * 40.0)) * (0.97 + 0.04 * iH(t));
@@ -327,16 +420,17 @@ function lampGLSL(): string {
   return /* glsl */ `
 {
   int lk = int(vRoomB.z + 0.5);
-  float LSP[12] = ${glslArr(LAMP_SPACING)};
-  float LLV[12] = ${glslArr(LAMP_LEVEL)};
-  float LPD[12] = ${glslArr(LAMP_PENDANT)};
-  vec3 LCL[12] = vec3[12](${LAMP_COLOR.map((c) => `vec3(${c.map((v) => v.toFixed(3)).join(',')})`).join(',')});
+  float LSP[${LAMP_KINDS}] = ${glslArr(LAMP_SPACING)};
+  float LLV[${LAMP_KINDS}] = ${glslArr(LAMP_LEVEL)};
+  float LPD[${LAMP_KINDS}] = ${glslArr(LAMP_PENDANT)};
+  vec3 LCL[${LAMP_KINDS}] = vec3[${LAMP_KINDS}](${LAMP_COLOR.map((c) => `vec3(${c.map((v) => v.toFixed(3)).join(',')})`).join(',')});
   float spc = LSP[lk];
   vec3 lc = LCL[lk] * LLV[lk] * mix(${LAMP_DAY.toFixed(2)}, ${LAMP_NIGHT.toFixed(2)}, uINight);
   // Daylight and the sky reflection fade with distance from the front wall (the door and shop windows).
-  float sd = vRoomB.y;
+  // (roomB.y: the door side, +4 a low home ceiling, +8 a room with no window to the street: roomZones.ts)
+  float sd = mod(vRoomB.y, 4.0);
   float dF = sd < 0.5 ? vIW.x - vRoomA.x : sd < 1.5 ? vRoomA.z - vIW.x : sd < 2.5 ? vIW.z - vRoomA.y : vRoomA.w - vIW.z;
-  float indoor = mix(0.14, 0.8, exp(-max(dF, 0.0) / 2.0));
+  float indoor = vRoomB.y > 7.5 ? 0.12 : mix(0.14, 0.8, exp(-max(dF, 0.0) / 2.0));
   irradiance *= indoor;
   iblIrradiance *= indoor;
   radiance *= indoor;
@@ -345,7 +439,7 @@ function lampGLSL(): string {
   vec2 nn = max(vec2(1.0), floor(rs / spc + 0.5));
   vec2 sp = rs / nn;
   vec2 cell = clamp(floor((vIW.xz - rmin) / sp), vec2(0.0), nn - 1.0);
-  float ly = vRoomB.x + ${LAMP_Y.toFixed(3)};
+  float ly = vRoomB.x + (mod(vRoomB.y, 8.0) > 3.5 ? ${LAMP_Y_LOW.toFixed(3)} : ${LAMP_Y.toFixed(3)});
   // The 3 x 3 lamps round the fragment's cell, row by row, as ONE loop from a uniform nobody sets (0):
   // nested constant loops were unrolled into nine inlined copies of the lighting maths per program.
   for (int k = uILoop0; k < 9; k++) {
@@ -374,7 +468,7 @@ function lampGLSL(): string {
   // Bounce light off the floor and walls: brighter facing down/sideways than up at the ceiling... and vice versa.
   // (The ceiling still gets a fair share: the lit floor and walls light it, as in any room.)
   vec3 wn = inverseTransformDirection(geometryNormal, viewMatrix);
-  irradiance += lc * (3.6 / (spc * spc)) * (0.56 + 0.24 * wn.y);
+  irradiance += lc * (3.6 / max(sp.x * sp.y, 4.0)) * (0.56 + 0.24 * wn.y);
 }
 #include <lights_fragment_end>`;
 }
@@ -385,7 +479,7 @@ function patternGLSL(p: Pattern): string {
   switch (p) {
     case 'floor':
       return `{
-        vec4 f = iFloor(int(vRoomB.z + 0.5), vIW.xz, vRoomB.w, vRoomB.y < 1.5);
+        vec4 f = iFloor(int(vRoomB.z + 0.5), vIW.xz, vRoomB.w, mod(vRoomB.y, 4.0) < 1.5);
         diffuseColor.rgb = f.rgb; patRough = f.a;
       }`;
     case 'wall':
@@ -580,11 +674,79 @@ function patternGLSL(p: Pattern): string {
         float h = iH(vICol.rg * 13.0 + vICol.b * 7.0);
         vec3 a = diffuseColor.rgb;
         vec3 b = vec3(0.93, 0.9, 0.84);
-        vec3 c = mix(b, a, step(0.5 + 0.3 * (h - 0.5), uv.y));
-        float disc = 1.0 - smoothstep(0.18, 0.2, length((uv - vec2(0.35 + 0.3 * h, 0.55)) * vec2(hs.x / max(hs.y, 1e-3), 1.0)));
-        c = mix(c, vec3(1.0) - a * 0.8, disc);
-        float bands = step(0.7, fract(uv.x * (3.0 + floor(h * 4.0)))) * step(uv.y, 0.3);
-        c = mix(c, a * 0.4, bands * step(h, 0.6));
+        vec3 c;
+        // The style rides on the print's thickness (decorLooks.ts: 4 mm = the old abstract, 5 + v mm = style v + 1).
+        float st = floor((min(vSize.x, min(vSize.y, vSize.z)) - 0.004) / 0.001 + 0.5);
+        float asp = hs.x / max(hs.y, 1e-3);
+        if (st < 0.5) {
+          c = mix(b, a, step(0.5 + 0.3 * (h - 0.5), uv.y));
+          float disc = 1.0 - smoothstep(0.18, 0.2, length((uv - vec2(0.35 + 0.3 * h, 0.55)) * vec2(asp, 1.0)));
+          c = mix(c, vec3(1.0) - a * 0.8, disc);
+          float bands = step(0.7, fract(uv.x * (3.0 + floor(h * 4.0)))) * step(uv.y, 0.3);
+          c = mix(c, a * 0.4, bands * step(h, 0.6));
+        } else if (st < 1.5) { // landscape: sky, a low sun, two lines of hills, a field
+          c = mix(vec3(0.95, 0.8, 0.6), vec3(0.45, 0.62, 0.85), uv.y);
+          c = mix(c, vec3(1.0, 0.92, 0.7), 1.0 - smoothstep(0.07, 0.09, length((uv - vec2(0.3 + 0.4 * h, 0.62)) * vec2(asp, 1.0))));
+          float h1 = 0.45 + 0.08 * sin(uv.x * 6.0 + h * 9.0) + 0.04 * sin(uv.x * 17.0);
+          c = mix(c, mix(vec3(0.35, 0.45, 0.5), a, 0.3), step(uv.y, h1));
+          float h2 = 0.3 + 0.06 * sin(uv.x * 9.0 + h * 4.0);
+          c = mix(c, mix(vec3(0.3, 0.45, 0.22), a, 0.25), step(uv.y, h2));
+        } else if (st < 2.5) { // seascape: horizon, sea, a sail
+          c = mix(vec3(0.85, 0.88, 0.9), vec3(0.5, 0.65, 0.82), uv.y);
+          c = mix(c, mix(vec3(0.12, 0.3, 0.45), a, 0.2) * (0.85 + 0.3 * step(0.6, fract(uv.y * 30.0 + sin(uv.x * 20.0) * 0.3))), step(uv.y, 0.42));
+          vec2 sp = uv - vec2(0.3 + 0.4 * h, 0.42);
+          c = mix(c, vec3(0.97, 0.95, 0.9), step(0.0, sp.y) * step(sp.y, 0.22) * step(abs(sp.x), (0.22 - sp.y) * 0.4));
+        } else if (st < 3.5) { // geometric: black lines and primary blocks
+          vec2 g = floor(uv * vec2(3.0, 4.0) + h * 3.0);
+          float k = iH(g + h);
+          c = k < 0.18 ? vec3(0.8, 0.1, 0.1) : k < 0.3 ? vec3(0.1, 0.25, 0.6) : k < 0.4 ? vec3(0.95, 0.8, 0.15) : vec3(0.95, 0.93, 0.88);
+          c = mix(c, vec3(0.05), max(iLine(uv.x + h * 0.33, 0.333, 0.025), iLine(uv.y + h * 0.25, 0.25, 0.025)));
+        } else if (st < 4.5) { // portrait: a head and shoulders on a dark ground
+          c = mix(vec3(0.12, 0.1, 0.09), a * 0.5, 0.4);
+          vec2 q = (uv - vec2(0.5, 0.62)) * vec2(asp, 1.0);
+          float head = 1.0 - smoothstep(0.15, 0.16, length(q * vec2(1.25, 1.0)));
+          float sh = step(uv.y, 0.4) * step(abs(uv.x - 0.5) * asp, 0.33 - (0.4 - uv.y) * -0.3);
+          c = mix(c, vec3(0.78, 0.6, 0.48), head);
+          c = mix(c, a * 0.7, sh);
+        } else if (st < 5.5) { // botanical: leaves on cream
+          c = vec3(0.94, 0.91, 0.84);
+          vec2 q = uv - vec2(0.5, 0.1);
+          float stem = step(abs(q.x - 0.05 * sin(q.y * 8.0)), 0.006) * step(q.y, 0.75);
+          float lf = 0.0;
+          for (int i = 0; i < 5; i++) {
+            float y = 0.12 + float(i) * 0.13;
+            float sd = mod(float(i), 2.0) * 2.0 - 1.0;
+            vec2 l = (q - vec2(sd * 0.1, y)) * vec2(1.0, 2.2);
+            lf = max(lf, 1.0 - smoothstep(0.08, 0.09, length(l)));
+          }
+          c = mix(c, mix(vec3(0.25, 0.42, 0.25), a, 0.25), max(stem, lf));
+        } else if (st < 6.5) { // colour field: two soft blocks
+          c = a * 0.8;
+          float t1 = smoothstep(0.02, 0.06, min(min(uv.x - 0.1, 0.9 - uv.x), min(uv.y - 0.52, 0.92 - uv.y)));
+          float t2 = smoothstep(0.02, 0.06, min(min(uv.x - 0.1, 0.9 - uv.x), min(uv.y - 0.08, 0.46 - uv.y)));
+          c = mix(c, vec3(1.0) - a * 0.6, t1 * 0.8);
+          c = mix(c, a * 0.35 + vec3(0.1, 0.02, 0.0), t2 * 0.8);
+        } else if (st < 7.5) { // skyline at night
+          c = mix(vec3(0.05, 0.06, 0.15), vec3(0.3, 0.2, 0.35), 1.0 - uv.y);
+          float bx = floor(uv.x * 9.0);
+          float bh = 0.2 + 0.45 * iH(vec2(bx, h));
+          float bld = step(uv.y, bh);
+          c = mix(c, vec3(0.03), bld);
+          c = mix(c, vec3(1.0, 0.85, 0.45), bld * step(0.7, iH(floor(uv * vec2(54.0, 40.0)))) * step(0.3, fract(uv.x * 9.0)) * 0.8);
+        } else if (st < 8.5) { // rings
+          vec2 q = (uv - 0.5) * vec2(asp, 1.0);
+          float r = length(q);
+          c = mix(vec3(0.93, 0.9, 0.84), a, step(0.5, fract(r * 9.0 + h)));
+          c *= step(r, 0.45) * 0.3 + 0.7;
+        } else { // a line drawing
+          c = vec3(0.96, 0.95, 0.92);
+          float ln = 0.0;
+          for (int i = 0; i < 4; i++) {
+            float y = 0.25 + 0.5 * iH(vec2(float(i), h)) + 0.1 * sin(uv.x * (5.0 + float(i) * 3.0) + h * 6.0);
+            ln = max(ln, 1.0 - smoothstep(0.003, 0.008, abs(uv.y - y)));
+          }
+          c = mix(c, vec3(0.1), ln);
+        }
         c = mix(c, c * (0.85 + 0.3 * iN(uv * 40.0)), 0.5);
         diffuseColor.rgb = c;
       }`;
@@ -595,10 +757,32 @@ function patternGLSL(p: Pattern): string {
         vec2 e = min(uv, 1.0 - uv) * hs;
         float border = step(min(e.x, e.y), 0.18) - step(min(e.x, e.y), 0.12);
         vec3 c = diffuseColor.rgb;
-        c = mix(c, vec3(0.9, 0.84, 0.7), border * 0.8);
+        // The style rides on the rug's thickness (decorLooks.ts: 12 mm = the old medallion, 13 + v mm = style v + 1).
+        float st = floor((vSize.y - 0.012) / 0.001 + 0.5);
         vec2 m = (uv - 0.5) * hs;
-        float med = 1.0 - smoothstep(0.3, 0.33, abs(m.x) + abs(m.y));
-        c = mix(c, c * 0.5 + vec3(0.25, 0.2, 0.12), med * 0.6);
+        if (st < 0.5) {
+          c = mix(c, vec3(0.9, 0.84, 0.7), border * 0.8);
+          float med = 1.0 - smoothstep(0.3, 0.33, abs(m.x) + abs(m.y));
+          c = mix(c, c * 0.5 + vec3(0.25, 0.2, 0.12), med * 0.6);
+        } else if (st < 1.5) { // kilim bands
+          float bnd = fract(m.y / 0.45);
+          c = mix(c, vec3(0.92, 0.85, 0.7), step(0.42, bnd) * step(bnd, 0.58));
+          c = mix(c, c * 0.45, step(0.75, bnd) * step(bnd, 0.82));
+        } else if (st < 2.5) { // diamonds
+          vec2 q = abs(fract(m / vec2(0.5, 0.7)) - 0.5);
+          float dm = step(abs(q.x / 0.5 + q.y / 0.5 - 0.5), 0.12);
+          c = mix(c, vec3(0.88, 0.8, 0.62), dm * 0.85);
+          c = mix(c, c * 0.5, border);
+        } else if (st < 3.5) { // plain with a tone-on-tone border
+          c = mix(c, c * 0.7, step(min(e.x, e.y), 0.2));
+        } else if (st < 4.5) { // a mat: ribbed
+          c *= 0.85 + 0.15 * step(0.5, fract(m.x / 0.03));
+        } else if (st < 5.5) { // checks
+          vec2 g = floor(m / 0.4);
+          c = mix(c, vec3(0.9, 0.88, 0.82), mod(g.x + g.y, 2.0) * 0.7);
+        } else { // shag
+          c *= 0.7 + 0.5 * iN(vObj.xz * 90.0);
+        }
         c *= 0.85 + 0.25 * iN(vObj.xz * 220.0);
         diffuseColor.rgb = c;
       }`;
@@ -1156,6 +1340,18 @@ interface Room {
   /** u, d of a world point. */
   local(x: number, z: number): { u: number; d: number };
   rnd: () => number;
+  /** Lighting zones (roomZones.ts): one per plan room, or the whole interior. */
+  zones: RoomZone[];
+  /** The floor plan when the building is drawn room by room (it has partition walls). */
+  plan: FloorPlan | null;
+}
+
+/** Light what comes next with the zone of the plan room holding (u, d). */
+function zoneAt(r: Room, P: Parts, u: number, d: number): void {
+  const i = r.plan ? roomAt(r.plan, u, d) : 0;
+  const z = r.zones[i >= 0 ? i : 0];
+  P.roomA = z.a;
+  P.roomB = z.b;
 }
 
 function makeRoom(b: Building, bi: number): Room {
@@ -1165,8 +1361,11 @@ function makeRoom(b: Building, bi: number): Room {
   _e.set(0, th, 0);
   _q.setFromEuler(_e);
   M.compose(_v.set(f.ox, b.base, f.oz), _q, _s.set(1, 1, 1));
+  const plan = planned(b) ? b.plan : null;
+  const r0 = b.plan.rooms[0];
   return {
-    b, bi, kind: KIND_INDEX.get(b.interior) ?? 0, W: f.width, D: f.depth, base: b.base, M,
+    b, bi, kind: interiorKindIndex(b.interior), W: plan && r0 ? r0.u1 - r0.u0 : f.width, D: plan && r0 ? r0.d1 - r0.d0 : f.depth, base: b.base, M,
+    zones: roomZones(b, bi), plan,
     local: (x, z) => ({ u: (x - f.ox) * f.ux + (z - f.oz) * f.uz, d: (x - f.ox) * f.ix + (z - f.oz) * f.iz }),
     rnd: rngFor(bi * 7 + 3),
   };
@@ -1217,9 +1416,13 @@ const BOOKS = [0x7a2e2e, 0x2e4a7a, 0x2f5d3a, 0xc9a227, 0x5a3e2b, 0x1f1f24, 0x8c6
 const CLOTH = [0x1d3557, 0xe63946, 0xf1faee, 0x2b2d42, 0x8d99ae, 0xb5838d, 0x6d6875, 0xe5989b, 0x3a5a40, 0xc9ada7, 0x264653, 0xd4a373];
 const WALL_PAINT: number[][] = [
   [0xe8e5de], [0xe7dcc4], [0x6e6a5c], [0xf1f1ef], [0xdcebe4], [0xdadfdc],
-  [0xf3dca8, 0xbfe2d3, 0xf0b9ab], [0x1d1b24], [0xdfe0dc, 0xd8dde2], [0xe9e0d1, 0xd6dccf, 0xcfd8dc, 0xead8c6, 0xf0ebe3, 0xc9d3c3], [0xc4c1b6], [0xf2ece4, 0xe9e2dc],
+  [0xf3dca8, 0xbfe2d3, 0xf0b9ab], [0x1d1b24], [0xdfe0dc, 0xd8dde2], [0xe9e0d1, 0xd6dccf, 0xcfd8dc, 0xead8c6, 0xf0ebe3, 0xc9d3c3, 0x9fb3a8, 0x4a5a6a, 0xc98f6b, 0x2f3e46],
+  [0xc4c1b6], [0xf2ece4, 0xe9e2dc],
+  // kitchen, bathroom, bedroom, hall, back of house
+  [0xf3efe4, 0xe4ecdf, 0xf6e7c8, 0xdfe6ea, 0xb9cbb4], [0xf4f4f2, 0xe6eef0, 0xf1ebe4], [0xe8dccd, 0xd9dee6, 0xd7c9d6, 0x8ea18f, 0xf0e6da, 0x5c6b7a],
+  [0xeae2d2, 0xc7b9a2, 0xd8d2c8, 0x7c8b74], [0xd8dad4, 0xcfd3cc, 0xe1ded2],
 ];
-const SKIRT: number[] = [0x9a9a96, 0x3b2616, 0x2a2a28, 0xd9d9d6, 0x7aa39b, 0x2b3440, 0x8a1c22, 0x0a0a0c, 0x4a4d52, 0xf2efe8, 0x5a5a55, 0xf2efe8];
+const SKIRT: number[] = [0x9a9a96, 0x3b2616, 0x2a2a28, 0xd9d9d6, 0x7aa39b, 0x2b3440, 0x8a1c22, 0x0a0a0c, 0x4a4d52, 0xf2efe8, 0x5a5a55, 0xf2efe8, 0xf2efe8, 0xe8e8e4, 0xf2efe8, 0x3b2a1e, 0x45484a];
 
 const pick = <T,>(r: () => number, a: T[]): T => a[Math.floor(r() * a.length) % a.length];
 
@@ -1228,6 +1431,10 @@ const pick = <T,>(r: () => number, a: T[]): T => a[Math.floor(r() * a.length) % 
 // ---------------------------------------------------------------------------------------------
 
 function shell(r: Room, P: Parts): void {
+  if (r.plan) {
+    planShell(r, r.plan, P);
+    return;
+  }
   const { W, D, kind } = r;
   const o = new Obj(P, r.M, 0, 0, 0, W, D, CEILING);
   // Object space here = room space with z = -d.
@@ -1299,7 +1506,7 @@ function shell(r: Room, P: Parts): void {
   const lamps = lampGrid(kind, ix0, iz0, ix1, iz1);
   for (const l of lamps) {
     const { u, d } = r.local(l.x, l.z);
-    lampFitting(r, P, u, d, f);
+    lampFitting(r, P, u, d, f, kind, CEILING);
   }
   // Ceiling services: a smoke detector and a vent or two; an exit sign over the door in public places.
   o.p('satin', 'cyl', W * 0.18, CEILING - 0.04, Z(D * 0.4), 0.12, 0.04, 0.12, 0xf2f2ee);
@@ -1321,10 +1528,273 @@ function shell(r: Room, P: Parts): void {
   }
 }
 
-function lampFitting(r: Room, P: Parts, u: number, d: number, _f: Building['frame']): void {
+/** One wall face to line: along u (front / back) or along d (sides), at `at`, facing +1 / -1, from a to b. */
+interface Face2 { alongU: boolean; at: number; dir: number; a: number; b: number; wall: number }
+type Span = { a: number; b: number; h: number };
+
+/** Interval [a, b] less the spans (sorted, merged): the pieces left. */
+function subtract(a: number, b: number, cuts: Span[]): { a: number; b: number }[] {
+  const out: { a: number; b: number }[] = [];
+  let at = a;
+  for (const c of [...cuts].sort((p, q) => p.a - q.a)) {
+    if (c.b <= at) continue;
+    if (c.a >= b) break;
+    if (c.a > at) out.push({ a: at, b: Math.min(c.a, b) });
+    at = Math.max(at, c.b);
+  }
+  if (at < b) out.push({ a: at, b });
+  return out.filter((s) => s.b - s.a > 0.02);
+}
+
+/** Wood of interior doors and their cases, by building. */
+const DOOR_WOOD = [0xf2efe8, 0x6b4a32, 0xe8e2d6, 0x3e2a1e, 0x9c7a56];
+
+/**
+ * A building drawn room by room from its floor plan (world/floorPlan.ts): per room a floor, a ceiling at the
+ * plan's height, lined walls in the room's own paint (the faces of the partitions too, and the outside of the
+ * rooms carved out of it), skirting and cornice, cased openings with a threshold, the closed doors of the
+ * other flats, the front windows, one light fitting per room (by role), a smoke detector.
+ */
+function planShell(r: Room, plan: FloorPlan, P: Parts): void {
+  const C = plan.ceiling;
+  const o = new Obj(P, r.M, 0, 0, 0, r.W, r.D, C);
+  const Z = (d: number) => -d;
+  const T = 0.02;
+  const dh = DOOR_WIDTH / 2;
+  const home = r.b.interior === 'apartment';
+  const wood = DOOR_WOOD[r.bi % DOOR_WOOD.length];
+  const inside = (k: number, i: number): boolean => {
+    const a = plan.rooms[k], b = plan.rooms[i];
+    return k !== i && (a.u1 - a.u0) * (a.d1 - a.d0) < (b.u1 - b.u0) * (b.d1 - b.d0) && a.u0 >= b.u0 - 0.01 && a.u1 <= b.u1 + 0.01 && a.d0 >= b.d0 - 0.01 && a.d1 <= b.d1 + 0.01;
+  };
+  /** Openings (open doors) in the wall whose centre line is at `wall`. */
+  const gapsOn = (alongU: boolean, wall: number): Span[] => {
+    const out: Span[] = [];
+    for (const dr of plan.doors) {
+      if (dr.closed || dr.alongU !== alongU) continue;
+      if (Math.abs((alongU ? dr.d : dr.u) - wall) > 0.1) continue;
+      const c = alongU ? dr.u : dr.d;
+      out.push({ a: c - dr.w / 2, b: c + dr.w / 2, h: dr.h });
+    }
+    return out;
+  };
+  const line = (f: Face2, a: number, b: number, y0: number, y1: number, mk: MK, inset: number, th: number, col: number): void => {
+    if (b - a < 0.01 || y1 - y0 < 0.005) return;
+    const pos = f.at + f.dir * (inset + th / 2);
+    const m = (a + b) / 2;
+    if (f.alongU) o.p(mk, 'box', m, (y0 + y1) / 2, Z(pos), b - a, y1 - y0, th, col);
+    else o.p(mk, 'box', pos, (y0 + y1) / 2, Z(m), th, y1 - y0, b - a, col);
+  };
+  plan.rooms.forEach((rm, i) => {
+    const z = r.zones[i];
+    P.roomA = z.a;
+    P.roomB = z.b;
+    const kind = z.b[2];
+    const rnd = rngFor(rm.seed);
+    const nest = plan.rooms.reduce((n, _, k) => n + (inside(i, k) ? 1 : 0), 0);
+    const lift = 0.003 * nest;
+    const w = rm.u1 - rm.u0;
+    const dp = rm.d1 - rm.d0;
+    const cu = (rm.u0 + rm.u1) / 2;
+    const cd = (rm.d0 + rm.d1) / 2;
+    o.p('floor', 'box', cu, 0.01 + lift, Z(cd), w, 0.04, dp, 0xffffff);
+    o.p('ceil', 'box', cu, C - 0.01 - lift, Z(cd), w, 0.03, dp, 0xffffff);
+    const paint = pick(rnd, WALL_PAINT[kind] ?? WALL_PAINT[9]);
+    const sk = home ? (kind === K_BATH ? 0xe8e8e4 : wood === 0x6b4a32 || wood === 0x3e2a1e ? wood : 0xf2efe8) : SKIRT[kind];
+    const skMat: MK = sk === 0x6b4a32 || sk === 0x3e2a1e ? 'wood' : 'satin';
+    const inner = plan.rooms.map((_, k) => k).filter((k) => inside(k, i));
+    // The room's own four faces, then the outside of the rooms carved out of it.
+    const faces: { f: Face2; cuts: Span[]; front: boolean }[] = [];
+    const own: Face2[] = [
+      { alongU: false, at: rm.u0, dir: 1, a: rm.d0, b: rm.d1, wall: rm.u0 - PART / 2 },
+      { alongU: false, at: rm.u1, dir: -1, a: rm.d0, b: rm.d1, wall: rm.u1 + PART / 2 },
+      { alongU: true, at: rm.d0, dir: 1, a: rm.u0, b: rm.u1, wall: rm.d0 - PART / 2 },
+      { alongU: true, at: rm.d1, dir: -1, a: rm.u0, b: rm.u1, wall: rm.d1 + PART / 2 },
+    ];
+    for (const f of own) {
+      const cuts: Span[] = [];
+      for (const k of inner) {
+        const q = plan.rooms[k];
+        const touch = f.alongU ? Math.abs((f.dir > 0 ? q.d0 : q.d1) - f.at) < 0.06 : Math.abs((f.dir > 0 ? q.u0 : q.u1) - f.at) < 0.06;
+        if (touch) cuts.push(f.alongU ? { a: q.u0 - PART, b: q.u1 + PART, h: C } : { a: q.d0 - PART, b: q.d1 + PART, h: C });
+      }
+      faces.push({ f, cuts, front: f.alongU && f.dir > 0 && rm.d0 < 0.05 });
+    }
+    for (const k of inner) {
+      const q = plan.rooms[k];
+      const out: Face2[] = [
+        { alongU: false, at: q.u0 - PART, dir: -1, a: q.d0 - PART, b: q.d1 + PART, wall: q.u0 - PART / 2 },
+        { alongU: false, at: q.u1 + PART, dir: 1, a: q.d0 - PART, b: q.d1 + PART, wall: q.u1 + PART / 2 },
+        { alongU: true, at: q.d0 - PART, dir: -1, a: q.u0 - PART, b: q.u1 + PART, wall: q.d0 - PART / 2 },
+        { alongU: true, at: q.d1 + PART, dir: 1, a: q.u0 - PART, b: q.u1 + PART, wall: q.d1 + PART / 2 },
+      ];
+      for (const f of out) {
+        // only faces standing in this room (not against its own walls)
+        if (f.alongU ? f.at <= rm.d0 + 0.05 || f.at >= rm.d1 - 0.05 : f.at <= rm.u0 + 0.05 || f.at >= rm.u1 - 0.05) continue;
+        f.a = Math.max(f.a, f.alongU ? rm.u0 : rm.d0);
+        f.b = Math.min(f.b, f.alongU ? rm.u1 : rm.d1);
+        faces.push({ f, cuts: [], front: false });
+      }
+    }
+    for (const { f, cuts, front } of faces) {
+      const gaps = front ? (rm.u0 < 0 && rm.u1 > 0 ? [{ a: -dh, b: dh, h: DOOR_HEIGHT }] : []) : gapsOn(f.alongU, f.wall);
+      const solid = subtract(f.a, f.b, [...cuts, ...gaps]);
+      for (const sgm of solid) {
+        line(f, sgm.a, sgm.b, 0, C, 'wall', 0, T, paint);
+        line(f, sgm.a + 0.01, sgm.b - 0.01, 0, 0.12, skMat, T, 0.015, sk);
+        if (kind !== K_BACK) line(f, sgm.a, sgm.b, C - 0.08, C, 'satin', T, 0.025, 0xf4f2ec);
+      }
+      for (const g of gaps) {
+        const a = Math.max(g.a, f.a), b = Math.min(g.b, f.b);
+        if (b - a < 0.05) continue;
+        line(f, a, b, g.h, C, 'wall', 0, T, paint);
+        if (front) continue;
+        // the case round the opening (both sides get one: this room's here)
+        line(f, a - 0.07, a, 0, g.h + 0.07, 'satin', T, 0.02, wood);
+        line(f, b, b + 0.07, 0, g.h + 0.07, 'satin', T, 0.02, wood);
+        line(f, a, b, g.h, g.h + 0.07, 'satin', T, 0.02, wood);
+      }
+    }
+    // One light per room (a grid in the big ones), its fitting by role.
+    for (const l of lampGrid(kind, z.a[0], z.a[1], z.a[2], z.a[3])) {
+      const { u, d } = r.local(l.x, l.z);
+      lampFitting(r, P, u, d, r.b.frame, kind, C);
+    }
+    const sx = cu + w * 0.22;
+    const sz = rm.d0 + dp * 0.3;
+    if (kind !== K_BATH && w > 1.6) o.p('satin', 'cyl', sx, C - 0.04, Z(sz), 0.12, 0.04, 0.12, 0xf2f2ee);
+    // Front windows (daylight panels behind glazing bars), either side of the front door.
+    if (rm.d0 < 0.05) {
+      const shop = !home && r.kind !== 10 && r.kind !== 8;
+      const wy0 = shop ? 0.45 : kind === K_BATH ? 1.4 : 0.95;
+      const wy1 = shop ? 2.7 : Math.min(2.55, C - 0.4);
+      const holes = rm.u0 < 0 && rm.u1 > 0 ? [{ a: -dh - 0.3, b: dh + 0.3, h: C }] : [];
+      for (const seg of subtract(rm.u0 + 0.3, rm.u1 - 0.3, holes)) {
+        const free = seg.b - seg.a;
+        if (free < 0.9) continue;
+        const n = shop ? 1 : Math.max(1, Math.min(3, Math.floor(free / 2.4)));
+        const ww = Math.min(free / n - 0.3, shop ? 3.6 : 1.4);
+        for (let j = 0; j < n; j++) {
+          const wu = seg.a + ((j + 0.5) * free) / n;
+          const wz = Z(rm.d0 + 0.025);
+          o.p('window', 'box', wu, (wy0 + wy1) / 2, wz, ww, wy1 - wy0, 0.01, 0xffffff);
+          const fr = shop ? 0x2d3035 : 0xf2f0ea;
+          const fm: MK = shop ? 'metal' : 'satin';
+          o.p(fm, 'box', wu, wy0 - 0.03, wz - 0.02, ww + 0.12, 0.06, 0.05, fr);
+          o.p(fm, 'box', wu, wy1 + 0.03, wz - 0.02, ww + 0.12, 0.06, 0.05, fr);
+          for (const e of [-1, 1]) o.p(fm, 'box', wu + e * (ww / 2 + 0.03), (wy0 + wy1) / 2, wz - 0.02, 0.06, wy1 - wy0 + 0.12, 0.05, fr);
+          if (shop) {
+            const bars = Math.max(1, Math.round(ww / 1.2));
+            for (let b2 = 1; b2 < bars; b2++) o.p(fm, 'box', wu - ww / 2 + (b2 * ww) / bars, (wy0 + wy1) / 2, wz - 0.015, 0.035, wy1 - wy0, 0.03, fr);
+            continue;
+          }
+          o.p(fm, 'box', wu, wy0 + (wy1 - wy0) * 0.62, wz - 0.015, ww, 0.035, 0.03, fr);
+          o.p(fm, 'box', wu, (wy0 + wy1) / 2, wz - 0.015, 0.035, wy1 - wy0, 0.03, fr);
+          o.p('satin', 'box', wu, wy0 - 0.08, wz - 0.07, ww + 0.2, 0.03, 0.14, 0xf2f0ea); // sill
+          if (kind === K_BATH) o.p('glass', 'box', wu, (wy0 + wy1) / 2, wz - 0.03, ww, wy1 - wy0, 0.005, 0xffffff);
+          else {
+            // blinds or curtains, part drawn
+            const bd = 0.25 + 0.45 * rnd();
+            if (rnd() < 0.5) o.p('fabric', 'box', wu, wy1 - bd / 2, wz - 0.06, ww, bd, 0.01, pick(rnd, [0xe8e2d4, 0xd9d2c3, 0xc7c1b5]));
+            else {
+              const cc = pick(rnd, [0x7a2e2e, 0x2e4a7a, 0xc9b79c, 0x5f6b55, 0xe8e2d4, 0x8c6d9e]);
+              for (const e of [-1, 1]) o.p('fabric', 'box', wu + e * (ww / 2 + 0.05), (wy0 - 0.15 + wy1 + 0.2) / 2, wz - 0.09, 0.32, wy1 - wy0 + 0.35, 0.06, cc);
+              o.p('chrome', 'cyl6', wu, wy1 + 0.2, wz - 0.09, 0.025, ww + 0.9, 0.025, 0x9a8a70, 0, 0, Math.PI / 2);
+            }
+          }
+        }
+      }
+    }
+  });
+  // The partitions themselves (their ends and the jambs of the openings show), and the floor across each opening.
+  for (const wl of plan.walls) {
+    const cu = (wl.u0 + wl.u1) / 2, cd = (wl.d0 + wl.d1) / 2;
+    zoneAt(r, P, cu, cd);
+    o.p('paint', 'box', cu, (wl.y0 + wl.y1) / 2, Z(cd), wl.u1 - wl.u0 - 0.002, wl.y1 - wl.y0 - 0.002, wl.d1 - wl.d0 - 0.002, 0xe9e4da);
+  }
+  for (const dr of plan.doors) {
+    const side = (s: number) => {
+      const off = PART / 2 + 0.3;
+      zoneAt(r, P, dr.alongU ? dr.u : dr.u + s * off, dr.alongU ? dr.d + s * off : dr.d);
+    };
+    if (!dr.closed) {
+      side(-1);
+      const tw = dr.alongU ? dr.w : PART + 0.04;
+      const td = dr.alongU ? PART + 0.04 : dr.w;
+      o.p('wood', 'box', dr.u, 0.015, Z(dr.d), tw, 0.03, td, 0x8a6a4a);
+      continue;
+    }
+    // A closed door (another flat, a riser): leaf, case, handle and a number on the faces that are rooms.
+    for (const s of [-1, 1]) {
+      const rk = s < 0 ? dr.a : dr.b;
+      if (rk < 0) continue;
+      side(s);
+      const off = s * (PART / 2 + 0.02);
+      const pu = dr.alongU ? dr.u : dr.u + off;
+      const pd = dr.alongU ? dr.d + off : dr.d;
+      const W2 = dr.w, H2 = dr.h;
+      const sx2 = dr.alongU ? W2 : 0.04, sz2 = dr.alongU ? 0.04 : W2;
+      o.p('satin', 'box', pu, H2 / 2, Z(pd), sx2, H2, sz2, pick(r.rnd, [0x2f3e46, 0x6b4a32, 0x7a2e2e, 0xe8e2d6, 0x3d5a45]));
+      const ex = dr.alongU ? 1 : 0, ez = dr.alongU ? 0 : 1;
+      for (const e of [-1, 1]) {
+        const cu2 = pu + ex * e * (W2 / 2 + 0.04);
+        const cd2 = pd + ez * e * (W2 / 2 + 0.04);
+        o.p('satin', 'box', cu2, (H2 + 0.07) / 2, Z(cd2), dr.alongU ? 0.07 : 0.05, H2 + 0.07, dr.alongU ? 0.05 : 0.07, 0xf2efe8);
+      }
+      o.p('satin', 'box', pu, H2 + 0.035, Z(pd), dr.alongU ? W2 + 0.15 : 0.05, 0.07, dr.alongU ? 0.05 : W2 + 0.15, 0xf2efe8);
+      const hu = pu + ex * (W2 / 2 - 0.1) + (dr.alongU ? 0 : s * 0.04);
+      const hd = pd + ez * (W2 / 2 - 0.1) + (dr.alongU ? s * 0.04 : 0);
+      o.p('chrome', 'sph', hu, 1.0, Z(hd), 0.06, 0.06, 0.06, 0xc8b070);
+      const nu = pu + (dr.alongU ? 0 : s * 0.03), nd = pd + (dr.alongU ? s * 0.03 : 0);
+      o.p('chrome', 'box', nu, 1.6, Z(nd), dr.alongU ? 0.12 : 0.01, 0.08, dr.alongU ? 0.01 : 0.12, 0xc8b070);
+    }
+  }
+  // The street door: its case, a mat; an exit sign and a clock in shops.
+  zoneAt(r, P, 0, 0.5);
+  const fc = home ? wood : 0x3a3d42;
+  for (const s2 of [-1, 1]) o.p('satin', 'box', s2 * (dh + 0.04), DOOR_HEIGHT / 2, Z(0.04), 0.08, DOOR_HEIGHT, 0.05, fc);
+  o.p('satin', 'box', 0, DOOR_HEIGHT + 0.04, Z(0.04), DOOR_WIDTH + 0.16, 0.08, 0.05, fc);
+  if (r.kind !== 10) o.p('rug', 'box', 0, 0.035, Z(0.75), Math.min(1.5, DOOR_WIDTH), 0.012, 0.9, 0x2a2a2c);
+  if (!home && r.kind !== 10) {
+    o.p('satin', 'box', 0, DOOR_HEIGHT + 0.3, Z(0.08), 0.36, 0.16, 0.05, 0xf4f4f0);
+    o.p('emit', 'box', 0, DOOR_HEIGHT + 0.3, Z(0.11), 0.3, 0.1, 0.01, 0x1fd65f);
+  }
+}
+
+function lampFitting(r: Room, P: Parts, u: number, d: number, _f: Building['frame'], lk: number, C: number): void {
   const o = new Obj(P, r.M, u, d, 0, 1, 1, 1);
-  const k = KINDS[r.kind];
-  const C = CEILING;
+  const k = KINDS[lk];
+  switch (lk) {
+    case K_KITCHEN:
+      // Recessed spots.
+      o.p('chrome', 'cyl', 0, C - 0.015, 0, 0.11, 0.02, 0.11, 0xd0d0d0);
+      o.p('lamp', 'cyl', 0, C - 0.03, 0, 0.075, 0.01, 0.075, 0xfff0d8);
+      return;
+    case K_BATH:
+      // A sealed tube fitting.
+      o.p('satin', 'box', 0, C - 0.03, 0, 0.66, 0.05, 0.1, 0xf2f2ee);
+      o.p('lamp', 'box', 0, C - 0.06, 0, 0.6, 0.02, 0.07, 0xf4f8ff);
+      return;
+    case K_BEDROOM: {
+      // Ceiling rose, flex and a fabric drum shade.
+      const y = C - 0.55;
+      o.p('satin', 'cyl', 0, C - 0.02, 0, 0.16, 0.04, 0.16, 0xf4f2ec);
+      o.p('rubber', 'cyl6', 0, (C + y) / 2, 0, 0.01, C - y, 0.01, 0xeeeeee);
+      o.p('fabric', 'cyl', 0, y - 0.11, 0, 0.42, 0.22, 0.42, pick(r.rnd, [0xe8dcc4, 0xc9b79c, 0x8e9aa5, 0xd9c2c2]));
+      o.p('lamp', 'sph', 0, y - 0.15, 0, 0.09, 0.09, 0.09, 0xffe2b0);
+      return;
+    }
+    case K_HALL:
+      // A flush glass dome.
+      o.p('chrome', 'cyl', 0, C - 0.015, 0, 0.3, 0.03, 0.3, 0xc8c2b4);
+      o.p('lamp', 'sph', 0, C - 0.03, 0, 0.26, 0.1, 0.26, 0xfff0d8);
+      return;
+    case K_BACK:
+      // Fluorescent batten.
+      o.p('metal', 'box', 0, C - 0.04, 0, 1.26, 0.06, 0.12, 0xe8e8e6);
+      o.p('lamp', 'box', 0, C - 0.08, 0, 1.2, 0.03, 0.07, 0xf4f8ff);
+      return;
+  }
   switch (k) {
     case 'store': case 'office': case 'hospital': case 'police': case 'gunstore':
       // Recessed LED troffer: a metal frame and an opal diffuser.
@@ -1341,8 +1811,9 @@ function lampFitting(r: Room, P: Parts, u: number, d: number, _f: Building['fram
       o.p('lamp', 'cyl', 0, C - 0.04, 0, 0.16, 0.01, 0.16, 0xfff0d8);
       break;
     case 'diner': case 'apartment': {
-      // Pendant: cord, shade, glowing bulb.
+      // Pendant: cord, shade, glowing bulb (a ceiling rose in homes).
       const drop = k === 'diner' ? 1.2 : 0.7;
+      if (k === 'apartment') o.p('satin', 'cyl', 0, C - 0.02, 0, 0.16, 0.04, 0.16, 0xf4f2ec);
       const y = C - drop;
       o.p('rubber', 'cyl6', 0, (C + y) / 2, 0, 0.012, drop, 0.012, 0x111111);
       const sc = k === 'diner' ? 0xb0121f : pick(r.rnd, [0x2d3a3a, 0xd8cfb8, 0x1f1f1f, 0x7a6a4f]);
@@ -2348,6 +2819,7 @@ function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Par
     piece.kind = r.kind;
     piece.color = s.color;
     const ls = toLocal(r, s);
+    zoneAt(r, P, ls.u, ls.d);
     const h = ls.y1 - ls.y0;
     const c = s.color;
     if (mach.some((m) => Math.abs(m.u - ls.u) < 0.75 && Math.abs(m.d - ls.d) < 0.75 && ls.y0 < 2.2)) continue;
@@ -2472,6 +2944,8 @@ function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Par
   for (const m of machines) {
     yield;
     piece.color = -1;
+    const ml = r.local(m.x, m.z);
+    zoneAt(r, P, ml.u, ml.d - 1);
     machine(r, P, m);
   }
   // The lived-in dressing (world/dressing.ts): worked out when the room is built, one piece a step.
@@ -2479,6 +2953,7 @@ function* furnishRoom(r: Room, solids: Solid[], machines: Interactable[], P: Par
   for (const pc of dressing()) {
     yield;
     piece.color = pc.color;
+    zoneAt(r, P, pc.u, pc.d);
     dressPiece(r, P, pc);
   }
 }
@@ -2713,7 +3188,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
           const tp = performance.now();
           if (c.room.next().done) c.room = null;
           const tpp = performance.now() - tp;
-          if (tpp > 2.5) prof.note(`interior piece ${KINDS[piece.kind]} ${piece.color.toString(16)} ${tpp.toFixed(1)} ms`);
+          if (tpp > 2.5) prof.note(`interior piece ${KINDS[piece.kind] ?? piece.kind} ${piece.color.toString(16)} ${tpp.toFixed(1)} ms`);
           continue;
         }
         if (c.next >= c.buildings.length) break;
@@ -2722,8 +3197,7 @@ export function buildInteriorsHD(city: City, uNight: { value: number }, limits: 
         if (b.frame.width < 1.5 || b.frame.depth < 1.5) continue;
         const tb = performance.now();
         const r = makeRoom(b, bi);
-        P.roomA = [b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL];
-        P.roomB = [b.base, SIDE_INDEX[b.door.side], r.kind, ((bi * 0.618034) % 1 + 1) % 1];
+        zoneAt(r, P, 0, 0.5);
         shell(r, P);
         c.room = furnishRoom(r, furn.get(bi) ?? [], mach.get(bi) ?? [], P, c.group, cars, () => city.dressing(bi).pieces);
         const tr = performance.now() - tb;

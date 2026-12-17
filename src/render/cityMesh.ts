@@ -31,6 +31,8 @@ import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightG
 import { buildStreetHD } from './streetHD';
 import { quayMaterial, waterMaterial } from './water';
 import { buildInteriorsHD } from './interiorsHD';
+import { planned, worldRect } from './roomZones';
+import type { RoomRole } from '../world/floorPlan';
 import { GLOW_MATS, lookParts } from './decorLooks';
 import { faceYaw } from '../world/dressing';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
@@ -91,6 +93,17 @@ const FLOOR_TOP = 0.1;
 function floorColor(city: City, b: Building): number {
   if (b.landmark !== undefined) return LANDMARK_FLOORS[city.landmarks[b.landmark].kind] ?? FLOOR_COLORS[b.interior];
   return FLOOR_COLORS[b.interior];
+}
+
+/** High / Low floors of the rooms of a floor plan, by role (a few tones per role, by the room's seed). */
+const ROLE_FLOORS: Partial<Record<RoomRole, number[]>> = {
+  living: [0xb08a64, 0x8a6446, 0xc9a77c, 0x6e4c34], study: [0xb08a64, 0x8a6446], kitchen: [0xd8d2c4, 0xa9a49a, 0xb86f50, 0xe6e4de],
+  bath: [0xeef2f2, 0xc9dde4, 0xbcd6cb], wc: [0xeef2f2, 0xd8dcdc], bedroom: [0xb5a896, 0x8f99a6, 0x9aa38e, 0xb59a9a],
+  hall: [0xc8bfae, 0x9a7a5a], lobby: [0xc9c3b6, 0xb8b0a0], stock: [0x8f9690], staff: [0x9aa09a], galley: [0xb8b8b2], office: [0xc8ccd2],
+};
+function roleFloor(role: RoomRole, seed: number): number {
+  const l = ROLE_FLOORS[role] ?? [0xb08a64];
+  return l[seed % l.length];
 }
 
 /** One instance of a street prop inside an instanced batch. */
@@ -462,6 +475,9 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const z = (s.box.minZ + s.box.maxZ) / 2;
     const y = (s.minY + s.maxY) / 2;
     if (s.kind === 'doorway' || s.building < 0) continue;
+    // Partitions between rooms: plain painted walls in the furniture batches (Ultra / desktop High: interiorsHD
+    // draws them with the rooms' own paint).
+    if (s.kind === 'partition') { if (!hd) furniture.add(x, y, z, w, h, d, s.color); continue; }
     // (a dressed piece's solid is drawn by the dressing; with the dressing left out, as a plain box)
     if (s.kind === 'furniture') { if (!hd && (dress === 'none' || !city.dressed.has(s))) (s.glow > 0 ? glowFurn : furniture).add(x, y, z, w, Math.max(0.02, h), d, s.glow > 0 ? new THREE.Color(s.color).multiplyScalar(Math.min(1.4, s.glow)).getHex() : s.color); }
     else {
@@ -594,8 +610,19 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     const bd = b.box.maxZ - b.box.minZ;
     const by = b.base;
     if (!hd) {
-      floors.add(bx, by + FLOOR_TOP - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, floorColor(city, b));
-      floors.add(bx, by + CEILING - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2); // ceiling underside
+      if (planned(b)) {
+        // Room by room: each room's own floor (tiles, carpet, boards), the ceiling at the plan's height.
+        b.plan.rooms.forEach((rm, i) => {
+          const [x0, z0, x1, z1] = worldRect(b, rm);
+          const area = (q: { u0: number; u1: number; d0: number; d1: number }) => (q.u1 - q.u0) * (q.d1 - q.d0);
+          const nest = 0.0015 * Math.min(4, b.plan.rooms.filter((o, k) => k !== i && area(o) > area(rm)).length);
+          floors.add((x0 + x1) / 2, by + FLOOR_TOP - 0.01 + nest, (z0 + z1) / 2, x1 - x0 + 0.12, 0.02, z1 - z0 + 0.12, rm.role === 'shop' ? floorColor(city, b) : roleFloor(rm.role, rm.seed));
+        });
+        floors.add(bx, by + b.plan.ceiling - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2);
+      } else {
+        floors.add(bx, by + FLOOR_TOP - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, floorColor(city, b));
+        floors.add(bx, by + CEILING - 0.01, bz, bw - 1.2, 0.02, bd - 1.2, 0xeeeae2); // ceiling underside
+      }
     }
     if (b.height <= CEILING) floors.add(bx, by + b.height + 0.05, bz, bw, 0.1, bd, 0x555060);
     // Roof parapet + clutter.

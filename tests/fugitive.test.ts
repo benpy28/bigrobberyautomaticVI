@@ -31,18 +31,19 @@ const run = (sim: Simulation, seconds: number) => {
 /** The player inside a diner, its customers at the room points (ordinary people, no wildcards). */
 function diner(seed: number, stars: number, armedBrave = 0, deep = false) {
   const sim = quiet(seed);
-  const bi = sim.city.buildings.findIndex((b) => b.interior === 'diner' && sim.search.roomPoints(sim.city.buildings.indexOf(b)).length >= 6);
+  const bi = sim.city.buildings.findIndex((b) => b.interior === 'diner' && sim.search.frontPoints(sim.city.buildings.indexOf(b)).length >= 6);
   expect(bi).toBeGreaterThanOrEqual(0);
   const b = sim.city.buildings[bi];
-  const f = b.frame;
-  // Just in from the door (in everyone's way out), or across the room.
+  const f = b.room;
+  // Just in from the door (in everyone's way out), or across the room (the dining room: the back rooms are
+  // behind the staff door).
   sim.player.x = deep ? f.ox + f.ix * f.depth * 0.6 + f.ux * 2 : b.door.x + f.ix * 2;
   sim.player.z = deep ? f.oz + f.iz * f.depth * 0.6 + f.uz * 2 : b.door.z + f.iz * 2;
   sim.player.y = b.base;
   sim.player.heading = Math.atan2(f.ix, f.iz);
   expect(sim.city.buildingAt(sim.px, sim.pz)).toBe(bi);
   const people: PedState[] = [];
-  for (const s of sim.search.roomPoints(bi).slice(0, 10)) {
+  for (const s of sim.search.frontPoints(bi).slice(0, 10)) {
     const p = sim.spawnPed(s.x, s.z, 'civ');
     p.post = { x: s.x, z: s.z };
     p.y = b.base;

@@ -185,12 +185,13 @@ export function skyLineClear(city: City, ax: number, ay: number, az: number, bx:
   const dy = by - ay;
   const dz = bz - az;
   let blocked = false;
-  city.grid.forEachIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), (b) => {
-    if (blocked || !b.collide || b.kind === 'furniture' || b.kind === 'doorway') return;
+  city.grid.forEachAlong(ax, az, bx, bz, (b) => {
+    if (!b.collide || b.kind === 'furniture' || b.kind === 'doorway') return;
     // Rays from the sky end at you: boxes entirely below the lower end can't block.
     if (b.maxY < Math.min(ay, by)) return;
     const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, 1);
     if (t >= 0 && t < 1) blocked = true;
+    return blocked;
   });
   return !blocked;
 }

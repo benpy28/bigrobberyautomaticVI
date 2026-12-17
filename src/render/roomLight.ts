@@ -13,22 +13,22 @@
  */
 import * as THREE from 'three';
 import type { City } from '../world/city';
-import { CEILING, WALL } from '../world/interiors';
+import { CEILING } from '../world/interiors';
+import { HOME_CEILING } from '../world/floorPlan';
+import { LAMP_KINDS, roomZones } from './roomZones';
 import { LAMP_K as STREET_K, LAMP_R as STREET_R } from './groundShader';
 import { withoutPointLights } from './water';
-import { LAMP_COLOR, LAMP_DAY, LAMP_LEVEL, LAMP_NIGHT, LAMP_PENDANT, LAMP_SPACING, LAMP_Y, interiorKindIndex } from './interiorsHD';
+import { LAMP_COLOR, LAMP_DAY, LAMP_LEVEL, LAMP_NIGHT, LAMP_PENDANT, LAMP_SPACING, LAMP_Y, LAMP_Y_LOW } from './interiorsHD';
 
 /** Rooms handed to the shaders at once: the one the camera is in and the nearest others. */
 export const ROOM_N = 4;
 /** Rooms further than this from the camera (m, to the wall) aren't worth lighting people in. */
 const ROOM_RANGE = 60;
 
-const SIDE_INDEX = { 'x-': 0, 'x+': 1, 'z-': 2, 'z+': 3 } as const;
-
 export interface RoomLightUniforms {
   /** Per room: inner bounds minX, minZ, maxX, maxZ. */
   uRoomA: { value: THREE.Vector4[] };
-  /** Per room: floor height (-1e4: none), door side, interior kind, unused. */
+  /** Per room: floor height (-1e4: none), code (door side, +4 low ceiling, +8 no window: roomZones.ts), lamp kind, seed. */
   uRoomB: { value: THREE.Vector4[] };
   /** 0 day .. 1 night (the interiors' own `uINight`, the ground's `uGNight`). */
   uRoomNight: { value: number };
@@ -57,7 +57,7 @@ export function bindStreetLamps(u: { uGLamps: { value: THREE.Texture }; uGLampGr
   roomLightUniforms.uSLampN.value = u.uGLampN.value;
 }
 
-const arr = (a: number[]) => `float[12](${a.map((v) => v.toFixed(3)).join(',')})`;
+const arr = (a: number[]) => `float[${a.length}](${a.map((v) => v.toFixed(3)).join(',')})`;
 
 /** Declarations (after `#include <common>` in the fragment shader). */
 export const ROOM_LIGHT_PARS = /* glsl */ `
@@ -90,7 +90,7 @@ export const ROOM_LIGHT_FRAG = /* glsl */ `
   for (int ri = 0; ri < ${ROOM_N}; ri++) {
     vec4 a = uRoomA[ri];
     vec4 b = uRoomB[ri];
-    if (rwp.x < a.x || rwp.x > a.z || rwp.z < a.y || rwp.z > a.w || rwp.y < b.x - 0.3 || rwp.y > b.x + ${CEILING.toFixed(2)}) continue;
+    if (rwp.x < a.x || rwp.x > a.z || rwp.z < a.y || rwp.z > a.w || rwp.y < b.x - 0.3 || rwp.y > b.x + (mod(b.y, 8.0) > 3.5 ? ${HOME_CEILING.toFixed(2)} : ${CEILING.toFixed(2)})) continue;
     rIdx = ri;
     rA = a;
     rB = b;
@@ -109,16 +109,16 @@ export const ROOM_LIGHT_FRAG = /* glsl */ `
   int nLamps = 0;
   if (rInside) {
     int lk = int(rB.z + 0.5);
-    float LSP[12] = ${arr(LAMP_SPACING)};
-    float LLV[12] = ${arr(LAMP_LEVEL)};
-    float LPD[12] = ${arr(LAMP_PENDANT)};
-    vec3 LCL[12] = vec3[12](${LAMP_COLOR.map((c) => `vec3(${c.map((v) => v.toFixed(3)).join(',')})`).join(',')});
+    float LSP[${LAMP_KINDS}] = ${arr(LAMP_SPACING)};
+    float LLV[${LAMP_KINDS}] = ${arr(LAMP_LEVEL)};
+    float LPD[${LAMP_KINDS}] = ${arr(LAMP_PENDANT)};
+    vec3 LCL[${LAMP_KINDS}] = vec3[${LAMP_KINDS}](${LAMP_COLOR.map((c) => `vec3(${c.map((v) => v.toFixed(3)).join(',')})`).join(',')});
     spc = LSP[lk];
     lPend = LPD[lk];
     lc = LCL[lk] * LLV[lk] * mix(${LAMP_DAY.toFixed(2)}, ${LAMP_NIGHT.toFixed(2)}, uRoomNight);
-    float sd = rB.y;
+    float sd = mod(rB.y, 4.0);
     float dF = sd < 0.5 ? rwp.x - rA.x : sd < 1.5 ? rA.z - rwp.x : sd < 2.5 ? rwp.z - rA.y : rA.w - rwp.z;
-    float rIn = mix(0.14, 0.8, exp(-max(dF, 0.0) / 2.0));
+    float rIn = rB.y > 7.5 ? 0.12 : mix(0.14, 0.8, exp(-max(dF, 0.0) / 2.0));
     irradiance *= rIn;
     #if defined( RE_IndirectSpecular )
     iblIrradiance *= rIn;
@@ -129,10 +129,10 @@ export const ROOM_LIGHT_FRAG = /* glsl */ `
     nn = max(vec2(1.0), floor(rs / spc + 0.5));
     sp = rs / nn;
     cell = clamp(floor((rwp.xz - rmin) / sp), vec2(0.0), nn - 1.0);
-    ly = rB.x + ${LAMP_Y.toFixed(3)};
+    ly = rB.x + (mod(rB.y, 8.0) > 3.5 ? ${LAMP_Y_LOW.toFixed(3)} : ${LAMP_Y.toFixed(3)});
     // Bounce off the floor, walls and ceiling (the room's own surfaces use the same term).
     vec3 rwn = (vec4(geometryNormal, 0.0) * viewMatrix).xyz;
-    irradiance += lc * (3.6 / (spc * spc)) * (0.56 + 0.24 * rwn.y);
+    irradiance += lc * (3.6 / max(sp.x * sp.y, 4.0)) * (0.56 + 0.24 * rwn.y);
     nLamps = 9;
   } else if (uRoomNight > 0.01) {
     // Street lamps at night: the same grid, optics and falloff as the ground under your feet, so a
@@ -183,8 +183,9 @@ export function addRoomLight(s: { fragmentShader: string; uniforms: Record<strin
 }
 
 /**
- * Picks the rooms for the shaders: the building the camera is in first, then the nearest others within
- * `ROOM_RANGE`. Re-scans only when the camera has moved a couple of metres.
+ * Picks the rooms for the shaders: the rooms (roomZones.ts: each room of a planned building, else the
+ * whole interior) nearest the camera within `ROOM_RANGE`, the one it is in first. Re-scans only when the
+ * camera has moved a couple of metres.
  */
 export class RoomPicker {
   private lastX = 1e9;
@@ -193,25 +194,41 @@ export class RoomPicker {
   private readonly cz: Float32Array;
   private readonly hx: Float32Array;
   private readonly hz: Float32Array;
-  private readonly ok: Uint8Array;
+  /** Per building: its first zone and how many. */
+  private readonly z0: Int32Array;
+  private readonly zn: Int32Array;
+  private readonly zA: Float32Array;
+  private readonly zB: Float32Array;
   private readonly best: number[] = [];
   private readonly bestD: number[] = [];
 
-  constructor(private readonly city: City) {
+  constructor(city: City) {
     const n = city.buildings.length;
     this.cx = new Float32Array(n);
     this.cz = new Float32Array(n);
     this.hx = new Float32Array(n);
     this.hz = new Float32Array(n);
-    this.ok = new Uint8Array(n);
+    this.z0 = new Int32Array(n);
+    this.zn = new Int32Array(n);
+    const A: number[] = [];
+    const B: number[] = [];
     city.buildings.forEach((b, i) => {
       this.cx[i] = (b.box.minX + b.box.maxX) / 2;
       this.cz[i] = (b.box.minZ + b.box.maxZ) / 2;
       this.hx[i] = (b.box.maxX - b.box.minX) / 2;
       this.hz[i] = (b.box.maxZ - b.box.minZ) / 2;
+      this.z0[i] = A.length / 4;
       // interiorsHD skips buildings this thin: no room, no lamps
-      this.ok[i] = b.frame.width >= 1.5 && b.frame.depth >= 1.5 ? 1 : 0;
+      if (b.frame.width < 1.5 || b.frame.depth < 1.5) return;
+      const zs = roomZones(b, i);
+      for (const z of zs) {
+        A.push(...z.a);
+        B.push(...z.b);
+      }
+      this.zn[i] = zs.length;
     });
+    this.zA = new Float32Array(A);
+    this.zB = new Float32Array(B);
   }
 
   update(camX: number, camZ: number, night: number): void {
@@ -224,34 +241,40 @@ export class RoomPicker {
     best.length = 0;
     bestD.length = 0;
     const n = this.cx.length;
+    const zA = this.zA;
     for (let i = 0; i < n; i++) {
-      if (!this.ok[i]) continue;
-      const dx = Math.max(0, Math.abs(camX - this.cx[i]) - this.hx[i]);
-      const dz = Math.max(0, Math.abs(camZ - this.cz[i]) - this.hz[i]);
-      const d = dx * dx + dz * dz;
-      if (d > ROOM_RANGE * ROOM_RANGE) continue;
-      // insertion into the short sorted list
-      let k = best.length;
-      if (k === ROOM_N && d >= bestD[k - 1]) continue;
-      if (k === ROOM_N) k--;
-      while (k > 0 && bestD[k - 1] > d) {
-        best[k] = best[k - 1];
-        bestD[k] = bestD[k - 1];
-        k--;
+      if (!this.zn[i]) continue;
+      const bx = Math.max(0, Math.abs(camX - this.cx[i]) - this.hx[i]);
+      const bz = Math.max(0, Math.abs(camZ - this.cz[i]) - this.hz[i]);
+      if (bx * bx + bz * bz > ROOM_RANGE * ROOM_RANGE) continue;
+      for (let z = this.z0[i], e = z + this.zn[i]; z < e; z++) {
+        const dx = Math.max(0, zA[z * 4] - camX, camX - zA[z * 4 + 2]);
+        const dz = Math.max(0, zA[z * 4 + 1] - camZ, camZ - zA[z * 4 + 3]);
+        const d = dx * dx + dz * dz;
+        // insertion into the short sorted list
+        let k = best.length;
+        if (k === ROOM_N && d >= bestD[k - 1]) continue;
+        if (k === ROOM_N) k--;
+        while (k > 0 && bestD[k - 1] > d) {
+          best[k] = best[k - 1];
+          bestD[k] = bestD[k - 1];
+          k--;
+        }
+        best[k] = z;
+        bestD[k] = d;
       }
-      best[k] = i;
-      bestD[k] = d;
     }
     const A = roomLightUniforms.uRoomA.value;
     const B = roomLightUniforms.uRoomB.value;
+    const zB = this.zB;
     for (let r = 0; r < ROOM_N; r++) {
       if (r >= best.length) {
         B[r].set(-1e4, 0, 0, 0);
         continue;
       }
-      const b = this.city.buildings[best[r]];
-      A[r].set(b.box.minX + WALL, b.box.minZ + WALL, b.box.maxX - WALL, b.box.maxZ - WALL);
-      B[r].set(b.base, SIDE_INDEX[b.door.side], interiorKindIndex(b.interior), 0);
+      const z = best[r] * 4;
+      A[r].set(zA[z], zA[z + 1], zA[z + 2], zA[z + 3]);
+      B[r].set(zB[z], zB[z + 1], zB[z + 2], zB[z + 3]);
     }
   }
 }

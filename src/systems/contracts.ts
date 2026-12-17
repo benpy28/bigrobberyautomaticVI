@@ -117,7 +117,7 @@ export function pickDens(city: City): Den[] {
 
 /** Where someone who runs things from the back stands: behind a counter, else in a back corner by the bar. */
 export function handlerSpot(b: City['buildings'][number]): { x: number; z: number; facing: number } {
-  const f = b.frame;
+  const f = b.room;
   const facing = Math.atan2(-f.ix, -f.iz);
   if (b.clerk) return { x: b.clerk.x, z: b.clerk.z, facing: b.clerk.facing };
   const u = b.interior === 'club' ? -f.width / 2 + 1.4 : f.width / 2 - 1.3;
