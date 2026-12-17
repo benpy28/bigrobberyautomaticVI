@@ -109,6 +109,13 @@ buckets, existing materials only), facade relief (frames, mullions, sills, brick
 sashes (`facade.ts` class `industrial`: 4 cm bars, panes nearly coplanar so the reflection doesn't jump pane to pane,
 whitewashed lower rows / odd milky panes / pivot vents per window); their roofs are ridge-and-furrow gables inside the
 walls (`landmarks.ts`). Shop windows' stock (`bdShelf`) is packs with gaps, fading to an average under ~2 px.
+Pitched roofs (Ultra / desktop High, `roofsHD.ts`, pure geometry tested in `tests/roofsHD.test.ts`): victorian gables,
+canal houses (ridge back from the stepped gable), villa hip roofs, the two-tier flared pagoda roofs, the warehouses'
+ridge-and-furrow bays, the clock tower spire, the civic pediments and the fort's barracks / hangar vault are built as
+roofs (slabs with thickness and eaves, soffits, fascia, gutters, barge boards, ridge / hip caps, gable walls closed in
+the wall colour, chimneys), merged per 540 m cell with ONE material (`roofCover`: covering kind, slope u / v and a
+weathering seed in the `aCov` attribute: clay, slate, shingle, seam, corrugated, glazed, glass, brick, weatherboard).
+Villas and canal houses lose cityMesh's flat parapet cap there. None of these roofs is walkable (flat decks only).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
 instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's

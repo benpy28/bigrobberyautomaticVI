@@ -40,7 +40,39 @@ export const COVER = {
 } as const;
 export type Cover = (typeof COVER)[keyof typeof COVER];
 
-const tmpC = new THREE.Color();
+
+/** A growable typed array (the city's roofs are ~1.2M corners: JS number arrays cost twice the memory). */
+class Grow<T extends Float32Array | Uint8Array> {
+  n = 0;
+  constructor(public a: T, private make: (n: number) => T) {}
+  push3(x: number, y: number, z: number): void {
+    if (this.n + 4 > this.a.length) this.grow();
+    const a = this.a;
+    a[this.n++] = x;
+    a[this.n++] = y;
+    a[this.n++] = z;
+  }
+  push4(x: number, y: number, z: number, w: number): void {
+    if (this.n + 4 > this.a.length) this.grow();
+    const a = this.a;
+    a[this.n++] = x;
+    a[this.n++] = y;
+    a[this.n++] = z;
+    a[this.n++] = w;
+  }
+  private grow(): void {
+    const b = this.make(this.a.length * 2);
+    b.set(this.a);
+    this.a = b;
+  }
+  view(): T {
+    return this.a.subarray(0, this.n) as T;
+  }
+  /** A trimmed copy (what goes to the GPU). */
+  take(): T {
+    return this.a.slice(0, this.n) as T;
+  }
+}
 
 /**
  * Collects flat-shaded triangles in a local frame (origin, yaw: local x -> world (cos, -sin), local z ->
@@ -48,10 +80,23 @@ const tmpC = new THREE.Color();
  * every part is a convex piece described by its corners.
  */
 export class RoofKit {
-  readonly pos: number[] = [];
-  readonly nor: number[] = [];
-  readonly col: number[] = [];
-  readonly cov: number[] = [];
+  private P = new Grow(new Float32Array(768), (n) => new Float32Array(n));
+  private N = new Grow(new Float32Array(768), (n) => new Float32Array(n));
+  private C = new Grow(new Uint8Array(768), (n) => new Uint8Array(n));
+  private V = new Grow(new Float32Array(1024), (n) => new Float32Array(n));
+  /** Corners (x, y, z), their face normals, colours (sRGB bytes) and covering (u, v, kind, seed). */
+  get pos(): Float32Array {
+    return this.P.view();
+  }
+  get nor(): Float32Array {
+    return this.N.view();
+  }
+  get col(): Uint8Array {
+    return this.C.view();
+  }
+  get cov(): Float32Array {
+    return this.V.view();
+  }
   private ox = 0;
   private oy = 0;
   private oz = 0;
@@ -61,7 +106,17 @@ export class RoofKit {
   seed = 0;
 
   get triangles(): number {
-    return this.pos.length / 9;
+    return this.P.n / 9;
+  }
+
+  /** Trimmed copies of the corners, colours and covering, and the kit emptied. */
+  take(): { pos: Float32Array; col: Uint8Array; cov: Float32Array } {
+    const out = { pos: this.P.take(), col: this.C.take(), cov: this.V.take() };
+    this.P = new Grow(new Float32Array(3), (n) => new Float32Array(n));
+    this.N = new Grow(new Float32Array(3), (n) => new Float32Array(n));
+    this.C = new Grow(new Uint8Array(3), (n) => new Uint8Array(n));
+    this.V = new Grow(new Float32Array(4), (n) => new Float32Array(n));
+    return out;
   }
 
   frame(x: number, y: number, z: number, yaw: number): this {
@@ -148,12 +203,15 @@ export class RoofKit {
     }
     let v0 = Infinity;
     for (const p of W) v0 = Math.min(v0, p[0] * vx + p[1] * vy + p[2] * vz);
-    tmpC.set(color);
+    // colours as sRGB bytes (normalized; three's vertex colours are linear, so the material converts: roofCover)
+    const cr = (color >> 16) & 255;
+    const cg = (color >> 8) & 255;
+    const cb = color & 255;
     const emit = (p: V3): void => {
-      this.pos.push(p[0], p[1], p[2]);
-      this.nor.push(nx, ny, nz);
-      this.col.push(tmpC.r, tmpC.g, tmpC.b);
-      this.cov.push(p[0] * ax + p[2] * az, p[0] * vx + p[1] * vy + p[2] * vz - v0, cover, this.seed);
+      this.P.push3(p[0], p[1], p[2]);
+      this.N.push3(nx, ny, nz);
+      this.C.push3(cr, cg, cb);
+      this.V.push4(p[0] * ax + p[2] * az, p[0] * vx + p[1] * vy + p[2] * vz - v0, cover, this.seed);
     };
     for (let i = 1; i + 1 < W.length; i++) {
       // skip a sliver (two corners of a quad on top of each other)
@@ -468,10 +526,11 @@ export class RoofChunks {
     for (const k of this.kits.values()) {
       if (k.triangles === 0) continue;
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(k.pos, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(k.nor, 3));
-      geo.setAttribute('color', new THREE.Float32BufferAttribute(k.col, 3));
-      geo.setAttribute('aCov', new THREE.Float32BufferAttribute(k.cov, 4));
+      // no normals: the faces are flat and the material shades them flat (flatShading)
+      const t = k.take();
+      geo.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(t.col, 3, true));
+      geo.setAttribute('aCov', new THREE.BufferAttribute(t.cov, 4));
       geo.computeBoundingSphere();
       geo.computeBoundingBox();
       const m = new THREE.Mesh(geo, material);
@@ -490,7 +549,7 @@ export class RoofChunks {
  * fades out by screen size, so distant roofs are their average colour, not shimmer.
  */
 export function roofCoverMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, vertexColors: true });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, vertexColors: true, flatShading: true });
   m.name = 'roofCover';
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
@@ -518,6 +577,8 @@ export function roofCoverMaterial(): THREE.MeshStandardMaterial {
         float rHgt = 0.0;
         float rRough = 0.82;
         float rMetal = 0.0;
+        // the vertex colours are sRGB bytes: to linear (the colour factor is white)
+        diffuseColor.rgb = pow(diffuseColor.rgb, vec3(2.2));
         if (rT > 0.5) {
           vec3 c = diffuseColor.rgb;
           float wet = 0.0;
@@ -533,7 +594,7 @@ export function roofCoverMaterial(): THREE.MeshStandardMaterial {
             c *= mix(0.9, mix(0.66, 1.08, wave) * mix(0.72, 1.0, smoothstep(0.0, 0.22, fy)), rDet);
             rHgt = 0.045 * wave + 0.025 * fy;
             rRough = rT == 6.0 ? 0.36 + 0.1 * tone : 0.74 + 0.1 * tone;
-            wet = 1.0;
+            wet = rT == 6.0 ? 0.0 : 1.0;
           } else if (rT == 2.0) {
             // Slate: 0.23 m courses, 0.3 m slates staggered by half, dark joints, each slate its own grey.
             float row = floor(rUV.y / 0.23);
@@ -618,8 +679,8 @@ export function roofCoverMaterial(): THREE.MeshStandardMaterial {
             rRough = mix(rRough, 0.95, moss);
           }
           if (rT == 4.0 || rT == 5.0) {
-            float rust = smoothstep(0.55, 0.9, rN(vec2(rUV.x * 0.8, rUV.y * 0.35) + rSeed * 23.0) + 0.3 * eave) * age;
-            c = mix(c, vec3(0.32, 0.15, 0.07), rust * 0.7);
+            float rust = smoothstep(0.7, 1.0, rN(vec2(rUV.x * 2.5, rUV.y * 0.4) + rSeed * 23.0) + 0.25 * eave) * smoothstep(0.3, 1.0, age);
+            c = mix(c, vec3(0.32, 0.15, 0.07), rust * 0.45);
             rMetal *= 1.0 - rust;
             rRough = mix(rRough, 0.9, rust);
           }
