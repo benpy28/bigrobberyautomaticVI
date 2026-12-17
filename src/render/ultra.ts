@@ -22,6 +22,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { SKY_AIR_GLSL, setSkyAir, skyAirUniforms } from './atmosphere_glsl';
 import { GROUND_MARK_GLSL } from './groundMark';
+import { BEAM_GLSL, beamUniforms, type BeamUniforms } from './heliBeam';
 import { GIPass } from './ssgi';
 import { newOwnCar, OWN_CAR_GLSL, ownCarUniforms, setOwnCar, TAAPass, type OwnCar } from './taa';
 import { prof } from './frameProfiler';
@@ -289,6 +290,7 @@ const LightShader = {
   name: 'PhotoLight',
   uniforms: {
     ...skyAirUniforms(),
+    ...beamUniforms(),
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
     tNormal: { value: null as THREE.Texture | null },
@@ -322,6 +324,7 @@ const LightShader = {
     #include <packing>
     ${SKY_AIR_GLSL}
     ${GROUND_MARK_GLSL}
+    ${BEAM_GLSL}
     uniform float uDebug, uNight;
     uniform vec4 uRooms[${ROOM_SLOTS}];
     uniform vec2 uRoomY[${ROOM_SLOTS}];
@@ -398,13 +401,19 @@ const LightShader = {
       return smoothstep(0.02, 0.2, -dot(nH, R));
     }
     float skyAmbDebug(vec3 a) { return skyLuma(a); }
+    // The helicopter's searchlight (heliBeam.ts): the lit air along this pixel's ray, cut at the scene.
+    vec3 beamHere(vec2 uv, float tMax) {
+      if (uBmOn < 0.5) return vec3(0.0);
+      vec3 rd = normalize(mat3(uCamWorld) * normalize(viewPos(uv, 0.5)));
+      return heliBeam(uCamPos, rd, tMax, ign(gl_FragCoord.xy + mod(uFrame, 64.0) * vec2(5.588238, 3.1)));
+    }
 
     void main() {
       vec2 uv = vUv;
       float d = texture2D(tDepth, uv).x;
       vec4 col4 = texture2D(tDiffuse, uv);
       vec3 col = col4.rgb;
-      if (d >= 0.99999) { gl_FragColor = vec4(col, 1.0); return; }
+      if (d >= 0.99999) { gl_FragColor = vec4(clamp(col + beamHere(uv, 1e5), 0.0, 6e4), 1.0); return; }
       vec3 P = viewPos(uv, d);
       vec3 world = (uCamWorld * vec4(P, 1.0)).xyz;
       vec3 nV = normalize(texture2D(tNormal, uv).xyz * 2.0 - 1.0);
@@ -565,6 +574,7 @@ const LightShader = {
       float od = abs(dh) > 0.5 ? uDensity * dist * uHeight * (k0 - exp(-h1 / uHeight)) / dh : uDensity * dist * k0;
       float T = exp(-max(od, 0.0));
       col = col * T + skyAir(dir) * (1.0 - T);
+      col += beamHere(uv, dist0);
 
       col = clamp(col, 0.0, 6e4);
       if (any(isnan(col))) col = vec3(0.0);
@@ -940,6 +950,10 @@ export class UltraPipeline {
    * The ground-floor rooms nearest the camera, as flat arrays: box[i*4..] = minX, minZ, maxX, maxZ and
    * y[i*2..] = floor, ceiling (n of them, at most ROOM_SLOTS). Fragments inside get no wet reflection.
    */
+  /** The helicopter searchlight's uniforms (heliBeam.ts), shared with the renderer that sets them. */
+  shareBeam(u: BeamUniforms): void {
+    Object.assign(this.light.uniforms, u);
+  }
   setRooms(box: Float32Array, y: Float32Array, n: number): void {
     const R = this.light.uniforms.uRooms.value as THREE.Vector4[];
     const Y = this.light.uniforms.uRoomY.value as THREE.Vector2[];
