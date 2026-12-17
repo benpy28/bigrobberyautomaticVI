@@ -948,7 +948,7 @@ GSurf gPave(vec2 p, float across, float along, vec2 blk, int style, vec3 tint, f
   // Rain: concrete darkens less than asphalt; bricks a lot. Paving soaks it up: wet, but a duller
   // sheen than the road (groundMark: less gloss, so the Ultra reflections are weaker and blurrier).
   s.col *= mix(1.0, style == 1 ? 0.55 : 0.62, uWet);
-  s.rough = mix(s.rough, 0.4, uWet * 0.8);
+  s.rough = mix(s.rough, 0.37, uWet * 0.8);
   return s;
 }
 
@@ -1270,7 +1270,7 @@ GSurf gGround(vec3 baseMap, float fw) {
   if (wet > 0.01) {
     float field = gFbm(wp * 0.075 + 3.7, fw * 0.075) * 0.62 + gFbm(wp * 0.6 + 11.3, fw * 0.6) * 0.38 + s.pud * 0.55;
     // Puddles shrink back into the deepest dips as the street dries (they outlast the rain).
-    float tp = 0.66 - (wet - 1.0) * 0.1;
+    float tp = 0.65 - (wet - 1.0) * 0.1;
     float pud = smoothstep(tp, tp + 0.03, field) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace) * smoothstep(0.5, 0.9, gHard);
     // A darker, still damp margin round each one (the water soaks out into the asphalt).
     float damp = smoothstep(tp - 0.07, tp, field) * (1.0 - pud) * smoothstep(0.03, 0.3, wet) * (1.0 - wFace) * gHard;

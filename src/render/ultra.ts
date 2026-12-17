@@ -363,6 +363,7 @@ const LightShader = {
       ht = 0.0;
       dq = 1.0;
       occ = vec2(-1.0);
+      bool sky = false;
       for (int i = 0; i < 32; i++) {
         if (i >= steps) break;
         vec3 Q = O + R * t;
@@ -371,6 +372,7 @@ const LightShader = {
         vec2 suv = c.xy / c.w * 0.5 + 0.5;
         if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
         float sd = texture2D(tDepth, suv).x;
+        sky = sd >= 0.99999;
         float dz = perspectiveDepthToViewZ(sd, uNear, uFar) - Q.z;
         float th = thick.x + t * thick.y;
         if (dz >= th && occ.x < 0.0 && sd < 0.99999) { occ = suv; ht = t; }
@@ -394,6 +396,9 @@ const LightShader = {
         }
         t *= grow;
       }
+      // No hit and nothing in the way: ht < 0 says the ray was last over open sky (it left the screen
+      // or ran out there), so the sky is what it sees.
+      if (occ.x < 0.0 && sky) ht = -1.0;
       return vec2(-1.0);
     }
     // A hit only counts on a surface facing the ray: a ray that slipped behind a pole, a person or a
@@ -577,8 +582,11 @@ const LightShader = {
         if (rW.y > 0.0) hit = ssrMarch(P + nV * 0.05, R, 0.2 * (1.0 + n0 * 0.25), 1.25, 28, vec2(0.25, 0.08), ht, occ, dq);
         // A ray that slipped behind a facade's balcony or cornice: use what hides the sky there.
         float conf = 0.0;
-        if (hit.x < 0.0 && occ.x >= 0.0) { hit = occ; dq = 0.6; conf = 0.8; } else if (hit.x >= 0.0) conf = 1.0;
         vec3 Lr = vec3(0.0);
+        if (hit.x < 0.0 && occ.x >= 0.0) { hit = occ; dq = 0.6; conf = 0.8; } else if (hit.x >= 0.0) conf = 1.0;
+        // Out over open sky: the sky itself, not the ground shader's darkened guess at the street's walls
+        // (a puddle in an open street showed the sky dark).
+        else if (rW.y > 0.0 && ht < -0.5) { Lr = skyAir(rW); conf = 0.8; }
         if (hit.x >= 0.0) {
           vec3 hV = viewPos(hit, texture2D(tDepth, hit).x);
           vec3 hW = (uCamWorld * vec4(hV, 1.0)).xyz;
@@ -592,12 +600,12 @@ const LightShader = {
           // The lobe's footprint at the hit (cone of a GGX lobe ~ roughness^2), in screen units: wider the
           // longer the ray; stretched along the screen's vertical at a grazing angle, narrow across.
           float zh = max(-hV.z, 0.5);
-          float cone = rough * rough * 1.6;
+          float cone = rough * rough * 1.1;
           float sy = min(0.5 * ht * cone * uProj[1][1] / zh * clamp(0.5 / NoV, 1.0, 4.0), 0.22);
-          float sx = min(0.5 * ht * cone * uProj[0][0] / zh * 0.7, 0.05);
+          float sx = min(0.5 * ht * cone * uProj[0][0] / zh * 0.25, 0.012);
           // What may show: held to a few times the sky and the street round it by day (a sun glint
           // copied at full strength whited the frame out in the bloom); lamps and lit windows by night.
-          float cap = ${SSR_CAP.toFixed(1)} * max(skyLuma(skyAir(rW)), skyLuma(col)) + uNight * 2.5 + 1e-4;
+          float cap = ${SSR_CAP.toFixed(1)} * max(skyLuma(skyAir(rW)), skyLuma(col)) + uNight * 12.0 + 1e-4;
           float wsum = 0.0;
           for (int i = 0; i < 8; i++) {
             float u = (float(i) + fract(n0 + float(i) * 0.618034)) / 8.0 * 2.0 - 1.0;
