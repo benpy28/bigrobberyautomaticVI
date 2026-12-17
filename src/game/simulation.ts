@@ -38,6 +38,10 @@ import { officerName, PRIO, TalkRun, type SayOpts, type Speech } from './talkRun
 import { pedFace, driverFace } from '../core/personTraits';
 import type { Key } from '../systems/lines/keys';
 import { HERO_CHANCE, HERO_REROLL, heroEligible, heroMayRoll, heroSlots } from '../ai/heroes';
+import {
+  fugitiveReaction, fugitiveRoll, recogniseRange, recogniseTime, RECOGNISE_CAR_SPEED, ROLL_CALL, ROLL_HERO, ROLL_REACT, ROLL_SIDE,
+  SIGHTING_CALL_CHANCE, SIGHTING_CALLS_MAX,
+} from '../ai/fugitive';
 import { ambientHeadline, arrestHeadline, bodyFoundHeadline, chaseHeadline, crimeHeadline, deathHeadline, escapeHeadline, Headline, NEWS_LIMIT, weatherHeadline } from '../systems/news';
 import { fortDistance, insideBase } from '../world/military';
 import { awarenessRate, darkAt, floodlit, hear, newSoldier, reserveSoldier, SOLDIER_HEAR, SOLDIER_SIGHT, soldierCanSee, stepSoldierCalm, AWARE_DRAIN, NOISE_TIME } from '../ai/army';
@@ -484,6 +488,8 @@ export function bodyPart(y: number, side: number, crouched = false): keyof typeo
 const EXTRA_CLERK_ID = 2_000_000;
 /** People and vehicles the activities put in the world (contracts, street events...): their own id range. */
 const ACTIVITY_ID = 3_000_000;
+/** Seconds between scans for people recognising a wanted player (sim.stepFugitive). */
+const FUGITIVE_SCAN = 0.25;
 /** Stolen goods stay too hot for a pawn shop this long (s). */
 export const HOT_GOODS_TIME = 600;
 /** The added shops' clerks are in the world within this distance of you (m), and gone past EXTRA_CLERK_FAR. */
@@ -1111,6 +1117,7 @@ export class Simulation {
       gun: undefined, launcher: undefined, gunDropped: undefined, swimming: undefined, mag: undefined, reloadT: undefined, down: undefined, soldier: undefined,
       wild: role === 'civ' && isWildcard(this.nextPedId - 1, this.city.seed, this.city.districtAt(x, z).id, this.clock * 24),
       face: undefined, talkAt: undefined, hurtByYouAt: undefined, hurtLimb: undefined, hurtOtherAt: undefined,
+      recogT: undefined, knowsYou: undefined,
     };
     this.peds.push(p);
     return p;
@@ -1319,13 +1326,18 @@ export class Simulation {
   /** When each bystander last decided whether to step in (heroes.ts). */
   private heroRolled = new Map<number, number>();
 
-  /** Armed, brave witnesses who may pull a gun on you: capped, once per person per `HERO_REROLL` s. */
-  private heroesStepIn(witnesses: { id: number; heard?: boolean }[]): void {
+  /** Bystanders fighting the player right now (the have-a-go heroes: heroes.ts caps them). */
+  private activeHeroes(): number {
     let active = 0;
     for (const p of this.peds) {
       if (p.alive && p.role === 'civ' && p.mode === 'fight' && p.fightTarget === -1 && p.gang === undefined && !p.fixed && !p.soldier) active++;
     }
-    let slots = heroSlots(active);
+    return active;
+  }
+
+  /** Armed, brave witnesses who may pull a gun on you: capped, once per person per `HERO_REROLL` s. */
+  private heroesStepIn(witnesses: { id: number; heard?: boolean }[]): void {
+    let slots = heroSlots(this.activeHeroes());
     if (slots <= 0) return;
     const veh = this.mode.mode === 'driving' && this.mode.vehicleId !== null ? this.vehicleById(this.mode.vehicleId) : undefined;
     const pSpeed = veh ? Math.hypot(veh.vx, veh.vz) : 0;
@@ -1439,7 +1451,41 @@ export class Simulation {
     }
   }
 
+  /** When a sighting call last put up a notice. */
+  private sightingNoteAt = -99;
+
+  /**
+   * Someone who recognised you (ai/fugitive.ts) phoned it in: the police search where they saw you
+   * (and the way you were going). Not a crime: no heat, no stars, no live fix, no news; nothing at
+   * 0 stars, nothing while they already have eyes on you.
+   */
+  private applySighting(r: Report): void {
+    if (this.wanted.stars === 0 || this.liveFix) return;
+    this.knownX = r.x;
+    this.knownZ = r.z;
+    this.knownUpdatedAt = this.time;
+    const vel = this.playerVelocity();
+    const sp = Math.hypot(vel.vx, vel.vz);
+    const k = sp > 3 ? Math.min(1, 22 / sp) : 0;
+    this.reportVel = { vx: vel.vx * k, vz: vel.vz * k };
+    for (const u of this.police.values()) {
+      if (u.mode === 'pursue' || u.mode === 'roadblock' || u.mode === 'leave' || u.mode === 'escort' || u.roadblockAt) continue;
+      u.mode = 'search';
+      u.searchX = r.x;
+      u.searchZ = r.z;
+      u.repath = 0;
+    }
+    if (this.time - this.sightingNoteAt > 12) {
+      this.sightingNoteAt = this.time;
+      this.notify('Someone recognised you and called the police');
+    }
+  }
+
   private applyReport(r: Report): void {
+    if (r.sighting) {
+      this.applySighting(r);
+      return;
+    }
     const before = this.wanted.stars;
     // A call (or footage) about something before you changed your look describes someone who no
     // longer looks like you: it doesn't give you away (the plate of a car still does).
@@ -1563,6 +1609,7 @@ export class Simulation {
     this.stepAmbientEvents(dt);
     this.lap('other');
     this.stepRecognition(dt);
+    this.stepFugitive(dt);
     this.lap('detection');
     this.stepLocker(input);
     this.stepTalk(input, dt);
@@ -5244,7 +5291,8 @@ export class Simulation {
           p.timer = 999;
           p.threatX = this.px;
           p.threatZ = this.pz;
-          this.sendToCover(p, this.px, this.pz);
+          // (a sighting caller's side of the doorway is their own roll: no draw on the main stream)
+          this.sendToCover(p, this.px, this.pz, w.sighting && !w.incidents.length ? (fugitiveRoll(p.id, this.city.seed, ROLL_SIDE) < 0.5 ? 1 : -1) : undefined);
         }
       } else if (p.mode === 'watch' || p.mode === 'call') {
         scare(p, p.threatX, p.threatZ, 1);
@@ -6075,6 +6123,143 @@ export class Simulation {
   }
 
   private recogniseCd = 0;
+
+  /** The wanted spell people know you in (one reaction per person per spell: PedState.knowsYou). */
+  private fugitiveSpell = 0;
+  private fugitiveWasWanted = false;
+  private fugitiveScan = 0;
+
+  /**
+   * Ordinary people who see you while you're wanted recognise you (ai/fugitive.ts): the bigger the
+   * manhunt the further; quick indoors. Each reacts once per wanted spell: most get away, some
+   * cower, a wildcard may stand there, an armed brave one may step in (hero rules); some phone in a
+   * sighting. Scanned every FUGITIVE_SCAN s; only people in range get the sight test.
+   */
+  private stepFugitive(dt: number): void {
+    const stars = this.wanted.stars;
+    if (stars > 0 && !this.fugitiveWasWanted) this.fugitiveSpell++;
+    this.fugitiveWasWanted = stars > 0;
+    this.fugitiveScan -= dt;
+    if (this.fugitiveScan > 0) return;
+    this.fugitiveScan = FUGITIVE_SCAN;
+    if (stars === 0 || this.anonymous || this.death || this.metro || this.riding) return;
+    const veh = this.mode.mode === 'driving' && this.mode.vehicleId !== null ? this.vehicleById(this.mode.vehicleId) : undefined;
+    if (veh && Math.hypot(veh.vx, veh.vz) > RECOGNISE_CAR_SPEED) return;
+    const inside = veh ? -1 : this.city.buildingAt(this.px, this.pz);
+    const reach = recogniseRange(stars, false, inside >= 0);
+    const spell = this.fugitiveSpell;
+    let barked = false;
+    for (const p of this.peds) {
+      if (!p.alive || p.role !== 'civ' || p.gang !== undefined || p.soldier || p.knowsYou === spell || p.id >= ACTIVITY_ID) continue;
+      const dx = p.x - this.px;
+      const dz = p.z - this.pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > reach * reach || Math.abs(p.y - this.player.y) > 3) {
+        if (p.recogT) p.recogT = 0;
+        continue;
+      }
+      if (p.swimming || (p.down ?? 0) > 0 || p.mode === 'fight' || p.mode === 'call' || this.detection.witnesses.has(p.id)) continue;
+      const indoors = inside >= 0 && this.city.buildingAt(p.x, p.z) === inside;
+      const range = recogniseRange(stars, false, indoors);
+      // In a room everyone looks up at who walks in, whichever way they face.
+      const d = this.civSees(p, indoors);
+      const need = recogniseTime(d, range, indoors);
+      if (need === Infinity) {
+        if (p.recogT) p.recogT = Math.max(0, p.recogT - FUGITIVE_SCAN * 0.5);
+        continue;
+      }
+      p.recogT = (p.recogT ?? 0) + FUGITIVE_SCAN;
+      if (p.recogT < need) continue;
+      p.recogT = 0;
+      p.knowsYou = spell;
+      this.reactToFugitive(p, indoors ? inside : -1, stars, veh ? Math.hypot(veh.vx, veh.vz) : 0, !barked);
+      barked = true;
+    }
+  }
+
+  /** Someone just recognised you: how they take it (ai/fugitive.ts), and maybe a call. */
+  private reactToFugitive(p: PedState, building: number, stars: number, pSpeed: number, bark: boolean): void {
+    const seed = this.city.seed ^ Math.imul(this.fugitiveSpell, 0x9e3779b1);
+    const clerk = !!p.fixed;
+    let r = fugitiveReaction(
+      { temper: this.persona(p).temper, brave: p.brave, armed: p.armed, wild: !!p.wild && !clerk, clerk },
+      stars,
+      fugitiveRoll(p.id, seed, ROLL_REACT),
+    );
+    p.threatX = this.px;
+    p.threatZ = this.pz;
+    if (r === 'hero') {
+      // Only through the have-a-go rules: eligible, a free slot, one decision per HERO_REROLL.
+      const cand = {
+        alive: p.alive, role: p.role, armed: p.armed, brave: p.brave, fighting: false, fixed: clerk,
+        gang: false, soldier: false, witnessed: true, dist: dist(p.x, p.z, this.px, this.pz),
+      };
+      if (heroSlots(this.activeHeroes()) > 0 && heroEligible(cand, pSpeed) && heroMayRoll(this.heroRolled.get(p.id), this.time)) {
+        this.heroRolled.set(p.id, this.time);
+        if (fugitiveRoll(p.id, seed, ROLL_HERO) < HERO_CHANCE) {
+          p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
+          this.startFight(p, -1);
+          return;
+        }
+      }
+      r = 'flee';
+    }
+    if (r === 'stand') {
+      // Says their piece and stays (no call: they're not scared of you).
+      p.mode = 'idle';
+      p.timer = 6;
+      p.vx = 0;
+      p.vz = 0;
+      p.heading = Math.atan2(this.px - p.x, this.pz - p.z);
+      if (bark) this.talk.react(p, stars >= 4 ? 'knownWantedHigh' : 'knownWanted', PRIO.you, 0.2, 3);
+      return;
+    }
+    if (r === 'flee') r = this.fugitiveFlee(p, building, fugitiveRoll(p.id, seed, ROLL_SIDE) < 0.5 ? 1 : -1);
+    if (r === 'cower') {
+      p.mode = 'cower';
+      p.timer = clerk ? 15 : 12 + 8 * fugitiveRoll(p.id, seed, ROLL_SIDE);
+      p.vx = 0;
+      p.vz = 0;
+      p.coverX = undefined;
+      p.coverZ = undefined;
+    }
+    // Some phone it in (once they're out of your sight: detection.ts). Clerks keep to the counter.
+    if (!clerk && fugitiveRoll(p.id, seed, ROLL_CALL) < SIGHTING_CALL_CHANCE) this.detection.sighted(p.id, this.px, this.pz, SIGHTING_CALLS_MAX);
+    if (bark) this.talk.react(p, 'recogniseYou', PRIO.you, 0.2, 3);
+  }
+
+  /**
+   * Get away from a recognised fugitive: outdoors into the nearest safe doorway; indoors out of the
+   * building's door, unless you stand between them and it: then they cower where they are.
+   */
+  private fugitiveFlee(p: PedState, building: number, side: number): 'flee' | 'cower' {
+    if (building < 0) {
+      p.mode = 'flee';
+      p.timer = Math.max(p.timer, 14);
+      this.sendToCover(p, this.px, this.pz, side);
+      return 'flee';
+    }
+    const b = this.city.buildings[building];
+    const sx = b.door.x - p.x;
+    const sz = b.door.z - p.z;
+    const L2 = sx * sx + sz * sz || 1;
+    const u = Math.max(0, Math.min(1, ((this.px - p.x) * sx + (this.pz - p.z) * sz) / L2));
+    const f = b.frame;
+    p.mode = 'flee';
+    p.timer = 16;
+    p.navT = 0;
+    if (dist(p.x + sx * u, p.z + sz * u, this.px, this.pz) < 1.8) {
+      // You're in the way out: half freeze where they are, the rest back off to the far corner.
+      if (side > 0) return 'cower';
+      const back = (this.px - f.ox) * f.ux + (this.pz - f.oz) * f.uz > 0 ? -1 : 1;
+      p.coverX = f.ox + f.ix * f.depth * 0.85 + f.ux * back * f.width * 0.35;
+      p.coverZ = f.oz + f.iz * f.depth * 0.85 + f.uz * back * f.width * 0.35;
+      return 'flee';
+    }
+    p.coverX = b.door.x - f.ix * 8 + f.ux * side * 3;
+    p.coverZ = b.door.z - f.iz * 8 + f.uz * side * 3;
+    return 'flee';
+  }
 
   private customerT = 0;
   /** Shoppers and regulars inside nearby stores, boutiques, diners and clubs (added while you're outside). */
@@ -7420,6 +7605,7 @@ export class Simulation {
       disguised: this.player.buffs.disguise > 0,
       inCar: false,
       swimming: this.player.swimming || this.time - this.talk.wetAt < 30,
+      heroFull: input.provoke && heroSlots(this.activeHeroes()) <= 0,
     };
     // Lines from the voice-line banks for this person (the old built-in ones while a key is empty).
     // (your own provoking lines, youProvoke1-3, filter on the person you say them to: their sex, age, job)
@@ -7437,7 +7623,11 @@ export class Simulation {
       p.vx = 0;
       p.vz = 0;
     };
-    switch (ex.reaction) {
+    let reaction = ex.reaction;
+    // Squaring up to (or pulling a gun on) a wanted man is a have-a-go hero: held to the cap
+    // (heroes.ts); with it full they run like everyone else.
+    if ((reaction === 'fight' || reaction === 'gun') && ctx.role === 'civ' && (ctx.wanted > 0 || ctx.notorious) && heroSlots(this.activeHeroes()) <= 0) reaction = 'flee';
+    switch (reaction) {
       case 'chat':
       case 'warn':
         face();
@@ -8808,7 +8998,8 @@ export class Simulation {
    * Send someone to cover: the nearest doorway that doesn't lead them towards
    * the danger, otherwise just away from it.
    */
-  sendToCover(p: PedState, tx: number, tz: number): void {
+  /** `side` (-1 / 1): which side of the doorway, if the caller has decided (no Rng draw). */
+  sendToCover(p: PedState, tx: number, tz: number, side0?: number): void {
     let best = -1;
     let bestScore = Infinity;
     const ax = p.x - tx;
@@ -8839,7 +9030,7 @@ export class Simulation {
       const b = this.city.buildings[best];
       const f = b.frame;
       // A spot a few metres inside, off to the side of the doorway.
-      const side = this.rng.chance(0.5) ? 1 : -1;
+      const side = side0 ?? (this.rng.chance(0.5) ? 1 : -1);
       p.coverX = f.ox + f.ix * Math.min(3.5, f.depth * 0.4) + f.ux * side * Math.min(2.5, f.width * 0.3);
       p.coverZ = f.oz + f.iz * Math.min(3.5, f.depth * 0.4) + f.uz * side * Math.min(2.5, f.width * 0.3);
     } else {

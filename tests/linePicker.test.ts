@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/core/rng';
 import { fillTokens, fits, LinePicker, REPEAT_WINDOW, WILD_BOOST, type Moment, type Speaker } from '../src/systems/lines/pick';
 import type { Bank, ExchangeBank } from '../src/systems/lines/types';
+import { autoScore, biasFor, GOOD, QUALITY_BIAS, QUALITY_BIAS_START, qualityFactor, SESSION_FADE_END, SESSION_FULL, sessionBoost } from '../src/systems/lines/quality';
 
 const man: Speaker = { name: 'Theo', sex: 'm', age: 'adult', job: 'barista', role: 'civ', temper: 0.5, warmth: 0.5 };
 const nan: Speaker = { name: 'Dot', sex: 'f', age: 'old', job: 'retiree', role: 'civ', temper: 0.1, warmth: 0.9 };
@@ -145,5 +146,93 @@ describe('LinePicker', () => {
     expect(back.turns[0].text).toBe('Morning, Theo.');
     expect(p.pickExchange('oldTimers', man, man, noon, 0)).toBeNull();
     expect(p.pickExchange('nope', man, nan, noon, 0)).toBeNull();
+  });
+});
+
+describe('quality: the better lines a little more often', () => {
+  // 10 plain filler lines and 10 lines from a hand-tagged set (score >= GOOD)
+  const plain = Array.from({ length: 10 }, (_, i) => `Hey ${i}.`);
+  const good = Array.from({ length: 10 }, (_, i) => `Got a light? I don't smoke. I just like to ask, number ${i}.`);
+  const bank: Bank = { greet: [{ lines: plain }, { tier: 'good', lines: good }] };
+  const share = (bias: number, seed = 11) => {
+    // window 0: no repeat memory, so this is the raw weighting
+    const p = new LinePicker([bank], {}, new Rng(seed), 0);
+    p.bias = bias;
+    let g = 0;
+    for (let i = 0; i < 4000; i++) if (good.includes(p.pick('greet', man, noon, i)!)) g++;
+    return g / 4000;
+  };
+
+  it('scores: filler low, a line with a turn and a detail higher, a tagged set at least GOOD', () => {
+    expect(autoScore('Hey.', undefined)).toBeLessThan(1);
+    expect(autoScore('Murky.', undefined)).toBeLessThan(autoScore('Excuse me, is this the way to the park?', undefined));
+    expect(autoScore('Have you seen a small brown dog? Answers to Biscuit. Doesn\'t actually answer.', undefined)).toBeGreaterThan(1.3);
+    expect(autoScore('Nice walk. Bit stiff. Loosen the shoulders, my friend.', { job: 'wildcard' })).toBeGreaterThan(autoScore('Nice walk. Bit stiff. Loosen the shoulders, my friend.', undefined));
+  });
+
+  it('good lines come up measurably more often, never exclusively; bias 0 is the plain weighting', () => {
+    const flat = share(0);
+    const normal = share(QUALITY_BIAS);
+    const start = share(QUALITY_BIAS_START);
+    expect(flat).toBeGreaterThan(0.45);
+    expect(flat).toBeLessThan(0.55);
+    // slightly rigged: ~0.66 normally, ~0.8 at the session start
+    expect(normal).toBeGreaterThan(flat + 0.08);
+    expect(normal).toBeLessThan(0.75);
+    expect(start).toBeGreaterThan(normal + 0.07);
+    expect(start).toBeLessThan(0.9);
+    expect(qualityFactor(GOOD, QUALITY_BIAS)).toBeLessThan(2);
+  });
+
+  it('the no-repeat window still holds: once the good lines are used the plain ones fill in', () => {
+    const p = new LinePicker([bank], {}, new Rng(2));
+    p.bias = QUALITY_BIAS_START;
+    const used = new Map<string, number>();
+    const order: string[] = [];
+    for (let t = 0; t < 20 * 30; t += 30) {
+      const l = p.pick('greet', man, noon, t)!;
+      expect(used.has(l)).toBe(false);
+      used.set(l, t);
+      order.push(l);
+    }
+    expect(used.size).toBe(20);
+    // the good ones lean to the front, but not all of them first
+    const goodFirstHalf = order.slice(0, 10).filter((l) => good.includes(l)).length;
+    expect(goodFirstHalf).toBeGreaterThan(5);
+    expect(goodFirstHalf).toBeLessThan(10);
+  });
+
+  it('exchanges lean the same way', () => {
+    const turns = (a: string, b: string) => [{ who: 'a' as const, t: a }, { who: 'b' as const, t: b }];
+    const ex: ExchangeBank = { smalltalk: [{ turns: turns('Hi.', 'Hi.') }, { tier: 'good', turns: turns('You hear that?', 'Hear what?') }] };
+    const count = (bias: number) => {
+      const p = new LinePicker([], ex, new Rng(5), 0);
+      p.bias = bias;
+      let g = 0;
+      for (let i = 0; i < 2000; i++) if (p.pickExchange('smalltalk', man, nan, noon, i)!.turns[0].text === 'You hear that?') g++;
+      return g / 2000;
+    };
+    expect(count(0)).toBeLessThan(0.56);
+    expect(count(QUALITY_BIAS)).toBeGreaterThan(count(0) + 0.08);
+    expect(count(QUALITY_BIAS)).toBeLessThan(0.9);
+  });
+
+  it('session start: full boost, then a smooth fade to none', () => {
+    expect(sessionBoost(0)).toBe(1);
+    expect(sessionBoost(SESSION_FULL)).toBe(1);
+    expect(sessionBoost(SESSION_FADE_END)).toBe(0);
+    expect(sessionBoost(3600)).toBe(0);
+    const mid = sessionBoost((SESSION_FULL + SESSION_FADE_END) / 2);
+    expect(mid).toBeCloseTo(0.5, 5);
+    let prev = 1;
+    for (let t = 0; t <= SESSION_FADE_END + 10; t += 5) {
+      const b = sessionBoost(t);
+      expect(b).toBeLessThanOrEqual(prev + 1e-12);
+      // no jump bigger than a few percent per 5 s
+      expect(prev - b).toBeLessThan(0.05);
+      prev = b;
+    }
+    expect(biasFor(1)).toBe(QUALITY_BIAS_START);
+    expect(biasFor(0)).toBe(QUALITY_BIAS);
   });
 });

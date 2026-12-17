@@ -28,6 +28,7 @@ export const KEYS = {
   mugAfter: 'shouted while running off after being mugged',
   knownWanted: 'they recognise you are wanted (stars, saw you on the news)',
   knownWantedHigh: 'you are wanted at 4+ stars: terrified',
+  recogniseYou: 'they have just recognised you as the wanted fugitive (from the news / the police alert) and are getting away',
   notorious: 'you are infamous (criminal record), no stars now',
   youHurt: 'you are visibly hurt / bleeding',
   youTired: 'you look exhausted',
