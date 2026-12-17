@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { BANKS, EXCHANGES, PASSERBY_CONTEXT } from '../src/systems/lines';
 import { KEYS, TOPICS } from '../src/systems/lines/keys';
 import { JOBS, type LineSet, type When } from '../src/systems/lines/types';
+import { STANDOUT_EXCHANGES, STANDOUT_LINES } from '../src/systems/lines/standout';
+import { AUTO_MAX, AUTO_MIN, exchangeScore, GOLD, GOOD, lineScore } from '../src/systems/lines/quality';
 
 const TOKENS = new Set(['{name}', '{other}', '{district}', '{street}']);
 const MAX = 160;
@@ -81,5 +83,53 @@ describe('voice-line banks (content validator)', () => {
 
   it('every key has a meaning', () => {
     for (const [k, v] of Object.entries(KEYS)) expect(v.length, k).toBeGreaterThan(5);
+  });
+
+  it('quality tags: every standout line / conversation is in the banks once, tiers are known', () => {
+    const texts = new Map<string, number>();
+    const all: [LineSet, boolean][] = [];
+    for (const b of BANKS) for (const k of Object.keys(b)) for (const s of b[k]) all.push([s, false]);
+    for (const s of Object.values(PASSERBY_CONTEXT)) for (const x of s ?? []) all.push([x, true]);
+    for (const [s] of all) {
+      if (s.tier !== undefined) expect(s.tier).toBe('good');
+      for (const t of s.lines) texts.set(t, (texts.get(t) ?? 0) + 1);
+    }
+    const missing = STANDOUT_LINES.filter((t) => !texts.has(t));
+    expect(missing).toEqual([]);
+    expect(new Set(STANDOUT_LINES).size).toBe(STANDOUT_LINES.length);
+    const openers = new Map<string, number>();
+    for (const list of Object.values(EXCHANGES)) for (const ex of list) {
+      if (ex.tier !== undefined) expect(ex.tier).toBe('good');
+      openers.set(ex.turns[0].t, (openers.get(ex.turns[0].t) ?? 0) + 1);
+    }
+    expect(STANDOUT_EXCHANGES.filter((t) => !openers.has(t))).toEqual([]);
+    // an opener names one conversation
+    expect(STANDOUT_EXCHANGES.filter((t) => openers.get(t)! > 1)).toEqual([]);
+    expect(new Set(STANDOUT_EXCHANGES).size).toBe(STANDOUT_EXCHANGES.length);
+    // scores: standouts are GOLD, tagged sets at least GOOD, everything in range
+    let gold = 0;
+    let good = 0;
+    let low = 0;
+    let n = 0;
+    for (const [s, ctx] of all) for (const t of s.lines) {
+      const q = lineScore(t, s, ctx);
+      n++;
+      expect(q).toBeGreaterThanOrEqual(AUTO_MIN);
+      expect(q).toBeLessThanOrEqual(GOLD);
+      if (q === GOLD) gold++;
+      else if (q >= GOOD) good++;
+      if (q <= AUTO_MIN) low++;
+      if (s.tier === 'good') expect(q).toBeGreaterThanOrEqual(GOOD);
+    }
+    for (const [topic, list] of Object.entries(EXCHANGES)) for (const ex of list) {
+      const q = exchangeScore(ex, topic);
+      expect(q).toBeGreaterThanOrEqual(AUTO_MIN);
+      expect(q).toBeLessThanOrEqual(GOLD);
+    }
+    // a lean, not a filter: most lines sit in the plain middle
+    expect(gold).toBeGreaterThan(150);
+    expect(gold + good).toBeLessThan(n * 0.15);
+    expect(low).toBeLessThan(n * 0.15);
+    expect(AUTO_MAX).toBeLessThan(GOOD + 0.5);
   });
 });

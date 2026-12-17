@@ -131,6 +131,9 @@ export interface PedState {
   hurtByYouAt?: number;
   hurtLimb?: boolean;
   hurtOtherAt?: number;
+  /** A wanted player in sight (ai/fugitive.ts): seconds spent making them out; the wanted spell they recognised you in. */
+  recogT?: number;
+  knowsYou?: number;
 }
 
 export const PED_RADIUS = 0.35;

@@ -10,6 +10,7 @@ export const ARMED: Bank = {
   seeGun: [
     {
       when: { job: 'wildcard' },
+      tier: 'good',
       lines: [
         "Oh, a gun. Cool. I've seen bigger. I've seen a cannon. In a park. Still.",
         "Is that a gun or are you just happy to see me? It's a gun. Okay.",

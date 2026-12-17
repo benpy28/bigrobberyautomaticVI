@@ -73,6 +73,8 @@ export type CrimeKind = 'shooting' | 'robbery' | 'mugging' | 'carjack' | 'assaul
 
 export interface LineSet {
   when?: When;
+  /** Hand-tagged: a set of strong lines (quality.ts GOOD floor; single standouts are in standout.ts). */
+  tier?: 'good';
   lines: string[];
 }
 
@@ -83,6 +85,8 @@ export interface Exchange {
   when?: When;
   /** Filter on the second speaker. */
   whenB?: When;
+  /** Hand-tagged: a strong conversation (quality.ts). */
+  tier?: 'good';
   turns: { who: 'a' | 'b'; t: string }[];
 }
 

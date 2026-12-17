@@ -10,7 +10,9 @@ import { Simulation } from '../src/game/simulation';
 import { ARCHETYPES, provoke, talkTo, type Persona, type TalkContext } from '../src/systems/dialogue';
 import { KEYS, TOPICS } from '../src/systems/lines/keys';
 import type { Bank, ExchangeBank } from '../src/systems/lines/types';
-import { KEY_GAP, PRIO, REACT_GAP } from '../src/game/talkRun';
+import { KEY_GAP, PRIO, REACT_GAP, TalkRun } from '../src/game/talkRun';
+import { QUALITY_BIAS, QUALITY_BIAS_START, SESSION_FADE_END, SESSION_FULL } from '../src/systems/lines/quality';
+import { talkSummary, talkWalk } from './helpers/talkWalk';
 
 /** Every key: three lines naming the key, so a test can see which key was asked for. */
 const FIX: Bank = Object.fromEntries(Object.keys(KEYS).map((k) => [k, [{ lines: [`[${k}] one.`, `[${k}] two.`, `[${k}] three.`] }]]));
@@ -161,8 +163,10 @@ const env = (globalThis as unknown as { process: { env: Record<string, string | 
 
 describe('a long walk', () => {
   /** Walk the pavement graph for `secs`, logging every new line. */
-  function walk(seed: number, secs: number, real = false) {
+  function walk(seed: number, secs: number, real = false, rig = true) {
+    TalkRun.rig = rig;
     const sim = new Simulation(seed);
+    TalkRun.rig = true;
     if (!real) sim.talk.useBanks([FIX], FIX_EX);
     const g = sim.city.peds;
     let node = g.nearest(sim.player.x, sim.player.z);
@@ -213,10 +217,33 @@ describe('a long walk', () => {
     expect(walk(5, 60).log).toEqual(log.filter((l) => l.t <= 60 + 1e-9));
   }, 120_000);
 
-  // TALK_REAL=1 (slow, prints the log): a long walk with the real banks; no text twice.
+  it('session start: more ambient talk early (gaps shorter, more conversations), then back to normal', () => {
+    const rigged = walk(5, 150);
+    const plain = walk(5, 150, false, false);
+    const amb = (l: typeof rigged.log) => l.filter((x) => x.prio < PRIO.convo && x.t < 150).length;
+    expect(amb(rigged.log)).toBeGreaterThan(amb(plain.log));
+    expect(rigged.sim.talk.stats.exchanges + rigged.sim.talk.stats.approaches).toBeGreaterThanOrEqual(plain.sim.talk.stats.exchanges + plain.sim.talk.stats.approaches);
+    // the boost fades by the clock: full, half way, gone; unrigged it is never on
+    const t = rigged.sim.talk;
+    const s = rigged.sim;
+    s.time = t.startAt + 10;
+    expect(t.boost()).toBe(1);
+    s.time = t.startAt + (SESSION_FULL + SESSION_FADE_END) / 2;
+    expect(t.boost()).toBeCloseTo(0.5, 5);
+    s.time = t.startAt + SESSION_FADE_END + 1;
+    expect(t.boost()).toBe(0);
+    expect(plain.sim.talk.boost()).toBe(0);
+    expect(plain.sim.talk.picker.bias).toBe(0);
+    expect(rigged.sim.talk.picker.bias).toBeGreaterThanOrEqual(QUALITY_BIAS);
+    expect(rigged.sim.talk.picker.bias).toBeLessThanOrEqual(QUALITY_BIAS_START);
+  }, 120_000);
+
+  // TALK_REAL=1 (slow, prints the log): a long walk with the real banks; no text twice. TALK_RIG=0: no
+  // lean towards the better lines / session-start boost (as before), for a before / after.
   it.runIf(!!env.TALK_REAL)('with the real banks', () => {
-    const { sim, log } = walk(7, Number(env.TALK_REAL) > 1 ? Number(env.TALK_REAL) : 400, true);
-    console.log(log.map((l) => `${l.t.toFixed(1)} ${l.key} ${l.name}: ${l.text}`).join('\n'), sim.talk.stats, (globalThis as any).__dbg);
+    const { sim, log, exStarts } = talkWalk(7, Number(env.TALK_REAL) > 1 ? Number(env.TALK_REAL) : 400, env.TALK_RIG !== '0');
+    console.log(log.map((l) => `${l.t.toFixed(1)} ${l.key} [${l.score.toFixed(2)}] ${l.name}: ${l.text}`).join('\n'), sim.talk.stats, (globalThis as any).__dbg);
+    console.log('first 2 min', talkSummary(log, exStarts, 0, 120), '2-5 min', talkSummary(log, exStarts, 120, 300), 'after', talkSummary(log, exStarts, 300, 1e9));
     expect(log.length).toBeGreaterThan(5);
     const texts = log.filter((l) => l.key && l.key !== 'phone').map((l) => l.text);
     expect(new Set(texts).size).toBe(texts.length);

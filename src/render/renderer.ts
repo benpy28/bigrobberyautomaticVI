@@ -432,7 +432,7 @@ export class GameRenderer {
     // every quality: each hit leaves a wound (marks + a flinch) and a puff of blood along the shot
     sim.bus.on('pedHit', (e) => {
       // which way the hit travelled: the round's own tracer (NPC rounds too), a blast, a car, else from you
-      const src = this.hitSource(e.x, e.y, e.z);
+      const src = this.hitSource(e.x, e.y, e.z, e.kind);
       const dx = src ? src[0] : e.x - sim.player.x, dz = src ? src[1] : e.z - sim.player.z;
       const wpn = WEAPONS[sim.player.weapon];
       // someone seated in a car (pedId -1): blood at the seat, no wound set (they aren't drawn as a person)
@@ -2771,12 +2771,14 @@ export class GameRenderer {
   /**
    * Where a hit on someone came from (the sim's pedHit has no source): the newest tracer ending at the
    * hit point (yours or an NPC's), a blast that just went off, or a car moving into them. Null: assume
-   * it was you. Returns the direction of travel (not normalised).
+   * it was you. Returns the direction of travel (not normalised). A car is only the source of a hit the
+   * sim says a car did (`kind` 'car'): a round, a punch, a burn or debris that hit someone by a passing
+   * car was read as a run-down and the body was thrown up and over a car that never touched it.
    */
   private hitSrc = [0, 0];
   /** Set by hitSource: the speed (m/s) of the car that did it, 0 if it wasn't a car. */
   private hitCar = 0;
-  private hitSource(x: number, y: number, z: number): number[] | null {
+  private hitSource(x: number, y: number, z: number, kind: string): number[] | null {
     const sim = this.sim;
     this.hitCar = 0;
     const tr = sim.tracers;
@@ -2797,6 +2799,7 @@ export class GameRenderer {
         return this.hitSrc;
       }
     }
+    if (kind !== 'car') return null;
     for (const v of sim.vehicles) {
       if (Math.abs(v.x - x) > 6 || Math.abs(v.z - z) > 6) continue;
       if (Math.hypot(v.vx, v.vz) > 3 && Math.hypot(v.x - x, v.z - z) < v.spec.length / 2 + 2) {

@@ -1,7 +1,7 @@
 /**
  * What they notice about you: wanted, infamous, hurt, tired, hungry, disguised,
  * in a car, dripping wet. Keys: knownWanted, knownWantedHigh, notorious, youHurt,
- * youTired, youHungry, youDisguised, youInCar, youSwimming.
+ * youTired, youHungry, youDisguised, youInCar, youSwimming, recogniseYou.
  */
 import type { Bank } from '../types';
 
@@ -931,6 +931,40 @@ export const KNOWN: Bank = {
       lines: [
         "Rain didn't do that. You've been in the water, haven't you?",
         "Everyone's wet today, but you're wet wet.",
+      ],
+    },
+  ],
+
+  recogniseYou: [
+    {
+      lines: [
+        "That's him. That's the one they're looking for.",
+        "Oh no. Oh no, it's him. Walk. Just walk.",
+        "Hey, isn't that... yeah. Yeah, it is. I'm leaving.",
+        "I know that face. Everybody out, now.",
+        "It's the guy the police want. Get away from him.",
+        "Don't look at him. Don't look. Just go.",
+        "Wait, that's... nope. Not today.",
+        "Somebody call someone. Actually, I'll do it. From over there.",
+        "It's really him. Move, move, move.",
+        "I'm not sticking around to see what he does next.",
+      ],
+    },
+    {
+      when: { minStars: 3 },
+      lines: [
+        "That's the man from the news! Get out of here!",
+        "He was on every channel this morning. Run!",
+        "That's who the helicopters are after. Go, go!",
+        "It's him from the report. The whole city's after him.",
+      ],
+    },
+    {
+      when: { minStars: 5 },
+      lines: [
+        "It's him! The one the army's out for! Run!",
+        "His face is on every screen in the city. Get away from him!",
+        "They said not to approach him. I'm not approaching him!",
       ],
     },
   ],

@@ -27,6 +27,7 @@ export const NRP = 18;
 const RAD = [0.1, 0.11, 0.06, 0.1, 0.06, 0.045, 0.035, 0.06, 0.045, 0.035, 0.08, 0.055, 0.045, 0.025, 0.08, 0.055, 0.045, 0.025];
 /** Relative mass (inverse used in the solver). */
 const MASS = [12, 14, 3, 5, 2, 1.6, 0.6, 2, 1.6, 0.6, 8, 4, 1.2, 0.4, 8, 4, 1.2, 0.4];
+const MASS_SUM = MASS.reduce((a, b) => a + b, 0);
 
 /**
  * Constraints: [a, b, stiffness, slack]. Rest lengths come from the starting pose; a link with slack
@@ -51,6 +52,12 @@ export interface Ragdoll {
   p: Float64Array;
   q: Float64Array; // previous positions (Verlet)
   rest: Float64Array;
+  /**
+   * The floor under each point (its centre's lowest height: ground + radius); NaN before the first
+   * step. Where the ground rises by more than a slope's worth under a point that is below it (the face
+   * of a step), the point keeps the floor it had instead of being lifted onto the step.
+   */
+  floor: Float64Array;
   asleep: boolean;
   /** Seconds since the trunk first touched the ground (-1 before): the limbs go slack after it. */
   landed: number;
@@ -62,6 +69,8 @@ export interface Ragdoll {
 export type RagGround = (x: number, z: number, y: number) => number;
 
 export const RAG_DT = 1 / 120;
+/** The most upward speed (m per substep: 1.5 m/s) a body carries into its fall from the last frames. */
+const CARRY_UP = 1.5 * RAG_DT;
 
 /** Start a ragdoll from joint positions now (`pos`) and a moment ago (`prev`, `dtPrev` seconds before). */
 export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dtPrev: number): Ragdoll {
@@ -70,9 +79,11 @@ export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dt
   const k = RAG_DT / Math.max(dtPrev, 1e-3);
   for (let i = 0; i < NRP * 3; i++) {
     p[i] = pos[i];
-    // velocity carried over, clamped (a teleport is not momentum)
+    // velocity carried over, clamped (a teleport is not momentum). Upwards far less: a person's own
+    // parts don't rise fast, and what does is the body's root moving (a floor stepped onto, a sim
+    // tumble the tether below carries anyway), which at 0.07 m a substep was 8.4 m/s straight up.
     let v = (pos[i] - prev[i]) * k;
-    v = Math.max(-0.07, Math.min(0.07, v));
+    v = Math.max(-0.07, Math.min(i % 3 === 1 ? CARRY_UP : 0.07, v));
     q[i] = pos[i] - v;
   }
   const rest = new Float64Array(LINKS.length);
@@ -80,7 +91,7 @@ export function startRagdoll(pos: ArrayLike<number>, prev: ArrayLike<number>, dt
     const [a, b] = LINKS[i];
     rest[i] = len3(p[a * 3] - p[b * 3], p[a * 3 + 1] - p[b * 3 + 1], p[a * 3 + 2] - p[b * 3 + 2]);
   }
-  return { p, q, rest, asleep: false, landed: -1, still: 0, t: 0, acc: 0 };
+  return { p, q, rest, floor: new Float64Array(NRP).fill(NaN), asleep: false, landed: -1, still: 0, t: 0, acc: 0 };
 }
 
 /** Add a velocity (m/s) to one point. */
@@ -130,6 +141,7 @@ export function shiftRagdoll(r: Ragdoll, dx: number, dy: number, dz: number): vo
     r.q[i * 3 + 1] += dy;
     r.q[i * 3 + 2] += dz;
   }
+  for (let i = 0; i < NRP; i++) r.floor[i] += dy;
 }
 
 /**
@@ -210,6 +222,8 @@ const SLACK: [number, number][] = [
   [RP.kneeL, RP.hipL], [RP.ankL, RP.kneeL], [RP.toeL, RP.ankL], [RP.kneeR, RP.hipR], [RP.ankR, RP.kneeR], [RP.toeR, RP.ankR],
   [RP.elL, RP.shL], [RP.wrL, RP.elL], [RP.elR, RP.shR], [RP.wrR, RP.elR], [RP.head, RP.neck],
 ];
+/** How far (m) the ground may rise above a point in one substep and still be climbed (a slope, not a step). */
+const STEP_UP = 0.04;
 /** Per-substep velocity kept (air drag plus the body's own soft-tissue damping). */
 const DAMP = 0.988;
 function substep(r: Ragdoll, ground: RagGround): void {
@@ -225,8 +239,17 @@ function substep(r: Ragdoll, ground: RagGround): void {
     p[o] += vx;
     p[o + 1] += vy - 9.81 * RAG_DT * RAG_DT;
     p[o + 2] += vz;
-    gY[i] = ground(p[o], p[o + 2], q[o + 1] + 0.5) + RAD[i];
+    // The ground under the point now. Risen more than a slope's worth above where the point was, it
+    // is the face of a step (a building's floor beside the street, a ledge): the point keeps its floor
+    // and goes into the face. Lifted onto the step at once, the lift became speed (Verlet velocity is
+    // p - q: 0.3 m in one 1/120 s substep is 36 m/s), the links passed it on and the body flew.
+    const g = ground(p[o], p[o + 2], q[o + 1] + 0.5) + RAD[i];
+    const f = r.floor[i];
+    gY[i] = g <= q[o + 1] + STEP_UP ? g : f === f ? Math.min(f, g) : Math.min(g, q[o + 1]);
+    r.floor[i] = gY[i];
   }
+  // the centre of mass's motion (per substep) before the solve
+  comVel(p, q, v0);
   // once the trunk is down the limbs lose what was left of their tone: their motion relative to the
   // joint they hang from dies away (legs flop and settle instead of springing back up)
   if (r.landed < 0 && (p[RP.pelvis * 3 + 1] < gY[RP.pelvis] + 0.03 || p[RP.chest * 3 + 1] < gY[RP.chest] + 0.03)) r.landed = 0;
@@ -258,11 +281,44 @@ function substep(r: Ragdoll, ground: RagGround): void {
       }
     }
   }
+  // The solve may stop the body, never throw it. Links and joint limits are internal (they can't move
+  // the centre of mass) and the ground is inelastic with friction (it can stop a fall or a slide, not
+  // reverse or speed it). But the limits move one point at a time (the knee, not the knee and the
+  // trunk), so a limit that can't be met with the body on the ground (a hip folded past its cap as the
+  // body lands) pushed a leg into the ground every iteration, the ground pushed back, and as the
+  // corrections turn into velocity the body jumped: up to 5 m into the air from a pistol shot on flat
+  // ground, 10 m beside a step (tests/deathlaunch.test.ts), or shot off along the ground at 15 m/s.
+  // Whatever the solve added to the centre of mass's speed (upwards, or along the ground) is taken back
+  // off every point alike: the pose it reached stays, only the launch goes.
+  comVel(p, q, v1);
+  const lift = v1[1] - Math.max(v0[1], 0);
+  const h0 = Math.hypot(v0[0], v0[2]), h1 = Math.hypot(v1[0], v1[2]);
+  const kx = h1 > h0 ? v1[0] - v0[0] : 0, kz = h1 > h0 ? v1[2] - v0[2] : 0;
+  if (lift > 0 || kx !== 0 || kz !== 0) {
+    for (let i = 0; i < NRP; i++) {
+      q[i * 3] += kx;
+      if (lift > 0) q[i * 3 + 1] += lift;
+      q[i * 3 + 2] += kz;
+    }
+  }
   for (let i = 0; i < NRP * 3; i++) motion += Math.abs(p[i] - q[i]);
   r.still = motion < 0.0035 ? r.still + RAG_DT : 0;
   if ((r.still > 0.5 && r.t > 0.8) || r.t > 12) {
     r.asleep = true;
     for (let i = 0; i < NRP * 3; i++) q[i] = p[i];
+  }
+}
+
+const v0 = new Float64Array(3);
+const v1 = new Float64Array(3);
+/** The centre of mass's displacement over the last substep (its velocity x RAG_DT). */
+function comVel(p: Float64Array, q: Float64Array, out: Float64Array): void {
+  out[0] = out[1] = out[2] = 0;
+  for (let i = 0; i < NRP; i++) {
+    const m = MASS[i] / MASS_SUM;
+    out[0] += m * (p[i * 3] - q[i * 3]);
+    out[1] += m * (p[i * 3 + 1] - q[i * 3 + 1]);
+    out[2] += m * (p[i * 3 + 2] - q[i * 3 + 2]);
   }
 }
 

@@ -10,6 +10,7 @@ export const STREET: Bank = {
   approachYou: [
     {
       when: { job: 'wildcard' },
+      tier: 'good',
       lines: [
         // offers
         "Hey. Hey. You want to buy a bike? It's not here. But it exists.",
@@ -249,6 +250,7 @@ export const STREET: Bank = {
   passerbyRemark: [
     {
       when: { job: 'wildcard' },
+      tier: 'good',
       lines: [
         "Looking good, looking good. Not as good as me. But good.",
         "Hey, slow down. Life's short but the sidewalk's long.",
@@ -416,6 +418,7 @@ export const STREET: Bank = {
   nearMissCar: [
     {
       when: { job: 'wildcard' },
+      tier: 'good',
       lines: [
         "Ha. Missed me. Try again. Don't try again.",
         "Whoa. Whoa. That was close. I felt the paint.",
@@ -522,6 +525,7 @@ export const STREET: Bank = {
   copsNearby: [
     {
       when: { job: 'wildcard' },
+      tier: 'good',
       lines: [
         "Cops. Act natural. I'm acting natural. This is natural.",
         "Oh, the boys in blue. Hi boys. I didn't do it. Whatever it was.",

@@ -14,6 +14,11 @@
  * - Ambient: now and then a calm stranger walking your way starts talking to you (approachYou), a
  *   passer-by remarks, a police car's radio crackles, or two people close together stop, face each
  *   other and talk (an EXCHANGE played turn by turn).
+ * - Session start (`boost()`, quality.ts `sessionBoost`: full for the first 2 min of game time since this
+ *   runner was made, fading out by 5 min): the picker leans harder towards the best lines (`biasFor`), the
+ *   ambient gaps are shorter (`START_GAP_CUT`), NPC-to-NPC talk and strangers walking up are a little more
+ *   likely and a local character (wildcard) nearby is asked first. REACT_GAP, PERSON_GAP, KEY_GAP and the
+ *   quiet gates are unchanged.
  * - Its own Rng stream (city.seed ^ TALK_SEED): the main stream never shifts for talk.
  */
 import { Rng } from '../core/rng';
@@ -21,6 +26,7 @@ import type { PedState } from '../ai/peds';
 import type { Simulation } from './simulation';
 import { LinePicker, type Moment, type PickedExchange, type Speaker } from '../systems/lines/pick';
 import { BANKS, EXCHANGES } from '../systems/lines';
+import { biasFor, sessionBoost } from '../systems/lines/quality';
 import type { Bank, ExchangeBank, LineSet, ShopKind } from '../systems/lines/types';
 import type { Key, Topic } from '../systems/lines/keys';
 import { fallbackLines, personaOf, surnameOf, timeOfDay, type Persona } from '../systems/dialogue';
@@ -103,6 +109,15 @@ export const PERSON_GAP = 22;
 export const KEY_GAP = 7;
 /** Per scan once the ambient gap is up: the chance a stranger nearby is asked to walk up to you. */
 export const APPROACH_ROLL = 0.04;
+/** Session start (boost 1): ambient gaps this much shorter. */
+export const START_GAP_CUT = 0.4;
+/** Session start: the first ambient line may come this soon (s; else 12). */
+export const FIRST_AMBIENT = 12;
+export const FIRST_AMBIENT_START = 7;
+/** Session start: approaches x(1 + this), exchanges x(1 + this), the wildcard topic chance + this. */
+export const START_APPROACH = 0.6;
+export const START_EXCHANGE = 0.6;
+export const START_WILD_TOPIC = 0.25;
 /** A driver yelling at you in the road: at most one this often (s). */
 export const HONK_YELL_GAP = 30;
 /** Overheard talk: the pair stands within this of each other (m), and you within this of them. */
@@ -144,7 +159,12 @@ export class TalkRun {
   private serial = 0;
   /** Gates: earliest sim time for the next reaction / ambient line. */
   reactAt = 0;
-  ambientAt = 12;
+  ambientAt = FIRST_AMBIENT;
+  /** Lean towards the better lines and the session-start boost (false: plain weighting, as before; tests). */
+  static rig = true;
+  readonly rig: boolean;
+  /** Game time this runner started (the session start). */
+  readonly startAt: number;
   private keyAt = new Map<string, number>();
   private pending: Pending[] = [];
   private scanT = 0;
@@ -174,6 +194,10 @@ export class TalkRun {
   constructor(private readonly sim: Simulation) {
     this.rng = new Rng((sim.city.seed ^ TALK_SEED) >>> 0);
     this.picker = new LinePicker(BANKS, EXCHANGES, this.rng, undefined, contextBank(PASSERBY_CONTEXT));
+    this.rig = TalkRun.rig;
+    this.startAt = sim.time;
+    this.ambientAt = sim.time + (this.rig ? FIRST_AMBIENT_START : FIRST_AMBIENT);
+    this.picker.bias = this.rig ? biasFor(1) : 0;
     sim.bus.on('crime', (e) => {
       this.crimeAt = sim.time;
       this.crimeKind = crimeKindOf(e.crime, sim.time - sim.lastShotTime < 10);
@@ -192,6 +216,17 @@ export class TalkRun {
   /** Use other banks (tests: a small fixture; the real ones are lines/index.ts). */
   useBanks(banks: readonly Bank[], exchanges: ExchangeBank = {}, passerby: Partial<Record<PasserbyContext, LineSet[]>> = {}): void {
     this.picker = new LinePicker(banks, exchanges, this.rng, undefined, contextBank(passerby));
+    this.picker.bias = this.rig ? biasFor(this.boost()) : 0;
+  }
+
+  /** Session-start boost now: 1 at the start, fading to 0 (quality.ts sessionBoost); 0 unrigged. */
+  boost(): number {
+    return this.rig ? sessionBoost(this.sim.time - this.startAt) : 0;
+  }
+
+  /** The ambient gap scale now (shorter at the session start). */
+  private gapScale(): number {
+    return 1 - START_GAP_CUT * this.boost();
   }
 
   // ------------------------------------------------------------ who and where
@@ -333,7 +368,7 @@ export class TalkRun {
     // The gaps before the next unprompted line (from when this one ends).
     const end = now + t;
     this.reactAt = Math.max(this.reactAt, end + REACT_GAP);
-    if (o.bark !== 'exchange') this.ambientAt = Math.max(this.ambientAt, end + (o.bark ? AMBIENT_GAP + this.rng.range(0, 6) : 3));
+    if (o.bark !== 'exchange') this.ambientAt = Math.max(this.ambientAt, end + (o.bark ? (AMBIENT_GAP + this.rng.range(0, 6)) * this.gapScale() : 3));
     return true;
   }
 
@@ -530,6 +565,8 @@ export class TalkRun {
     const now = s.time;
     const px = s.px;
     const pz = s.pz;
+    const boost = this.boost();
+    if (this.rig) this.picker.bias = biasFor(boost);
     // Things that make noise this scan.
     this.alarmCars.length = 0;
     for (const v of s.vehicles) if (v.alarm > 0 && Math.abs(v.x - px) < 40 && Math.abs(v.z - pz) < 40) this.alarmCars.push(v);
@@ -602,13 +639,15 @@ export class TalkRun {
     // Ambient: someone walks up to you, a remark, a police radio, two people talking.
     const r = this.rng.next();
     // (wildcards walk up to strangers three times as often)
-    const ap = wildNear ? 3 * APPROACH_ROLL : APPROACH_ROLL;
+    // (session start: a little more of both: approaches and two people talking)
+    const ap = (wildNear ? 3 * APPROACH_ROLL : APPROACH_ROLL) * (1 + START_APPROACH * boost);
+    const exw = 0.1 * (1 + START_EXCHANGE * boost);
     // The picked kind first; if nobody fits it, the others in turn (a street with no one
     // walking your way may still have two people talking or a police radio).
     if (r < ap) this.tryApproach() || this.tryExchange() || this.tryRemark() || this.tryRadio();
     else if (r < ap + 0.04) this.tryRemark() || this.tryExchange() || this.tryRadio();
     else if (r < ap + 0.06) this.tryRadio() || this.tryExchange() || this.tryRemark();
-    else if (r < ap + 0.16) this.tryExchange() || this.tryRemark() || this.tryRadio();
+    else if (r < ap + 0.06 + exw) this.tryExchange() || this.tryRemark() || this.tryRadio();
   }
 
   private keyFree(k: string): boolean {
@@ -634,7 +673,10 @@ export class TalkRun {
     if (s.mode.mode !== 'onFoot' || s.gunDrawn() || s.wanted.stars >= 4) return false;
     const wanted = s.wanted.stars > 0;
     if (wanted && !this.rng.chance(0.25)) return false;
-    for (const p of this.near) {
+    // (session start: a local character nearby is asked first)
+    const wildFirst = this.boost() > 0.25;
+    for (let pass = wildFirst ? 0 : 1; pass < 2; pass++) for (const p of this.near) {
+      if (pass === 0 && !p.wild) continue;
       if (!this.free(p) || p.mode !== 'walk') continue;
       const dx = s.px - p.x;
       const dz = s.pz - p.z;
@@ -710,7 +752,9 @@ export class TalkRun {
   tryExchange(): boolean {
     const s = this.sim;
     const near = this.near;
-    for (let i = 0; i < near.length; i++) {
+    // (session start: a pair with a local character in it is asked first)
+    const wildFirst = this.boost() > 0.25;
+    for (let pass = wildFirst ? 0 : 1; pass < 2; pass++) for (let i = 0; i < near.length; i++) {
       const a = near[i];
       const da = Math.hypot(a.x - s.px, a.z - s.pz);
       if (da > PAIR_NEAR || da < 2) continue;
@@ -722,7 +766,7 @@ export class TalkRun {
         const b = near[j];
         if (Math.abs(b.x - a.x) > PAIR_R || Math.abs(b.z - a.z) > PAIR_R) continue;
         const ok = civA ? this.free(b) : copA ? b.role === 'cop' && !b.soldier && b.mode === 'cop' : b.gang === a.gang && b.mode === 'idle' && b.alive;
-        if (!ok) continue;
+        if (!ok || (pass === 0 && !a.wild && !b.wild)) continue;
         if (this.startExchange(a, b, this.topicFor(a, b, civA ? 'civ' : copA ? 'cop' : 'gang'))) return true;
       }
     }
@@ -740,7 +784,7 @@ export class TalkRun {
     if (kind === 'gang') return 'gang';
     const s = this.sim;
     const r = this.rng;
-    if ((a.wild || b.wild) && r.chance(0.6)) return 'wildcard';
+    if ((a.wild || b.wild) && r.chance(0.6 + START_WILD_TOPIC * this.boost())) return 'wildcard';
     const now = s.time;
     const pa = s.persona(a);
     const pb = s.persona(b);
@@ -818,7 +862,7 @@ export class TalkRun {
     const pl = this.playing;
     this.playing = null;
     if (!pl) return;
-    this.ambientAt = Math.max(this.ambientAt, this.sim.time + AMBIENT_GAP + this.rng.range(4, 12));
+    this.ambientAt = Math.max(this.ambientAt, this.sim.time + (AMBIENT_GAP + this.rng.range(4, 12)) * this.gapScale());
     if (release) for (const p of [pl.a, pl.b]) if (p.alive && p.mode === 'idle' && p.role === 'civ' && p.gang === undefined && !p.fixed) p.timer = Math.min(p.timer, 0.8);
   }
 }
