@@ -20,6 +20,10 @@ import { GraphNode, WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { dressRoom, type DressVariant, type Dressing } from './dressing';
+import { pickStripClub, type StripClub } from './stripClub';
+import { pickDens } from '../systems/contracts';
+import { pickChopShops } from '../systems/chopShop';
+import { pickHeists } from '../systems/heists';
 import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
@@ -465,6 +469,8 @@ export class City {
   readonly grid: StaticGrid<Solid>;
   /** The furniture solids the lived-in dressing pass added (dressing.ts): the renderers draw them from `dressing(i)`. */
   readonly dressed = new Set<Solid>();
+  /** The Strip's empty club (stripClub.ts): furnished, nobody in it, nothing to do. */
+  club: StripClub | null = null;
   readonly locations: GameLocation[];
   readonly cameras: Camera[];
   readonly loot: LootSpot[] = [];
@@ -622,6 +628,7 @@ export class City {
         cam.heading = Math.atan2(l.x - cam.x, l.z - cam.z);
       }
     }
+    this.placeClub(seed);
     this.placeLoot();
     this.dressRooms();
     this.buildWater();
@@ -645,6 +652,28 @@ export class City {
     this.grid = new StaticGrid(this.solids, 24);
   }
 
+  /**
+   * The Strip's empty club (stripClub.ts): a club no activity would take (the dens, chop shops and heist
+   * targets the sim will pick are worked out here the same way, from their own streams), furnished again
+   * without its jukebox and arcade cabinet. Nothing else moves.
+   */
+  private placeClub(seed: number): void {
+    const busy = new Set(pickDens(this).map((d) => d.building));
+    for (const c of pickChopShops(this, busy)) busy.add(c.building);
+    for (const h of pickHeists(this, new Set(busy))) busy.add(h.building);
+    this.club = pickStripClub({
+      seed, buildings: this.buildings, located: new Set(this.locations.map((l) => l.building)), avoid: busy,
+      onOpenStreet: (b) => this.isOnRoad(b.door.x + Math.sin(b.door.facing) * 8, b.door.z + Math.cos(b.door.facing) * 8),
+    });
+    if (!this.club) return;
+    const ci = this.club.building;
+    const b = this.buildings[ci];
+    for (let k = this.solids.length - 1; k >= 0; k--) if (this.solids[k].building === ci && this.solids[k].kind === 'furniture') this.solids.splice(k, 1);
+    for (let k = this.machines.length - 1; k >= 0; k--) if (this.machines[k].building === ci) this.machines.splice(k, 1);
+    const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + ci * 104729) >>> 0), ci, b.base, false);
+    this.solids.push(...res.solids);
+  }
+
   /** Dress every room (dressing.ts, its own Rng streams): the big pieces become furniture solids. */
   private dressRooms(): void {
     const existing: Solid[][] = this.buildings.map(() => []);
@@ -665,6 +694,7 @@ export class City {
     else {
       const loc = this.locations.find((l) => l.building === b);
       if (loc && (loc.kind === 'tackle' || loc.kind === 'pawn' || loc.kind === 'fishmarket')) variant = loc.kind;
+      else if (this.club?.building === i) variant = 'lounge';
     }
     return { kind: b.interior, frame: b.frame, base: b.base, building: i, seed: this.seed, existing, variant };
   }

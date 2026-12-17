@@ -32,7 +32,9 @@ export type Look =
   | 'mannequin' | 'changing' | 'rack' | 'pallets' | 'drums' | 'tyres' | 'workbench' | 'forklift' | 'lockers'
   | 'flag' | 'judgeBench' | 'witnessBox' | 'lectern' | 'railing' | 'kiosk' | 'ticketMachine' | 'departures'
   | 'hoop' | 'concession' | 'shopfront' | 'directory' | 'rods' | 'iceBed' | 'guitars' | 'stretch' | 'cell'
-  | 'ballot' | 'ropePosts' | 'sanitizer' | 'extinguisher' | 'mirrorBall' | 'laptopDesk';
+  | 'ballot' | 'ropePosts' | 'sanitizer' | 'extinguisher' | 'mirrorBall' | 'laptopDesk'
+  // The Strip's empty club (stripClub.ts): a low stage with two chrome poles, bottle shelves behind the bar.
+  | 'stage' | 'bottles';
 
 /** One piece of dressing, in the room's frame (u along the front wall, d inward; y above the floor). */
 export interface Piece {
@@ -72,7 +74,9 @@ export interface DressInput {
   debug?: (look: Look, why: string) => void;
 }
 
-export type DressVariant = 'tackle' | 'pawn' | 'fishmarket' | 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital';
+export type DressVariant = 'tackle' | 'pawn' | 'fishmarket' | 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital'
+  // The Strip's empty club lounge (stripClub.ts).
+  | 'lounge';
 
 export interface Dressing {
   pieces: Piece[];
@@ -255,6 +259,36 @@ export function dressRoom(inp: DressInput): Dressing {
       onSide(s, 'bin', rng.range(1.2, D - 1.2), 0.32, 0.32, 0.45, pick([0x2b2d42, 0x6b7280, 0x2f6b3a]), { small: true });
     }
   };
+  /**
+   * The Strip's empty club: a low stage with two chrome poles (lit edge), bottle shelves over the bar,
+   * stools along it, booths and small tables with chairs, a curtained VIP corner with a sofa, a coat check
+   * by the door and neon over it all. Every piece goes where it fits (put); nobody is ever in here.
+   */
+  function lounge(): void {
+    const velvet = 0x5a0f2a;
+    // The stage: out in the room between the spots people use, first place it fits.
+    const sw = Math.min(2.6, W * 0.22);
+    for (const [u, d] of [[0.17, 0.45], [-0.17, 0.45], [0.17, 0.74], [-0.17, 0.74], [0.17, 0.2], [-0.17, 0.2]]) {
+      if (put('stage', u * W, d * D, sw, 1.9, 0.4, 'door', 0x1c1220, { slide: 0.5 })) break;
+    }
+    onLeft('bottles', D * 0.5, Math.min(3.2, D * 0.5), 0.28, 1.0, 0x2a1d18, { y0: 1.35 });
+    for (let d = D * 0.3; d < D * 0.72; d += 0.75) put('stool', -W / 2 + 1.25, d, 0.4, 0.4, 0.75, 'right', 0xb0121f, { small: true });
+    // Booths along the back wall, small tables for two out in the room.
+    for (const s of [-1, 1]) put('booth', s * (W / 2 - 1.9), D - 0.75, 1.4, 1.2, 1.2, 'left', velvet, { slide: 0.6 });
+    for (const [u, d] of [[0.16, 0.3], [-0.16, 0.3], [0.16, 0.6], [-0.16, 0.6], [0.36, 0.75], [-0.36, 0.45]]) {
+      put('table2', u * W, d * D, 0.75, 1.5, 0.74, 'door', 0x111111, { gap: 0.4, slide: 0.4 });
+    }
+    // The VIP corner: a curtain across a back corner, a sofa behind it, a sign over it.
+    if (onBack('sofa', W / 2 - 1.5, 2.0, 0.85, 0.85, velvet, { slide: 0.4 })) {
+      put('curtain', W / 2 - 1.5, D - 1.55, 2.6, 0.05, 2.4, 'door', 0x7a0f2e, { collide: false, slide: 0.3 });
+      put('sign', W / 2 - 1.5, D - 1.6, 0.9, 0.04, 0.35, 'door', 0xffd166, { y0: 2.6, glow: 1.4 });
+    }
+    // Coat check by the door (left wall), with a neon strip.
+    onLeft('concession', 1.2, 1.4, 0.55, 1.05, 0x2a1d2e);
+    for (const s of [-1, 1]) onSide(s, 'sign', D * 0.78, 1.4, 0.04, 0.14, s < 0 ? 0xff2fa8 : 0x18f0ff, { y0: 2.9, glow: 1.5 });
+    for (const s of [-1, 1]) onSide(s, 'sconce', D * 0.6, 0.25, 0.15, 0.3, 0xffb0d8, { y0: 1.9, small: true });
+  }
+
   if (hall && variant) {
     civicHall(variant);
     return done();
@@ -409,6 +443,7 @@ export function dressRoom(inp: DressInput): Dressing {
       put('mirrorBall', 0, D * 0.5, 0.5, 0.5, 0.9, 'door', 0xdddddd, { y0: CEILING - 1.0, small: true });
       for (const s of [-1, 1]) onSide(s, 'sign', D * 0.25, 1.6, 0.04, 0.9, pick([0xff2fa8, 0x18f0ff, 0xb44dff]), { y0: 1.6, glow: 1.3 });
       onFront('ropePosts', W / 2 - 2.8, 2.4, 0.3, 1.0, 0xc9a45c, { collide: false, small: true });
+      if (variant === 'lounge') lounge();
       art(1, 1.7);
       break;
     }

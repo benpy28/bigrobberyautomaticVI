@@ -811,6 +811,8 @@ Sticky Bomb $450, Firebomb $90, Smoke Grenade $120, Spike Strip $300 (3.5 kg), F
 - Tests: `tests/throwables.test.ts`. Chase measure: `THROWS=10 STARS='[3,4]' npx vitest run tests/throwchase.measure.test.ts`
   (`tests/helpers/throwBot.ts`: drops spikes and smoke when a pursuer is on its tail; chaseBot `setup` / `act` hooks).
 
+- **The Bare Minimum** (`world/stripClub.ts` `city.club`, `game/clubRun.ts` `sim.club`, `render/stripClubView.ts`, `tests/stripClub.test.ts`): a gag Strip club in neon (non-explicit), a fixed bouncer (`bouncerTalk`), furnished inside (dressing `'lounge'`) but no machines, till, staff or customers.
+
 ## Machines and customers
 
 `furnish()` puts machines by the front wall of rooms (either side of the door, clear of the doorway):

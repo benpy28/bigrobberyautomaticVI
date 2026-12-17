@@ -85,6 +85,7 @@ import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
+import { ClubRun } from './clubRun';
 import { StreetEventRun } from './streetEventRun';
 import { ServiceRun } from './serviceRun';
 import { distToBody, needsRepair, REPAIR_REACH, repairVehicle } from '../vehicle/repair';
@@ -740,6 +741,7 @@ export class Simulation {
     this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
     this.pickpocket = new PickpocketRun(this);
     this.fence = new FenceRun(this);
+    this.club = new ClubRun(this);
     this.streetEvents = new StreetEventRun(this);
     this.talk = new TalkRun(this);
     this.races = new RaceRun(this);
@@ -796,6 +798,8 @@ export class Simulation {
 
   /** The fence you call from the phone (fenceRun.ts). */
   readonly fence: FenceRun;
+  /** The Strip's empty club: its bouncer, and nobody inside (clubRun.ts). */
+  readonly club: ClubRun;
 
   /** Pickpocketing (pickpocketRun.ts). */
   readonly pickpocket: PickpocketRun;
@@ -1640,6 +1644,7 @@ export class Simulation {
     this.contracts.step(dt);
     this.chop.step(input, dt);
     this.fence.step();
+    this.club.step();
     this.streetEvents.step(input, dt);
     this.races.step(input, dt);
     this.services.step(dt);
@@ -6279,9 +6284,10 @@ export class Simulation {
       const bi = this.city.buildingAt(p.post.x, p.post.z);
       posted.set(bi, (posted.get(bi) ?? 0) + 1);
     }
+    const empty = this.club.emptyBuilding;
     this.city.buildings.forEach((b, i) => {
       const n = want[b.interior];
-      if (!n || i === inside) return;
+      if (!n || i === inside || i === empty) return;
       if (Math.abs(b.door.x - this.px) > 80 || Math.abs(b.door.z - this.pz) > 80) return;
       if (dist(b.door.x, b.door.z, this.px, this.pz) > 80) return;
       if (b.interior === 'diner' && !this.isOpen('diner')) return; // closed for the night
@@ -7548,7 +7554,7 @@ export class Simulation {
 
   /** Someone the activities are keeping in the world (their people don't chat with strangers). */
   keepsForActivity(id: number): boolean {
-    return id >= ACTIVITY_ID && (this.contracts.keepsPed(id) || this.fence.keepsPed(id) || this.streetEvents.keepsPed(id) || this.races.keepsPed(id) || this.heists.keepsPed(id));
+    return id >= ACTIVITY_ID && (this.contracts.keepsPed(id) || this.fence.keepsPed(id) || this.club.keepsPed(id) || this.streetEvents.keepsPed(id) || this.races.keepsPed(id) || this.heists.keepsPed(id));
   }
 
   private stepTalk(input: InputFrame, dt: number): void {
@@ -8665,7 +8671,7 @@ export class Simulation {
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
   private activityTalk(p: PedState): boolean {
-    return this.contracts.talk(p) || this.streetEvents.talk(p) || this.fence.talk(p);
+    return this.contracts.talk(p) || this.streetEvents.talk(p) || this.fence.talk(p) || this.club.talk(p);
   }
 
   private rideRefusedAt = -99;

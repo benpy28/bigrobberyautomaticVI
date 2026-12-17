@@ -834,6 +834,11 @@ export class TalkRun {
         if (p.talkAt === undefined || now - p.talkAt > 90) set('handlerTalk', PRIO.react);
         return;
       }
+      // The club's bouncer greets you as you pass (once in a while), and says nothing else.
+      if (s.club.isBouncer(p)) {
+        if (d < 5 && (p.talkAt === undefined || now - p.talkAt > 120)) set('bouncerTalk', PRIO.react);
+        return;
+      }
     }
     const crew = s.services.crewKind(p.id);
     if (crew) return set(crew === 'fire' ? 'firefighterTalk' : 'medicTalk', PRIO.overheard);
@@ -1022,7 +1027,7 @@ export class TalkRun {
       if (gateOk) {
         if (bestPending >= 0) q.splice(bestPending, 1);
         const key2 = bestKey === 'handlerTalk' ? HANDLER_KEY[s.contracts.dens[s.contracts.isHandler(best)]?.kind ?? 'bar'] : bestKey === 'copWantedArmed' ? 'copDropWeapon' : undefined;
-        const said = this.sayKey(bestKey, best, fallbackLines(bestKey), { prio: bestPrio, bark: bestPrio >= PRIO.react ? 'react' : 'ambient', name: key2 && bestKey === 'handlerTalk' ? this.handlerName(best) : undefined, tokVehicle: bestVeh >= 0 ? bestVeh : undefined }, key2);
+        const said = this.sayKey(bestKey, best, fallbackLines(bestKey), { prio: bestPrio, bark: bestPrio >= PRIO.react ? 'react' : 'ambient', name: key2 && bestKey === 'handlerTalk' ? this.handlerName(best) : bestKey === 'bouncerTalk' && s.city.club ? `Bouncer, ${s.city.club.name}` : undefined, tokVehicle: bestVeh >= 0 ? bestVeh : undefined }, key2);
         if (said) this.shouted(best, bestKey);
         // nothing to say (an empty key): don't ask them again for a while
         if (!said && !(s.speech && s.speech.t > 0)) best.talkAt = now - PERSON_GAP + 6;
