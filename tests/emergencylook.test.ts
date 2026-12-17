@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { SPECS } from '../src/vehicle/specs';
 import {
-  hosePoints, JET_G, jetVelocity, muzzleFlash, recoilOffset, RECOIL_BACK, RECOIL_IN, RECOIL_OUT, ripple,
+  FIRE_CAB_SHARE, FIRE_PUMP_Y, firePump, hosePoints, JET_G, jetVelocity, muzzleFlash, recoilOffset, RECOIL_BACK, RECOIL_IN, RECOIL_OUT, ripple,
   SIREN_CYCLE, sirenFlash, sirenKind, sirenTone,
 } from '../src/render/emergencyLook';
 
@@ -168,5 +169,30 @@ describe('tank gun recoil and flash', () => {
     const c = ripple(3, 2, 0.5, 3);
     expect(c.a).toBe(0);
     expect(c.r).toBeCloseTo(3.5);
+  });
+});
+
+describe('fire engine pump panel (where the hoses leave it)', () => {
+  const s = SPECS.firetruck;
+  const out = { f: 0, y: 0, half: 0 };
+  it('detailed engine: the middle of the panel just behind the crew cab, ahead of the rear wheels', () => {
+    // Hand-worked: 8.2 m long -> cab 3.116 m, its back at 0.984 m forward; the panel runs from 0.04 to
+    // 0.94 m behind the body's front (0.06 m behind the cab): its middle 0.55 m behind the cab.
+    const p = firePump(s.length, s.width, true, out);
+    expect(p).toBe(out);
+    expect(p.f).toBeCloseTo(4.1 - 8.2 * FIRE_CAB_SHARE - 0.55, 6);
+    expect(p.f).toBeCloseTo(0.434, 3);
+    const cabBack = s.length / 2 - s.length * FIRE_CAB_SHARE;
+    expect(p.f).toBeLessThan(cabBack - 0.1);
+    // ahead of the front edge of the tandem's wheel opening (rear axle -wb/2 + 0.2, arch ~0.65 m)
+    expect(p.f).toBeGreaterThan(-s.wheelBase / 2 + 0.2 + 0.65);
+    expect(p.y).toBe(FIRE_PUMP_Y);
+    expect(p.half).toBeGreaterThan(s.width / 2);
+    expect(p.half).toBeLessThan(s.width / 2 + 0.3);
+  });
+  it('plain engine (Low / Phone): the old place behind its short cab', () => {
+    const p = firePump(s.length, s.width, false, out);
+    expect(p.f).toBeCloseTo(4.1 - 2.05 - 0.4, 6);
+    expect(p.half).toBeCloseTo(s.width / 2 + 0.06, 6);
   });
 });

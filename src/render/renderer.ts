@@ -493,7 +493,7 @@ export class GameRenderer {
       this.setupLampLights();
       this.sirenLights = new SirenLights(this.lampLights.slice(-2));
     }
-    this.emergencyFx = new EmergencyFx(this.ultra);
+    this.emergencyFx = new EmergencyFx(this.ultra, this.carsHD);
     this.emergencyFx.group.name = 'emergencyFx';
     this.scene.add(this.emergencyFx.group);
     // Real headlight beams for the nearest cars (a fixed set of lights; none on Low).

@@ -945,7 +945,9 @@ export function buildVehicle(spec: VehicleSpec, color: number, detail = false): 
       const g = new THREE.Group();
       g.position.set(sdx * (W / 2 - (spec.body === 'buggy' ? -0.1 : axlesHD ? tireW / 2 + 0.008 : 0.12)), wheelR, z);
       if (HD) {
-        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic', rimHD, rimDust);
+        // Heavies (lorries, the bus) run twin tyres on the back axles.
+        const dual = ai > 0 && (spec.body === 'truck' || spec.body === 'bus');
+        const w = wheelHD(spec, spec.kind === 'lowrider' || spec.kind === 'limo' || spec.kind === 'classic' || spec.kind === 'firetruck', rimHD, rimDust, dual);
         w.scale.set(tireW * (sdx || 1), wheelR, wheelR);
         g.add(w);
       } else {

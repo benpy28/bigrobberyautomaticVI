@@ -17,7 +17,8 @@
 import * as THREE from 'three';
 import type { Simulation } from '../game/simulation';
 import type { VehicleState } from '../vehicle/vehicle';
-import { hosePoints, jetVelocity, JET_G, muzzleFlash, sirenFlash, type SirenKind } from './emergencyLook';
+import { firePump, hosePoints, jetVelocity, JET_G, muzzleFlash, sirenFlash, type SirenKind } from './emergencyLook';
+const PUMP = { f: 0, y: 0, half: 0 };
 
 const MAX = 720;
 const HOSES = 4;
@@ -128,7 +129,11 @@ export class EmergencyFx {
   private frameCam = new THREE.Vector3();
   private frameTime = 0;
 
-  constructor(ultra: boolean) {
+  /** The fire engines are the detailed ones (crew cab, pump panel behind it: vehicleHD.ts). */
+  private readonly crewCab: boolean;
+
+  constructor(ultra: boolean, crewCab = false) {
+    this.crewCab = crewCab;
     const quad = new THREE.PlaneGeometry(1, 1);
     this.geo.index = quad.index;
     this.geo.setAttribute('position', quad.getAttribute('position'));
@@ -314,11 +319,12 @@ export class EmergencyFx {
           const lx = fz;
           const lz = -fx;
           const side = (ho.x - truck.x) * lx + (ho.z - truck.z) * lz >= 0 ? 1 : -1;
-          const back = truck.spec.length / 2 - truck.spec.length * 0.25 - 0.4;
-          const half = truck.spec.width / 2 + 0.06;
+          const pump = firePump(truck.spec.length, truck.spec.width, this.crewCab, PUMP);
+          const back = pump.f;
+          const half = pump.half;
           const px = truck.x + fx * back + lx * side * half;
           const pz = truck.z + fz * back + lz * side * half;
-          const py = truck.y + 1.05;
+          const py = truck.y + pump.y;
           const ga = sim.city.groundHeight(px, pz);
           const gb = sim.city.groundHeight(ho.x, ho.z);
           hosePoints(px, py, pz, nx, ny, nz, ga, gb, HOSE_SEG, this.hosePts);

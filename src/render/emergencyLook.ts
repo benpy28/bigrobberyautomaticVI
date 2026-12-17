@@ -19,6 +19,24 @@ export function sirenKind(kind: string): SirenKind {
   return kind === 'firetruck' ? 'fire' : kind === 'ambulance' ? 'medic' : 'police';
 }
 
+/** The fire engine's crew cab, as a share of its length (vehicleHD.ts builds the pump panel right behind it). */
+export const FIRE_CAB_SHARE = 0.38;
+/** Height of the pump panel's discharges above the ground (where the hose lines leave the engine). */
+export const FIRE_PUMP_Y = 1.05;
+
+/**
+ * Where a hose leaves the fire engine, in its body space: `f` metres forward of its centre (the middle
+ * of the pump panel, just behind the cab), `y` up, `half` out from the centre line to the panel. The
+ * detailed engine (`crewCab`: vehicleHD.ts) has its panel behind the crew cab; the plain one (Low /
+ * Phone) behind its short cab. Writes into `out`.
+ */
+export function firePump(length: number, width: number, crewCab: boolean, out: { f: number; y: number; half: number }): { f: number; y: number; half: number } {
+  out.f = crewCab ? length / 2 - length * FIRE_CAB_SHARE - 0.55 : length / 2 - length * 0.25 - 0.4;
+  out.y = FIRE_PUMP_Y;
+  out.half = width / 2 + (crewCab ? 0.12 : 0.06);
+  return out;
+}
+
 /** Seconds per full cycle (both sides) by kind. */
 export const SIREN_CYCLE: Record<SirenKind, number> = { police: 0.5, fire: 0.66, medic: 0.6 };
 

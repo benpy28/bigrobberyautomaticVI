@@ -25,6 +25,8 @@ import { CHROME, CYL, GLASS, glow, mat, RIM } from './materials';
 import { buildGlasshouse, buildLower, Design, glassTop, Kit, Outline, patch, section, sectionX, sideCut } from './vehicleLoft';
 import { appendSoup, doorBottom, doorOutline, doorStations, emptySoup, inDoor, soupCount, splitSoup, type DoorShape, type Field, type Soup } from './doorCut';
 import { BodyCut, DoorRig, type DoorMaker } from './doorRig';
+import { drawnSeat } from '../ai/drivers';
+import { FIRE_CAB_SHARE, FIRE_PUMP_Y } from './emergencyLook';
 import { contactShadow, fitText, liveryTexture, LiverySpec, plateAtlas, PLATE_COUNT, signTexture, tyreBumpMap } from './vehicleTex';
 
 // ------------------------------------------------------------------ materials
@@ -1052,8 +1054,8 @@ export function styleFor(spec: VehicleSpec, color: number, wheelR: number): Styl
     d.belt = base + H * (k === 'minivan' ? 0.42 : 0.4);
     d.zfb = L / 2 - (k === 'minivan' ? 0.95 : 0.9);
     d.zrb = -L / 2 + 0.07;
-    d.zft = d.zfb - (roof - d.belt) * (k === 'minivan' ? 0.95 : 0.55);
-    d.zrt = d.zrb + (roof - d.belt) * (k === 'minivan' ? 0.12 : 0.03);
+    d.zft = d.zfb - (d.roof - d.belt) * (k === 'minivan' ? 0.95 : 0.55);
+    d.zrt = d.zrb + (d.roof - d.belt) * (k === 'minivan' ? 0.12 : 0.03);
     d.noseY = d.belt - (k === 'minivan' ? 0.1 : 0.07);
     d.tailY = d.belt;
     d.bonnetPow = 2.2;
@@ -1086,7 +1088,7 @@ export function styleFor(spec: VehicleSpec, color: number, wheelR: number): Styl
       d.zrt = d.zrb; // solid rear doors (no rear screen) on the panel van
       doors = [d.zfb - 0.05, d.zft - 0.5, d.zft - 1.55, d.zft - 2.75];
     }
-    seat = { x: W * 0.22, y: roof - 0.98, z: d.zft - 0.35, scale: 1 };
+    seat = { x: W * 0.22, y: d.roof - 0.98, z: d.zft - 0.35, scale: 1 };
     lamp = k === 'minivan' ? 'wrap' : 'square';
     rim = k === 'minivan' ? 'split5' : 'steel';
   } else if (b === 'bus') {
@@ -1119,34 +1121,47 @@ export function styleFor(spec: VehicleSpec, color: number, wheelR: number): Styl
     lamp = 'square';
     rim = 'truck';
   } else {
-    // Lorry cab; the body behind it is built separately.
-    const cabL = k === 'armored' ? L * 0.3 : L * 0.27;
+    // Lorry cab (cab-over-engine: a flat, near-upright face, the screen right at the front, the
+    // front wheel under the door); the body behind it is built separately. The fire engine has a
+    // crew cab: a second row of doors and windows behind the front wheel.
+    const crew = k === 'firetruck';
+    const cabL = crew ? L * FIRE_CAB_SHARE : k === 'armored' ? L * 0.3 : L * 0.27;
     d.zMin = L / 2 - cabL;
     d.sill = base + 0.15;
-    d.belt = base + H * 0.4;
-    d.roof = base + H * 0.86;
-    d.zfb = L / 2 - 0.3;
+    d.belt = base + H * 0.4; // (= bodyBox.ts glassLine: rounds above it go through glass)
+    d.roof = base + H * 0.84;
+    d.zfb = L / 2 - 0.1;
     d.zrb = d.zMin + 0.06;
-    d.zft = d.zfb - (d.roof - d.belt) * 0.22;
+    d.zft = d.zfb - (d.roof - d.belt) * 0.1;
     d.zrt = d.zrb + 0.02;
-    d.noseY = d.belt - 0.04;
+    d.noseY = d.belt - 0.03;
     d.tailY = d.belt;
-    d.rPlanF = 0.2;
-    d.rPlanR = 0.06;
-    d.rTopF = 0.1;
+    d.bonnetPow = 4;
+    d.rPlanF = 0.12;
+    d.rPlanR = 0.05;
+    d.rTopF = 0.06;
     d.rTopR = 0.04;
+    d.rBotF = 0.06;
     d.rBotR = 0.02;
-    d.nTop = 9;
-    d.nBot = 6;
-    d.nGlass = 10;
-    d.tumble = 0.03;
-    d.roofSag = 0.01;
+    d.nTop = 14;
+    d.nBot = 10;
+    d.bulge = 0.7;
+    d.nGlass = 14;
+    d.tumble = 0.02;
+    d.roofSag = 0.004;
     d.flare = 0;
     d.axles = [wb / 2];
-    d.dloRear = d.zMin + 0.45;
+    d.glassInset = 0.015;
+    d.pillarW = 0.1;
+    if (crew) {
+      // Crew cab: the B-pillar behind the front door, the crew door's window behind it.
+      d.pillars = [wb / 2 - 0.15];
+      d.dloRear = d.zMin + 0.25;
+    } else d.dloRear = d.zMin + 0.45;
     d.dloLean = 0;
-    seat = { x: W * 0.24, y: d.roof - 1.0, z: d.zft - 0.45, scale: 1 };
-    doors = [d.zfb - 0.15, d.zMin + 0.2];
+    // Where the sim seats the driver (drivers.ts DRAWN_SEAT: what you aim at is what the rounds hit).
+    seat = drawnSeat(k) ?? { x: W * 0.24, y: d.roof - 1.0, z: d.zft - 0.5, scale: 1 };
+    doors = crew ? [d.zfb - 0.12, wb / 2 - 0.15 + d.pillarW / 2 + 0.002, d.zMin + 0.12] : [d.zfb - 0.12, d.zMin + 0.2];
     lamp = 'square';
     rim = 'truck';
   }
@@ -1331,17 +1346,44 @@ function liveryFor(spec: VehicleSpec, st: Style): LiverySpec | null {
       return {
         ...base,
         draw: (g, side, px, py, sc) => {
+          // A white cab roof (the classic two-tone), its number on top for the helicopter.
+          const za = Math.min(px(d.zMax), px(d.zMin));
+          const zw = Math.abs(px(d.zMax) - px(d.zMin));
           if (side === 'top') {
-            fitText(g, '7', px(d.zft - 0.7), py(0), sc * 0.8, sc * 0.8, '#f2f2ee', '900');
+            g.fillStyle = '#f2f2ee';
+            g.fillRect(za, 0, zw, 4096);
+            fitText(g, '7', px(d.zft - 0.9), py(0), sc * 0.8, sc * 0.8, '#b3121d', '900');
             return;
           }
-          // The white band and yellow line run on from the body; the engine number on the door.
+          g.fillStyle = '#f2f2ee';
+          g.fillRect(za, py(d.roof + 0.1), zw, py(d.roof - 0.16) - py(d.roof + 0.1));
+          // Gold pinstripes either side of a white band low down (cab and skirt), and along the body's upper band.
           g.fillStyle = '#f2f2ee';
           g.fillRect(0, py(d.sill + 0.395), 2000, sc * 0.13);
           g.fillStyle = '#e8c21c';
-          g.fillRect(0, py(d.sill + 0.25), 2000, sc * 0.04);
-          fitText(g, 'ENGINE 7', px(midDoor), py(d.belt - 0.28), sc * 1.0, sc * 0.15, '#f7d046', '900');
-          fitText(g, 'BAYVIEW FIRE', px(midDoor), py(d.belt - 0.5), sc * 1.0, sc * 0.08, '#f2f2ee', '700');
+          g.fillRect(0, py(d.sill + 0.25), 2000, sc * 0.035);
+          g.fillRect(0, py(d.sill + 0.445), 2000, sc * 0.02);
+          const y1 = d.sill - 0.15 + spec.height * 0.76;
+          g.fillRect(0, py(y1 - 0.06), 2000, sc * 0.02);
+          g.fillRect(0, py(y1 - 0.5), 2000, sc * 0.02);
+          // The front door: the engine number; the crew door: the city's own badge (a gold ring, the number in it).
+          fitText(g, 'ENGINE 7', px(midDoor), py(d.belt - 0.26), sc * 1.1, sc * 0.16, '#f7d046', '900');
+          fitText(g, 'BAYVIEW FIRE', px(midDoor), py(d.belt - 0.47), sc * 1.1, sc * 0.08, '#f2f2ee', '700');
+          if (st.doors.length > 2) {
+            const cx = px((st.doors[1] + st.doors[2]) / 2);
+            const cy = py(d.belt - 0.42);
+            g.strokeStyle = '#e8c21c';
+            g.lineWidth = sc * 0.035;
+            g.beginPath();
+            g.arc(cx, cy, sc * 0.2, 0, Math.PI * 2);
+            g.stroke();
+            g.fillStyle = '#7a0b12';
+            g.beginPath();
+            g.arc(cx, cy, sc * 0.18, 0, Math.PI * 2);
+            g.fill();
+            fitText(g, '7', cx, cy + sc * 0.01, sc * 0.3, sc * 0.24, '#f7d046', '900');
+            fitText(g, 'B F D', cx, cy - sc * 0.12, sc * 0.2, sc * 0.05, '#f2f2ee', '700');
+          }
         },
       };
     case 'icecream':
@@ -1548,7 +1590,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const cyl = (m: string, role: string, x: number, y: number, z: number, r: number, len: number, rx = 0, ry = 0, rz = 0) => add(m, role, CYL16, xf(x, y, z, r, len, r, rx, ry, rz));
 
   // ---- lower body: SUVs and work trucks get black plastic cladding over the arches and sills.
-  const clad = k === 'offroad' || k === 'crossover' || k === 'guard' || k === 'swat' || b === 'pickup';
+  const clad = k === 'offroad' || k === 'crossover' || k === 'guard' || k === 'swat' || b === 'pickup' || b === 'truck';
   buildLower(kit, d, 'paint|lower|M', 'under||MC', 'cabin|detail|MC', {
     pick: (c, n) => {
       // Inside the wheel openings: the liner (the arch ceiling and the ends of the cut-out).
@@ -1575,8 +1617,10 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
 
   // ---- wheel wells: a back wall behind each tyre so the opening shows the liner, not daylight under the car.
   {
-    const tw = b === 'bus' || b === 'truck' ? 0.32 : 0.3;
+    const tw0 = b === 'bus' || b === 'truck' ? 0.32 : 0.3;
     for (const ax of d.axles) {
+      // (a bus's rear axle runs twin tyres: its well's back wall sits inboard of both)
+      const tw = b === 'bus' && ax < 0 ? 0.68 : tw0;
       const r = d.ar - 0.01;
       const sh = new THREE.Shape();
       const y0 = Math.max(d.sill + 0.03, d.wheelR - r + 0.04);
@@ -1657,7 +1701,8 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   const truckCab = b === 'truck';
 
   // Headlamps.
-  const lampY1 = Math.min(frontY - 0.035, d.noseY - d.rTopF * 0.35);
+  // A lorry's lamps sit low in the corners of the face, under the grille panel.
+  const lampY1 = truckCab ? d.sill + (d.belt - d.sill) * 0.36 : Math.min(frontY - 0.035, d.noseY - d.rTopF * 0.35);
   const lampH = b === 'bus' ? 0.2 : st.lamp === 'slim' ? 0.075 : st.lamp === 'round' ? 0.17 : st.lamp === 'square' ? 0.16 : 0.12;
   const lampY0 = b === 'bus' ? d.sill + 0.35 : lampY1 - lampH;
   const yMid = (lampY0 + lampY1) / 2;
@@ -1706,9 +1751,9 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
   }
 
   // Grille, lower intake, badge.
-  const gY1 = b === 'super' ? d.sill + 0.25 : lampY1 - 0.02;
-  const gY0 = b === 'super' ? d.sill + 0.12 : Math.max(d.sill + 0.22, lampY0 - (truckCab || b === 'bus' ? 0.35 : 0.12));
-  const gHalf = b === 'super' ? Math.max(0.3, faceEnd - 0.25) : st.lamp === 'round' ? Math.max(0.15, faceEnd - 0.36) : Math.max(0.12, faceEnd - (st.lamp === 'square' ? 0.33 : 0.45));
+  const gY1 = b === 'super' ? d.sill + 0.25 : truckCab ? d.belt - 0.14 : lampY1 - 0.02;
+  const gY0 = b === 'super' ? d.sill + 0.12 : truckCab ? lampY1 + 0.08 : Math.max(d.sill + 0.22, lampY0 - (b === 'bus' ? 0.35 : 0.12));
+  const gHalf = b === 'super' ? Math.max(0.3, faceEnd - 0.25) : truckCab ? Math.max(0.3, ol.faceEnds((gY0 + gY1) / 2)[0] - 0.2) : st.lamp === 'round' ? Math.max(0.15, faceEnd - 0.36) : Math.max(0.12, faceEnd - (st.lamp === 'square' ? 0.33 : 0.45));
   const grilleChrome = k === 'luxury' || k === 'classic' || k === 'limo' || k === 'lowrider' || truckCab;
   if (b !== 'bus' && k !== 'electric') {
     patch(kit, (grilleChrome ? 'chrome' : 'gloss') + '||F', ol, gY0 - 0.012, gY1 + 0.012, () => [0, gHalf + 0.012], 0.003, 0.003, true, 6, 2);
@@ -1883,8 +1928,8 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     patch(kit, 'chrome||M', ol, y - 0.012, y + 0.012, () => [u0, ol.faceEnds(y)[1] - 0.2], 0.006, 0.006, true, 30, 1);
   }
 
-  // Mirrors: body-coloured housing on a black arm, mirror glass facing back.
-  if (b !== 'bus') {
+  // Mirrors: body-coloured housing on a black arm, mirror glass facing back (lorries: lorryCabHD).
+  if (b !== 'bus' && !truckCab) {
     const mz = d.zfb - (truckCab ? 0.05 : 0.16);
     const my = d.belt + (truckCab || b === 'van' ? 0.25 : 0.07);
     const mx = sectionX(d, Math.min(mz, d.zMax - 0.05), d.belt - 0.02);
@@ -2201,6 +2246,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const cabRear = d.zMin;
     const H = spec.height;
     const base = d.sill - 0.15;
+    plateF = lorryCabHD(box, cyl, sph, add, ol, spec, d, roofY, plateF);
     const boxL = L - (L / 2 - cabRear) - 0.12;
     const bz = cabRear - 0.1 - boxL / 2;
     const bw = W;
@@ -2208,7 +2254,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const by1 = base + H + 0.05;
     const cm = k === 'armored' ? 'armor' : k === 'garbage' ? 'paint' : 'cargo';
     const fire = k === 'firetruck';
-    if (fire) fireEngineHD(box, cyl, sirensR, sirensB, lightbar, spec, d, base, cabRear);
+    if (fire) fireEngineHD(add, sirensR, sirensB, spec, d, base, cabRear);
     else if (k === 'garbage') {
       box(cm, '', 0, (by0 + by1) / 2 - 0.1, bz + 0.3, bw, by1 - by0 - 0.2, boxL - 0.6);
       box('steel', '', 0, (by0 + by1) / 2 - 0.05, -L / 2 + 0.35, bw * 0.96, by1 - by0 - 0.1, 0.7);
@@ -2230,6 +2276,41 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     if (k === 'armored') {
       for (const sx of [-1, 1]) for (const z of [bz - 0.6, bz + 0.4]) box('under', '', sx * (bw / 2 + 0.005), by0 + 1.15, z, 0.02, 0.05, 0.18); // gun ports
       box('greenLit', '', 0, by1 + 0.03, bz, 0.25, 0.06, 0.12);
+      // Plate seams, a slit window, the crew door on the kerb side, roof edge rails and a hatch.
+      for (const sx of [-1, 1]) {
+        const x = sx * (bw / 2 + 0.004);
+        for (const y of [by0 + 0.45, by1 - 0.4]) box('under', '', x, y, bz, 0.008, 0.012, boxL - 0.1);
+        for (let z = bz - boxL / 2 + 0.9; z < bz + boxL / 2 - 0.3; z += 0.9) box('under', '', x, (by0 + by1) / 2, z, 0.008, by1 - by0 - 0.1, 0.012);
+        box('gloss', '', x + sx * 0.004, by1 - 0.65, bz + boxL / 2 - 0.55, 0.01, 0.12, 0.5);
+        box('steel', '', sx * (bw / 2 - 0.04), by1 + 0.03, bz, 0.06, 0.06, boxL - 0.1);
+      }
+      const dz0 = bz + boxL / 2 - 0.25;
+      for (const y of [by0 + 0.1, by1 - 0.2]) box('under', '', -(bw / 2 + 0.006), y, dz0 - 0.4, 0.008, 0.012, 0.8);
+      for (const z of [dz0, dz0 - 0.8]) box('under', '', -(bw / 2 + 0.006), (by0 + by1) / 2 - 0.05, z, 0.008, by1 - by0 - 0.3, 0.012);
+      box('chrome', '', -(bw / 2 + 0.02), (by0 + by1) / 2 - 0.1, dz0 - 0.7, 0.03, 0.18, 0.05);
+      box('steel', '', 0, by1 + 0.04, bz - 0.5, 0.8, 0.06, 0.8);
+      // The back doors' heavy hinges and lock bar.
+      const rz = bz - boxL / 2 - 0.03;
+      for (const sx of [-1, 1]) for (const y of [by0 + 0.4, by1 - 0.4]) box('steel', '', sx * (bw / 2 - 0.08), y, rz, 0.1, 0.16, 0.05);
+      box('steel', '', 0, (by0 + by1) / 2, rz - 0.02, 0.5, 0.08, 0.05);
+    }
+    if (k === 'garbage') {
+      // The rear loader: a hinged tailgate whose top slopes back, the hopper mouth, lift rams up its
+      // sides, riding steps with grab rails, amber beacons on the corners.
+      const tz = -L / 2 + 0.35;
+      const ty = (by0 + by1) / 2 - 0.05;
+      const th = by1 - by0 - 0.1;
+      box('steel', '', 0, by1 - 0.12, tz - 0.15, bw * 0.94, 0.12, 0.5, -0.35);
+      box('under', '', 0, by0 + 0.5, -L / 2 - 0.005, bw * 0.84, 0.62, 0.04);
+      box('steel', '', 0, by0 + 0.2, -L / 2 - 0.02, bw * 0.9, 0.08, 0.06);
+      for (const sx of [-1, 1]) {
+        cyl('chrome', '', sx * (bw / 2 - 0.02), ty, tz + 0.2, 0.04, th * 0.8, -0.35);
+        cyl('steel', '', sx * (bw / 2 - 0.02), ty - th * 0.25, tz + 0.05, 0.055, th * 0.4, -0.35);
+        box('alu', '', sx * (bw / 2 - 0.3), base + 0.28, -L / 2 - 0.2, 0.5, 0.04, 0.32);
+        cyl('chrome', '', sx * (bw / 2 - 0.1), ty, -L / 2 - 0.05, 0.018, th * 0.6);
+        box('satin', '', sx * (bw / 2 - 0.12), by1 + 0.02, -L / 2 + 0.25, 0.16, 0.04, 0.16);
+        cyl('amberLit', '', sx * (bw / 2 - 0.12), by1 + 0.1, -L / 2 + 0.25, 0.06, 0.12);
+      }
     }
     // Chassis rails, fuel tank, side guards, mud flaps, rear lamps.
     for (const sx of [-0.45, 0.45]) box('under', '', sx, base + 0.4, bz, 0.12, 0.2, boxL);
@@ -2241,6 +2322,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     const tz = -L / 2 + 0.02;
     const lampY = fire ? base + 0.55 : by0 - 0.05;
     for (const sx of [-1, 1]) {
+      if (fire) break; // (its own lamp stacks: fireEngineHD)
       box('redLens', '', sx * (W / 2 - 0.25), lampY, tz, 0.3, 0.12, 0.05);
       add('brake', 'brake', roundedUnit(0.24, 0.05, 0.02), xf(sx * (W / 2 - 0.25), lampY + 0.01, tz - 0.026, 0.24, 0.05, 0.02));
       box('amber', '', sx * (W / 2 - 0.45), lampY, tz, 0.1, 0.1, 0.05);
@@ -2253,12 +2335,12 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     // Fleet lettering.
     const word = k === 'armored' ? 'VAULTLINE SECURE' : k === 'garbage' ? 'CIVIC SANITATION' : k === 'boxtruck' ? 'MOVEMASTER' : fire ? 'BAYVIEW FIRE' : 'BOXER FREIGHT';
     const decal = textDecal(word, k === 'armored' ? '#11331f' : k === 'garbage' ? '#e8f5e9' : k === 'boxtruck' ? '#ea580c' : fire ? '#f7d046' : '#1e3a8a');
-    const dw = fire ? Math.min(3.3, cabRear + L / 2 - 1) : Math.min(boxL * 0.85, 4.2);
+    const dw = fire ? 2.5 : Math.min(boxL * 0.85, 4.2);
     const dh = dw / 5;
     // Both sides in one mesh (one draw a car).
-    const dy = fire ? base + H * 0.76 - 0.3 : (by0 + by1) / 2 + 0.15;
-    const dzc = fire ? (cabRear - L / 2) / 2 : bz;
-    const dx = fire ? W / 2 + 0.03 : bw / 2 + 0.022;
+    const dy = fire ? base + H * 0.76 - 0.25 : (by0 + by1) / 2 + 0.15;
+    const dzc = fire ? (cabRear - L / 2) / 2 - 0.1 : bz;
+    const dx = fire ? W / 2 + 0.016 : bw / 2 + 0.022;
     const decalGeo = mergeGeometries([1, -1].map((sx) => new THREE.PlaneGeometry(dw, dh).rotateY((sx * Math.PI) / 2).translate(sx * dx, dy, dzc)), false)!;
     extraFn = (body) => {
       body.add(new THREE.Mesh(decalGeo, decal));
@@ -2307,12 +2389,7 @@ function buildBody(kit: Kit, spec: VehicleSpec, st: Style): BodyResult {
     box('satin', '', 0, roofY(zc) + 0.03, zc, W * 0.7, 0.05, 0.25);
     box('amberLit', '', 0, roofY(zc) + 0.09, zc, W * 0.66, 0.08, 0.2);
   }
-  if (k === 'ambulance') {
-    lightbar(d.zft - 0.2, W * 0.72);
-    for (const x of [-W / 2 + 0.12, W / 2 - 0.12]) for (const z of [d.zrb + 0.12]) {
-      sirensR.push([x, d.roof - 0.08, z, 0.06, 0.12, 0.04]);
-    }
-  }
+  if (k === 'ambulance') ambulanceModuleHD(add, sirensR, sirensB, spec, d, st);
   if (k === 'icecream') {
     const y = d.roof;
     add('cone', '', new THREE.ConeGeometry(0.22, 0.55, 18), xf(0, y + 0.3, -0.2, 1, 1, 1, Math.PI));
@@ -2356,93 +2433,480 @@ type CylFn = (m: string, role: string, x: number, y: number, z: number, r: numbe
 type SirenList = [number, number, number, number, number, number][];
 
 /**
- * Ultra fire engine (Bayview Fire, an original design) behind the lofted cab: a pumper body with a
- * skirt ahead of the rear wheels, roller-shutter lockers (alu, slatted, lift bars), the pump panel with
- * gauges and valve caps, a chrome rub rail, the ladder on its rack, a hose bed and reel, the light bar
- * on the cab and flashers in the grille and on the back corners (red one side, white the other: the
- * renderer flashes them). All of it goes into the kit's per-material buckets: no extra draws but the
- * materials it adds.
+ * A builder's box / cylinder / add that file everything under four coarse regions (front or back half,
+ * left or right) instead of the kit's nine: a lorry's equipment is a lot of small parts in many
+ * materials, and every material x region is a mesh of its own until the near copy merges them.
  */
-function fireEngineHD(box: BoxFn, cyl: CylFn, sirensR: SirenList, sirensB: SirenList, lightbar: (z: number, w: number) => void, spec: VehicleSpec, d: Design, base: number, cabRear: number): void {
+function coarse(addK: AddFn): { box: BoxFn; cyl: CylFn; add: AddFn } {
+  const R = (x: number, z: number) => (z > 0 ? 'F' : 'B') + (x >= 0 ? 'L' : 'R');
+  return {
+    box: (m, role, x, y, z, w, h, l, rx = 0, ry = 0, rz = 0) => addK(m, role, roundedUnit(w, h, l), xf(x, y, z, w, h, l, rx, ry, rz), R(x, z)),
+    cyl: (m, role, x, y, z, r, len, rx = 0, ry = 0, rz = 0) => addK(m, role, CYL16, xf(x, y, z, r, len, r, rx, ry, rz), R(x, z)),
+    add: (m, role, geo, mx, region) => addK(m, role, geo, mx, region ?? R(mx.elements[12], mx.elements[14])),
+  };
+}
+
+/**
+ * The ambulance's patient module (Bayview Rescue, an original design): a rounded box, wider and taller
+ * than the van cab it sits behind, with the rear wheel's opening cut out of it, the kerb-side entry door
+ * (window, grab handle, step), equipment lockers on both sides, tinted windows, the back doors with
+ * their windows, hinges and handles over a step, lamp stacks, grab rails, the roof's air-conditioning
+ * pod, scene lights and the warning lights: a bar across the module's brow and flashers on every corner
+ * (red one side, white the other). The livery's stripes and lettering run on across its sides (the
+ * paint shader maps them by body position). Existing materials only.
+ */
+function ambulanceModuleHD(addK: AddFn, sirensR: SirenList, sirensB: SirenList, spec: VehicleSpec, d: Design, st: Style): void {
+  const { box, cyl } = coarse(addK);
+  const W = spec.width;
+  const H = spec.height;
+  const base = d.wheelR * 0.75;
+  const Wm = W + 0.06;
+  const xm = Wm / 2;
+  const top = base + H + 0.03;
+  const yb = d.sill + 0.06;
+  const zm0 = (st.doors[1] ?? d.zft - 0.5) - 0.06;
+  const zm1 = d.zMin - 0.04;
+  const zmc = (zm0 + zm1) / 2;
+  const ax = d.axles[d.axles.length - 1];
+  const aF = ax + d.ar + 0.04;
+  const aB = ax - d.ar - 0.04;
+  const yA = d.wheelR + d.ar + 0.04;
+  // ---- the shell.
+  box('paint', '', 0, (yA + top) / 2, zmc, Wm, top - yA, zm0 - zm1);
+  box('paint', '', 0, (yb + yA) / 2 + 0.01, (zm0 + aF) / 2, Wm, yA - yb + 0.02, zm0 - aF);
+  box('paint', '', 0, (yb + yA) / 2 + 0.01, (aB + zm1) / 2, Wm, yA - yb + 0.02, aB - zm1);
+  for (const sx of [1, -1]) {
+    // The wheel opening: black trim round it, a dark wall inside.
+    box('plastic', '', sx * (xm + 0.01), yA + 0.03, ax, 0.04, 0.07, aF - aB + 0.12);
+    for (const z of [aF + 0.02, aB - 0.02]) box('plastic', '', sx * (xm + 0.01), (yb + yA) / 2 + 0.02, z, 0.04, yA - yb, 0.06);
+    box('under', '', sx * (W / 2 - 0.42), (0.2 + yA) / 2, ax, 0.02, yA - 0.2, aF - aB);
+    // Rub strip along the bottom, drip rail along the top.
+    box('rubber', '', sx * (xm + 0.012), yb + 0.08, zmc, 0.025, 0.05, zm0 - zm1 - 0.1);
+    box('satin', '', sx * (xm + 0.01), top - 0.1, zmc, 0.02, 0.025, zm0 - zm1 - 0.1);
+  }
+  // A panel outline (four thin dark strips) with a handle: lockers and the side door.
+  const outline = (sx: number, z0: number, z1: number, y0: number, y1: number, handleY: number) => {
+    const x = sx * (xm + 0.004);
+    for (const y of [y0, y1]) box('under', '', x, y, (z0 + z1) / 2, 0.008, 0.012, z0 - z1);
+    for (const z of [z0, z1]) box('under', '', x, (y0 + y1) / 2, z, 0.008, y1 - y0, 0.012);
+    box('chrome', '', x + sx * 0.012, handleY, z1 + 0.12, 0.02, 0.05, 0.12);
+  };
+  const midY = base + H * 0.55;
+  // Kerb side (-x, the right): the entry door just behind the cab, a locker over the wheel.
+  {
+    const z0 = zm0 - 0.12;
+    const z1 = z0 - 0.82;
+    outline(-1, z0, z1, yb + 0.06, top - 0.28, midY - 0.1);
+    box('gloss', '', -(xm + 0.006), midY + 0.55, (z0 + z1) / 2, 0.01, 0.5, z0 - z1 - 0.24);
+    cyl('chrome', '', -(xm + 0.05), midY - 0.05, z0 + 0.08, 0.016, 0.7);
+    box('alu', '', -(xm - 0.12), yb - 0.06, (z0 + z1) / 2, 0.3, 0.035, z0 - z1 - 0.1);
+    box('satin', '', -(xm - 0.02), yb - 0.01, (z0 + z1) / 2, 0.04, 0.1, z0 - z1 - 0.1);
+    outline(-1, aF - 0.06, zm1 + 0.15, yA + 0.12, midY + 0.25, midY);
+  }
+  // Driver's side (+x): a tall locker behind the cab, a window, a locker behind the wheel.
+  {
+    outline(1, zm0 - 0.12, zm0 - 0.82, yb + 0.06, top - 0.28, midY);
+    box('gloss', '', xm + 0.006, midY + 0.55, (aF + aB) / 2 - 0.2, 0.01, 0.5, 0.9);
+    outline(1, aB - 0.1, zm1 + 0.15, yb + 0.06, midY + 0.25, midY);
+  }
+  // ---- the front of the module (over the cab roof): the brow's light bar and its corner flashers.
+  // (the module's top is the sim's body top, only a hand over the cab's roof: the bar sits on its brow)
+  box('satin', '', 0, top + 0.03, zm0 - 0.12, Wm - 0.36, 0.06, 0.26);
+  box('lens', '', 0, top + 0.1, zm0 - 0.12, Wm - 0.4, 0.09, 0.27);
+  for (let i = 0; i < 4; i++) {
+    const x = Wm / 2 - 0.34 - i * 0.2;
+    for (const zz of [zm0 - 0.03, zm0 - 0.21]) {
+      sirensR.push([x, top + 0.1, zz, 0.14, 0.07, 0.04]);
+      sirensB.push([-x, top + 0.1, zz, 0.14, 0.07, 0.04]);
+    }
+  }
+  for (const sx of [1, -1]) for (const z of [zm0 + 0.02, zm1 + 0.06]) {
+    (sx > 0 ? sirensR : sirensB).push([sx * (xm - 0.04), top - 0.16, z, 0.12, 0.2, 0.12]);
+  }
+  for (const sx of [1, -1]) {
+    (sx > 0 ? sirensR : sirensB).push([sx * (xm + 0.01), midY + 0.1, (zm0 + aF) / 2 + 0.25, 0.03, 0.12, 0.22]);
+    // Scene lights high on the sides.
+    for (const z of [zm0 - 0.35, zm1 + 0.5]) {
+      box('satin', '', sx * (xm + 0.025), top - 0.35, z, 0.05, 0.14, 0.3);
+      box('lens', '', sx * (xm + 0.052), top - 0.35, z, 0.008, 0.1, 0.26);
+    }
+  }
+  // ---- roof: the air-conditioning pod and a vent.
+  box('cargo', '', 0, top + 0.1, zm1 + 1.0, Wm * 0.55, 0.2, 0.9);
+  box('grille', '', 0, top + 0.1, zm1 + 1.0 - 0.452, Wm * 0.5, 0.14, 0.01);
+  box('satin', '', 0.5, top + 0.03, zm0 - 0.6, 0.35, 0.05, 0.35);
+  // ---- the back: split doors with windows, hinges, handles; a step, lamp stacks, grab rails.
+  const zr = zm1 - 0.004;
+  const dy0 = yA + 0.02;
+  const dy1 = top - 0.3;
+  box('under', '', 0, (dy0 + dy1) / 2, zr, 0.012, dy1 - dy0, 0.008);
+  for (const y of [dy0, dy1]) box('under', '', 0, y, zr, Wm - 0.6, 0.012, 0.008);
+  for (const sx of [1, -1]) {
+    box('under', '', sx * (Wm / 2 - 0.3), (dy0 + dy1) / 2, zr, 0.012, dy1 - dy0, 0.008);
+    box('gloss', '', sx * (Wm / 4 - 0.07), dy1 - 0.45, zr - 0.004, Wm / 2 - 0.5, 0.55, 0.01);
+    for (const y of [dy0 + 0.25, dy1 - 0.25]) box('satin', '', sx * (Wm / 2 - 0.32), y, zr - 0.012, 0.05, 0.1, 0.03);
+    box('chrome', '', sx * 0.12, (dy0 + dy1) / 2 - 0.1, zr - 0.012, 0.025, 0.14, 0.03);
+    // Lamp stack low on the corner: tail / brake, indicator, reversing lamp.
+    const lx = sx * (xm - 0.14);
+    box('satin', '', lx, yA - 0.05, zr - 0.006, 0.2, 0.62, 0.012);
+    box('redLens', '', lx, yA + 0.1, zr - 0.02, 0.16, 0.16, 0.025);
+    box('brake', 'brake', lx, yA + 0.1, zr - 0.034, 0.12, 0.12, 0.006);
+    box('amber', '', lx, yA - 0.08, zr - 0.02, 0.16, 0.13, 0.025);
+    box('reverse', '', lx, yA - 0.25, zr - 0.02, 0.16, 0.1, 0.025);
+    // Grab rail up the corner.
+    cyl('chrome', '', sx * (xm - 0.06), (dy0 + dy1) / 2, zr - 0.07, 0.018, dy1 - dy0 - 0.3);
+    for (const y of [dy0 + 0.2, dy1 - 0.2]) box('satin', '', sx * (xm - 0.06), y, zr - 0.035, 0.03, 0.03, 0.07);
+    // Rear-facing flashers half way up, a flood light over the doors.
+    (sx > 0 ? sirensR : sirensB).push([sx * (xm - 0.14), midY + 0.2, zr - 0.01, 0.14, 0.12, 0.02]);
+  }
+  box('satin', '', 0, top - 0.17, zr - 0.02, 0.4, 0.1, 0.05);
+  box('lens', '', 0, top - 0.17, zr - 0.046, 0.36, 0.07, 0.01);
+  // The step: diamond plate on a dark bumper.
+  box('gloss', '', 0, yb - 0.02, zr - 0.15, Wm - 0.2, 0.14, 0.3);
+  box('alu', '', 0, yb + 0.06, zr - 0.15, Wm - 0.3, 0.025, 0.28);
+}
+
+/**
+ * The fire engine's pumper body behind the crew cab (Bayview Fire, Engine 7, an original design): the
+ * pump panel right behind the cab (gauges, valve pulls, two discharges each side and the big intake:
+ * `firePump` in emergencyLook.ts is where the hoses leave it), roller-shutter lockers (alu, slatted,
+ * drip rail, lift bar) ahead of and over the tandem's wheel opening, a painted upper band with the
+ * lettering and scene lights, the cross-lay hose bed and the deck gun on top, the hose bed at the back
+ * under the ladder rack (a two-section ladder with rungs, pike poles), and the back: lamp stacks,
+ * grab rails, a centre locker, chevrons over the tailboard step. Flashers on the cab's light bar, in
+ * the face, on the body's corners (red one side, white the other: the renderer flashes them). All of
+ * it into the kit's per-material buckets: no new programs, and draws only for the materials it adds.
+ */
+function fireEngineHD(addK: AddFn, sirensR: SirenList, sirensB: SirenList, spec: VehicleSpec, d: Design, base: number, cabRear: number): void {
+  const { box, cyl, add } = coarse(addK);
   const L = spec.length;
   const W = spec.width;
   const H = spec.height;
+  const slab = (m: string, role: string, x: number, y: number, z: number, w: number, h: number, l: number, rz = 0) => add(m, role, PLAIN_BOX, xf(x, y, z, w, h, l, 0, 0, rz));
   const zb0 = cabRear - 0.06;
   const zb1 = -L / 2 + 0.05;
   const y0 = base + 0.3;
   const y1 = base + H * 0.76;
   const yArch = d.wheelR + d.ar + 0.06;
   const rearArch = -spec.wheelBase / 2 + 0.2 + d.ar + 0.06;
+  const lockTop = y1 - 0.55;
+  // ---- the body shell: full height ahead of the tandem's opening, above it over the wheels.
   box('paint', '', 0, (yArch + y1) / 2, (zb0 + zb1) / 2, W, y1 - yArch, zb0 - zb1);
   box('paint', '', 0, (y0 + yArch) / 2, (zb0 + rearArch) / 2, W, yArch - y0 + 0.02, zb0 - rearArch);
-  // The underside over the rear wheels, and a gap filler behind the cab.
   box('under', '', 0, yArch - 0.02, (rearArch + zb1) / 2, W - 0.1, 0.04, rearArch - zb1);
   box('under', '', 0, (y0 + y1) / 2, cabRear - 0.03, W - 0.2, y1 - y0, 0.06);
-  // White band along the lower sides and a yellow line under it (the cab's is in its livery).
-  for (const sx of [-1, 1]) {
-    box('cargo', '', sx * (W / 2 + 0.006), base + 0.48, (zb0 + rearArch) / 2, 0.012, 0.13, zb0 - rearArch);
-    box('yellow', '', sx * (W / 2 + 0.006), base + 0.38, (zb0 + rearArch) / 2, 0.012, 0.04, zb0 - rearArch);
+  for (const sx of [1, -1]) {
+    // Inside the wheel opening: a dark wall; a polished edge round the opening.
+    box('under', '', sx * 0.5, (0.35 + yArch) / 2, (rearArch + zb1) / 2, 0.02, yArch - 0.35, rearArch - zb1);
+    box('chrome', '', sx * (W / 2 + 0.006), yArch + 0.025, (rearArch + zb1) / 2, 0.02, 0.05, rearArch - zb1);
+    box('chrome', '', sx * (W / 2 + 0.006), (y0 + yArch) / 2 + 0.01, rearArch - 0.02, 0.02, yArch - y0 + 0.02, 0.05);
   }
-  const lockTop = y1 - 0.55;
-  const lockers: [number, number, number][] = [[zb0 - 0.72, rearArch + 0.04, y0 + 0.12], [rearArch - 0.05, zb1 + 0.12, yArch + 0.06]];
-  for (const sx of [-1, 1]) {
-    const x = sx * (W / 2 + 0.008);
-    // Pump panel: chrome, three gauges, valve wheels and caps.
+  for (const sx of [1, -1]) {
+    const x = sx * (W / 2 + 0.006);
+    // ---- pump panel: brushed panel under a lamp hood, gauges, valve pulls, discharges, the intake.
     const pz0 = zb0 - 0.04;
-    const pz1 = zb0 - 0.66;
-    box('chrome', '', x, (y0 + 0.12 + lockTop) / 2, (pz0 + pz1) / 2, 0.016, lockTop - y0 - 0.12, pz0 - pz1);
-    for (let i = 0; i < 3; i++) {
-      cyl('chrome', '', x + sx * 0.02, lockTop - 0.25, pz0 - 0.12 - i * 0.18, 0.07, 0.03, 0, 0, Math.PI / 2);
-      cyl('gauge', 'detail', x + sx * 0.036, lockTop - 0.25, pz0 - 0.12 - i * 0.18, 0.058, 0.004, 0, 0, Math.PI / 2);
+    const pz1 = zb0 - 0.94;
+    const pzc = (pz0 + pz1) / 2;
+    const plz = pz0 - pz1;
+    const pY0 = y0 + 0.06;
+    const pY1 = y1 - 0.06;
+    box('satin', '', x, (pY0 + pY1) / 2, pzc, 0.02, pY1 - pY0 + 0.04, plz + 0.04);
+    box('alu', '', x + sx * 0.008, (pY0 + pY1) / 2, pzc, 0.014, pY1 - pY0, plz);
+    box('satin', '', x + sx * 0.07, pY1 - 0.03, pzc, 0.14, 0.05, plz - 0.02);
+    slab('whiteLit', 'detail', x + sx * 0.1, pY1 - 0.06, pzc, 0.05, 0.01, plz - 0.1);
+    for (const dz of [-0.2, 0.2]) {
+      cyl('chrome', '', x + sx * 0.03, pY1 - 0.32, pzc + dz, 0.1, 0.04, 0, 0, Math.PI / 2);
+      cyl('gauge', 'detail', x + sx * 0.052, pY1 - 0.32, pzc + dz, 0.084, 0.004, 0, 0, Math.PI / 2);
     }
-    for (let i = 0; i < 3; i++) {
-      const z = pz0 - 0.14 - i * 0.17;
-      cyl('steel', '', x + sx * 0.05, y0 + 0.5, z, 0.035, 0.09, 0, 0, Math.PI / 2);
-      cyl(i === 1 ? 'yellow' : 'redLens', '', x + sx * 0.1, y0 + 0.5, z, 0.05, 0.03, 0, 0, Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const z = pzc - 0.3 + i * 0.2;
+      cyl('chrome', '', x + sx * 0.022, pY1 - 0.58, z, 0.05, 0.03, 0, 0, Math.PI / 2);
+      cyl('gauge', 'detail', x + sx * 0.038, pY1 - 0.58, z, 0.04, 0.004, 0, 0, Math.PI / 2);
     }
+    slab('gloss', 'detail', x + sx * 0.018, pY1 - 0.7, pzc, 0.006, 0.035, plz - 0.12);
+    for (let i = 0; i < 5; i++) {
+      const z = pzc - 0.32 + i * 0.16;
+      cyl('satin', '', x + sx * 0.06, pY1 - 0.82, z, 0.012, 0.1, 0, 0, Math.PI / 2);
+      box(i % 2 ? 'yellow' : 'redLens', '', x + sx * 0.11, pY1 - 0.82, z, 0.025, 0.03, 0.09);
+    }
+    // Discharges either side of the intake (the hose lines come off these), the intake in the middle.
+    const oy = FIRE_PUMP_Y;
+    for (const [dz, cap] of [[-0.27, 'redLens'], [0.27, 'yellow']] as const) {
+      cyl('chrome', '', x + sx * 0.07, oy, pzc + dz, 0.055, 0.14, 0, 0, Math.PI / 2);
+      cyl(cap, '', x + sx * 0.15, oy, pzc + dz, 0.068, 0.035, 0, 0, Math.PI / 2);
+      box('satin', '', x + sx * 0.16, oy, pzc + dz, 0.02, 0.15, 0.025);
+    }
+    cyl('chrome', '', x + sx * 0.06, oy, pzc, 0.12, 0.12, 0, 0, Math.PI / 2);
+    cyl('chrome', '', x + sx * 0.13, oy, pzc, 0.14, 0.05, 0, 0, Math.PI / 2);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      box('satin', '', x + sx * 0.16, oy + Math.sin(a) * 0.11, pzc + Math.cos(a) * 0.11, 0.03, 0.04, 0.04);
+    }
+    // ---- roller-shutter lockers: [front z, back z, bottom y].
+    const lockers: [number, number, number][] = [[pz1 - 0.06, rearArch + 0.05, y0 + 0.1], [rearArch - 0.05, zb1 + 0.1, yArch + 0.08]];
     for (const [za, zbb, ya] of lockers) {
-      const n = Math.max(1, Math.round((za - zbb) / 1.15));
+      const n = Math.max(1, Math.round((za - zbb) / 0.8));
       const step = (za - zbb) / n;
       for (let kk = 0; kk < n; kk++) {
-        const z0 = za - kk * step - 0.03;
-        const z1 = za - (kk + 1) * step + 0.03;
+        const z0 = za - kk * step - 0.025;
+        const z1 = za - (kk + 1) * step + 0.025;
         const zc = (z0 + z1) / 2;
         const lz = z0 - z1;
-        // Frame, shutter, slats, lift bar.
-        box('satin', '', x, (ya + lockTop) / 2, zc, 0.02, lockTop - ya + 0.04, lz + 0.04);
+        box('satin', '', x, (ya + lockTop) / 2, zc, 0.02, lockTop - ya + 0.05, lz + 0.05);
         box('alu', '', x + sx * 0.006, (ya + lockTop) / 2, zc, 0.016, lockTop - ya, lz);
-        for (let y = ya + 0.08; y < lockTop - 0.04; y += 0.085) box('steel', 'detail', x + sx * 0.016, y, zc, 0.006, 0.012, lz * 0.98);
-        box('satin', '', x + sx * 0.03, ya + 0.06, zc, 0.03, 0.035, lz * 0.8);
+        for (let y = ya + 0.1; y < lockTop - 0.03; y += 0.07) slab('steel', 'detail', x + sx * 0.015, y, zc, 0.004, 0.01, lz - 0.02);
+        box('satin', '', x + sx * 0.03, ya + 0.07, zc, 0.035, 0.04, lz * 0.82);
+        box('chrome', '', x + sx * 0.03, lockTop + 0.02, zc, 0.05, 0.015, lz + 0.04);
       }
     }
-    box('chrome', '', sx * (W / 2 + 0.014), lockTop + 0.04, (zb0 + zb1) / 2, 0.022, 0.05, zb0 - zb1);
-    // Grab rails by the cab doors.
-    cyl('chrome', '', sx * (W / 2 + 0.05), base + 1.4, cabRear + 0.12, 0.018, 1.0);
+    // Diamond-plate kick strip under the front lockers.
+    box('alu', '', x + sx * 0.004, y0 + 0.04, (pz1 + rearArch) / 2, 0.012, 0.08, pz1 - rearArch);
+    // ---- the upper band: polished rails, scene lights at both ends, a warning flasher at the front.
+    box('chrome', '', x + sx * 0.006, lockTop + 0.045, (zb0 + zb1) / 2, 0.02, 0.035, zb0 - zb1);
+    box('chrome', '', x + sx * 0.004, y1 - 0.015, (zb0 + zb1) / 2, 0.016, 0.03, zb0 - zb1);
+    for (const z of [pz1 - 0.35, zb1 + 0.45]) {
+      box('satin', '', x + sx * 0.03, y1 - 0.24, z, 0.06, 0.16, 0.36);
+      box('lens', '', x + sx * 0.062, y1 - 0.24, z, 0.01, 0.12, 0.32);
+    }
+    (sx > 0 ? sirensR : sirensB).push([x + sx * 0.03, lockTop + 0.25, pz1 - 0.08, 0.05, 0.14, 0.2]);
+    (sx > 0 ? sirensR : sirensB).push([x + sx * 0.03, y0 + 0.2, zb1 + 0.25, 0.05, 0.12, 0.18]);
   }
-  // Roof: ladder on its rack, hose bed and reel.
-  const ry = y1 + 0.3;
-  const lz0 = zb0 - 0.35;
-  const lz1 = -L / 2 - 0.25;
-  for (const sx of [-1, 1]) {
-    box('alu', '', sx * 0.42, ry, (lz0 + lz1) / 2, 0.05, 0.09, lz0 - lz1);
-    for (const z of [lz0 - 0.2, (lz0 + lz1) / 2, lz1 + 0.6]) box('satin', '', sx * 0.42, (y1 + ry) / 2, z, 0.06, ry - y1, 0.06);
+  // ---- top: diamond-plate deck, the cross-lay hose bed over the pump, the deck gun.
+  box('alu', '', 0, y1 + 0.01, (zb0 + zb1) / 2, W - 0.06, 0.02, zb0 - zb1);
+  {
+    const z0 = zb0 - 0.08;
+    const z1 = zb0 - 0.92;
+    box('satin', '', 0, y1 + 0.03, (z0 + z1) / 2, W - 0.04, 0.04, z0 - z1);
+    const loads = ['yellow', 'cargo', 'busSeat'];
+    for (let i = 0; i < 3; i++) {
+      const z = z0 - 0.14 - i * 0.28;
+      box(loads[i], '', 0, y1 + 0.16, z, W - 0.08, 0.22, 0.24);
+      box('satin', '', 0, y1 + 0.17, z - 0.14, W - 0.06, 0.26, 0.02);
+    }
+    box('satin', '', 0, y1 + 0.17, z0 + 0.01, W - 0.06, 0.26, 0.02);
+    const gz = z1 - 0.45;
+    cyl('satin', '', 0.45, y1 + 0.06, gz, 0.15, 0.08);
+    cyl('chrome', '', 0.45, y1 + 0.3, gz, 0.065, 0.45);
+    add('chrome', '', new THREE.TorusGeometry(0.12, 0.06, 8, 12, Math.PI / 2), xf(0.45, y1 + 0.52, gz + 0.12, 1, 1, 1, 0, Math.PI / 2));
+    cyl('chrome', '', 0.45, y1 + 0.7, gz + 0.36, 0.055, 0.5, 0.95);
+    add('chrome', '', new THREE.CylinderGeometry(0.035, 0.06, 0.22, 14), xf(0.45, y1 + 0.86, gz + 0.56, 1, 1, 1, 0.95));
   }
-  for (let z = lz0 - 0.1; z > lz1; z -= 0.3) cyl('alu', '', 0, ry, z, 0.018, 0.84, 0, 0, Math.PI / 2);
-  box('under', '', 0, y1 + 0.1, -L / 2 + 0.85, W * 0.8, 0.2, 1.6);
-  for (let i = 0; i < 6; i++) box('yellow', '', -W * 0.3 + i * W * 0.12, y1 + 0.22, -L / 2 + 0.85, W * 0.1, 0.06, 1.4);
-  cyl('paint', '', 0, y1 + 0.33, zb0 - 0.28, 0.32, W * 0.7, 0, 0, Math.PI / 2);
-  cyl('rubber', '', 0, y1 + 0.33, zb0 - 0.28, 0.34, W * 0.55, 0, 0, Math.PI / 2);
-  cyl('steel', '', 0, y1 + 0.33, zb0 - 0.28, 0.1, W * 0.78, 0, 0, Math.PI / 2);
-  // Rear: chrome step, dark tailboard.
-  box('chrome', '', 0, base + 0.28, -L / 2 - 0.1, W * 0.96, 0.06, 0.3);
-  box('satin', '', 0, (y0 + y1) / 2, -L / 2 + 0.03, W * 0.7, y1 - y0 - 0.3, 0.02);
-  // Light bar on the cab; grille and back-corner flashers.
-  lightbar(d.zft - 0.35, W * 0.8);
-  const zF = L / 2 + 0.02;
-  sirensR.push([0.55, base + 1.05, zF, 0.22, 0.07, 0.03]);
-  sirensB.push([-0.55, base + 1.05, zF, 0.22, 0.07, 0.03]);
-  sirensR.push([W / 2 - 0.1, y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
-  sirensB.push([-(W / 2 - 0.1), y1 + 0.1, -L / 2 + 0.08, 0.16, 0.18, 0.16]);
+  // ---- hose bed at the back (under the ladders), its walls, folded hose loads.
+  {
+    const z0 = zb1 + 2.1;
+    const z1 = zb1 + 0.04;
+    const zc = (z0 + z1) / 2;
+    for (const sx of [1, -1]) box('alu', '', sx * (W / 2 - 0.03), y1 + 0.17, zc, 0.04, 0.32, z0 - z1);
+    box('alu', '', 0, y1 + 0.17, z0, W - 0.04, 0.32, 0.04);
+    const loads = ['yellow', 'cargo', 'busSeat', 'yellow'];
+    for (let i = 0; i < 4; i++) {
+      const x = -W / 2 + 0.08 + (i + 0.5) * ((W - 0.16) / 4);
+      box(loads[i], '', x, y1 + 0.14, zc, (W - 0.16) / 4 - 0.03, 0.24, z0 - z1 - 0.06);
+      for (let j = 0; j < 3; j++) slab('under', 'detail', x, y1 + 0.06 + j * 0.08, z1 + 0.005, (W - 0.16) / 4 - 0.04, 0.006, 0.01);
+    }
+  }
+  // ---- ladder rack: posts, a two-section extension ladder with rungs, pike poles beside it.
+  {
+    const ry = y1 + 0.5;
+    const lz0 = zb0 - 1.25;
+    const lz1 = -L / 2 - 0.3;
+    const lx = -0.42;
+    for (const z of [lz0 - 0.25, (lz0 + lz1) / 2, lz1 + 0.6]) {
+      for (const sx of [-1, 1]) box('satin', '', lx + sx * 0.36, (y1 + ry) / 2, z, 0.05, ry - y1, 0.05);
+      box('satin', '', lx, ry - 0.06, z, 0.8, 0.04, 0.06);
+    }
+    for (const [hw, yy, za, zz] of [[0.3, ry, lz0, lz1], [0.25, ry + 0.11, lz0 - 0.4, lz1 + 0.1]] as const) {
+      for (const sx of [-1, 1]) box('alu', '', lx + sx * hw, yy, (za + zz) / 2, 0.035, 0.1, za - zz);
+      for (let z = za - 0.15; z > zz + 0.05; z -= 0.3) cyl('alu', '', lx, yy, z, 0.016, hw * 2, 0, 0, Math.PI / 2);
+    }
+    for (const x of [0.4, 0.55]) {
+      cyl('cargo', '', x, ry - 0.02, (lz0 + lz1) / 2, 0.02, lz0 - lz1 - 0.4, Math.PI / 2);
+      cyl('steel', '', x, ry - 0.02, lz1 + 0.12, 0.024, 0.18, Math.PI / 2);
+    }
+  }
+  // ---- the back: tailboard step, lamp stacks, grab rails, centre locker, chevrons, a rear light bar.
+  const zr = zb1;
+  box('alu', '', 0, base + 0.2, zr - 0.2, W - 0.12, 0.05, 0.4);
+  box('chrome', '', 0, base + 0.2, zr - 0.4, W - 0.1, 0.07, 0.025);
+  box('satin', '', 0, base + 0.08, zr - 0.18, W - 0.5, 0.2, 0.3);
+  {
+    const ya = yArch + 0.1;
+    const zc = zr - 0.006;
+    box('satin', '', 0, (ya + lockTop) / 2, zc, 1.16, lockTop - ya + 0.05, 0.02);
+    box('alu', '', 0, (ya + lockTop) / 2, zc - 0.006, 1.1, lockTop - ya, 0.016);
+    for (let y = ya + 0.1; y < lockTop - 0.03; y += 0.07) slab('steel', 'detail', 0, y, zc - 0.015, 1.08, 0.01, 0.004);
+    box('satin', '', 0, ya + 0.07, zc - 0.03, 0.9, 0.04, 0.035);
+    for (let i = 0; i < 6; i++) {
+      const xx = -0.75 + i * 0.3;
+      slab('yellow', '', xx, (y0 + yArch) / 2 + 0.02, zr - 0.004, 0.09, 0.5, 0.006, xx < 0 ? -0.75 : 0.75);
+    }
+  }
+  for (const sx of [1, -1]) {
+    const x = sx * (W / 2 - 0.2);
+    // Lamp stack: tail / brake, indicator, reversing lamp, each in its own housing.
+    box('satin', '', x, (y0 + lockTop) / 2 + 0.05, zr - 0.012, 0.26, lockTop - y0 + 0.1, 0.02);
+    box('redLens', '', x, lockTop - 0.12, zr - 0.03, 0.2, 0.2, 0.03);
+    add('brake', 'brake', roundedUnit(0.16, 0.16, 0.02), xf(x, lockTop - 0.12, zr - 0.046, 0.16, 0.16, 0.02));
+    box('amber', '', x, lockTop - 0.36, zr - 0.03, 0.2, 0.18, 0.03);
+    box('reverse', '', x, lockTop - 0.58, zr - 0.03, 0.2, 0.14, 0.03);
+    box('redLens', '', x, y0 + 0.1, zr - 0.03, 0.14, 0.06, 0.02);
+    // Grab rail on stand-offs.
+    const gx = sx * 0.72;
+    cyl('chrome', '', gx, (y0 + lockTop) / 2 + 0.2, zr - 0.08, 0.02, lockTop - y0 - 0.2);
+    for (const y of [y0 + 0.4, lockTop - 0.05]) box('satin', '', gx, y, zr - 0.04, 0.03, 0.03, 0.08);
+  }
+  cyl('chrome', '', 0, y1 - 0.15, zr - 0.08, 0.02, 1.2, 0, 0, Math.PI / 2);
+  box('satin', '', 0, y1 + 0.03, zr + 0.06, W * 0.75, 0.05, 0.14);
+  box('lens', '', 0, y1 + 0.08, zr + 0.06, W * 0.75, 0.06, 0.15);
+  for (let i = 0; i < 4; i++) {
+    const xx = W * 0.32 - i * W * 0.09;
+    sirensR.push([xx, y1 + 0.08, zr - 0.01, 0.12, 0.04, 0.04]);
+    sirensB.push([-xx, y1 + 0.08, zr - 0.01, 0.12, 0.04, 0.04]);
+  }
+  sirensR.push([W / 2 - 0.1, y1 + 0.12, zr + 0.08, 0.16, 0.18, 0.16]);
+  sirensB.push([-(W / 2 - 0.1), y1 + 0.12, zr + 0.08, 0.16, 0.18, 0.16]);
+  // ---- the cab: a full-width light bar, flashers in the face and on the front corners.
+  {
+    // A full-width light bar on the cab's brow: taller than a patrol car's, on two feet, a clear lens
+    // over a row of modules facing forward and out, a pair of flood lamps on the ends.
+    const z = d.zft - 0.36;
+    const y = d.roof;
+    const w = W * 0.9;
+    for (const sx of [-1, 1]) box('satin', '', sx * w * 0.36, y + 0.03, z, 0.08, 0.06, 0.16);
+    box('satin', '', 0, y + 0.075, z, w, 0.04, 0.3);
+    box('lens', '', 0, y + 0.15, z, w + 0.01, 0.12, 0.31);
+    box('satin', '', 0, y + 0.22, z, w - 0.02, 0.02, 0.29);
+    for (let i = 0; i < 7; i++) {
+      const x = w / 2 - 0.08 - (i * (w / 2 - 0.14)) / 6;
+      for (const zz of [z + 0.1, z - 0.1]) {
+        sirensR.push([x, y + 0.15, zz, 0.1, 0.09, 0.05]);
+        sirensB.push([-x, y + 0.15, zz, 0.1, 0.09, 0.05]);
+      }
+    }
+    for (const sx of [-1, 1]) {
+      box('satin', '', sx * (w / 2 + 0.06), y + 0.15, z, 0.1, 0.12, 0.16);
+      box('lens', '', sx * (w / 2 + 0.06), y + 0.15, z + 0.085, 0.08, 0.09, 0.01);
+    }
+  }
+  const zF = L / 2 + 0.015;
+  const gy = d.belt - 0.32;
+  sirensR.push([0.82, gy, zF, 0.2, 0.08, 0.03]);
+  sirensB.push([-0.82, gy, zF, 0.2, 0.08, 0.03]);
+  sirensR.push([W / 2 - 0.04, d.sill + 0.5, L / 2 - 0.25, 0.04, 0.1, 0.22]);
+  sirensB.push([-(W / 2 - 0.04), d.sill + 0.5, L / 2 - 0.25, 0.04, 0.1, 0.22]);
+}
+
+type SphFn = (m: string, role: string, x: number, y: number, z: number, sx: number, sy: number, sz: number, rx?: number, ry?: number) => void;
+type AddFn = (m: string, role: string, geo: THREE.BufferGeometry, mx: THREE.Matrix4, region?: string) => void;
+/** A plain box (12 triangles) for the many small slats and treads where a rounded one would only add triangles. */
+const PLAIN_BOX = new THREE.BoxGeometry(1, 1, 1);
+
+/**
+ * Cab dressing shared by every lorry (fire engine, box lorries, the armoured van, the refuse truck): a
+ * heavy bumper with fog lamps and tow eyes, the entry steps ahead of (and on a crew cab behind) the
+ * front wheel, grab handles, mirrors on tubular arms (a tall main glass and a wide-angle one under it),
+ * a mud flap behind the front wheel and the roof's air horns. Returns where the front plate goes (on
+ * the bumper). All of it into the kit's buckets (existing materials: no new programs or draws).
+ */
+function lorryCabHD(box: BoxFn, cyl: CylFn, sph: SphFn, add: AddFn, ol: Outline, spec: VehicleSpec, d: Design, roofY: (z: number) => number, plateF: THREE.Vector3 | null): THREE.Vector3 | null {
+  const k = spec.kind;
+  const W = spec.width;
+  const P = new THREE.Vector3();
+  const N = new THREE.Vector3();
+  const fire = k === 'firetruck';
+  const crew = d.pillars.length > 0;
+  const fa = d.axles[0];
+  // ---- bumper: a deep beam across the face, its top just under the headlamps.
+  const by0 = d.sill - 0.12;
+  const by1 = d.sill + 0.28;
+  ol.at(0, (by0 + by1) / 2, 0, P, N);
+  const bz = P.z + (fire ? 0.2 : 0.1);
+  const bd = fire ? 0.5 : 0.3;
+  const bm = fire ? 'chrome' : k === 'armored' || k === 'garbage' ? 'steel' : 'gloss';
+  box(bm, '', 0, (by0 + by1) / 2, bz - bd / 2 + 0.03, W - 0.04, by1 - by0, bd);
+  // A rubbing strip and the lower step lip.
+  box('rubber', '', 0, by1 - 0.09, bz + 0.035, W - 0.3, 0.05, 0.02);
+  box('plastic', '', 0, by0 + 0.03, bz - 0.02, W - 0.2, 0.06, bd * 0.7);
+  for (const sx of [1, -1]) {
+    // Fog lamp in a dark pocket, a tow eye nearer the middle.
+    box('under', '', sx * (W / 2 - 0.32), by0 + 0.17, bz + 0.024, 0.3, 0.14, 0.02);
+    sph('reflector', '', sx * (W / 2 - 0.32), by0 + 0.17, bz + 0.03, 0.1, 0.05, 0.015);
+    sph('lens', '', sx * (W / 2 - 0.32), by0 + 0.17, bz + 0.036, 0.11, 0.055, 0.015);
+    box('under', '', sx * 0.55, by0 + 0.12, bz + 0.024, 0.12, 0.1, 0.02);
+    cyl('satin', '', sx * 0.55, by0 + 0.12, bz + 0.03, 0.035, 0.03, Math.PI / 2);
+    // Corner indicator, wrapping round the bumper end.
+    box('amber', '', sx * (W / 2 - 0.06), by1 - 0.06, bz - 0.02, 0.06, 0.06, 0.14);
+  }
+  if (fire) {
+    // The extended front bumper: a hose well with a coiled pre-connect, twin air horns, the siren speaker.
+    box('satin', '', 0, by1 + 0.005, bz - 0.24, W * 0.5, 0.012, 0.34);
+    add('yellow', '', new THREE.TorusGeometry(0.13, 0.04, 8, 22), xf(-0.05, by1 + 0.05, bz - 0.24, 1, 1, 1, Math.PI / 2));
+    add('yellow', '', new THREE.TorusGeometry(0.13, 0.04, 8, 22), xf(0.06, by1 + 0.1, bz - 0.22, 1, 1, 1, Math.PI / 2));
+    for (const sx of [1, -1]) {
+      add('chrome', '', new THREE.CylinderGeometry(0.07, 0.025, 0.42, 16, 1, true), xf(sx * 0.82, by1 + 0.08, bz - 0.12, 1, 1, 1, Math.PI / 2));
+      cyl('chrome', '', sx * 0.82, by1 + 0.03, bz - 0.25, 0.02, 0.1);
+    }
+    box('satin', '', -0.5, by1 + 0.11, bz - 0.12, 0.24, 0.2, 0.12);
+    box('grille', '', -0.5, by1 + 0.11, bz - 0.055, 0.2, 0.16, 0.01);
+  }
+  const plate = plateF ? new THREE.Vector3(0, (by0 + by1) / 2 + 0.01, bz + 0.035) : null;
+  if (plate) box('under', '', 0, plate.y, bz + 0.026, 0.58, 0.18, 0.016);
+  // ---- entry steps: two treads under each door, ahead of the front wheel (and behind it on a crew cab).
+  const stepRuns: [number, number][] = [[Math.min(d.zMax - 0.25, fa + d.ar + 0.7), fa + d.ar + 0.08]];
+  if (crew) stepRuns.push([fa - d.ar - 0.08, Math.max(d.zMin + 0.08, fa - d.ar - 0.75)]);
+  for (const [z0, z1] of stepRuns) {
+    if (z0 - z1 < 0.25) continue;
+    const zc = (z0 + z1) / 2;
+    const lz = z0 - z1;
+    const x = sectionX(d, zc, d.sill + 0.2);
+    for (const sx of [1, -1]) {
+      // A dark pocket in the cab corner with a tread in it, the lower tread hung under the sill.
+      box('under', '', sx * (x - 0.03), d.sill + 0.24, zc, 0.06, 0.32, lz - 0.04);
+      box('alu', '', sx * (x - 0.14), d.sill + 0.12, zc, 0.24, 0.035, lz - 0.08);
+      box('satin', '', sx * (x - 0.02), d.sill - 0.08, zc, 0.04, 0.28, lz);
+      box('alu', '', sx * (x - 0.1), d.sill - 0.2, zc, 0.24, 0.035, lz);
+      // Grab handle beside the door.
+      const gz = z1 + 0.05;
+      const gx = sectionX(d, gz, d.belt - 0.2) + 0.04;
+      cyl('chrome', '', sx * gx, d.belt - 0.15, gz, 0.016, 0.75);
+      for (const y of [d.belt - 0.5, d.belt + 0.2]) box('satin', '', sx * (gx - 0.02), y, gz, 0.05, 0.03, 0.03);
+    }
+  }
+  // Mud flap behind the front wheel.
+  for (const sx of [1, -1]) box('rubber', '', sx * (W / 2 - 0.2), d.wheelR * 0.75, fa - d.ar - 0.02, 0.34, d.wheelR * 0.8, 0.012);
+  // ---- mirrors: a tall main glass and a convex one under it, on two tubular arms off the A-pillar.
+  {
+    const mz = d.zfb - 0.06;
+    const ya = d.belt + 0.12;
+    const xa = sectionX(d, mz, d.belt) + 0.02;
+    const reach = 0.3;
+    for (const sx of [1, -1]) {
+      for (const y of [ya, ya + 0.48]) box('satin', '', sx * (xa + reach / 2), y, mz, reach, 0.025, 0.025);
+      const cx = sx * (xa + reach + 0.04);
+      box('plastic', '', cx, ya + 0.3, mz - 0.02, 0.07, 0.56, 0.2, 0, sx * -0.18);
+      box('mirror', '', cx - sx * 0.002, ya + 0.3, mz - 0.07, 0.05, 0.52, 0.004, 0, sx * -0.18);
+      sph('plastic', '', cx, ya - 0.1, mz - 0.02, 0.07, 0.09, 0.05, 0, sx * -0.3);
+      sph('mirror', '', cx, ya - 0.1, mz - 0.052, 0.058, 0.076, 0.02, 0, sx * -0.3);
+      // Kerb mirror over the passenger door's top corner.
+      if (sx < 0) {
+        box('satin', '', sx * (xa + 0.05), d.roof - 0.12, d.zft + 0.05, 0.1, 0.025, 0.025);
+        sph('plastic', '', sx * (xa + 0.08), d.roof - 0.22, d.zft + 0.08, 0.08, 0.07, 0.05, 0.6);
+      }
+    }
+  }
+  // ---- roof: air horns (the fire engine's are on the bumper), a cab-top beacon on the work lorries.
+  if (!fire) {
+    const z = d.zrt + 0.35;
+    for (const [x, len] of [[0.35, 0.5], [0.55, 0.38]] as const) {
+      add('chrome', '', new THREE.CylinderGeometry(0.05, 0.018, len, 14, 1, true), xf(x, roofY(z) + 0.07, z + len / 2 - 0.1, 1, 1, 1, Math.PI / 2));
+    }
+    box('satin', '', 0.45, roofY(z) + 0.03, z, 0.26, 0.04, 0.08);
+    if (k === 'garbage') {
+      box('satin', '', 0, roofY(z) + 0.02, z, 0.18, 0.04, 0.18);
+      cyl('amberLit', '', 0, roofY(z) + 0.1, z, 0.07, 0.12);
+    }
+  }
+  return plate;
 }
 
 const decalCache = new Map<string, THREE.MeshStandardMaterial>();
@@ -3296,7 +3760,12 @@ function dusty(m: THREE.MeshStandardMaterial, dust: number): THREE.MeshStandardM
 }
 const RIM_CAP = new THREE.MeshStandardMaterial({ color: 0xaeb3b9, roughness: 0.38, metalness: 0.55 });
 
-export function wheelHD(spec: VehicleSpec, chrome: boolean, design?: RimDesign, dust = 0): THREE.Group {
+/**
+ * One HD wheel (unit size: radius 1, width 1, outer face towards +x; the model scales it). `dual`: a
+ * heavy's rear axle, with a second tyre inboard of this one (its dark inner rim and the spacer between
+ * them), in the same group so it spins and merges with it.
+ */
+export function wheelHD(spec: VehicleSpec, chrome: boolean, design?: RimDesign, dust = 0, dual = false): THREE.Group {
   const g = new THREE.Group();
   const big = spec.body === 'truck' || spec.body === 'bus';
   const d: RimDesign = design ?? (big ? 'truck' : spec.kind === 'sports' || spec.kind === 'supercar' || spec.kind === 'interceptor' ? 'multi' : 'split5');
@@ -3317,6 +3786,20 @@ export function wheelHD(spec: VehicleSpec, chrome: boolean, design?: RimDesign, 
   g.add(back);
   const rimM = new THREE.Mesh(rimGeometry(d), face);
   g.add(rimM);
+  if (dual) {
+    const inner = new THREE.Mesh(TIRE_GEO, tyreMaterial());
+    inner.castShadow = true;
+    inner.position.x = -1.1;
+    g.add(inner);
+    const ib = new THREE.Mesh(BARREL, RIM_DARK);
+    ib.scale.set(1.9, 0.63, 0.63);
+    ib.position.x = -0.6;
+    g.add(ib);
+    const iface = new THREE.Mesh(DISC, RIM_DARK);
+    iface.scale.set(0.02, 0.62, 0.62);
+    iface.position.x = -1.5;
+    g.add(iface);
+  }
   if (!big) {
     const disc = new THREE.Mesh(DISC, BRAKE_DISC);
     disc.scale.set(0.09, 0.52, 0.52);

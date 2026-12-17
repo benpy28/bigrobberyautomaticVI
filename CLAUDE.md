@@ -101,7 +101,11 @@ bloom catches them. The sky is baked into a PMREM reflection map (`updateEnviron
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
 Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...), `vehicleHD.ts`
 (extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
-spoked wheels; `roundBox` replaces box() for the other body styles), facade relief (frames, mullions, sills, bricks).
+spoked wheels; `roundBox` replaces box() for the other body styles; lorries get a flat-faced cab-over cab with a
+grille panel, low lamps, a deep bumper, entry steps, grab handles and mirrors on arms (`lorryCabHD`), heavies twin
+rear tyres (`wheelHD(..., dual)`, in the wheel's own group), the fire engine a crew cab and its pumper body
+(`fireEngineHD`), the ambulance a box module behind the van cab (`ambulanceModuleHD`); all into the kit's material
+buckets, existing materials only), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
 instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's
@@ -480,7 +484,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   traffic. Renderer: `sim.services.hoses()`, drawn by `src/render/emergencyFx.ts` (one instanced particle batch for
   water jets, spray, steam, sinking-car bubbles / rings and the tank's muzzle flash and smoke; up to 4 pooled hose
   lines from the engine's pump panel; pure maths in `emergencyLook.ts`, `tests/emergencylook.test.ts`). Fire engine
-  ("Bayview Fire, Engine 7") and ambulance ("Bayview Rescue") have their own models on every setting. Light bars
+  ("Bayview Fire, Engine 7") and ambulance ("Bayview Rescue") have their own models on every setting (Ultra / desktop
+  High: crew cab, pump panel, roller-shutter lockers, ladder rack, hose beds, light bars; the ambulance's box module).
+  The hoses leave the pump panel at `firePump` (`emergencyLook.ts`: behind the crew cab on the detailed engine). Light bars
   flash per service (`sirenFlash`: police red/blue, fire and ambulance red/white); on Ultra two point lights
   (`SirenLights`: the last two of the street-lamp pool, lent while a light bar is near; no lights of their own, as
   two more would cost every lit pixel) light the street round the nearest two. Siren audio
