@@ -75,6 +75,8 @@ export interface WitnessRecord {
   heardOnly: boolean;
   /** Fleeing: seconds they've been out of your sight (or far enough off). */
   safeFor?: number;
+  /** They recognised a wanted fugitive here (no crime): the call is a sighting (see `sighted`). */
+  sighting?: { x: number; z: number };
 }
 
 export interface CctvRecord {
@@ -93,6 +95,8 @@ export interface Report {
   z: number;
   /** The police know what you look like (they can chase you on sight). */
   described: boolean;
+  /** Only a sighting of someone already wanted: a fresh search area, no crime, no heat, no live fix. */
+  sighting?: boolean;
 }
 
 export interface Observers {
@@ -167,6 +171,23 @@ export class DetectionSystem {
     return null;
   }
 
+  /**
+   * Someone recognised the wanted player at (x, z) (ai/fugitive.ts): they get away first and phone
+   * it in once out of your sight, like any witness (killed or intimidated first: no call). Not a
+   * crime: the report is a sighting. Nothing new if they're already a witness, or if
+   * `maxOpen` sighting calls are already on the go. Returns whether they'll call.
+   */
+  sighted(pedId: number, x: number, z: number, maxOpen = 2): boolean {
+    if (this.witnesses.has(pedId)) return false;
+    let open = 0;
+    for (const w of this.witnesses.values()) if (w.sighting && w.incidents.length === 0) open++;
+    if (open >= maxOpen) return false;
+    this.witnesses.set(pedId, {
+      pedId, incidents: [], awareness: 1, state: 'fleeing', callTimer: 0, callDuration: 0, heardOnly: false, safeFor: 0, sighting: { x, z },
+    });
+    return true;
+  }
+
   update(dt: number, q: PerceptionQuery): Report[] {
     const reports: Report[] = [];
 
@@ -193,7 +214,7 @@ export class DetectionSystem {
         return inc !== undefined && !inc.reported;
       });
       const open = w.incidents;
-      if (!q.pedAlive(id) || open.length === 0) {
+      if (!q.pedAlive(id) || (open.length === 0 && !w.sighting)) {
         this.witnesses.delete(id);
         continue;
       }
@@ -228,7 +249,10 @@ export class DetectionSystem {
           if (d >= 0 && d < LOOK_RANGE) w.heardOnly = false;
         }
         w.callTimer -= dt;
-        if (w.callTimer <= 0) {
+        if (w.callTimer <= 0 && open.length === 0 && w.sighting) {
+          reports.push({ source: 'witness', incidents: [], x: w.sighting.x, z: w.sighting.z, described: true, sighting: true });
+          this.witnesses.delete(id);
+        } else if (w.callTimer <= 0) {
           const incs = open.map((i) => this.incidents.get(i)!);
           for (const inc of incs) inc.reported = true;
           const last = incs[incs.length - 1];

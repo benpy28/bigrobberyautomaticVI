@@ -566,6 +566,8 @@ export interface TalkContext {
   disguised?: boolean;
   inCar?: boolean;
   swimming?: boolean;
+  /** As many bystanders as may fight you already do (heroes.ts HERO_MAX): nobody else squares up to a wanted man. */
+  heroFull?: boolean;
 }
 
 export interface Exchange {
@@ -731,6 +733,17 @@ export function talkTo(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchang
 
 const PROVOKE_KEYS: Key[] = ['youProvoke1', 'youProvoke2', 'youProvoke3'];
 
+/**
+ * Provoked by someone wanted or infamous: the chance an ordinary person fights back rather than run.
+ * Only the hot-tempered (and the brave) ever do: ~11% of people over the whole temper range, a bit
+ * more each time you push, a bit less facing a city-wide manhunt; never over PROVOKE_FIGHT_MAX.
+ */
+export const PROVOKE_FIGHT_MAX = 0.45;
+export function provokeFightChance(temper: number, brave: boolean, provokes: number, wanted: number): number {
+  const nerve = (temper - 0.55) * 0.9 + (brave ? 0.15 : 0) + Math.min(2, provokes) * 0.05 - (wanted >= 5 ? 0.05 : 0);
+  return Math.max(0, Math.min(PROVOKE_FIGHT_MAX, nerve));
+}
+
 /** Pick a fight (with words). */
 export function provoke(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchange {
   const line: Say = say ?? ((_k, f) => rng.pick(f));
@@ -751,6 +764,17 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchan
   if (c.role === 'clerk') return c.provokes >= 1 ? r('retort', ['Get out of my store.'], 'retort') : r('retort', p.archetype.retort, 'retort');
   // Nobody squares up to someone holding a gun.
   if (c.gunOut) return r(c.aiming ? 'gunPointed' : 'seeGun', ABOUT_YOU.gun, 'flee');
+  // A wanted (or infamous) man picking a fight: most people get away from him. A few with a temper
+  // and some nerve square up or pull a gun (the sim holds them to the have-a-go cap: heroes.ts, else
+  // they run after all); a wildcard may just give it back.
+  if (c.wanted > 0 || c.notorious) {
+    if (p.job === 'wildcard' && rng.chance(0.5)) return r('retort', p.archetype.retort, 'retort');
+    const fight = provokeFightChance(p.temper, c.brave, c.provokes, c.wanted);
+    if (rng.next() < fight && !c.heroFull) {
+      return c.armed && p.temper > 0.6 ? r('pullGun', PULL_GUN, 'gun') : r('squareUp', SQUARE_UP, 'fight');
+    }
+    return c.wanted >= 4 ? r('knownWantedHigh', ABOUT_YOU.wanted, 'flee') : r('backOff', BACK_OFF, 'flee');
+  }
   // How likely they escalate: temper, nerve, and how far you've pushed.
   const heat = p.temper * 0.8 + (c.brave ? 0.3 : 0) + c.provokes * 0.22;
   if (c.armed && heat > 0.9 && rng.chance(0.5 + c.provokes * 0.2)) return r('pullGun', PULL_GUN, 'gun');

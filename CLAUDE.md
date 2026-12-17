@@ -400,6 +400,18 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 11. Low-heat crimes: `trespass` (2 s in someone else's flat, where someone is sometimes home, or an office /
    warehouse with a gun out or while wanted; shops, diners, clubs are public), `burglary` (a flat's safe; your
    own safe gives nothing), `vandalism` (shooting out CCTV or a parked car's windows).
+12. **Recognised fugitive** (`src/ai/fugitive.ts`, `sim.stepFugitive`, `tests/fugitive.test.ts`): while you're wanted,
+   ordinary civilians and clerks who SEE you (the witness cone + LOS, `streetSight`, smoke, the disguise's 1.7x)
+   know you: within `RECOGNISE_RANGE` by stars (1-2: 6-8 m and only with a description, never while `anonymous`;
+   3-4: 18-22 m; 5-6: 30-34 m), in the same building from any facing at `ROOM_RANGE` (20 m; 9 at 1-2) and quicker
+   (`recogniseTime`). Once per person per wanted spell (`PedState.knowsYou`; scanned every 0.25 s, sight test only
+   in range), reaction by hashed roll (`fugitiveReaction`, no Rng draw): most run (outdoors to a doorway; indoors out
+   of the door, or if you block it cower / back off to the far corner), timid ones cower, clerks cower at the
+   counter, a wildcard may stand and say so, an armed brave one may step in ONLY through the hero rules. 45%
+   (`SIGHTING_CALL_CHANCE`) of those who get away phone in a **sighting** (`detection.sighted`, at most 2 at once):
+   like a witness call (once out of your sight, 4-7.5 s, dropped if killed or intimidated), but NOT a crime:
+   `applySighting` moves the search area (and direction) to where you were seen; no heat, stars, news or live fix;
+   nothing at 0 stars or with a live fix on.
 
 ## Police response
 
@@ -615,6 +627,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   Armed bystanders who step in against you (`src/ai/heroes.ts`, `tests/heroes.test.ts`): only ordinary civilians who
   saw it (no gangs, clerks, soldiers), each decides once per `HERO_REROLL` s, at most `HERO_MAX` (2) at a time, and
   nobody opens fire on your vehicle above `HERO_MAX_TARGET_SPEED` (they dive clear).
+  Provoked (G) while you're wanted or notorious (`provoke` in dialogue.ts): most ordinary people back off and run;
+  the hot-tempered and brave square up or pull a gun (`provokeFightChance`: ~11% overall, at most 45%), but that is
+  a have-a-go hero too: with `HERO_MAX` already fighting you (`TalkContext.heroFull`) they run instead.
 - Knocked down (`PedState.down`, `knockDownPed` / `stepDownPed` in `peds.ts`): blasts, a hard punch, a car
   over `PED_KNOCKDOWN_SPEED`, thrown props; they slide, lie there (25 s if badly hurt) and get up to flee.
   A car nudging someone hurts them once a second at most (`pedRunOverAt`), one charge per 6 s.
