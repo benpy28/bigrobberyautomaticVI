@@ -87,7 +87,16 @@ indirect light only via an albedo estimate, bounce, SSR on wet ground and puddle
 (camera re-projection, variance clipping; no per-object motion vectors) -> "film" -> bloom -> "camera" (sharpen,
 AgX)). The scene target's alpha says what a pixel is (`groundMark.ts`, tested): the ground's band carries its wet
 gloss and puddles (lawn and sand never mirror), water 0.5-0.7, everything else 1; wet-street SSR goes on the ground
-only, held to `SSR_CAP` x the sky / street, and takes an occluder only if it is beyond the reflecting point. Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
+only, held to `SSR_CAP` x the sky / street by day (+ a night allowance so lamps and lit windows streak). It is
+rough-surface SSR: roughness comes from the marked gloss (asphalt ~0.33, paving ~0.47 (duller), puddles ~0.05), the
+reflected light is the ground shader's own env term (`envBRDF`, same split-sum fit, F0 0.04 / 0.02, x the canyon
+darkening) swapped for the hit by a confidence (screen edge, end of the ~100 m march, back faces, a thin thickness
+test, hits nearer the camera than the reflecting point or not above it, e.g. the player or the ground, are rejected),
+luma-limited (never per channel: hue shifts left red blotches); 8 depth-aware taps over the lobe's footprint,
+stretched vertically at grazing angles, stratified per pixel + frame (IGN) for the TAA; puddles get rain rings
+(`uRain` = rain now, `uWet` = street wetness, which outlasts it). Puddles (groundShader, end of `gGround`): hard
+ground only, broad + fine fbm plus the gutter, wheel ruts, potholes, sunk slabs (~3% of open road, more in ruts and
+gutters), with a darker damp margin. Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
 reflection-map bake adds a "city ring" (sunlit / shaded facades round the horizon) so shade gets directional warm
 bounce. Film (HDR, uses GTAO's depth buffer): per-pixel
 camera motion blur (re-projection with last frame's view-projection; off while aiming), depth of field (focus = player,

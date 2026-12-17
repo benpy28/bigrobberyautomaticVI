@@ -1916,7 +1916,7 @@ export class GameRenderer {
       // After the lamps: the light bars near take two of their lights.
       this.sirenLights?.commit(this.elapsed);
       this.updateEnvironment(w.kind === 'rain' ? w.intensity : 0);
-      if (w.kind === 'rain') this.nearRooms();
+      if (w.kind === 'rain' || sim.weather.wetness > 0.01) this.nearRooms();
       const pv = sim.playerVehicle;
       // A jump cut (respawn, teleport, metro): the eye doesn't slowly adapt across it.
       if (jump) this.cine.resetExposure();
@@ -1928,7 +1928,8 @@ export class GameRenderer {
       this.cine.render(frameDt, {
         speed: pv ? clamp((speed(pv) - 12) / 40, 0, 1) : 0,
         night: this.sky.night,
-        wet: w.kind === 'rain' ? w.intensity : 0,
+        wet: sim.weather.wetness,
+        rain: w.kind === 'rain' ? w.intensity : 0,
         focus: this.focus.dist,
         dof: this.cinematic && this.prefs.dof ? 2.4 : 1,
         motion: !this.prefs.motionBlur || (aiming && !pv) ? 0 : pv ? 0.6 : 0.25,
