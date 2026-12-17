@@ -568,6 +568,11 @@ export interface TalkContext {
   swimming?: boolean;
   /** As many bystanders as may fight you already do (heroes.ts HERO_MAX): nobody else squares up to a wanted man. */
   heroFull?: boolean;
+  /**
+   * They remember something you did (systems/witnessMemory.ts: the shoot-up they survived, the car you
+   * took, the time you saved them...): its situation key and how they react. Beats the generic lines.
+   */
+  recall?: { key: Key; reaction: Reaction };
 }
 
 export interface Exchange {
@@ -693,6 +698,8 @@ export function talkTo(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchang
   const run = (): Reaction => (wild && rng.chance(0.5) ? 'chat' : 'flee');
   // Hurt and on the ground: they can't go anywhere.
   if (c.downed) return r('downed', SITUATION.downed, 'stay');
+  // What they saw you do comes first: the shoot-up they lived through, the car, the time you helped.
+  if (c.recall) return r(c.recall.key, RECALL_FALLBACK, c.recall.reaction);
   // You did this to them: fear and anger (with the gun still out: pleading).
   if (c.hurtByYou) {
     if (c.gunOut) return r('pleadForLife', SITUATION.pleadForLife, run());
@@ -761,6 +768,7 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchan
     if (c.provokes >= 1 || c.gunOut) return r('gangAttack', GANG_ATTACK, c.armed ? 'gun' : 'fight');
     return r('gangWarn', GANG_WARN, 'warn');
   }
+  if (c.recall) return r(c.recall.key, RECALL_FALLBACK, c.recall.reaction);
   if (c.role === 'clerk') return c.provokes >= 1 ? r('retort', ['Get out of my store.'], 'retort') : r('retort', p.archetype.retort, 'retort');
   // Nobody squares up to someone holding a gun.
   if (c.gunOut) return r(c.aiming ? 'gunPointed' : 'seeGun', ABOUT_YOU.gun, 'flee');
@@ -782,6 +790,9 @@ export function provoke(p: Persona, c: TalkContext, rng: Rng, say?: Say): Exchan
   if (p.temper < 0.3 || (c.provokes >= 2 && heat < 0.75)) return r('backOff', BACK_OFF, p.temper < 0.15 ? 'flee' : 'leave');
   return r('retort', p.archetype.retort, 'retort');
 }
+
+/** Said if a memory key has no line that fits (never, with the banks loaded). */
+const RECALL_FALLBACK: readonly string[] = ['I saw what you did.', "I know who you are. I was there.", 'Please. Not again.'];
 
 /** The fallback lines for a bank key (the old built-in lines), for barks before the banks are filled. */
 export function fallbackLines(key: Key): readonly string[] {

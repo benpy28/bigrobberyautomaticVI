@@ -968,6 +968,24 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   `PASSERBY_CONTEXT` situation: in a car, speeding, hurt, carrying a fish, wet, gun out, on a bike), a police car's
   radio, and two people near you talk (`EXCHANGES` by topic: gossip / afterCrime with the crime behind it, cops,
   gang, wildcard...; they stop and face each other, turns alternate; you walking off 26 m ends it).
+- **What people saw you do** (`src/systems/witnessMemory.ts`, pure, `tests/witnessLines.test.ts`; written by talkRun.ts from the
+  sim's events: `pedKilled` / `pedHit` by you, `crime` (its payload now carries `victims` / `vehicleId` / `byCar`), and a
+  per-scan `watch()` of your driving: a drift / jump / near miss in a chase, the pavement, a crash, the helicopter losing
+  you, a news story about you): one pooled record per witness (`MEMORY_CAP` 256, `MEMORY_LIFE` 30 min; who = ordinary
+  people and clerks in the same building, or outdoors within `SEE_RANGE`): the spree in that place (kills / hurts, last
+  victim's name, the place, your weapon), robbery, mugged, the car taken (kind / colour / plate), run-over, crash, blast,
+  stunt, pavement, police car wrecked, saved / paid. T / G (`recallFor` -> `TalkContext.recall`, beats the generic keys):
+  `talkKeyOf` / `provokeKeyOf` (survivorMany 3+ dead / survivorFew / survivorHurt, talkSaw*, talkShotByYouEarlier,
+  talkSavedByYou, talkOnTheNews...). Unprompted shouts (`shoutKeyOf`, once per thing seen: `markShouted`): the moment
+  (shoutKilled, shoutGunWarn, shoutWarnOthers, shoutCarTheft, shoutRunOver, stuntWow, shoutPavement...), a survivor's cry
+  for help once you're off, recognition later (shoutYouKilled, shoutRecognise, recogniseCar); shouts reach `SHOUT_RANGE`
+  (40 m; muttered barks 16), a chase going past is narrated (chaseNarrate), callers give the car (witnessCallCar) or your
+  look (witnessCallDescribe), the radio in a chase names your car (copRadioChase), officers say copStepOut / copDropWeapon;
+  pairs who saw it talk about it (topics afterShootout / afterChase / afterCarTheft). Same gates as every bark.
+  **Detail tokens** (`lines/tokens.ts`): {car} (spec label, model number dropped: "Movemaster"), {colour}, {plate}
+  ("7-K-Q"), {heading} ("north", "towards the water"), {weapon}, {count}, {victim}, {shirt} (your outfit; none in a
+  disguise or at the wheel), {place} ("the diner", else the street); the picker skips a line whose token it can't fill
+  (`tokenMask` per line vs `availMask`). Lines in `lines/witness/*.ts`.
 - **Shown**: `sim.speech` (`Speech`: speaker name, text, your reply, voice, position), one subtitle line naming the
   speaker. **Spoken** (`src/systems/voices.ts`, renderer side): browser speechSynthesis, a voice per sex and accent
   (Westgate British), pitch / rate by age, temper and panic, volume by distance; Settings > Audio: Voices on / off and

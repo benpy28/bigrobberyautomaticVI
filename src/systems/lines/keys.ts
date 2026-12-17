@@ -110,6 +110,56 @@ export const KEYS = {
   approachYouWanted: 'a stranger approaches knowing you are wanted (rare: a fan, a snitch-to-be, a warning)',
   bumpIntoYou: 'someone walks into you',
   passerbyRemark: 'a passer-by remark aimed at you as they go by (your car, your outfit, your speed)',
+
+  // ---- witness/*.ts: what this person saw you do (systems/witnessMemory.ts) ------------------------------
+  // Detail tokens (lines/tokens.ts) a line may use: {car} {colour} {plate} {heading} {weapon} {count}
+  // {victim} {shirt} {place}; a line is only picked when its tokens can be filled.
+  // T (talk) to someone who remembers:
+  survivorMany: 'T: survivor of a shoot-up in their place, three or more dead ({count}, {victim}, {place}): terror, numb, begging, defiant',
+  survivorFew: 'T: one or two killed in front of them in their place ({victim}, {place})',
+  survivorHurt: 'T: you shot / hurt people in their place, nobody died (yet)',
+  talkSawKilling: 'T: they saw you kill someone in the street ({victim})',
+  talkSawCopKilled: 'T: they saw you kill a police officer',
+  talkShotByYouEarlier: 'T: you shot / hurt THEM some minutes ago and they survived',
+  talkSawRobbery: 'T: they saw you rob the store / bank they were in ({place})',
+  talkMuggedByYou: 'T: you mugged them earlier',
+  talkSawCarTheft: 'T: they saw you take a car ({colour} {car})',
+  talkSawRunOver: 'T: they saw you run someone down',
+  talkSawCrash: 'T: they saw you crash',
+  talkSawBlast: 'T: they saw something you blew up / set on fire',
+  talkSawChase: 'T: they saw you in a police chase (drifting, flying, on the pavement, a police car wrecked)',
+  talkSavedByYou: 'T: you saved them (a bag snatch, a hold-up, a fight)',
+  talkPaidByYou: 'T: a clerk / person you bought from just now',
+  talkOnTheNews: 'T: no stars, but they have seen you on the news',
+  // G (provoke) to someone who remembers:
+  provokeSurvivor: 'G: provoking someone who saw you kill / shoot people: terror, fury, breaking down',
+  provokeWitness: 'G: provoking someone who saw a lesser crime of yours (robbery, a car, a mugging)',
+  // Unprompted shouts (carry further than muttered barks):
+  shoutKilled: 'shout: they just saw you kill someone ({victim}, {weapon})',
+  shoutGunWarn: 'shout: warning everyone, you have a gun ({weapon}) and just used it',
+  shoutWarnOthers: 'shout: inside a building you are shooting up, telling the others to get out / down',
+  survivorCryOut: 'shout: a survivor left behind after you go, calling for help ({victim})',
+  shoutYouKilled: 'shout: a survivor sees you again later: you killed {victim} / people at {place}',
+  shoutRecognise: 'shout: a witness sees you again later: "that\'s him, from {place}"',
+  recogniseCar: 'shout: they see you in the car they saw you steal ({colour} {car})',
+  shoutCarTheft: 'shout: they see you take a car ({colour} {car})',
+  shoutRunOver: 'shout: you just ran someone down in front of them',
+  shoutCrash: 'shout: you just crashed in front of them',
+  stuntWow: 'shout: a drift, a jump or a near miss in a pursuit: "did you see that?!"',
+  chaseNarrate: 'shout: narrating the chase as it passes ({colour} {car}, {heading}, {street})',
+  shoutPavement: 'shout: you are driving on the pavement',
+  shoutCopWreck: 'shout: you just wrecked / rammed a police car',
+  shoutHeliLost: 'shout: the police helicopter has lost you',
+  shoutPoliceCar: 'shout: you are driving a police car (that is clearly not a cop)',
+  shoutYouOnFire: 'shout: you are on fire',
+  shoutYouBleeding: 'shout: you are bleeding / limping badly on foot',
+  newsSpotted: 'mutter: they think they know you from the news (no stars now)',
+  clerkKnowsRobbery: 'clerk: you walk in after robbing another store lately ({place})',
+  witnessCallCar: 'on the phone to the police about the car ({colour} {car}, {plate}, {heading}, {street})',
+  witnessCallDescribe: 'on the phone describing you on foot ({shirt}, {weapon}, {heading}, {street})',
+  copStepOut: 'officer: you are stopped in a car in a chase: step out of the {car}',
+  copDropWeapon: 'officer: drop the {weapon} (you have a gun out)',
+  copRadioChase: 'police radio in a chase: the car ({colour} {car}, {plate}, {heading}, {street})',
 } as const;
 export type Key = keyof typeof KEYS;
 
@@ -133,6 +183,9 @@ export const TOPICS = {
   oldTimers: 'two old people',
   youngsters: 'two young people',
   parentKid: 'a parent talking to a child on the phone / about kids',
+  afterShootout: 'two witnesses after you shot up a place nearby ({count} {victim} {place} {weapon} tokens)',
+  afterChase: 'two people after a police chase went past ({car} {colour} {heading} tokens)',
+  afterCarTheft: 'two people after watching you take a car ({car} {colour} tokens)',
   wildcard: 'a wildcard (job \'wildcard\') talking to another wildcard or to an ordinary person (lines/wildcards.ts)',
 } as const;
 export type Topic = keyof typeof TOPICS;

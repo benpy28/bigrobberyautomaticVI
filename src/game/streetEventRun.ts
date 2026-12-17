@@ -108,6 +108,7 @@ export class StreetEventRun {
       takeFromPack(s.player, 'handbag', 1);
       const reward = this.rng.int(REWARD.snatch[0], REWARD.snatch[1]);
       const thanks = this.rng.pick(THANKS);
+      s.talk.noteSaved(p);
       s.say(s.talk.line('afterYouHelped', s.talk.speakerOf(p), p.x, p.z) ?? thanks, { ped: p, key: 'afterYouHelped', prio: 3 });
       s.addCash(reward, 'A thank-you for the bag');
       this.end();
@@ -335,6 +336,7 @@ export class StreetEventRun {
       // Saved: the victim thanks you once you come over (and he's not still shooting at you).
       if (dist(v.x, v.z, s.px, s.pz) < 6 && m.mode !== 'fight') {
         const thanks = this.rng.pick(THANKS);
+        s.talk.noteSaved(v);
         s.say(s.talk.line('afterYouHelped', s.talk.speakerOf(v), v.x, v.z) ?? thanks, { ped: v, key: 'afterYouHelped' });
         s.addCash(this.rng.int(REWARD.holdup[0], REWARD.holdup[1]), 'A thank-you for stopping a hold-up');
         this.end();

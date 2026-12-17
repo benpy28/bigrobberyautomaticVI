@@ -8,16 +8,17 @@ import { BANKS, EXCHANGES, PASSERBY_CONTEXT } from '../src/systems/lines';
 import { KEYS, TOPICS } from '../src/systems/lines/keys';
 import { JOBS, type LineSet, type When } from '../src/systems/lines/types';
 import { STANDOUT_EXCHANGES, STANDOUT_LINES } from '../src/systems/lines/standout';
+import { DETAIL_TOKENS } from '../src/systems/lines/tokens';
 import { AUTO_MAX, AUTO_MIN, exchangeScore, GOLD, GOOD, lineScore } from '../src/systems/lines/quality';
 
-const TOKENS = new Set(['{name}', '{other}', '{district}', '{street}']);
+const TOKENS = new Set(['{name}', '{other}', '{district}', '{street}', ...DETAIL_TOKENS.map((t) => `{${t}}`)]);
 const MAX = 160;
 
 function checkLine(t: string, where: string, errs: string[]): void {
   if (t.length > MAX) errs.push(`${where}: over ${MAX} chars: ${t}`);
   if (!t.trim()) errs.push(`${where}: empty line`);
   for (const m of t.match(/\{[^}]*\}/g) ?? []) if (!TOKENS.has(m)) errs.push(`${where}: unknown token ${m}`);
-  if (/[{}]/.test(t.replace(/\{(name|other|district|street)\}/g, ''))) errs.push(`${where}: stray brace: ${t}`);
+  if (/[{}]/.test(t.replace(/\{(name|other|district|street|car|colour|plate|heading|weapon|count|victim|shirt|place|he|him|his)\}/g, ''))) errs.push(`${where}: stray brace: ${t}`);
 }
 function checkWhen(w: When | undefined, where: string, errs: string[]): void {
   if (!w) return;

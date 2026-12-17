@@ -239,6 +239,17 @@ export const STANDOUT_LINES: readonly string[] = [
   "Rain. Lovely. Nobody looks up when it rains.",
   "Police roll through twice a day. We wave. They don't.",
   "Twenty-four eyes on you right now. Count them.",
+  // ---- witnesses (lines/witness/*.ts): what they saw you do
+  '{victim} was just buying milk. That\'s all. Milk.',
+  "My hand's off the alarm. See? Off. Both hands where you can see them.",
+  "I keep folding this receipt. I don't know why. I keep folding it.",
+  "That's not driving, that's ballet!",
+  'He went sideways! Fully sideways!',
+  "I've got your bullet in a plastic bag. The nurse gave it to me. Want it back?",
+  'No, a {car}. {car}. Like the word. {colour}. Going {heading}.',
+  "That chopper's circling like it's lost its keys!",
+  "Pull over! Ha! Pull yourself over!",
+  "Funny. They said on the news he was taller. You're shorter.",
 ];
 
 /** Standout NPC-to-NPC conversations, by their opening turn. */
