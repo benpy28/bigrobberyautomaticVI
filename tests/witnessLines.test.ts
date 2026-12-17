@@ -13,7 +13,7 @@ import { LinePicker, type Moment, type Speaker } from '../src/systems/lines/pick
 import { availMask, carName, colourName, fillDetail, headingPhrase, plateOf, tokenMask } from '../src/systems/lines/tokens';
 import { BANKS, EXCHANGES } from '../src/systems/lines';
 import { KEYS } from '../src/systems/lines/keys';
-import { FRESH, markShouted, shoutKeyOf, talkKeyOf, WitnessMemory } from '../src/systems/witnessMemory';
+import { callsFamily, copKnowsYou, FLED_GAP, FRESH, hideNoticed, markShouted, provokeKeyOf, shoutKeyOf, talkKeyOf, tipKeyOf, WitnessMemory, type Mem } from '../src/systems/witnessMemory';
 import { weaponIndex } from '../src/player/player';
 
 const sp: Speaker = { name: 'Ana', sex: 'f', age: 'adult', role: 'civ', temper: 0.5, warmth: 0.5 };
@@ -103,7 +103,7 @@ describe('tokens', () => {
     expect(tokenMask('x {victim} {count}') & availMask({ victim: 'Rosa' })).not.toBe(tokenMask('x {victim} {count}'));
   });
 
-  it('every new key has at least 15 lines, and lines without tokens where a token may be missing', () => {
+  it('every witness key has at least 40 lines, and lines without tokens where a token may be missing', () => {
     const count = new Map<string, number>();
     const plain = new Map<string, number>();
     for (const b of BANKS) for (const k of Object.keys(b)) for (const s of b[k]) for (const t of s.lines) {
@@ -113,10 +113,13 @@ describe('tokens', () => {
     const start = Object.keys(KEYS).indexOf('survivorMany');
     const added = Object.keys(KEYS).slice(start);
     expect(added.length).toBeGreaterThan(40);
-    for (const k of added) expect(count.get(k) ?? 0, k).toBeGreaterThanOrEqual(15);
+    for (const k of added) expect(count.get(k) ?? 0, k).toBeGreaterThanOrEqual(40);
+    // the ones heard most: a hundred or more
+    for (const k of ['stuntWow', 'chaseNarrate', 'shoutKilled', 'survivorMany', 'shoutRecognise', 'witnessCallCar', 'copRadioChase']) expect(count.get(k) ?? 0, k).toBeGreaterThanOrEqual(100);
     // keys said whatever the details: some plain lines too
     for (const k of added) if (!['witnessCallCar', 'copDropWeapon'].includes(k)) expect(plain.get(k) ?? 0, k).toBeGreaterThan(0);
-    for (const t of ['afterShootout', 'afterChase', 'afterCarTheft']) expect(EXCHANGES[t].length, t).toBeGreaterThanOrEqual(15);
+    for (const t of ['afterShootout', 'afterChase', 'afterCarTheft']) expect(EXCHANGES[t].length, t).toBeGreaterThanOrEqual(60);
+    for (const t of ['afterRobbery', 'afterRunOver', 'afterBlast', 'afterCopKilled']) expect(EXCHANGES[t].length, t).toBeGreaterThanOrEqual(30);
   });
 });
 
@@ -292,5 +295,439 @@ describe('in the game', () => {
       return out;
     };
     expect(run()).toEqual(run());
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// New situations: calling to family, shots with nobody hit, a mugging / cash machine / pickpocketing seen,
+// running past, hiding, arrest and death watched, a stolen car crashed where it was taken, bystanders and
+// the search, a parked car smashed, a car on fire, an officer who knows your face.
+
+/** A fresh memory record for pure tests. */
+function mem(id = 7, now = 100): { m: Mem; w: WitnessMemory } {
+  const w = new WitnessMemory();
+  return { m: w.touch(id, now), w };
+}
+const ctx = (d = 10, outdoors = false) => ({ d, driving: false, gunOut: false, sameBuilding: false, outdoors });
+const who = (stars = 0) => ({ clerk: false, inPlace: false, stars, wild: false });
+
+describe('new situations (pure)', () => {
+  it('shots with nobody hit: a shout once, then T; a hit or a killing has its own shout', () => {
+    const { m } = mem();
+    m.shotsAt = 100;
+    expect(shoutKeyOf(m, 101, ctx())).toBe('shoutShotsFired');
+    markShouted(m, 'shoutShotsFired', 101);
+    expect(shoutKeyOf(m, 102, ctx())).toBeNull();
+    expect(talkKeyOf(m, 160, who())).toBe('talkSawShots');
+    expect(provokeKeyOf(m, 160)).toBe('provokeWitness');
+    // shots and a killing in the same moment: the killing
+    const { m: k } = mem(8);
+    k.shotsAt = 100;
+    k.killAt = 100;
+    k.kills = 1;
+    expect(shoutKeyOf(k, 101, ctx())).toBe('shoutKilled');
+  });
+
+  it('some people outdoors call to their own people instead (a fixed share, by person)', () => {
+    let fam = 0;
+    for (let id = 0; id < 400; id++) {
+      const { m } = mem(id);
+      m.killAt = 100;
+      m.kills = 1;
+      const k = shoutKeyOf(m, 101, ctx(15, true));
+      expect(k === 'shoutFamily').toBe(callsFamily(m, 100));
+      if (k === 'shoutFamily') fam++;
+      // indoors or right by you: never
+      expect(shoutKeyOf(m, 101, ctx(15, false))).toBe('shoutKilled');
+      expect(shoutKeyOf(m, 101, ctx(5, true))).toBe('shoutKilled');
+    }
+    expect(fam).toBeGreaterThan(60);
+    expect(fam).toBeLessThan(170);
+  });
+
+  it('a mugging, a cash-machine robbery, a pickpocketing, a smashed car seen', () => {
+    const { m } = mem();
+    m.sawMugAt = 100;
+    expect(shoutKeyOf(m, 101, ctx())).toBe('shoutSawMugging');
+    m.mugAtm = true;
+    expect(shoutKeyOf(m, 101, ctx())).toBe('shoutSawAtm');
+    expect(talkKeyOf(m, 200, who())).toBe('talkSawMugging');
+    const { m: p } = mem(9);
+    p.sawPickAt = 100;
+    expect(shoutKeyOf(p, 101, ctx())).toBe('shoutSawPickpocket');
+    expect(talkKeyOf(p, 200, who())).toBe('talkSawPickpocket');
+    const { m: s } = mem(10);
+    s.smashAt = 100;
+    expect(shoutKeyOf(s, 101, ctx())).toBe('shoutSmashedCar');
+    expect(talkKeyOf(s, 200, who())).toBe('talkSawSmash');
+  });
+
+  it('the car they saw you steal, crashed: its own shout (another car: a plain crash)', () => {
+    const { m } = mem();
+    m.carTheftAt = 100;
+    m.car = 'Movemaster';
+    m.plate = '7-K-Q';
+    m.shoutedFor = 100;
+    m.crashAt = 120;
+    m.crashPlate = '7-K-Q';
+    expect(shoutKeyOf(m, 121, ctx())).toBe('shoutCrashStolen');
+    m.crashPlate = '1-A-B';
+    expect(shoutKeyOf(m, 121, ctx())).toBe('shoutCrash');
+  });
+
+  it('you running past: once a minute per person', () => {
+    const { m } = mem();
+    m.fledAt = 100;
+    expect(shoutKeyOf(m, 101, ctx())).toBe('shoutFleeingPast');
+    markShouted(m, 'shoutFleeingPast', 101);
+    m.fledAt = 110;
+    expect(shoutKeyOf(m, 110.5, ctx())).toBeNull();
+    m.fledAt = 101 + FLED_GAP + 1;
+    expect(shoutKeyOf(m, 101 + FLED_GAP + 1.5, ctx())).toBe('shoutFleeingPast');
+  });
+
+  it('hiding: noticed only while wanted, still, unseen by the police and close; then T', () => {
+    expect(hideNoticed(2, false, 5, 8)).toBe(true);
+    expect(hideNoticed(0, false, 5, 8)).toBe(false);
+    expect(hideNoticed(2, true, 5, 8)).toBe(false);
+    expect(hideNoticed(2, false, 1, 8)).toBe(false);
+    expect(hideNoticed(2, false, 5, 20)).toBe(false);
+    const { m } = mem();
+    markShouted(m, 'shoutHiding', 100);
+    expect(talkKeyOf(m, 150, who(2))).toBe('talkSawHiding');
+    expect(talkKeyOf(m, 150, who(0))).toBeNull();
+  });
+
+  it('the search: a witness tells the officer which way you went once; someone you helped covers', () => {
+    const { m } = mem();
+    m.fledAt = 100;
+    expect(tipKeyOf(m, 130)).toBe('copLostTellWay');
+    markShouted(m, 'copLostTellWay', 130);
+    expect(tipKeyOf(m, 140)).toBeNull();
+    // stale: nothing
+    const { m: o } = mem(11);
+    o.robbedAt = 100;
+    expect(tipKeyOf(o, 100 + 10 * 60)).toBeNull();
+    const { m: f } = mem(12);
+    f.savedAt = 50;
+    f.fledAt = 100;
+    expect(tipKeyOf(f, 110)).toBe('copLostCover');
+  });
+
+  it('an officer who chased you knows your face later, once, at 0 stars, no disguise', () => {
+    const { m } = mem();
+    m.copSawAt = 100;
+    expect(copKnowsYou(m, 300, 8, 0, false)).toBe(true);
+    expect(copKnowsYou(m, 150, 8, 0, false)).toBe(false);
+    expect(copKnowsYou(m, 300, 8, 1, false)).toBe(false);
+    expect(copKnowsYou(m, 300, 8, 0, true)).toBe(false);
+    expect(copKnowsYou(m, 300, 30, 0, false)).toBe(false);
+    markShouted(m, 'copRecogniseYou', 300);
+    expect(copKnowsYou(m, 400, 8, 0, false)).toBe(false);
+  });
+});
+
+/** An outdoor spot (a junction) and its neighbourhood; the player stands there. */
+function outdoors(sim: Simulation, i = 0.5): { x: number; z: number } {
+  const nodes = sim.city.traffic.nodes;
+  for (let k = 0; k < nodes.length; k++) {
+    const n = nodes[(Math.floor(nodes.length * i) + k * 7) % nodes.length];
+    let ok = true;
+    for (const [dx, dz] of [[0, 0], [8, 0], [-8, 0], [0, 8], [0, -8], [5, 5]]) if (sim.city.buildingAt(n.x + dx, n.z + dz) >= 0) ok = false;
+    if (ok) {
+      sim.player.x = n.x;
+      sim.player.z = n.z;
+      return { x: n.x, z: n.z };
+    }
+  }
+  throw new Error('no outdoor spot');
+}
+
+function idlePed(sim: Simulation, x: number, z: number, role: 'civ' | 'cop' = 'civ'): PedState {
+  const p = sim.spawnPed(x, z, role);
+  p.mode = 'idle';
+  p.timer = 999;
+  p.armed = false;
+  p.brave = false;
+  return p;
+}
+
+/** Steps `n` times (calling `each` before every step), collecting every new line's key. */
+function listen(sim: Simulation, n: number, each: () => void = () => {}, input = emptyInput()): { keys: string[]; texts: string[] } {
+  const keys: string[] = [];
+  const texts: string[] = [];
+  let last = sim.speech?.serial ?? -1;
+  for (let i = 0; i < n; i++) {
+    each();
+    sim.step(input, 1 / 60);
+    const sp4 = sim.speech;
+    if (sp4 && sp4.serial !== last) {
+      last = sp4.serial;
+      keys.push(sp4.key ?? '');
+      texts.push(sp4.text);
+    }
+  }
+  return { keys, texts };
+}
+
+/** T to this person (put right in front of you): the key of what they say. */
+function talkTo(sim: Simulation, p: PedState): string | undefined {
+  p.mode = 'idle';
+  p.timer = 99;
+  p.x = sim.player.x + Math.sin(0.3) * 1.5;
+  p.z = sim.player.z + Math.cos(0.3) * 1.5;
+  p.talkAt = undefined;
+  sim.player.heading = 0.3;
+  sim.speech = null;
+  sim.step({ ...emptyInput(), talk: true }, 1 / 60);
+  return cur(sim)?.key;
+}
+
+const hold = (p: PedState, x: number, z: number) => () => {
+  p.x = x;
+  p.z = z;
+  p.mode = 'idle';
+  p.timer = 99;
+};
+
+describe('new situations (in the game)', () => {
+  it('a shot fired with nobody hit: the people there shout about it, then talk about it', () => {
+    const sim = quietSim(61);
+    const o = outdoors(sim);
+    sim.talk.ambientAt = 1e9;
+    const w = idlePed(sim, o.x + 6, o.z + 3);
+    sim.player.weapon = weaponIndex('pistol');
+    sim.crime('gunfire');
+    const { keys, texts } = listen(sim, 60 * 4, hold(w, o.x + 6, o.z + 3));
+    expect(keys.some((k) => k === 'shoutShotsFired' || k === 'shoutFamily')).toBe(true);
+    for (const t of texts) expect(t).not.toMatch(/[{}]/);
+    expect(sim.talk.memory.get(w.id, sim.time)!.shotsAt).toBeGreaterThanOrEqual(0);
+    sim.time += 30;
+    expect(talkTo(sim, w)).toBe('talkSawShots');
+  });
+
+  it('a mugging seen: the bystander shouts it, and remembers it', () => {
+    const sim = quietSim(62);
+    const o = outdoors(sim, 0.3);
+    sim.talk.ambientAt = 1e9;
+    const v = idlePed(sim, o.x + 2, o.z);
+    const w = idlePed(sim, o.x - 7, o.z + 4);
+    sim.crime('mugging', o.x, o.z, { victims: [v.id] });
+    // (the victim runs off: their own lines aren't what's tested here)
+    v.x += 300;
+    const { keys } = listen(sim, 60 * 4, hold(w, o.x - 7, o.z + 4));
+    expect(keys).toContain('shoutSawMugging');
+    sim.time += 60;
+    expect(talkTo(sim, w)).toBe('talkSawMugging');
+  });
+
+  it('a robbery at a cash machine: "at the machine"', () => {
+    const sim = quietSim(63);
+    sim.talk.ambientAt = 1e9;
+    const atm = sim.city.machines.find((mc) => mc.kind === 'atm')!;
+    const b = sim.city.buildingAt(atm.x, atm.z);
+    let spot: { x: number; z: number } | null = null;
+    for (let dx = -5; dx <= 5 && !spot; dx += 1) for (let dz = -5; dz <= 5 && !spot; dz += 1) {
+      if (Math.hypot(dx, dz) > 2.5 && sim.city.buildingAt(atm.x + dx, atm.z + dz) === b) spot = { x: atm.x + dx, z: atm.z + dz };
+    }
+    expect(spot).not.toBeNull();
+    sim.player.x = atm.x;
+    sim.player.z = atm.z;
+    const v = idlePed(sim, atm.x, atm.z);
+    const w = idlePed(sim, spot!.x, spot!.z);
+    sim.crime('mugging', atm.x, atm.z, { victims: [v.id] });
+    expect(sim.talk.memory.get(w.id, sim.time)?.mugAtm).toBe(true);
+    v.x += 300;
+    const { keys } = listen(sim, 60 * 4, hold(w, spot!.x, spot!.z));
+    expect(keys).toContain('shoutSawAtm');
+  });
+
+  it('a pickpocketing seen, and a parked car smashed', () => {
+    const sim = quietSim(64);
+    const o = outdoors(sim, 0.7);
+    sim.talk.ambientAt = 1e9;
+    const w = idlePed(sim, o.x + 5, o.z - 5);
+    sim.crime('theft', o.x, o.z);
+    expect(listen(sim, 60 * 3, hold(w, o.x + 5, o.z - 5)).keys).toContain('shoutSawPickpocket');
+    sim.time += 60;
+    expect(talkTo(sim, w)).toBe('talkSawPickpocket');
+    const sim2 = quietSim(65);
+    const o2 = outdoors(sim2, 0.2);
+    sim2.talk.ambientAt = 1e9;
+    const car = sim2.spawnVehicle('sedan', o2.x + 3, o2.z, 0, 0xffffff);
+    expect(car.driver).toBe('none');
+    const w2 = idlePed(sim2, o2.x - 6, o2.z + 2);
+    sim2.crime('vandalism', car.x, car.z);
+    expect(listen(sim2, 60 * 3, hold(w2, o2.x - 6, o2.z + 2)).keys).toContain('shoutSmashedCar');
+    sim2.time += 60;
+    expect(talkTo(sim2, w2)).toBe('talkSawSmash');
+  });
+
+  it('running past people while wanted gets a shout', () => {
+    const sim = quietSim(66);
+    const o = outdoors(sim, 0.4);
+    sim.talk.ambientAt = 1e9;
+    sim.wanted.stars = 2;
+    const w = idlePed(sim, o.x + 8, o.z);
+    const run = { ...emptyInput(), moveZ: 1, sprint: true };
+    const { keys } = listen(sim, 60 * 5, () => {
+      sim.player.x = o.x;
+      sim.player.z = o.z;
+      sim.wanted.stars = 2;
+      hold(w, o.x + 8, o.z)();
+    }, run);
+    expect(keys).toContain('shoutFleeingPast');
+    expect(keys.filter((k) => k === 'shoutFleeingPast').length).toBe(1);
+  });
+
+  it('hiding: someone close notices, and T to them is about it', () => {
+    const sim = quietSim(67);
+    const o = outdoors(sim, 0.6);
+    sim.talk.ambientAt = 1e9;
+    sim.wanted.stars = 2;
+    const w = idlePed(sim, o.x + 5, o.z + 2);
+    const { keys } = listen(sim, 60 * 45, () => {
+      // (no police come: they'd have eyes on you, and that's not hiding)
+      for (const id of [...sim.police.keys()]) sim.vehicles = sim.vehicles.filter((v) => v.id !== id);
+      sim.police.clear();
+      sim.peds = sim.peds.filter((p) => p.role !== 'cop');
+      sim.wanted.stars = 2;
+      sim.liveFix = false;
+      hold(w, o.x + 5, o.z + 2)();
+    });
+    expect(keys).toContain('shoutHiding');
+    expect(talkTo(sim, w)).toBe('talkSawHiding');
+  });
+
+  it('a bystander tells the searching officer which way you went (and one you helped covers)', () => {
+    for (const saved of [false, true]) {
+      const sim = quietSim(68);
+      const o = outdoors(sim, 0.45);
+      sim.talk.ambientAt = 1e9;
+      const w = idlePed(sim, o.x + 20, o.z);
+      sim.talk.rememberAt('fled', w.x, w.z, 5);
+      if (saved) sim.talk.noteSaved(w);
+      sim.time += 5;
+      const cop = idlePed(sim, o.x + 22, o.z, 'cop');
+      const { keys } = listen(sim, 60 * 4, () => {
+        sim.wanted.stars = 2;
+        sim.liveFix = false;
+        hold(w, o.x + 20, o.z)();
+        cop.x = o.x + 22;
+        cop.z = o.z;
+        cop.heading = Math.PI / 2;
+      });
+      expect(keys).toContain(saved ? 'copLostCover' : 'copLostTellWay');
+    }
+  });
+
+  it('a stolen car crashed where it was taken gets its own shout', () => {
+    const sim = quietSim(69);
+    const o = outdoors(sim, 0.55);
+    sim.talk.ambientAt = 1e9;
+    const car = sim.spawnVehicle('sedan', o.x + 3, o.z, 0, 0x3a5a8c);
+    const w = idlePed(sim, o.x - 8, o.z + 3);
+    sim.talk.rememberAt('carTheft', car.x, car.z, 30, car.id);
+    const a = listen(sim, 60 * 3, hold(w, o.x - 8, o.z + 3));
+    expect(a.keys).toContain('shoutCarTheft');
+    sim.time += 20;
+    w.talkAt = undefined;
+    sim.talk.reactAt = 0;
+    sim.talk.rememberAt('crash', car.x, car.z, 30, car.id);
+    const b = listen(sim, 60 * 3, hold(w, o.x - 8, o.z + 3));
+    expect(b.keys).toContain('shoutCrashStolen');
+    const t = b.texts[b.keys.indexOf('shoutCrashStolen')];
+    expect(t).not.toMatch(/[{}]/);
+  });
+
+  it('a car on fire gets shouted about', () => {
+    const sim = quietSim(70);
+    const o = outdoors(sim, 0.35);
+    sim.talk.ambientAt = 1e9;
+    const car = sim.spawnVehicle('sedan', o.x + 6, o.z, 0, 0xffffff);
+    const w = idlePed(sim, o.x + 3, o.z + 5);
+    const { keys } = listen(sim, 60 * 4, () => {
+      car.health = car.spec.maxHealth * 0.1;
+      car.burning = 1;
+      hold(w, o.x + 3, o.z + 5)();
+    });
+    expect(keys).toContain('shoutBurningCar');
+  });
+
+  it('an officer who chased you knows you at 0 stars', () => {
+    const sim = quietSim(71);
+    const o = outdoors(sim, 0.65);
+    sim.talk.ambientAt = 1e9;
+    const cop = idlePed(sim, o.x + 6, o.z, 'cop');
+    sim.talk.memory.touch(cop.id, sim.time).copSawAt = sim.time - 300;
+    const { keys } = listen(sim, 60 * 3, () => {
+      cop.x = o.x + 6;
+      cop.z = o.z;
+    });
+    expect(keys).toContain('copRecogniseYou');
+    expect(keys.filter((k) => k === 'copRecogniseYou').length).toBe(1);
+  });
+
+  it('dying or being arrested in front of people: a bystander says something', () => {
+    const sim = quietSim(72);
+    const o = outdoors(sim, 0.25);
+    const w = idlePed(sim, o.x + 6, o.z + 4);
+    sim.player.health = -50;
+    const a = listen(sim, 60 * 3, hold(w, o.x + 6, o.z + 4));
+    expect(a.keys).toContain('shoutPlayerDied');
+    const sim2 = quietSim(73);
+    const o2 = outdoors(sim2, 0.75);
+    const w2 = idlePed(sim2, o2.x + 6, o2.z + 4);
+    sim2.step(emptyInput(), 1 / 60);
+    // (the arrest itself is tested elsewhere: here, its event)
+    sim2.death = { kind: 'cuffed', timer: 4 };
+    sim2.bus.emit('playerBusted', {});
+    const b = listen(sim2, 60 * 3.5, hold(w2, o2.x + 6, o2.z + 4));
+    expect(b.keys).toContain('shoutArrested');
+  });
+
+  it('two witnesses talk about the robbery, the run-down, the blast, the officer killed', () => {
+    const sim = quietSim(74);
+    const o = outdoors(sim, 0.5);
+    const a = idlePed(sim, o.x + 2, o.z);
+    const b = idlePed(sim, o.x + 3, o.z);
+    const now = sim.time;
+    const cases: [string, (m: Mem) => void][] = [
+      ['afterRobbery', (m) => { m.robbedAt = now; m.place = 'the corner store'; }],
+      ['afterRunOver', (m) => { m.runOverAt = now; }],
+      ['afterBlast', (m) => { m.blastAt = now; }],
+      ['afterCopKilled', (m) => { m.kills = 1; m.killAt = m.copKillAt = now; m.victim = 'Diaz'; }],
+    ];
+    for (const [topic, set] of cases) {
+      sim.talk.memory.clear();
+      set(sim.talk.memory.touch(a.id, now));
+      const seen = new Set<string>();
+      for (let i = 0; i < 30; i++) seen.add(sim.talk.topicFor(a, b, 'civ'));
+      expect(seen.has(topic), topic).toBe(true);
+      const sa = sim.talk.speakerOf(a);
+      const tok = sim.talk.prepTokens(a, topic);
+      const ex = sim.talk.picker.pickExchange(topic, sa, sim.talk.speakerOf(b), { ...sim.talk.moment(a.x, a.z), tok }, sim.time);
+      expect(ex, topic).not.toBeNull();
+      for (const t of ex!.turns) expect(t.text).not.toMatch(/[{}]/);
+    }
+  });
+
+  it('is deterministic for the new situations too', () => {
+    const run = () => {
+      const sim = quietSim(75);
+      const o = outdoors(sim);
+      sim.talk.ambientAt = 1e9;
+      const w = idlePed(sim, o.x + 6, o.z + 3);
+      const v = idlePed(sim, o.x + 2, o.z);
+      sim.crime('gunfire');
+      const a = listen(sim, 60 * 3, hold(w, o.x + 6, o.z + 3));
+      sim.time += 20;
+      sim.crime('mugging', o.x, o.z, { victims: [v.id] });
+      const b = listen(sim, 60 * 3, hold(w, o.x + 6, o.z + 3));
+      return [...a.texts, ...b.texts];
+    };
+    const r = run();
+    expect(r.length).toBeGreaterThan(0);
+    expect(run()).toEqual(r);
   });
 });

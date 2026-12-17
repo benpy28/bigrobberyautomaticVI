@@ -982,7 +982,17 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   for help once you're off, recognition later (shoutYouKilled, shoutRecognise, recogniseCar); shouts reach `SHOUT_RANGE`
   (40 m; muttered barks 16), a chase going past is narrated (chaseNarrate), callers give the car (witnessCallCar) or your
   look (witnessCallDescribe), the radio in a chase names your car (copRadioChase), officers say copStepOut / copDropWeapon;
-  pairs who saw it talk about it (topics afterShootout / afterChase / afterCarTheft). Same gates as every bark.
+  pairs who saw it talk about it (topics afterShootout / afterChase / afterCarTheft / afterRobbery / afterRunOver /
+  afterBlast / afterCopKilled). Same gates as every bark. More situations: outdoors some call to their own people instead
+  (shoutFamily, `callsFamily` hash), shots with nobody hit (shoutShotsFired / talkSawShots), a mugging / cash-machine
+  robbery / pickpocketing / smashed parked car seen (shoutSawMugging, shoutSawAtm, shoutSawPickpocket, shoutSmashedCar +
+  talk keys), you running past while wanted (shoutFleeingPast, `FLED_GAP`), hiding (stood still `HIDE_STILL` s, wanted,
+  no live fix: shoutHiding / talkSawHiding), the stolen car crashed where it was taken (shoutCrashStolen, by plate), a
+  burning car (shoutBurningCar), a bystander telling a searching officer which way you went or covering for you if you
+  helped them (copLostTellWay / copLostCover, `tipKeyOf`), an officer who chased you knowing you at 0 stars
+  (copRecogniseYou, `copKnowsYou`), and a bystander after you die / are cuffed (shoutPlayerDied / shoutArrested, via the
+  `playerWasted` / `playerBusted` events). ~3,100 witness lines over 64 keys (each >= 40; the common ones >= 100, tested)
+  and ~360 conversations.
   **Detail tokens** (`lines/tokens.ts`): {car} (spec label, model number dropped: "Movemaster"), {colour}, {plate}
   ("7-K-Q"), {heading} ("north", "towards the water"), {weapon}, {count}, {victim}, {shirt} (your outfit; none in a
   disguise or at the wheel), {place} ("the diner", else the street); the picker skips a line whose token it can't fill

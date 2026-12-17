@@ -40,7 +40,7 @@ import { isBoat } from '../vehicle/boat';
 import { PASSERBY_CONTEXT, type PasserbyContext } from '../systems/lines';
 import type { CrimeKind } from '../systems/lines/types';
 import { carName, clearTokens, colourName, countWord, headingPhrase, placeOf, plateOf, shirtOf, weaponWord, type LineTokens } from '../systems/lines/tokens';
-import { markShouted, provokeKeyOf, shoutKeyOf, talkKeyOf, WitnessMemory, type SeenKind } from '../systems/witnessMemory';
+import { copKnowsYou, hideNoticed, markShouted, provokeKeyOf, shoutKeyOf, talkKeyOf, tipKeyOf, WitnessMemory, type SeenKind } from '../systems/witnessMemory';
 import { WEAPONS } from '../player/player';
 import type { VehicleState } from '../vehicle/vehicle';
 
@@ -147,6 +147,21 @@ export const STUNT_GAP = 4;
 export const DRIFT_SLIP = 4;
 export const DRIFT_SPEED = 9;
 export const JUMP_AIR = 0.35;
+/** Running past people while wanted on foot: faster than this (m/s) is noticed within FLED_RANGE (m). */
+export const FLED_SPEED = 3.5;
+export const FLED_RANGE = 22;
+/** An officer this close to someone who saw you (m) gets told which way you went. */
+export const TIP_RANGE = 9;
+/** A burning car this close to someone (m) gets shouted about. */
+export const BURN_SEE = 20;
+/** A bystander who saw you die / get arrested: within this (m); the line comes this long after (s). */
+export const END_SEE = 30;
+export const WASTED_DELAY = 1.1;
+export const BUSTED_DELAY = 2.6;
+/** Someone noticing you hiding: at most one this often (s). */
+export const HIDE_GAP = 20;
+/** An ATM this close to a mugging (m) makes it a cash-machine robbery. */
+const ATM_NEAR = 4;
 /** Keys spoken in a hurry (scared / shouting). */
 const PANIC = new Set<string>([
   'shoutKilled', 'shoutGunWarn', 'shoutWarnOthers', 'survivorCryOut', 'shoutYouKilled', 'shoutRecognise', 'shoutCarTheft', 'shoutRunOver', 'shoutCrash',
@@ -155,6 +170,7 @@ const PANIC = new Set<string>([
   'flee', 'cower', 'gunPointed', 'pleadForLife', 'hurtByYou', 'hurtByYouLimb', 'mugAfter', 'carjackFlee', 'carjackPassenger', 'carStolenShout',
   'knownWantedHigh', 'explosionAfter', 'seeFire', 'nearMissCar', 'copWanted', 'copWantedArmed', 'copChase', 'soldierAlarm', 'clerkRobbed',
   'gangAttack', 'roadRageShout', 'driverRage', 'squareUp', 'witnessCall',
+  'shoutFamily', 'shoutShotsFired', 'shoutSawMugging', 'shoutSawAtm', 'shoutFleeingPast', 'shoutCrashStolen', 'shoutBurningCar', 'shoutPlayerDied',
 ]);
 
 interface Pending {
@@ -240,6 +256,16 @@ export class TalkRun {
   private newsSeen: unknown = null;
   /** One injury event per victim per HURT_GAP s. */
   private hurtSeen = new Map<number, number>();
+  /** You on foot: standing still since (hiding), the last "ran past" write. */
+  private stillSince = 0;
+  private fledScanAt = -99;
+  /** Officers (on foot, police cars) and burning cars near you this scan (reused). */
+  private copSpots: { x: number; z: number }[] = [];
+  private copN = 0;
+  private burnCars: { x: number; z: number }[] = [];
+  /** A bystander's line after you die / are arrested: the key and when (0: none). */
+  private endKey: Key | null = null;
+  private endAt = 0;
 
   constructor(private readonly sim: Simulation) {
     this.rng = new Rng((sim.city.seed ^ TALK_SEED) >>> 0);
@@ -271,6 +297,14 @@ export class TalkRun {
       if (this.hurtSeen.size > 64) this.hurtSeen.clear();
       this.hurtSeen.set(e.pedId, sim.time);
       this.rememberViolence(p, 'hurt');
+    });
+    sim.bus.on('playerWasted', () => {
+      this.endKey = 'shoutPlayerDied';
+      this.endAt = sim.time + WASTED_DELAY;
+    });
+    sim.bus.on('playerBusted', () => {
+      this.endKey = 'shoutArrested';
+      this.endAt = sim.time + BUSTED_DELAY;
     });
     sim.bus.on('gunfire', (e) => {
       this.gunfireAt = sim.time;
@@ -488,7 +522,7 @@ export class TalkRun {
     clearTokens(tok);
     const m = p ? this.memory.get(p.id, s.time) : undefined;
     const pv = s.mode.mode === 'driving' ? s.playerVehicle : null;
-    if (m && m.car && (key === 'talkSawCarTheft' || key === 'shoutCarTheft' || key === 'recogniseCar' || key === 'afterCarTheft' || key === 'provokeWitness')) {
+    if (m && m.car && (key === 'talkSawCarTheft' || key === 'shoutCarTheft' || key === 'recogniseCar' || key === 'afterCarTheft' || key === 'provokeWitness' || key === 'shoutCrashStolen')) {
       tok.car = m.car;
       tok.colour = m.colour;
       tok.plate = m.plate;
@@ -565,7 +599,7 @@ export class TalkRun {
   }
 
   /** Something else they saw (a robbery, a car taken, a crash...): written into each witness's memory. */
-  rememberAt(kind: SeenKind, x: number, z: number, range: number, vehicleId = -1, except = -1): number {
+  rememberAt(kind: SeenKind, x: number, z: number, range: number, vehicleId = -1, except = -1, atm = false): number {
     const s = this.sim;
     const now = s.time;
     const b = s.city.buildingAt(x, z);
@@ -586,7 +620,18 @@ export class TalkRun {
           }
           break;
         case 'runOver': m.runOverAt = now; break;
-        case 'crash': m.crashAt = now; break;
+        case 'crash':
+          m.crashAt = now;
+          m.crashPlate = v ? plateOf(v.id) : '';
+          break;
+        case 'shots': m.shotsAt = now; break;
+        case 'mugSeen':
+          m.sawMugAt = now;
+          m.mugAtm = atm;
+          break;
+        case 'pickSeen': m.sawPickAt = now; break;
+        case 'smash': m.smashAt = now; break;
+        case 'fled': m.fledAt = now; break;
         case 'blast': m.blastAt = now; break;
         case 'stunt': m.stuntAt = now; break;
         case 'pavement': m.pavementAt = now; break;
@@ -611,6 +656,25 @@ export class TalkRun {
       case 'mugging': {
         const v = victims && victims.length ? this.pedById(victims[0]) : null;
         if (v) this.memory.touch(v.id, s.time).muggedAt = s.time;
+        // the people who saw it (at a cash machine: said so)
+        let atm = false;
+        for (const mc of s.city.machines) if (mc.kind === 'atm' && Math.abs(mc.x - x) < ATM_NEAR && Math.abs(mc.z - z) < ATM_NEAR) atm = true;
+        this.rememberAt('mugSeen', x, z, SEE_RANGE, -1, v ? v.id : -1, atm);
+        break;
+      }
+      case 'theft':
+        // a pickpocketing seen (its victim, if they noticed, is a mugging victim of sorts: they remember it too)
+        this.rememberAt('pickSeen', x, z, 20, -1, victims?.[0] ?? -1);
+        break;
+      case 'gunfire':
+        this.rememberAt('shots', x, z, SEE_RANGE);
+        break;
+      case 'vandalism': {
+        // a parked car's glass or panels (not a camera)
+        for (const v of s.vehicles) if (v.driver === 'none' && Math.abs(v.x - x) < 3.5 && Math.abs(v.z - z) < 3.5) {
+          this.rememberAt('smash', x, z, SEE_RANGE, v.id);
+          break;
+        }
         break;
       }
       case 'carjack': case 'carTheft':
@@ -670,12 +734,21 @@ export class TalkRun {
       }
       if (v.id === this.vehId && this.vehHealth - v.health >= 6 && now - this.crashAt > 3) {
         this.crashAt = now;
-        this.rememberAt('crash', v.x, v.z, SEE_RANGE);
+        this.rememberAt('crash', v.x, v.z, SEE_RANGE, v.id);
       }
       this.vehId = v.id;
       this.vehHealth = v.health;
     } else this.vehId = -1;
     this.nearMissFlag = false;
+    // On foot: running past people while wanted; standing still (hiding).
+    if (s.mode.mode === 'onFoot' && !s.player.swimming) {
+      const sp = Math.hypot(s.player.vx, s.player.vz);
+      if (sp > 0.6) this.stillSince = now;
+      if (s.wanted.stars > 0 && sp > FLED_SPEED && now - this.fledScanAt > 1) {
+        this.fledScanAt = now;
+        this.rememberAt('fled', s.px, s.pz, FLED_RANGE);
+      }
+    } else this.stillSince = now;
     const h = s.heli;
     if (h && h.alive && s.wanted.stars > 0) {
       if (h.seesPlayer) {
@@ -695,11 +768,35 @@ export class TalkRun {
     if (!m || d > SHOUT_RANGE) return false;
     const driving = s.mode.mode === 'driving';
     const sameBuilding = m.building >= 0 && s.city.buildingAt(s.px, s.pz) === m.building && s.city.buildingAt(p.x, p.z) === m.building;
-    const k = shoutKeyOf(m, s.time, { d, driving, gunOut: s.gunDrawn(), sameBuilding });
+    const k = shoutKeyOf(m, s.time, { d, driving, gunOut: s.gunDrawn(), sameBuilding, outdoors: s.city.buildingAt(p.x, p.z) < 0 });
     if (!k) return false;
     // at you: higher priority than a reaction (it's about you, and specific)
     const atYou = k === 'shoutYouKilled' || k === 'shoutRecognise' || k === 'recogniseCar' || k === 'shoutCarTheft';
     this.setKey(k, atYou ? PRIO.you : PRIO.react);
+    return true;
+  }
+
+  /**
+   * The police searching (no live fix) and an officer (or a police car) right by this person, who saw
+   * you lately: they tell the officer which way you went, or cover for you if you helped them. Sets sKey.
+   */
+  private tipShout(p: PedState): boolean {
+    if (!this.copN || p.fixed) return false;
+    const s = this.sim;
+    const m = this.memory.get(p.id, s.time);
+    if (!m) return false;
+    let near = false;
+    for (let i = 0; i < this.copN; i++) {
+      const c = this.copSpots[i];
+      if (Math.abs(c.x - p.x) < TIP_RANGE && Math.abs(c.z - p.z) < TIP_RANGE) {
+        near = true;
+        break;
+      }
+    }
+    if (!near) return false;
+    const k = tipKeyOf(m, s.time);
+    if (!k) return false;
+    this.setKey(k, PRIO.react);
     return true;
   }
 
@@ -730,7 +827,8 @@ export class TalkRun {
     if (!key && !provoke && s.wanted.stars === 0 && now - this.newsYouAt < 900 && threatLevel(s.record) >= 2 && this.rng.chance(0.4)) key = 'talkOnTheNews';
     if (!key) return null;
     if (key === 'provokeWitness') return { key, reaction: per.temper > 0.65 ? 'retort' : fixed ? 'stay' : 'flee' };
-    const calm = key === 'talkSawCarTheft' || key === 'talkSawCrash' || key === 'talkSawBlast' || key === 'talkSawChase' || key === 'talkSavedByYou' || key === 'talkPaidByYou' || key === 'talkOnTheNews';
+    const calm = key === 'talkSawCarTheft' || key === 'talkSawCrash' || key === 'talkSawBlast' || key === 'talkSawChase' || key === 'talkSavedByYou' || key === 'talkPaidByYou' || key === 'talkOnTheNews'
+      || key === 'talkSawHiding' || key === 'talkSawSmash' || key === 'talkSawPickpocket';
     if (calm) return { key, reaction: 'chat' };
     if (fixed) return { key, reaction: 'stay' };
     return { key, reaction: wild && this.rng.chance(0.5) ? 'chat' : 'flee' };
@@ -746,6 +844,7 @@ export class TalkRun {
     if (n > this.lastBlastN) for (let i = this.lastBlastN; i < n; i++) if (s.explosions[i].t === 0) this.afterBlast(s.explosions[i].x, s.explosions[i].z);
     this.lastBlastN = n;
     if (this.playing) this.stepExchange();
+    if (this.endKey && (!s.death || s.time >= this.endAt)) this.endLine();
     if (s.quiet || s.death) {
       this.pending.length = 0;
       return;
@@ -763,6 +862,25 @@ export class TalkRun {
     if (this.scanT > 0) return;
     this.scanT = SCAN;
     this.scan();
+  }
+
+  /** You just died / were arrested: a bystander who saw it says something (once). */
+  private endLine(): void {
+    const s = this.sim;
+    const key = this.endKey!;
+    this.endKey = null;
+    if (!s.death || s.quiet) return;
+    const b = s.city.buildingAt(s.px, s.pz);
+    let best: PedState | null = null;
+    let bd = END_SEE;
+    for (const p of s.peds) {
+      if (!p.alive || p.role !== 'civ' || p.gang !== undefined || (p.down !== undefined && p.down > 0) || Math.abs(p.y - s.player.y) > 6) continue;
+      const d = Math.hypot(p.x - s.px, p.z - s.pz);
+      if (d < 1.5 || d >= bd || s.city.buildingAt(p.x, p.z) !== b) continue;
+      bd = d;
+      best = p;
+    }
+    if (best) this.sayKey(key, best, [], { prio: PRIO.convo, bark: 'react' });
   }
 
   private officerDown(x: number, z: number): void {
@@ -817,6 +935,12 @@ export class TalkRun {
         return;
       }
       if (p.hurtByYouAt !== undefined && now - p.hurtByYouAt < 8) return set('copHurt', PRIO.you);
+      // An officer who had eyes on you in the chase remembers your face (copRecogniseYou at 0 stars).
+      if (stars > 0 && s.liveFix && d < 25) this.memory.touch(p.id, now).copSawAt = now;
+      else if (stars === 0) {
+        const cm = this.memory.get(p.id, now);
+        if (cm && copKnowsYou(cm, now, d, stars, s.player.buffs.disguise > 0)) return set('copRecogniseYou', PRIO.you);
+      }
       if (p.mode === 'cop' && stars > 0) {
         if (s.handsUp && d < 14) set('copSurrender', PRIO.you);
         else if (s.liveFix && d < 25) {
@@ -856,6 +980,18 @@ export class TalkRun {
     }
     // What they saw you do: shouted as it happens, at you when they see you again, for help after.
     if (this.memoryShout(p, d)) return;
+    // The police searching, an officer right by them: they say which way you went (or cover for you).
+    if (this.tipShout(p)) return;
+    // You hiding near them.
+    if (!p.fixed && (p.mode === 'walk' || p.mode === 'idle' || p.mode === 'watch' || p.mode === 'flee') && s.mode.mode === 'onFoot' && hideNoticed(stars, s.liveFix, now - this.stillSince, d) && now - (this.keyAt.get('shoutHiding') ?? -1e9) > HIDE_GAP) {
+      const hm = this.memory.get(p.id, now);
+      if (!hm || now - hm.hidingAt > 120) {
+        this.memory.touch(p.id, now);
+        return set('shoutHiding', PRIO.react);
+      }
+    }
+    // A car on fire near them (scared or not, they shout about it).
+    if (!p.fixed) for (const c of this.burnCars) if (Math.abs(c.x - p.x) < BURN_SEE && Math.abs(c.z - p.z) < BURN_SEE && this.rng.chance(0.6)) return set('shoutBurningCar', PRIO.react);
     if (p.fixed) {
       if (s.robbing && p.mode === 'cower') return set(p.brave ? 'clerkRobbedBrave' : 'clerkRobbed', PRIO.you);
       if (d < 6 && (p.talkAt === undefined || now - p.talkAt > 120) && Math.abs(p.y - s.player.y) < 2) {
@@ -922,6 +1058,7 @@ export class TalkRun {
     this.sVeh = -1;
     if (!p.alive || p.role !== 'civ' || p.gang !== undefined || (p.down !== undefined && p.down > 0)) return;
     if (this.memoryShout(p, d)) return;
+    if (this.tipShout(p)) return;
     const pv = s.mode.mode === 'driving' ? s.playerVehicle : null;
     if (!pv || s.wanted.stars === 0 || d > NARRATE_RANGE || s.city.buildingAt(p.x, p.z) >= 0) return;
     // A chase tearing past: someone narrates it.
@@ -939,7 +1076,29 @@ export class TalkRun {
     if (this.rig) this.picker.bias = biasFor(boost);
     // Things that make noise this scan.
     this.alarmCars.length = 0;
-    for (const v of s.vehicles) if (v.alarm > 0 && Math.abs(v.x - px) < 40 && Math.abs(v.z - pz) < 40) this.alarmCars.push(v);
+    this.burnCars.length = 0;
+    for (const v of s.vehicles) {
+      if (Math.abs(v.x - px) > 60 || Math.abs(v.z - pz) > 60) continue;
+      if (v.alarm > 0 && Math.abs(v.x - px) < 40 && Math.abs(v.z - pz) < 40) this.alarmCars.push(v);
+      if (v.alive && v.burning > 0 && this.burnCars.length < 4) this.burnCars.push(v);
+    }
+    // Officers near you while they search (a bystander may tell them where you went).
+    this.copN = 0;
+    if (s.wanted.stars > 0 && !s.liveFix) {
+      const cs = this.copSpots;
+      for (const p of s.peds) if (p.alive && p.role === 'cop' && !p.soldier && Math.abs(p.x - px) < 70 && Math.abs(p.z - pz) < 70 && this.copN < 16) {
+        if (this.copN === cs.length) cs.push({ x: 0, z: 0 });
+        cs[this.copN].x = p.x;
+        cs[this.copN++].z = p.z;
+      }
+      for (const id of s.police.keys()) {
+        const v = s.vehicleById(id);
+        if (!v || !v.alive || Math.abs(v.x - px) > 70 || Math.abs(v.z - pz) > 70 || this.copN >= 16) continue;
+        if (this.copN === cs.length) cs.push({ x: 0, z: 0 });
+        cs[this.copN].x = v.x;
+        cs[this.copN++].z = v.z;
+      }
+    }
     // Expired events go.
     const q = this.pending;
     for (let i = q.length - 1; i >= 0; i--) if (q[i].until < now) q.splice(i, 1);
@@ -1188,7 +1347,11 @@ export class TalkRun {
     // What they saw themselves: talk about exactly that (the shoot-up, the chase, the car).
     const ma = this.memory.get(a.id, now) ?? this.memory.get(b.id, now);
     if (ma && r.chance(0.8)) {
+      if (ma.kills > 0 && now - ma.copKillAt < 600) return 'afterCopKilled';
       if ((ma.kills > 0 && now - ma.killAt < 600) || (ma.hurts > 0 && now - ma.hurtAt < 600)) return 'afterShootout';
+      if (now - ma.runOverAt < 600) return 'afterRunOver';
+      if (now - ma.robbedAt < 600) return 'afterRobbery';
+      if (now - ma.blastAt < 600) return 'afterBlast';
       if (now - Math.max(ma.stuntAt, ma.pavementAt, ma.copWreckAt, ma.heliLostAt, ma.crashAt) < 300) return 'afterChase';
       if (ma.car && now - ma.carTheftAt < 600) return 'afterCarTheft';
     }
@@ -1211,7 +1374,7 @@ export class TalkRun {
     const sa = this.speakerOf(a);
     const sb = a === b ? sa : this.speakerOf(b);
     const m = this.moment(a.x, a.z, topic === 'afterCrime' || topic === 'gossip' || topic === 'aboutPlayer' ? this.recentCrime(a.x, a.z) : undefined);
-    const own = topic === 'afterShootout' || topic === 'afterChase' || topic === 'afterCarTheft';
+    const own = topic === 'afterShootout' || topic === 'afterChase' || topic === 'afterCarTheft' || topic === 'afterRobbery' || topic === 'afterRunOver' || topic === 'afterBlast' || topic === 'afterCopKilled';
     if (own) m.tok = this.prepTokens(this.memory.get(a.id, s.time) ? a : b, topic);
     let ex = this.picker.pickExchange(topic, sa, sb, m, s.time);
     if (!ex && own) {

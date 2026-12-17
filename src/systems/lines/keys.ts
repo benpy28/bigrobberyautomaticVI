@@ -160,6 +160,27 @@ export const KEYS = {
   copStepOut: 'officer: you are stopped in a car in a chase: step out of the {car}',
   copDropWeapon: 'officer: drop the {weapon} (you have a gun out)',
   copRadioChase: 'police radio in a chase: the car ({colour} {car}, {plate}, {heading}, {street})',
+  // ---- witness/situations*.ts: more of what they saw, and what they do about it
+  shoutFamily: 'shout: outdoors when it kicks off, calling to their own people (a friend, a kid, a partner at the window): get inside, get down',
+  shoutShotsFired: 'shout: you fired and nobody was hit (warning shots, into the air, a window shot out)',
+  talkSawShots: 'T: they saw you fire a gun nearby (nobody hit)',
+  shoutSawMugging: 'shout: they just saw you mug someone else',
+  shoutSawAtm: 'shout: they just saw you rob someone at a cash machine',
+  talkSawMugging: 'T: they saw you mug someone earlier',
+  shoutSawPickpocket: 'shout: they caught you lifting someone\'s wallet / phone',
+  talkSawPickpocket: 'T: they saw you pickpocket someone',
+  shoutFleeingPast: 'shout: you run past them on foot while wanted ({heading}, {shirt})',
+  shoutHiding: 'they notice you hiding (wanted, keeping still, the police have lost you): to you, or calling out',
+  talkSawHiding: 'T: the person who noticed you hiding',
+  shoutArrested: 'shout: a bystander watching you get arrested (cheering, filming, jeering, sorry for you)',
+  shoutPlayerDied: 'shout: a bystander who just saw you die',
+  shoutCrashStolen: 'shout: you crash the car they saw you steal, near where you took it ({colour} {car})',
+  copLostTellWay: 'a bystander telling a searching officer which way you went ({heading}, {shirt}, {car})',
+  copLostCover: 'someone you helped earlier lying to a searching officer for you',
+  shoutSmashedCar: 'shout: you just smashed up a parked car (windows, panels)',
+  talkSawSmash: 'T: they saw you smash up a parked car',
+  shoutBurningCar: 'shout: a car is burning near them',
+  copRecogniseYou: 'officer: at 0 stars, an officer who chased you earlier knows your face',
 } as const;
 export type Key = keyof typeof KEYS;
 
@@ -186,6 +207,10 @@ export const TOPICS = {
   afterShootout: 'two witnesses after you shot up a place nearby ({count} {victim} {place} {weapon} tokens)',
   afterChase: 'two people after a police chase went past ({car} {colour} {heading} tokens)',
   afterCarTheft: 'two people after watching you take a car ({car} {colour} tokens)',
+  afterRobbery: 'two people after you robbed the store / bank they were in ({place} token)',
+  afterRunOver: 'two people after you ran someone down in front of them',
+  afterBlast: 'two people after something you blew up / set on fire',
+  afterCopKilled: 'two people after you killed a police officer in front of them',
   wildcard: 'a wildcard (job \'wildcard\') talking to another wildcard or to an ordinary person (lines/wildcards.ts)',
 } as const;
 export type Topic = keyof typeof TOPICS;
