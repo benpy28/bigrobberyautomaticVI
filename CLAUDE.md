@@ -160,7 +160,8 @@ avenue 955 / 542 -> 817 / 459, Wharf at night 1234 / 886 -> 1061 / 674, at a sho
 materials: `vehicleHD` cars (near / far merges and the instanced far batch as on Ultra), the `peopleHD` rig, the
 detailed city (facade relief, `buildingDetail`, `streetHD`, `interiorsHD`, HD ground / water / quay shaders, lamp-lit
 ground at night from the lamp texture, no point lights), the detailed helicopter, and the plain sky baked into a
-PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). Shadows: the small
+PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). The plain sky's day cycle (Low / Phone / High: dome, sun / moon, hemisphere) is
+`skyKeys.ts` (pure, `tests/skyKeys.test.ts`: keyed to the real sun elevation, no magenta cast, dim at the sun / moon swap). Shadows: the small
 casters Ultra keeps for its near cascade cast into High's single map, PCF radius `HIGH_SHADOW_RADIUS`. Small detail
 is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingDetail ranges, streetHD LOD switches)
 and cars switch level of detail nearer (`HIGH_CAR_LOD` x `LOD_MID` / `LOD_FAR`).
