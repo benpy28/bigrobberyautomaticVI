@@ -24,7 +24,7 @@ export const BANK: Bank = {
 export { PASSERBY_CONTEXT };
 
 /** NPC-to-NPC conversations by topic (TOPICS in keys.ts; wildcard is in wildcards.ts). */
-export const EXCHANGES: ExchangeBank & Record<Exclude<Topic, 'wildcard'>, unknown> = {
+export const EXCHANGES: ExchangeBank & Record<Exclude<Topic, 'wildcard' | 'afterShootout' | 'afterChase' | 'afterCarTheft'>, unknown> = {
   smalltalk: SMALLTALK,
   friends: FRIENDS,
   couple: COUPLE,

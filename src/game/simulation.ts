@@ -1414,7 +1414,7 @@ export class Simulation {
     }
     // An armed bystander may decide to step in: one or two at most, who saw it (heroes.ts).
     if (audible || c === 'assault' || c === 'mugging') this.heroesStepIn(peds);
-    this.bus.emit('crime', { crime: c, x, z });
+    this.bus.emit('crime', { crime: c, x, z, victims: extra.victims, vehicleId: extra.vehicleId ?? extra.seatVehicle, byCar: extra.byCar });
     // Deadly force needs a deadly suspect: running someone down (byCar) is a killing on the record and
     // raises the stars, but doesn't make an unarmed driver a gunman (at 3+ stars they shoot anyway).
     if ((c === 'pedKilled' || c === 'policeKilled' || c === 'gunfire' || c === 'explosives') && !extra.byCar) this.violentAt = this.time;
@@ -5483,7 +5483,10 @@ export class Simulation {
     if (this.cash >= cash) return;
     const id = this.clerksIn(l.building)[0];
     const clerk = id === undefined ? undefined : this.peds.find((p) => p.id === id);
-    if (clerk) this.sayKey('clerkThanks', clerk, ['Thanks. Come again.', 'There you go.', 'Have a good one.'], { prio: PRIO.convo });
+    if (clerk) {
+      this.talk.notePaid(clerk);
+      this.sayKey('clerkThanks', clerk, ['Thanks. Come again.', 'There you go.', 'Have a good one.'], { prio: PRIO.convo });
+    }
   }
 
   /** Walk away from the counter: the shop menu closes (the shop screen's Esc / ✕). */
@@ -7606,11 +7609,14 @@ export class Simulation {
       inCar: false,
       swimming: this.player.swimming || this.time - this.talk.wetAt < 30,
       heroFull: input.provoke && heroSlots(this.activeHeroes()) <= 0,
+      recall: this.talk.recallFor(p, !!input.provoke) ?? undefined,
     };
     // Lines from the voice-line banks for this person (the old built-in ones while a key is empty).
     // (your own provoking lines, youProvoke1-3, filter on the person you say them to: their sex, age, job)
     const sp = this.talk.speakerOf(p, per);
-    const say: Say = (key, fallback) => this.talk.line(key, sp, p.x, p.z) ?? this.talk.rng.pick(fallback);
+    // (detail tokens: what this person remembers, your car, your gun: lines/tokens.ts)
+    const tok = this.talk.prepTokens(p, ctx.recall?.key ?? '');
+    const say: Say = (key, fallback) => this.talk.line(key, sp, p.x, p.z, undefined, undefined, undefined, tok) ?? this.talk.rng.pick(fallback);
     const ex = input.provoke ? provokeLine(per, ctx, this.talk.rng, say) : talkTo(per, ctx, this.talk.rng, say);
     if (p.gang !== undefined) this.gangHeat[p.gang] += input.provoke ? 18 : 4;
     if (input.provoke) c.provokes++;

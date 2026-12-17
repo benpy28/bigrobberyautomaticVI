@@ -13,6 +13,7 @@
  */
 import type { Rng } from '../../core/rng';
 import { exchangeScore, lineScore, qualityFactor, QUALITY_BIAS } from './quality';
+import { availMask, fillDetail, tokenMask, type LineTokens } from './tokens';
 import type { AgeBand, Bank, CrimeKind, District, Exchange, ExchangeBank, Job, LineSet, Role, Sex, ShopKind, TimeOfDay, Weather, When } from './types';
 
 /** A line is not used again for this long (game seconds) unless nothing else fits. */
@@ -45,6 +46,8 @@ export interface Moment {
   street?: string;
   /** The crime being talked about (witness calls, afterCrime, gossip). */
   crime?: CrimeKind;
+  /** Detail tokens ({car}, {victim}...: tokens.ts); a line needing one that is missing is never picked. */
+  tok?: LineTokens;
 }
 
 const has = <T>(v: T | T[] | undefined, x: T | undefined): boolean => v === undefined || (Array.isArray(v) ? x !== undefined && v.includes(x) : v === x);
@@ -80,6 +83,7 @@ export function fillTokens(text: string, s: Speaker, m: Moment, other?: string):
   let t = text.replace(/\{name\}/g, s.name).replace(/\{district\}/g, m.districtName);
   t = other !== undefined ? t.replace(/\{other\}/g, other) : t.replace(/,?\s*\{other\}/g, '');
   t = m.street ? t.replace(/\{street\}/g, m.street) : t.replace(/\s*\S+\s+\{street\}/g, '').replace(/\{street\}\s*/g, '');
+  if (m.tok) t = fillDetail(t, m.tok);
   return t.replace(/\s{2,}/g, ' ').replace(/\s+([.,!?])/g, '$1').trim();
 }
 
@@ -96,12 +100,15 @@ interface Entry {
   ids: Int32Array;
   /** Quality score of each line (quality.ts). */
   q: Float32Array;
+  /** Detail tokens each line needs (tokens.ts bits). */
+  need: Int32Array;
 }
 interface XEntry {
   ex: Exchange;
   weight: number;
   id: number;
   q: number;
+  need: number;
 }
 
 /** A started NPC-to-NPC exchange: turns by speaker index 0 (a) / 1 (b), tokens filled. */
@@ -137,13 +144,13 @@ export class LinePicker {
       const context = key.includes('@');
       for (const set of bank[key]) {
         if (!set.lines.length) continue;
-        list.push({ set, weight: 1 + specificity(set.when), wild: forWild(set.when), ids: Int32Array.from(set.lines, slot), q: Float32Array.from(set.lines, (t) => lineScore(t, set, context)) });
+        list.push({ set, weight: 1 + specificity(set.when), wild: forWild(set.when), ids: Int32Array.from(set.lines, slot), q: Float32Array.from(set.lines, (t) => lineScore(t, set, context)), need: Int32Array.from(set.lines, tokenMask) });
       }
       if (list.length) this.lines.set(key, list);
     }
     for (const topic of Object.keys(exchanges)) {
       const list: XEntry[] = [];
-      for (const ex of exchanges[topic]) if (ex.turns.length) list.push({ ex, weight: 1 + specificity(ex.when) + specificity(ex.whenB), id: n++, q: exchangeScore(ex, topic) });
+      for (const ex of exchanges[topic]) if (ex.turns.length) list.push({ ex, weight: 1 + specificity(ex.when) + specificity(ex.whenB), id: n++, q: exchangeScore(ex, topic), need: ex.turns.reduce((a, t) => a | tokenMask(t.t), 0) });
       if (list.length) this.exchanges.set(topic, list);
     }
     this.last = new Float64Array(n).fill(-Infinity);
@@ -185,6 +192,7 @@ export class LinePicker {
     const last = this.last;
     const win = this.window;
     const bias = this.bias;
+    const lack = ~availMask(m.tok);
     let total = 0;
     let lruT = Infinity;
     let lruE: Entry | null = null;
@@ -196,7 +204,9 @@ export class LinePicker {
         const en = list[e];
         if (!fits(en.set.when, s, m)) continue;
         const ids = en.ids;
+        const need = en.need;
         for (let i = 0; i < ids.length; i++) {
+          if (need[i] & lack) continue;
           const t = last[ids[i]];
           if (now - t >= win) total += (en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight) * (bias ? qualityFactor(en.q[i], bias) : 1);
           else if (t < lruT) {
@@ -220,8 +230,9 @@ export class LinePicker {
           const en = list[e];
           if (!fits(en.set.when, s, m)) continue;
           const ids = en.ids;
+          const need = en.need;
           for (let i = 0; i < ids.length; i++) {
-            if (now - last[ids[i]] < win) continue;
+            if (need[i] & lack || now - last[ids[i]] < win) continue;
             lastFresh = en;
             lastFreshI = i;
             x -= (en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight) * (bias ? qualityFactor(en.q[i], bias) : 1);
@@ -260,7 +271,8 @@ export class LinePicker {
     let lru: XEntry | null = null;
     let lruSwap = false;
     let lruT = Infinity;
-    const way = (x: XEntry): 0 | 1 | 2 => (fits(x.ex.when, a, m) && fits(x.ex.whenB, b, m) ? 1 : fits(x.ex.when, b, m) && fits(x.ex.whenB, a, m) ? 2 : 0);
+    const lack = ~availMask(m.tok);
+    const way = (x: XEntry): 0 | 1 | 2 => (x.need & lack ? 0 : fits(x.ex.when, a, m) && fits(x.ex.whenB, b, m) ? 1 : fits(x.ex.when, b, m) && fits(x.ex.whenB, a, m) ? 2 : 0);
     for (const x of list) {
       const w = way(x);
       if (!w) continue;

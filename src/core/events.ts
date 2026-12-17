@@ -3,7 +3,8 @@ import type { Crime } from '../systems/wanted';
 import type { WeaponId } from '../player/player';
 
 export interface GameEvents {
-  crime: { crime: Crime; x: number; z: number };
+  /** `victims`, `vehicleId`, `byCar`: as passed to sim.crime (who it was done to, the vehicle involved). */
+  crime: { crime: Crime; x: number; z: number; victims?: number[]; vehicleId?: number; byCar?: boolean };
   gunfire: { x: number; z: number };
   wantedChanged: { stars: number; previous: number };
   evaded: { stars: number; reward: number };
