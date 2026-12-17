@@ -243,6 +243,25 @@ export function hedgeMaterial(): THREE.MeshStandardMaterial {
   return m;
 }
 
+/** Where a villa pool sits on the ground (not at the house's floor height, which left it floating over a
+ *  lawn falling away down a hill): the water at the ground under its middle, and the lowest ground under
+ *  its surround (`low`), so the stone plinth under it reaches the lawn on the downhill side. */
+export function poolSeat(
+  city: { groundHeight(x: number, z: number): number },
+  x: number, z: number, w: number, d: number, facing: number,
+): { water: number; low: number } {
+  const c = Math.cos(facing), s = Math.sin(facing);
+  const hw = w / 2 + 0.7, hd = d / 2 + 0.7;
+  const mid = city.groundHeight(x, z);
+  let low = mid;
+  for (const [u, v] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+    // Box-local (u along width, v along depth) turned by the facing like Batch.add's ry.
+    const lx = u * hw, lz = v * hd;
+    low = Math.min(low, city.groundHeight(x + lx * c + lz * s, z - lx * s + lz * c));
+  }
+  return { water: mid + 0.08, low: low - 0.25 };
+}
+
 /** Per-district building dressing. */
 export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const group = new THREE.Group();
@@ -316,7 +335,11 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         boxes.add(d.x + f.x * 1.1, b.base + 4.5, d.z + f.z * 1.1, 4.0, 0.3, 1.0, 0xfffdf7, d.facing);
         const hx = bx - f.x * (fd / 2 + 2.5);
         const hz = bz - f.z * (fd / 2 + 2.5);
-        (fx ? pools : glows).add(hx, b.base + 0.06, hz, Math.min(6, fw * 0.6), 0.1, 3, 0x48cae4, d.facing);
+        const pw = Math.min(6, fw * 0.6);
+        const ps = poolSeat(city, hx, hz, pw, 3, d.facing);
+        (fx ? pools : glows).add(hx, ps.water, hz, pw, 0.1, 3, 0x48cae4, d.facing);
+        // Stone surround: its top is the pool's coping, and down a slope it is the plinth the pool sits on.
+        boxes.add(hx, (ps.low + ps.water - 0.07) / 2, hz, pw + 1.4, ps.water - 0.07 - ps.low, 3 + 1.4, 0xd9d2c3, d.facing);
         // (The hedge round the lot is foliage you can drive through: world/foliage.ts, foliageView.ts.)
         break;
       }
