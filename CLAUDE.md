@@ -545,6 +545,14 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   Helicopters are unarmed spotters (police and army): no gunfire from the air. At most `MAX_HELIS` (1) is on you at
   once (`helisOnPlayer`): no police one is sent while an army one is up, and an army scramble (5+ stars) stands the
   police one down (`standDown`: it sees nothing and flies home), so there is one light in the sky.
+  Drawn (`GameRenderer.drawBeam`, the police one's or an army one's that is up): one unshadowed pooled `SpotLight`
+  (warm white, soft penumbra, its cone sized to `HELI_LIGHT_RADIUS` x `BEAM_POOL_EDGE`, a slight flicker) lights
+  whatever is in the pool; the shaft is analytic volume (`heliBeam.ts` `BEAM_GLSL`: ray against the cone, 10 samples
+  of a soft flat-topped profile, brightest by the lamp, drifting dust noise, lit rain drops, forward scattering, the
+  lamp's glare while it points at you and has a clear line (`skyLineClear`)); thickness by night / fog / rain
+  (`heliBeamLook.ts`, pure + `tests/heliBeamLook.test.ts`). Ultra sums it in the light pass, cut at the scene depth
+  (no mesh, no program: soft where it meets things, the view itself lit from inside the beam); High / Low draw it
+  on a cone mesh (one small program, `heliBeam`; front faces from outside, back faces with no depth test from inside).
 - Chase tuning: `tests/helpers/chaseBot.ts` drives a bot getaway in a full Simulation and measures sightings, tail
   time, gap, stuck/crashing police, spawns in view, injuries by cause, escapes, pedestrians hit by police (by star,
   needs `civilians`), police-police / police-civilian bumps, pile-ups behind you, roles and heli sight without LOS.

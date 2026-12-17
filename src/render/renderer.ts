@@ -59,6 +59,9 @@ import { gpuTally } from './gpuTally';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
 import { buildHeliHD } from './vehicleSpecialHD';
+import { beamMesh, beamUniforms } from './heliBeam';
+import { BEAM_COLOR, BEAM_LOCKED, beamDensity, beamFacing, beamFlicker, beamTan, insideBeam } from './heliBeamLook';
+import { HELI_LIGHT_RADIUS, skyLineClear, type Helicopter } from '../ai/heli';
 import { prof } from './frameProfiler';
 import { objectProgramKey, programReport, shaderWatch, type ProgramObjectLike } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
@@ -143,6 +146,16 @@ export class GameRenderer {
   private milHeliViews: { root: THREE.Group; rotor: THREE.Mesh }[] = [];
   private spot: THREE.SpotLight;
   private spotCone: THREE.Mesh;
+  /** The searchlight shaft's uniforms (heliBeam.ts; Ultra's light pass shares them). */
+  private beamU = beamUniforms();
+  private beamLamp = new THREE.Vector3();
+  private beamTo = new THREE.Vector3();
+  private beamUp = new THREE.Vector3();
+  private beamDir = new THREE.Vector3();
+  /** The lamp's glare, eased (0..1). */
+  private beamGlare = 0;
+  /** Dev (console): scale the searchlight's pool, shaft and glare (`game.view.beamTune.shaft = 2`). */
+  beamTune = { pool: 1, shaft: 1, glare: 1 };
   private pickups = new Map<number, THREE.Object3D>();
   /** CCTV: `broke` is when it was broken (renderer time; -1 working, -100 broken before we saw it). */
   private cams: { group: THREE.Group; led: THREE.Mesh; cone: THREE.Mesh; cable: THREE.Mesh; y: number; broke: number }[] = [];
@@ -545,10 +558,15 @@ export class GameRenderer {
     this.heli.add(beacon);
     this.heli.visible = false;
     this.scene.add(this.heli);
-    this.spot = new THREE.SpotLight(0xe8f4ff, 0, 160, 0.22, 0.4, 1.2);
+    // The searchlight: a real spot light for the pool (on whatever it hits) and the shaft of lit air
+    // (heliBeam.ts: Ultra sums it in the post chain's light pass, cut at the scene depth; High / Low
+    // draw it on a cone mesh). The light stays in the scene at intensity 0 when there is no helicopter.
+    this.spot = new THREE.SpotLight(0xfff2dc, 0, 400, 0.22, 0.65, 1.2);
     this.scene.add(this.spot, this.spot.target);
-    this.spotCone = new THREE.Mesh(new THREE.ConeGeometry(1, 1, 24, 1, true).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, toneMapped: false }));
-    this.scene.add(this.spotCone);
+    this.spotCone = beamMesh(this.beamU);
+    this.spotCone.visible = false;
+    // (Ultra has no mesh: the light pass draws the shaft)
+    if (!this.ultra) this.scene.add(this.spotCone);
     if (this.ultra || this.highHD) {
       // Ultra and desktop High: a detailed helicopter (its tail fan follows the rotor, the searchlight follows the beam).
       this.scene.remove(this.heli);
@@ -616,6 +634,7 @@ export class GameRenderer {
       this.cine = new UltraPipeline(this.renderer, this.scene, this.camera, budget.msaa, () => [
         this.sky.dome, this.spotCone, this.searchRing, this.jobBeam, this.flares, this.effects.group, this.rainFx.group, ...this.cams.map((c) => c.cone),
       ], { safeFormats: budget.safeFormats, skip: boot?.skips ?? [] });
+      this.cine.shareBeam(this.beamU);
     }
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -721,6 +740,8 @@ export class GameRenderer {
       for (const sp of effectSprites()) g.add(sp);
       // Kept, never disposed: disposing the materials would free the programs again.
       this.renderer.compile(g, this.camera, this.scene);
+      // the searchlight's shaft (hidden until a helicopter is up)
+      this.renderer.compile(objectList([this.spotCone]), this.camera, this.scene);
     } catch (err) {
       console.warn('precompile (low sprites)', err);
     }
@@ -1795,6 +1816,7 @@ export class GameRenderer {
     this.drawPeople();
     this.drawHeli();
     this.drawMilHelis();
+    this.pickBeam();
     this.drawPickups();
     this.drawCameras();
     this.effects.update(sim, frameDt, this.camera.position, this.sky.night);
@@ -2105,8 +2127,6 @@ export class GameRenderer {
   private seenV = new Set<number>();
   private seenP = new Set<number>();
   private focusV = new THREE.Vector3();
-  private heliFrom = new THREE.Vector3();
-  private heliTo = new THREE.Vector3();
   private projV = new THREE.Vector3();
   private tmpR = new THREE.Matrix4();
   private tmpT = new THREE.Matrix4();
@@ -3067,11 +3087,7 @@ export class GameRenderer {
   private drawHeli(): void {
     const h = this.sim.heli;
     this.heli.visible = !!h;
-    if (!h) {
-      this.spot.intensity = 0;
-      this.spotCone.visible = false;
-      return;
-    }
+    if (!h) return;
     // Shot down: nose-down and spinning as it falls (the sim's heading spins), then the wreck where
     // the sim put it (sim.heli.y: the roof or street it hit), settled on its belly with a list, the
     // rotor gone, the paint burnt; it burns and smoulders while it's there (effects.ts / fxHD.ts).
@@ -3089,20 +3105,93 @@ export class GameRenderer {
     this.heli.rotation.set(h.alive ? 0.1 : wreck ? 0.12 : 0.45, h.heading, wreck ? 0.32 : 0);
     if (!wreck) this.heliRotor.rotation.y = h.rotor;
     this.heliRotor.visible = !wreck;
-    const on = h.alive;
-    this.spot.intensity = on ? 3000 : 0;
-    this.spot.position.set(h.x, h.y - 1.5, h.z);
-    this.spot.target.position.set(h.lightX, 0, h.lightZ);
-    this.spotCone.visible = on;
-    if (on) {
-      const from = this.heliFrom.set(h.x, h.y - 1.5, h.z);
-      const to = this.heliTo.set(h.lightX, 0, h.lightZ);
-      const len = from.distanceTo(to);
-      this.spotCone.position.copy(from);
-      this.spotCone.scale.set(15, len, 15);
-      this.spotCone.lookAt(to);
-      this.spotCone.rotateX(-Math.PI / 2);
-      (this.spotCone.material as THREE.MeshBasicMaterial).color.setHex(h.seesPlayer ? 0xff8090 : 0xcfe8ff);
+  }
+
+  /** The one searchlight in the sky: the police helicopter's, else an army one's that is up. */
+  private pickBeam(): void {
+    const h = this.sim.heli;
+    if (h && h.alive) return this.drawBeam(h, this.heli, this.ultra || this.highHD);
+    const list = this.sim.milHelis;
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (m && m.alive && !m.parked) return this.drawBeam(m, this.milHeliViews[i]?.root ?? null, false);
+    }
+    this.drawBeam(null, null, false);
+  }
+
+  /**
+   * The searchlight of the helicopter that has one on (the police one, else an army one up in the air):
+   * the lamp's gimbal, the spot light's pool and the shaft (heliBeam.ts).
+   */
+  private drawBeam(h: Helicopter | null, body: THREE.Object3D | null, hd: boolean): void {
+    const u = this.beamU;
+    if (!h) {
+      this.spot.intensity = 0;
+      this.spotCone.visible = false;
+      u.uBmOn.value = 0;
+      this.beamGlare = 0;
+      return;
+    }
+    const city = this.sim.city;
+    // The lamp: under the nose of the detailed airframe (its gimbal), else under the belly.
+    const lamp = this.beamLamp;
+    if (body) {
+      body.updateMatrixWorld();
+      if (hd) lamp.set(-0.42, -0.9, 1.45);
+      else lamp.set(0, -1.6, 0.4);
+      body.localToWorld(lamp);
+    } else lamp.set(h.x, h.y - 1.5, h.z);
+    // The pool: on the roof the light is on, else the ground.
+    const roof = city.roofAt(h.lightX, h.lightZ);
+    const floorY = roof > -Infinity && roof < lamp.y - 2 ? roof : city.groundHeight(h.lightX, h.lightZ);
+    const to = this.beamTo.set(h.lightX, floorY, h.lightZ);
+    const len = Math.max(1, lamp.distanceTo(to));
+    const tan = beamTan(HELI_LIGHT_RADIUS, len);
+    const t = this.elapsed;
+    const flick = beamFlicker(t);
+    // Spot light: the cone's edge, soft over most of its width; brighter in thick air (it scatters
+    // more of itself back off the haze as well), a slow breath as the airframe sways.
+    this.spot.position.copy(lamp);
+    this.spot.target.position.copy(to);
+    this.spot.angle = Math.atan(tan);
+    this.spot.penumbra = 0.7;
+    this.spot.intensity = 2600 * flick * this.beamTune.pool;
+    // The shaft.
+    const ax = to.x - lamp.x, ay = to.y - lamp.y, az = to.z - lamp.z;
+    const il = 1 / len;
+    u.uBmOn.value = 1;
+    u.uBmApex.value.copy(lamp);
+    u.uBmAxis.value.set(ax * il, ay * il, az * il);
+    u.uBmTan.value = tan;
+    // (a little past the pool: a slanted beam's far edge reaches the ground further on; the floor ends it)
+    u.uBmLen.value = len * 1.6;
+    u.uBmFloor.value = this.ultra ? -1e4 : floorY - 0.2;
+    u.uBmTime.value = t % 1000;
+    const wx = this.sim.weather;
+    u.uBmRain.value = wx.kind === 'rain' ? Math.min(1, wx.intensity) : 0;
+    const c = h.seesPlayer ? BEAM_LOCKED : BEAM_COLOR;
+    u.uBmColor.value.setRGB(c[0], c[1], c[2]);
+    u.uBmGain.value = beamDensity(this.sky.night, wx.kind, wx.intensity) * flick * (this.ultra ? 0.1 : 0.12) * this.beamTune.shaft;
+    // The lamp's glare: while it points at the camera and nothing hides it (a sight line from the sky).
+    const cam = this.camera.position;
+    const dx = cam.x - lamp.x, dy = cam.y - lamp.y, dz = cam.z - lamp.z;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    let glare = beamFacing((dx * ax + dy * ay + dz * az) * il / dl, tan);
+    if (glare > 0 && !skyLineClear(city, lamp.x, lamp.y, lamp.z, cam.x, cam.y, cam.z)) glare = 0;
+    this.beamGlare += (glare - this.beamGlare) * Math.min(1, this.frameDt * 8);
+    u.uBmFlare.value = this.beamGlare * (0.35 + 0.65 * this.sky.night) * flick * (this.ultra ? 1 : 0.6) * this.beamTune.glare;
+    // High / Low: the cone mesh covers the shaft (and is drawn from inside when the camera is in it).
+    if (!this.ultra) {
+      const m = this.spotCone;
+      m.visible = true;
+      const reach = len * 1.6;
+      m.position.copy(lamp);
+      m.scale.set(reach * tan, reach, reach * tan);
+      m.quaternion.setFromUnitVectors(this.beamUp.set(0, -1, 0), this.beamDir.set(ax * il, ay * il, az * il));
+      const inside = insideBeam(cam.x, cam.y, cam.z, lamp.x, lamp.y, lamp.z, ax * il, ay * il, az * il, tan * 0.995, reach) && cam.y > floorY - 0.2;
+      const mt = m.material as THREE.ShaderMaterial;
+      mt.uniforms.uBmInside.value = inside ? 1 : 0;
+      mt.depthTest = !inside;
     }
   }
 
