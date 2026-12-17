@@ -941,7 +941,13 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   you drive it on its rails). The cable car stops for anyone waiting beside it (`CABLE_WAIT_SIDE`).
 - `src/world/metro.ts`: one station per district; F at an entrance rides to the next station. Underground
   nobody can see you; police who saw you go down search that entrance and send a car ahead.
-- `src/world/roofs.ts`: fire escapes on low/mid-rise buildings (hold E to climb, release between climbs);
+- `src/world/roofs.ts`: fire escapes on two in three low/mid-rise flat-roofed buildings (hold E to climb, release
+  between climbs). Each is built to its `escapeLook` (hash of the building): landings at every floor, switchback
+  stair flights between them (taller ones) or a caged ladder; at the top a gooseneck over the parapet down a short
+  inner ladder onto a grating, a safety gate or chain, a wall lamp (lit at night) wired over the parapet, a warning
+  plate, a drainpipe, rust streaks (`roofView.ts`, all small parts in one instanced unit-box batch). The solid bits
+  up there (side rails, a hatch, a chair / crates / plants / dish) are roof items laid out by `escapeArrival`
+  (roofProps.ts), never on the step-off point or the lane in from it (`tests/escapeTop.test.ts`);
   roofs are walkable via `city.surfaceAt(x, z, y)`; falling off hurts. Roof props (`roofProps.ts`) are solid on foot,
   stop rounds and hide you from police / witnesses / CCTV (`RoofProps.rayBlock`; thin masts and vents only stop rounds,
   rails neither); a billboard poster is a box from `POSTER_LIFT` up (you walk under it).

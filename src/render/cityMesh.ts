@@ -606,11 +606,14 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   }
 
   section = 'fireEscapes';
-  // ---- Fire escapes: ladder, a landing every floor, the gooseneck over the parapet (roofView.ts).
+  // ---- Fire escapes: ladder, landings / stair flights / a cage, the gooseneck over the parapet and the arrival on the roof (roofView.ts).
   const roofLayoutList = roofLayouts(city);
-  const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList);
+  const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList, {
+    glow: hd ? nightGlow(uNight, 0.12, 1.4) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+  });
   group.add(escGroup);
-  ranged.push(...rangeItems(escGroup, 450));
+  // (the small parts carry their own, shorter range)
+  for (const c of escGroup.children) ranged.push(rangeItem(c, (c.userData.range as number | undefined) ?? 450));
   // Low / High: the roof dressing as plain boxes (Ultra's buildingDetail draws the same layout in detail).
   if (!hd) group.add(buildRoofsLite(city, roofLayoutList));
 
