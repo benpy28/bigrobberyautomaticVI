@@ -12,6 +12,7 @@ import { coastGLSL } from '../world/coast';
 import type { WaterLampUniforms } from './water';
 
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
+import { SHORE_BAND, shoreContours } from '../world/lakeShore';
 import { WALL } from '../world/interiors';
 import { cutGround, type WaterCut } from './terrainCut';
 import { shelfHeight } from './rainFloor';
@@ -118,7 +119,7 @@ export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: Groun
       const w = city.waterAt(pos.getX(i), pos.getZ(i));
       if (w) {
         wet[i] = 1;
-        bed[i] = w.level - WATER_BED;
+        bed[i] = w.kind === 'lake' ? Infinity : w.level - WATER_BED; // (a lake's bed is the terrain already)
       }
     }
     const row = nx + 1;
@@ -136,6 +137,47 @@ export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: Groun
   }
   const grid: GroundGrid = { minX, minZ, cellX: W / nx, cellZ: D / nz, nx, nz, heights };
   geo.computeVertexNormals();
+  // A lake's grid vertex just off the shore is drawn no deeper than keeps every grid edge from it to the
+  // bank above the water on the dry side of the shoreline (the drawn bank never dips under the water's
+  // edge: the water would hang in the air there), and a hand under the surface (no flicker against it).
+  // The cut then pins the outline to the waterline and lays the bank and the shelf on the terrain
+  // between the grid lines (terrainCut.ts WaterCut.shore / contours).
+  if (city.shoreFields.length) {
+    const row = nx + 1;
+    const raise: number[] = [];
+    for (let iz = 0, i = 0; iz <= nz; iz++) {
+      for (let ix = 0; ix <= nx; ix++, i++) {
+        const x = pos.getX(i);
+        const z = pos.getZ(i);
+        if (!city.shoreFieldAt(x, z)) continue;
+        const w = city.waterAt(x, z);
+        if (!w || w.kind !== 'lake') continue;
+        let h = pos.getY(i);
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+          const jx = ix + dx;
+          const jz = iz + dz;
+          if ((!dx && !dz) || jx < 0 || jz < 0 || jx > nx || jz > nz) continue;
+          const j = jx + jz * row;
+          const ax = pos.getX(j);
+          const az = pos.getZ(j);
+          if (city.waterAt(ax, az)) continue;
+          // Where the edge leaves the water.
+          let lo = 0;
+          let hi = 1;
+          for (let k = 0; k < 12; k++) {
+            const m = (lo + hi) / 2;
+            if (city.waterAt(x + (ax - x) * m, z + (az - z) * m) === w) lo = m;
+            else hi = m;
+          }
+          const t = (lo + hi) / 2;
+          if (t > 0.999) continue;
+          h = Math.max(h, w.level - (pos.getY(j) - w.level) * (t / (1 - t)));
+        }
+        raise.push(i, Math.min(h, w.level - 0.12));
+      }
+    }
+    for (let k = 0; k < raise.length; k += 2) pos.setY(raise[k], raise[k + 1]);
+  }
   // Canals, the river and lakes: a channel under the water, cut along each one's exact outline (bridges
   // are drawn as decks). Then keep the ground under building floors: triangles reaching into a room are
   // split along its walls and the inside lowered (lowering only the grid vertices left slopes rising
@@ -156,6 +198,22 @@ export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: Groun
       ],
       waterCuts(city),
     );
+    // The lakes' banks: normals from the terrain's own slope (the grid's were smoothed over the bank,
+    // and the points split in along it took the flat triangle's).
+    if (city.shoreFields.length) {
+      const P = cut.position;
+      const Nn = cut.normal;
+      for (let i = 0; i < P.length; i += 3) {
+        const x = P[i];
+        const z = P[i + 2];
+        if (!city.shoreFieldAt(x, z) || city.buildingAt(x, z) >= 0) continue;
+        const g = city.gradient(x, z);
+        const l = Math.hypot(g.gx, 1, g.gz);
+        Nn[i] = -g.gx / l;
+        Nn[i + 1] = 1 / l;
+        Nn[i + 2] = -g.gz / l;
+      }
+    }
     geo.setAttribute('position', new THREE.BufferAttribute(cut.position, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(cut.normal, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(cut.uv, 2));
@@ -169,9 +227,20 @@ export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: Groun
 /** How far under the water's surface the ground is cut (the channel / lake bed, m). */
 export const WATER_BED = 1.4;
 
-/** Every body of water as the ground cut takes it: its exact outline and its bed. */
+/**
+ * Every body of water as the ground cut takes it: its exact outline and its bed. Canals and the river
+ * are a channel cut WATER_BED down behind their quay walls; the lakes and ponds keep the terrain, whose
+ * banks already fall to the water and whose bed shelves away under it (lakeShore.ts), pinned to the
+ * waterline along the outline.
+ */
 export function waterCuts(city: City): WaterCut[] {
-  return city.water.map((w) => ({ rings: [w.shape.outer, ...(w.shape.holes ?? [])], below: w.level - WATER_BED }));
+  const height = (x: number, z: number) => city.terrain(x, z);
+  return city.water.map((w) => {
+    const f = city.shoreFields.find((q) => q.rings[0]?.pts === w.shape.outer);
+    return w.kind === 'lake'
+      ? { rings: [w.shape.outer, ...(w.shape.holes ?? [])], below: w.level, shore: w.level, contours: f ? shoreContours(f) : undefined, height }
+      : { rings: [w.shape.outer, ...(w.shape.holes ?? [])], below: w.level - WATER_BED };
+  });
 }
 
 /**
@@ -335,6 +404,10 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
       g.stroke();
     }
   }
+  for (const f of city.shoreFields) {
+    const q = f.inner;
+    if (f.lawn) rect(q.minX, q.minZ, q.maxX, q.maxZ, GRASS);
+  }
   for (const a of city.closedAreas()) {
     const b = a.box;
     if (a.kind === 'plaza') rect(b.minX, b.minZ, b.maxX, b.maxZ, PAVED);
@@ -362,12 +435,13 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
     poly(w.shape.outer, w.shape.holes);
     g.fill('evenodd');
   }
-  // Islands are grass; shore paths gravel.
+  // Islands are grass; the lakes' waterline mud / sand / pebbles; shore paths gravel.
   g.fillStyle = GRASS;
   for (const w of city.water) for (const h of w.shape.holes ?? []) {
     poly(h);
     g.fill();
   }
+  paintShores(g, city, (x) => (x - minX) * sx, (z) => (z - minZ) * sz, sx, true);
   g.strokeStyle = DIRT;
   g.lineWidth = 2.6 * sx;
   for (const ring of city.lakePaths) {
@@ -492,6 +566,11 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       g.closePath();
     }
   };
+  // A pond's block is lawn down to the water inside its pavement.
+  for (const f of city.shoreFields) {
+    const q = f.inner;
+    if (f.lawn) rect(q.minX, q.minZ, q.maxX, q.maxZ, '#5a9a4a');
+  }
   for (const w of city.water) {
     g.fillStyle = '#4d4a3c';
     poly(w.shape.outer, w.shape.holes);
@@ -502,6 +581,7 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       g.fill();
     }
   }
+  paintShores(g, city, X, Z, sx, false);
   g.strokeStyle = '#cbbf9a';
   g.lineWidth = 2.6 * sx;
   for (const ring of city.lakePaths) {
@@ -595,4 +675,45 @@ function canvasTexture(c: HTMLCanvasElement, free: boolean): THREE.CanvasTexture
   t.anisotropy = 8;
   if (free) t.onUpdate = shrinkCanvasOnUpload;
   return t;
+}
+
+/**
+ * The lakes' and ponds' waterline (lakeShore.ts): a band of sand on the beaches, pebbles and mud on the
+ * banks, half on the bank and half under the shallows, and bare earth showing on the steepest banks.
+ * `mask`: the Ultra surface mask (all of it dirt), else the colour canvas.
+ */
+function paintShores(g: CanvasRenderingContext2D, city: City, X: (x: number) => number, Z: (z: number) => number, s: number, mask: boolean): void {
+  g.lineCap = 'round';
+  for (const f of city.shoreFields) {
+    for (const r of f.rings) {
+      const P = r.pts;
+      // Bare earth down the steep banks (wide, faint).
+      for (let i = 0; i < P.length; i++) {
+        const st = (r.steep[i] + r.steep[(i + 1) % P.length]) / 2;
+        if (st < 0.62) continue;
+        const a = P[i];
+        const b = P[(i + 1) % P.length];
+        g.strokeStyle = mask ? '#000000' : `rgba(104,88,62,${(0.2 + 0.4 * (st - 0.62)).toFixed(3)})`;
+        g.lineWidth = Math.max(1, (mask ? 0.5 : 0.9) * r.width[i] * s);
+        if (mask && st < 0.8) continue;
+        g.beginPath();
+        g.moveTo(X(a.x), Z(a.z));
+        g.lineTo(X(b.x), Z(b.z));
+        g.stroke();
+      }
+      // The waterline band.
+      for (let i = 0; i < P.length; i++) {
+        const a = P[i];
+        const b = P[(i + 1) % P.length];
+        const st = (r.steep[i] + r.steep[(i + 1) % P.length]) / 2;
+        g.strokeStyle = mask ? '#000000' : st < 0.35 ? '#cdbb8e' : st < 0.6 ? '#8c8068' : '#5f5140';
+        g.lineWidth = Math.max(1, 2 * SHORE_BAND * s);
+        g.beginPath();
+        g.moveTo(X(a.x), Z(a.z));
+        g.lineTo(X(b.x), Z(b.z));
+        g.stroke();
+      }
+    }
+  }
+  g.lineCap = 'butt';
 }

@@ -217,7 +217,8 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     bridges), Westgate (London-inspired: brick terraces, the River Wend, the clock tower, the army base in
     the south-west corner), Palm Crest (Beverly Hills-inspired: villas on lawns with pools and hedges,
     hills, two lakes); the docks and the Wharf stretch along the coast. Water (`city.water`) sits
-    `WATER_DROP` below the street behind 0.6 m quay walls; `waterLevelAt` / `waterAt` / `isBridge`.
+    `WATER_DROP` below the street behind 0.6 m quay walls (canals, the river, the docks; lakes and ponds have
+    natural banks, below); `waterLevelAt` / `waterAt` / `isBridge`.
     Hardcoded road indices for the core are offset by 16 (x) and 8 (z); pick random spawn nodes from a
     ring near the player (`nodesNear`), never from the whole map.
     Not a uniform grid: block depths vary outside the core (`GAPS_X` / `GAPS_Z`, the core keeps 60 m).
@@ -235,6 +236,15 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     the water meshes all use it (`src/world/shapes.ts`: `blob`, `inShape`, `edgePieces`). The ground mesh is cut along
     every outline (`terrainCut.ts` `cutGround`, `tests/groundWater.test.ts`): the bank is the terrain right to the
     edge, the bed `WATER_BED` under the surface, and the quay wall (`cityMesh.ts` `quayBox`) covers the step.
+    **Lakes and ponds have no walls** (`src/world/lakeShore.ts`, pure, `tests/lakeShore.test.ts`): Mirror Lake, Crest
+    Reservoir, Founders Pond and Crest Lake carve a bank into `city.terrain()` itself (a `ShoreField` per lake: 2 m
+    grid of signed distance, bank width, steepness): the park slopes down to the waterline (width by the drop and a
+    seeded steepness round the ring, at most `BANK_MAX_SLOPE`; `fitShore` pulls the outline in where the bank would
+    not fit in the park, keeping the drop) and a shelf runs under the water to `BED_MAX`. So walking, cars, props,
+    the camera clamp and rain all follow it; lake water shallower than `WADE_DEPTH` is wading, you walk out anywhere
+    (`city.onBank`, `lakeOnLine` keeps AI shortcuts off the water). The ground mesh pins the cut to the waterline and
+    to `shoreContours` (bank / shelf lines at the terrain), sand / pebbles / mud band (`shoreBand`), reeds and rocks
+    in the deck batch: no new draws or programs.
     Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
@@ -400,6 +410,18 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
 11. Low-heat crimes: `trespass` (2 s in someone else's flat, where someone is sometimes home, or an office /
    warehouse with a gun out or while wanted; shops, diners, clubs are public), `burglary` (a flat's safe; your
    own safe gives nothing), `vandalism` (shooting out CCTV or a parked car's windows).
+12. **Recognised fugitive** (`src/ai/fugitive.ts`, `sim.stepFugitive`, `tests/fugitive.test.ts`): while you're wanted,
+   ordinary civilians and clerks who SEE you (the witness cone + LOS, `streetSight`, smoke, the disguise's 1.7x)
+   know you: within `RECOGNISE_RANGE` by stars (1-2: 6-8 m and only with a description, never while `anonymous`;
+   3-4: 18-22 m; 5-6: 30-34 m), in the same building from any facing at `ROOM_RANGE` (20 m; 9 at 1-2) and quicker
+   (`recogniseTime`). Once per person per wanted spell (`PedState.knowsYou`; scanned every 0.25 s, sight test only
+   in range), reaction by hashed roll (`fugitiveReaction`, no Rng draw): most run (outdoors to a doorway; indoors out
+   of the door, or if you block it cower / back off to the far corner), timid ones cower, clerks cower at the
+   counter, a wildcard may stand and say so, an armed brave one may step in ONLY through the hero rules. 45%
+   (`SIGHTING_CALL_CHANCE`) of those who get away phone in a **sighting** (`detection.sighted`, at most 2 at once):
+   like a witness call (once out of your sight, 4-7.5 s, dropped if killed or intimidated), but NOT a crime:
+   `applySighting` moves the search area (and direction) to where you were seen; no heat, stars, news or live fix;
+   nothing at 0 stars or with a live fix on.
 
 ## Police response
 
@@ -615,6 +637,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   Armed bystanders who step in against you (`src/ai/heroes.ts`, `tests/heroes.test.ts`): only ordinary civilians who
   saw it (no gangs, clerks, soldiers), each decides once per `HERO_REROLL` s, at most `HERO_MAX` (2) at a time, and
   nobody opens fire on your vehicle above `HERO_MAX_TARGET_SPEED` (they dive clear).
+  Provoked (G) while you're wanted or notorious (`provoke` in dialogue.ts): most ordinary people back off and run;
+  the hot-tempered and brave square up or pull a gun (`provokeFightChance`: ~11% overall, at most 45%), but that is
+  a have-a-go hero too: with `HERO_MAX` already fighting you (`TalkContext.heroFull`) they run instead.
 - Knocked down (`PedState.down`, `knockDownPed` / `stepDownPed` in `peds.ts`): blasts, a hard punch, a car
   over `PED_KNOCKDOWN_SPEED`, thrown props; they slide, lie there (25 s if badly hurt) and get up to flee.
   A car nudging someone hurts them once a second at most (`pedRunOverAt`), one charge per 6 s.
@@ -908,6 +933,18 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 - **The picker** (`lines/pick.ts`, `tests/linePicker.test.ts`): filters sets by `When` (the more specific a set, the
   likelier; wildcard-job sets win for a wildcard), never repeats a text within `REPEAT_WINDOW` (16 min; one slot per
   distinct text, else the least recently used), fills tokens. Its own Rng stream (`city.seed ^ TALK_SEED`).
+- **Better lines a bit more often** (`lines/quality.ts`, tested in `linePicker` / `lineBanks`): every line and
+  conversation has a score: hand-picked standouts (`lines/standout.ts`, exact texts / opening turns: `GOLD` 2.6),
+  hand-tagged sets (`tier: 'good'` on a `LineSet` / `Exchange`: at least `GOOD` 1.8), else `autoScore` (0.6-2: filler
+  of <= 3 words low; a turn in the line (2-3 sentences), a named detail, a wildcard's set, a set fitted to the moment
+  higher). The picker weighs x score^`bias`: `QUALITY_BIAS` 0.6 (gold ~1.8x, filler ~0.75x), `QUALITY_BIAS_START` 1.4 at
+  the session start; never exclusive, the no-repeat window still holds. Session start (`TalkRun.boost()`,
+  `sessionBoost`: full for `SESSION_FULL` 120 s of game time from the runner's start, smoothstep to 0 at
+  `SESSION_FADE_END` 300 s): ambient gaps x(1 - `START_GAP_CUT` 0.4), first ambient line at 7 s (else 12),
+  approaches / NPC-to-NPC talk x1.6, a local character nearby asked first, the wildcard topic +0.25. REACT / PERSON /
+  KEY gaps and `sim.quiet` unchanged. `TalkRun.rig = false` (static, read at construction) turns it all off for a
+  before / after: `TALK_START=6 npx vitest run tests/talkstart.measure.test.ts --silent=false` (`tests/helpers/talkWalk.ts`).
+  New standouts: add the exact text to `standout.ts` (the test fails on one that isn't in the banks).
 - **The talk runner** (`src/game/talkRun.ts`, `sim.talk`, `tests/talk.test.ts`): T / G (`talkTo` / `provoke` take a
   `say(key, fallback)`; youProvoke filters describe the person provoked) and the ad-hoc lines (carjacks, road rage,
   mugging, runners' handlers, fence, race meet, bus driver, clerk thanks, arrest) go through bank keys, with the old

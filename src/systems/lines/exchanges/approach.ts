@@ -139,6 +139,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'preacher' },
+    tier: 'good',
     lines: [
       "Brother, have you thought about where you're going? I don't mean this afternoon.",
       "The end is coming, friend. Not today. But soon. Have a leaflet.",
@@ -150,6 +151,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'unhoused' },
+    tier: 'good',
     lines: [
       "Got any change, friend? Anything helps. Even buttons. I'm collecting buttons.",
       "Spare a dollar? I'm not going to lie, it's for a sandwich and a can of something.",
@@ -161,6 +163,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'conspiracy' },
+    tier: 'good',
     lines: [
       "Psst. You ever notice the pigeons only land on the government buildings? Think about it.",
       "They put something in the tap water. That's why everyone's so calm. Not you, though. You're awake.",
@@ -170,6 +173,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'busker' },
+    tier: 'good',
     lines: [
       "Any requests? I know three songs and one of them's really good.",
       "Hey, you look like a music lover. A dollar for a song? Two dollars and I'll stop.",
@@ -177,6 +181,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'influencer' },
+    tier: 'good',
     lines: [
       "Hi! Sorry! Could you be in the background of my video? Just walk past looking mysterious.",
       "Oh my god, your vibe is amazing. Can I tag you? What's your handle?",
@@ -184,6 +189,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'artist' },
+    tier: 'good',
     lines: [
       "Can I sketch you? Just stand there. Look moody. Yes, like that. Perfect.",
       "You've got an interesting face. I mean that as a compliment. Mostly.",
@@ -198,6 +204,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'parent' },
+    tier: 'good',
     lines: [
       "Sorry, have you seen a little boy in a dinosaur jumper? He was right here a second ago.",
       "Excuse me, is there a playground near here? This one is going to explode if he doesn't run around.",
@@ -211,6 +218,7 @@ export const APPROACH_YOU: LineSet[] = [
   },
   {
     when: { job: 'dogwalker' },
+    tier: 'good',
     lines: [
       "Sorry, he just wants to say hello. He likes you. He likes everyone, he's useless.",
       "Can you hold this lead for a second? I need to pick something up. You know what.",

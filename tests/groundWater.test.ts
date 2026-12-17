@@ -117,7 +117,7 @@ describe.each([1337, 1])('the city ground (seed %i)', (seed) => {
     surf = new Surface({ P: geo.attributes.position.array as Float32Array, I: geo.index!.array as Uint32Array });
   });
 
-  it('every body of water sits below its banks: the drawn bank at the outline is the terrain, the bed under the water', () => {
+  it('every body of water sits below its banks: the drawn bank at a quay is the terrain, the bed under the water; a lake shore runs into it', () => {
     const bad: string[] = [];
     let checked = 0;
     for (const w of city.water) {
@@ -140,7 +140,13 @@ describe.each([1337, 1])('the city ground (seed %i)', (seed) => {
               const y = surf.at(px, pz);
               if (y === null || city.buildingAt(px, pz) >= 0) continue;
               checked++;
-              if (here) {
+              if (w.kind === 'lake') {
+                // A natural shore (no quay): the ground runs through the waterline with no step, the shelf a
+                // little below it, the bank a little above (never a dip under the water's edge: the water would
+                // hang in the air there; the 4 m grid leaves the bank a little steep right at the water).
+                if (here ? y > w.level + 0.01 || y < w.level - 0.6 : y < w.level - 0.06 || y > w.level + 0.6 || y > city.terrain(px, pz) + 0.45)
+                  bad.push(`${w.name} ${here ? 'shelf' : 'bank'} ${(y - w.level).toFixed(2)} at ${px.toFixed(1)},${pz.toFixed(1)}`);
+              } else if (here) {
                 if (y > w.level - WATER_BED + 0.01) bad.push(`${w.name} bed ${(y - w.level).toFixed(2)} at ${px.toFixed(1)},${pz.toFixed(1)}`);
               } else if (px < city.coastX(pz) - 10) {
                 // (the shore shelf under the bay starts 6 m inland of the coast: sampled on the 4 m grid)

@@ -118,6 +118,20 @@ export interface WaterCut {
   rings: readonly (readonly { x: number; z: number }[])[];
   /** The ground inside the outline is kept at or below this height (the channel / lake bed). */
   below: number;
+  /**
+   * A natural shore (lakes and ponds: no quay wall): the ground mesh is pinned to this height (the
+   * waterline) along the outline, on both sides, so the bank runs into the water with no step. The
+   * terrain itself falls to the water there (lakeShore.ts); without it the outline is a step down to
+   * the bed, hidden behind a quay wall.
+   */
+  shore?: number;
+  /**
+   * Natural shores: lines across the bank and the shallows (offsets of the outline) the ground is also
+   * split along, each new point there lifted to `height` (the real terrain), so the 4 m grid follows
+   * the bank's profile instead of cutting straight across it.
+   */
+  contours?: readonly (readonly { x: number; z: number }[])[];
+  height?: (x: number, z: number) => number;
 }
 
 /** Even-odd test over every ring (outer + islands): inside the water. */
@@ -199,19 +213,23 @@ export function cutGround(mesh: CutMesh, rooms: readonly Room[], waters: readonl
   const segs: number[] = [];
   const segGrid = new Map<number, number[]>();
   const boxes = waters.map(() => ({ minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity }));
+  // (a contour's segments are stored with -(water + 1): they only split, they bound nothing)
   waters.forEach((w, wi) => {
     const bx = boxes[wi];
-    for (const ring of w.rings) {
+    const lines = w.contours ? [...w.rings.map((r) => ({ r, c: false })), ...w.contours.map((r) => ({ r, c: true }))] : w.rings.map((r) => ({ r, c: false }));
+    for (const { r: ring, c: contour } of lines) {
       for (let i = 0; i < ring.length; i++) {
         const a = ring[i];
         const b = ring[(i + 1) % ring.length];
-        bx.minX = Math.min(bx.minX, a.x);
-        bx.maxX = Math.max(bx.maxX, a.x);
-        bx.minZ = Math.min(bx.minZ, a.z);
-        bx.maxZ = Math.max(bx.maxZ, a.z);
+        if (!contour) {
+          bx.minX = Math.min(bx.minX, a.x);
+          bx.maxX = Math.max(bx.maxX, a.x);
+          bx.minZ = Math.min(bx.minZ, a.z);
+          bx.maxZ = Math.max(bx.maxZ, a.z);
+        }
         if (Math.hypot(b.x - a.x, b.z - a.z) < 1e-6) continue;
         const s = segs.length / 5;
-        segs.push(wi, a.x, a.z, b.x, b.z);
+        segs.push(contour ? -(wi + 1) : wi, a.x, a.z, b.x, b.z);
         for (let cx = Math.floor(Math.min(a.x, b.x) / WCELL); cx <= Math.floor(Math.max(a.x, b.x) / WCELL); cx++) {
           for (let cz = Math.floor(Math.min(a.z, b.z) / WCELL); cz <= Math.floor(Math.max(a.z, b.z) / WCELL); cz++) {
             const k = key(cx, cz);
@@ -244,6 +262,7 @@ export function cutGround(mesh: CutMesh, rooms: readonly Room[], waters: readonl
     }
     return -1;
   };
+  const hasShore = waters.some((w) => w.shore !== undefined);
   const vertexCount = P.length / 3;
   const extra = Math.max(64, Math.ceil(vertexCount * 0.25));
   const pos = new Grow(new Float32Array(P.length + extra * 3));
@@ -285,11 +304,117 @@ export function cutGround(mesh: CutMesh, rooms: readonly Room[], waters: readonl
     return id;
   };
   // The triangle being cut: its corners (as `vert` made them, un-lowered) and their indices.
+  /** The natural-shore water whose lines cut the current triangle (-1: none). */
+  let natural = -1;
   const corner: V[] = [[], [], []];
   const cornerId = [0, 0, 0];
   const ids: number[] = [];
+  // Is a split point on the outline of a water with a natural shore (one of the segments cutting this triangle)?
+  const shoreAt = (v: V): number | null => {
+    // (on an outline and a contour at once: the waterline)
+    let contour: number | null = null;
+    for (const sIdx of nearSeg) {
+      const o = sIdx * 5;
+      const code = segs[o];
+      const w = waters[code >= 0 ? code : -code - 1];
+      if (w.shore === undefined) continue;
+      const ax = segs[o + 1];
+      const az = segs[o + 2];
+      const ex = segs[o + 3] - ax;
+      const ez = segs[o + 4] - az;
+      const l2 = ex * ex + ez * ez;
+      const t = Math.max(0, Math.min(1, ((v[0] - ax) * ex + (v[2] - az) * ez) / l2));
+      const dx = v[0] - (ax + ex * t);
+      const dz = v[2] - (az + ez * t);
+      if (dx * dx + dz * dz < 1e-8) {
+        if (code >= 0) return w.shore;
+        if (w.height) contour = w.height(v[0], v[2]);
+      }
+    }
+    return contour;
+  };
+  // Which of the triangle's own edges (shared with the next triangle) is a point on (-1: inside)?
+  const edgeOf = (v: V): number => {
+    for (let k = 0; k < 3; k++) {
+      const a = corner[k];
+      const b = corner[(k + 1) % 3];
+      const ex = b[0] - a[0];
+      const ez = b[2] - a[2];
+      if (Math.abs(ex * (v[2] - a[2]) - ez * (v[0] - a[0])) < 1e-6 * Math.hypot(ex, ez)) return k;
+    }
+    return -1;
+  };
+  // A point on edge k that no shore line pins: between the points along that edge both triangles have
+  // (its corners as drawn, and where shore lines really cross it, at their pinned heights), in a straight
+  // line, which is what the next triangle draws there if it isn't split at this point.
+  const alongEdge = (v: V, k: number): number => {
+    const a = corner[k];
+    const b = corner[(k + 1) % 3];
+    const ex = b[0] - a[0];
+    const ez = b[2] - a[2];
+    const l2 = ex * ex + ez * ez;
+    const t = ((v[0] - a[0]) * ex + (v[2] - a[2]) * ez) / l2;
+    let t0 = 0;
+    let y0 = pos.a[cornerId[k] * 3 + 1];
+    let t1 = 1;
+    let y1 = pos.a[cornerId[(k + 1) % 3] * 3 + 1];
+    for (const sIdx of nearSeg) {
+      const o = sIdx * 5;
+      const code = segs[o];
+      const w = waters[code >= 0 ? code : -code - 1];
+      if (w.shore === undefined) continue;
+      const sx = segs[o + 1];
+      const sz = segs[o + 2];
+      const dx = segs[o + 3] - sx;
+      const dz = segs[o + 4] - sz;
+      const den = ex * dz - ez * dx;
+      const take = (u: number) => {
+        if (u <= 0 || u >= 1) return;
+        const px = a[0] + ex * u;
+        const pz = a[2] + ez * u;
+        const py = shoreAt([px, 0, pz]);
+        if (py === null) return;
+        if (u <= t && u > t0) {
+          t0 = u;
+          y0 = py;
+        } else if (u >= t && u < t1) {
+          t1 = u;
+          y1 = py;
+        }
+      };
+      if (Math.abs(den) < 1e-9 * Math.sqrt(l2 * (dx * dx + dz * dz))) {
+        // A shore line lying along the edge: its ends on it are shared points.
+        if (Math.abs(ex * (sz - a[2]) - ez * (sx - a[0])) > 1e-6 * Math.sqrt(l2)) continue;
+        take(((sx - a[0]) * ex + (sz - a[2]) * ez) / l2);
+        take(((sx + dx - a[0]) * ex + (sz + dz - a[2]) * ez) / l2);
+        continue;
+      }
+      const u = ((sx - a[0]) * dz - (sz - a[2]) * dx) / den; // along the edge
+      const r = ((sx - a[0]) * ez - (sz - a[2]) * ex) / den; // along the shore line
+      if (r < -1e-9 || r > 1 + 1e-9) continue;
+      take(u);
+    }
+    return t1 - t0 > 1e-9 ? y0 + ((y1 - y0) * (t - t0)) / (t1 - t0) : y0;
+  };
+  // Near a natural shore: a point on its outline sits at the waterline and one on a contour on the terrain
+  // (the next triangle splits there too); another point inside the triangle takes the real ground (the
+  // bank, or the bed in the water), never through the waterline; one on the triangle's edge stays in line
+  // with the points both triangles share along that edge, so no crack opens.
   const vertexId = (v: V, below: number): number => {
-    const y = Math.min(v[1], below);
+    let y = Math.min(v[1], below);
+    if (natural >= 0) {
+      const pin = shoreAt(v);
+      if (pin !== null) y = pin;
+      else {
+        const k = edgeOf(v);
+        if (k >= 0) y = alongEdge(v, k);
+        else {
+          const w = waters[natural];
+          const h = w.height ? w.height(v[0], v[2]) : y;
+          y = waterOf(v[0], v[2]) === natural ? Math.min(h, w.shore!) : Math.max(h, w.shore!);
+        }
+      }
+    }
     for (let k = 0; k < 3; k++) {
       const c = corner[k];
       if (v === c || (v[0] === c[0] && v[2] === c[2])) {
@@ -380,6 +505,17 @@ export function cutGround(mesh: CutMesh, rooms: readonly Room[], waters: readonl
               nearSeg.push(s);
             }
           }
+        }
+      }
+    }
+    natural = -1;
+    if (hasShore) {
+      for (const sIdx of nearSeg) {
+        const code = segs[sIdx * 5];
+        const wi = code >= 0 ? code : -code - 1;
+        if (waters[wi].shore !== undefined) {
+          natural = wi;
+          break;
         }
       }
     }

@@ -94,11 +94,16 @@ function parkBushes(city: City): FoliageItem[] {
   const rng = new Rng((city.seed * 7919 + 101) >>> 0);
   const palms = city.props.filter((p) => p.kind === 'palm' || p.kind === 'bench');
   // Lawn all round (8 ways: a bush checked only along the axes hung over a lake shore on the diagonal,
-  // its root in the air over the water), with a hand's room to spare for the quay wall at the edge.
+  // its root in the air over the water), with a hand's room to spare (lakes: off the waterline's mud and sand).
   const lawn = (x: number, z: number, r: number) => {
     if (city.groundKind(x, z) !== 'grass') return false;
     const e = r + 0.3;
-    for (let k = 0; k < 8; k++) if (city.groundKind(x + e * DIRS[k * 2], z + e * DIRS[k * 2 + 1]) !== 'grass') return false;
+    for (let k = 0; k < 8; k++) {
+      const px = x + e * DIRS[k * 2];
+      const pz = z + e * DIRS[k * 2 + 1];
+      // (and not on a lake's bank: a bush seated on that slope stood half out of it)
+      if (city.groundKind(px, pz) !== 'grass' || city.onBank(px, pz)) return false;
+    }
     return true;
   };
   const clear = (x: number, z: number, r: number) =>

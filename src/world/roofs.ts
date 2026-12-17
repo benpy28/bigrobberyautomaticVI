@@ -29,12 +29,18 @@ export const ROOF_DECK = 0.66;
 /** Climbing speed, m/s. */
 export const CLIMB_SPEED = 3.2;
 
+/** Roof styles that aren't flat (same list as roofProps' `flatRoofStyle`). */
+const PITCHED = new Set(['victorian', 'pagoda', 'pyramid', 'canalhouse', 'mansion', 'warehouse', 'clocktower']);
+
 export function fireEscapes(city: City): FireEscape[] {
   const out: FireEscape[] = [];
   const used = new Set(city.locations.map((l) => l.building));
-  const PITCHED = new Set(['victorian', 'pagoda', 'pyramid', 'canalhouse', 'mansion', 'warehouse', 'clocktower']);
   city.buildings.forEach((b, i) => {
-    if (used.has(b) || PITCHED.has(b.style) || b.height < 7 || b.height > 24 || i % 3 === 2) return;
+    if (used.has(b) || b.height < 7 || b.height > 24 || i % 3 === 2) return;
+    // Only flat roofs (roofProps' flatRoofStyle): on a gabled / hipped / pitched roof the top of the ladder
+    // left you standing at the wall tops, inside the drawn roof (a black void with the slopes over you).
+    if (PITCHED.has(b.style)) return;
+    // (Two in three flat-roofed buildings get one, so there are about as many ladders as before.)
     const f = b.frame;
     const u = f.width * 0.32; // off to one side of the door
     const ox = f.ox + f.ux * u;
