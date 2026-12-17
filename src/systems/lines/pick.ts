@@ -4,11 +4,15 @@
  * heard lately: every line remembers when it was last used (one Float64Array slot per distinct text),
  * lines used within `REPEAT_WINDOW` game seconds are skipped, and when every fitting line was used
  * lately the least recently used one is taken. A more specific set (more `when` conditions) weighs
- * more, so a nurse's own line beats a generic one more often than not. Tokens are filled at the end.
+ * more, so a nurse's own line beats a generic one more often than not. Each line also has a quality
+ * score (quality.ts: hand-picked, hand-tagged sets, an automatic score) and weighs x score^`bias`
+ * (`QUALITY_BIAS`, raised for the first minutes of a session by the talk runner): the better lines come
+ * up a little more often, never exclusively. Tokens are filled at the end.
  *
  * No allocation per pick except the returned string (and the turn list of a started exchange).
  */
 import type { Rng } from '../../core/rng';
+import { exchangeScore, lineScore, qualityFactor, QUALITY_BIAS } from './quality';
 import type { AgeBand, Bank, CrimeKind, District, Exchange, ExchangeBank, Job, LineSet, Role, Sex, ShopKind, TimeOfDay, Weather, When } from './types';
 
 /** A line is not used again for this long (game seconds) unless nothing else fits. */
@@ -90,11 +94,14 @@ interface Entry {
   wild: boolean;
   /** Memory slot of each line (the same text anywhere shares a slot). */
   ids: Int32Array;
+  /** Quality score of each line (quality.ts). */
+  q: Float32Array;
 }
 interface XEntry {
   ex: Exchange;
   weight: number;
   id: number;
+  q: number;
 }
 
 /** A started NPC-to-NPC exchange: turns by speaker index 0 (a) / 1 (b), tokens filled. */
@@ -109,6 +116,10 @@ export class LinePicker {
   /** Game time each line / exchange was last used (-Infinity: never). */
   private last: Float64Array;
   private readonly slots = new Map<string, number>();
+  /** Lean towards better lines: weight x score^bias (0 = plain specificity weighting). */
+  bias = QUALITY_BIAS;
+  /** Quality score of the last line / exchange handed out (measures, F3). */
+  lastScore = 0;
 
   /**
    * `extra`: more sets under their own keys (e.g. 'passerbyRemark@inCar'), asked for as a second key
@@ -123,12 +134,16 @@ export class LinePicker {
     };
     for (const bank of [...banks, extra]) for (const key of Object.keys(bank)) {
       const list = this.lines.get(key) ?? [];
-      for (const set of bank[key]) if (set.lines.length) list.push({ set, weight: 1 + specificity(set.when), wild: forWild(set.when), ids: Int32Array.from(set.lines, slot) });
+      const context = key.includes('@');
+      for (const set of bank[key]) {
+        if (!set.lines.length) continue;
+        list.push({ set, weight: 1 + specificity(set.when), wild: forWild(set.when), ids: Int32Array.from(set.lines, slot), q: Float32Array.from(set.lines, (t) => lineScore(t, set, context)) });
+      }
       if (list.length) this.lines.set(key, list);
     }
     for (const topic of Object.keys(exchanges)) {
       const list: XEntry[] = [];
-      for (const ex of exchanges[topic]) if (ex.turns.length) list.push({ ex, weight: 1 + specificity(ex.when) + specificity(ex.whenB), id: n++ });
+      for (const ex of exchanges[topic]) if (ex.turns.length) list.push({ ex, weight: 1 + specificity(ex.when) + specificity(ex.whenB), id: n++, q: exchangeScore(ex, topic) });
       if (list.length) this.exchanges.set(topic, list);
     }
     this.last = new Float64Array(n).fill(-Infinity);
@@ -142,6 +157,15 @@ export class LinePicker {
 
   hasTopic(topic: string): boolean {
     return this.exchanges.has(topic);
+  }
+
+  /** Quality score of a line under a key (tests, the F3 / walk measures); undefined if not there. */
+  scoreOf(key: string, text: string): number | undefined {
+    for (const en of this.lines.get(key) ?? []) {
+      const i = en.set.lines.indexOf(text);
+      if (i >= 0) return en.q[i];
+    }
+    return undefined;
   }
 
   /** Distinct lines known (all banks). */
@@ -160,6 +184,7 @@ export class LinePicker {
     if (!l1 && !l2) return null;
     const last = this.last;
     const win = this.window;
+    const bias = this.bias;
     let total = 0;
     let lruT = Infinity;
     let lruE: Entry | null = null;
@@ -173,7 +198,7 @@ export class LinePicker {
         const ids = en.ids;
         for (let i = 0; i < ids.length; i++) {
           const t = last[ids[i]];
-          if (now - t >= win) total += en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight;
+          if (now - t >= win) total += (en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight) * (bias ? qualityFactor(en.q[i], bias) : 1);
           else if (t < lruT) {
             lruT = t;
             lruE = en;
@@ -199,7 +224,7 @@ export class LinePicker {
             if (now - last[ids[i]] < win) continue;
             lastFresh = en;
             lastFreshI = i;
-            x -= en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight;
+            x -= (en.wild && s.job === 'wildcard' ? en.weight * WILD_BOOST : en.weight) * (bias ? qualityFactor(en.q[i], bias) : 1);
             if (x < 0) {
               ce = en;
               ci = i;
@@ -219,6 +244,7 @@ export class LinePicker {
     }
     if (!ce) return null;
     last[ce.ids[ci]] = now;
+    this.lastScore = ce.q[ci];
     return fillTokens(ce.set.lines[ci], s, m, other);
   }
 
@@ -238,7 +264,7 @@ export class LinePicker {
     for (const x of list) {
       const w = way(x);
       if (!w) continue;
-      if (now - last[x.id] >= this.window) total += x.weight;
+      if (now - last[x.id] >= this.window) total += x.weight * (this.bias ? qualityFactor(x.q, this.bias) : 1);
       else if (last[x.id] < lruT) {
         lruT = last[x.id];
         lru = x;
@@ -254,7 +280,7 @@ export class LinePicker {
         if (!w || now - last[x.id] < this.window) continue;
         pick = x;
         swap = w === 2;
-        r -= x.weight;
+        r -= x.weight * (this.bias ? qualityFactor(x.q, this.bias) : 1);
         if (r < 0) break;
       }
     } else if (lru) {
@@ -263,6 +289,7 @@ export class LinePicker {
     }
     if (!pick) return null;
     last[pick.id] = now;
+    this.lastScore = pick.q;
     const sa = swap ? b : a;
     const sb = swap ? a : b;
     return {

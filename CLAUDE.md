@@ -908,6 +908,18 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 - **The picker** (`lines/pick.ts`, `tests/linePicker.test.ts`): filters sets by `When` (the more specific a set, the
   likelier; wildcard-job sets win for a wildcard), never repeats a text within `REPEAT_WINDOW` (16 min; one slot per
   distinct text, else the least recently used), fills tokens. Its own Rng stream (`city.seed ^ TALK_SEED`).
+- **Better lines a bit more often** (`lines/quality.ts`, tested in `linePicker` / `lineBanks`): every line and
+  conversation has a score: hand-picked standouts (`lines/standout.ts`, exact texts / opening turns: `GOLD` 2.6),
+  hand-tagged sets (`tier: 'good'` on a `LineSet` / `Exchange`: at least `GOOD` 1.8), else `autoScore` (0.6-2: filler
+  of <= 3 words low; a turn in the line (2-3 sentences), a named detail, a wildcard's set, a set fitted to the moment
+  higher). The picker weighs x score^`bias`: `QUALITY_BIAS` 0.6 (gold ~1.8x, filler ~0.75x), `QUALITY_BIAS_START` 1.4 at
+  the session start; never exclusive, the no-repeat window still holds. Session start (`TalkRun.boost()`,
+  `sessionBoost`: full for `SESSION_FULL` 120 s of game time from the runner's start, smoothstep to 0 at
+  `SESSION_FADE_END` 300 s): ambient gaps x(1 - `START_GAP_CUT` 0.4), first ambient line at 7 s (else 12),
+  approaches / NPC-to-NPC talk x1.6, a local character nearby asked first, the wildcard topic +0.25. REACT / PERSON /
+  KEY gaps and `sim.quiet` unchanged. `TalkRun.rig = false` (static, read at construction) turns it all off for a
+  before / after: `TALK_START=6 npx vitest run tests/talkstart.measure.test.ts --silent=false` (`tests/helpers/talkWalk.ts`).
+  New standouts: add the exact text to `standout.ts` (the test fails on one that isn't in the banks).
 - **The talk runner** (`src/game/talkRun.ts`, `sim.talk`, `tests/talk.test.ts`): T / G (`talkTo` / `provoke` take a
   `say(key, fallback)`; youProvoke filters describe the person provoked) and the ad-hoc lines (carjacks, road rage,
   mugging, runners' handlers, fence, race meet, bus driver, clerk thanks, arrest) go through bank keys, with the old
