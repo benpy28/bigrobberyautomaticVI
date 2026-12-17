@@ -99,7 +99,12 @@ clear-coat roughness >= ~0.12: smoother sun glints overflow the half-float buffe
 ACES fit + sRGB) because the composer tone-maps everything once more. Glow materials are boosted x3 (`boostGlows`) so
 bloom catches them. The sky is baked into a PMREM reflection map (`updateEnvironment`) for car paint (clear-coat,
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
-Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...), `vehicleHD.ts`
+Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...; cloth in the
+shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
+and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; people in vehicles are
+the same rig, `poseSeat` (`PersonDraw.seat`: seated, pole, lever, at the wheel, car passenger): the cable car's crew
+and riders from `seatedPeople.ts` (pure, tested; the car's baked figures are left out via `setHdRiders`), car and bus
+drivers / front passengers in place of the `seatedHD` figures, which are only hidden), `vehicleHD.ts`
 (extruded car body with wheel arches, glasshouse with tumblehome, pillars, doors, mirrors, lamps, plates, interior,
 spoked wheels; `roundBox` replaces box() for the other body styles; lorries get a flat-faced cab-over cab with a
 grille panel, low lamps, a deep bumper, entry steps, grab handles and mirrors on arms (`lorryCabHD`), heavies twin

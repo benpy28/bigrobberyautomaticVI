@@ -6,7 +6,7 @@
 import { outfitById } from '../systems/outfits';
 import { hasItem } from '../systems/inventory';
 import * as THREE from 'three';
-import { pedFace } from '../core/personTraits';
+import { driverFace, pedFace } from '../core/personTraits';
 import type { Quality } from './quality';
 import type { FallenProp } from '../world/knockdown';
 import { KnockTracker } from './knockPose';
@@ -14,7 +14,7 @@ import { HOLE_BODY, HOLE_GLASS, holeTargets, placeHoleOnSurface } from './carHol
 import { kickHurt, newHurtKick, stepHurtKick } from './hurtKick';
 import { sinkPose } from './boatSink';
 import type { SinkPose } from './boatSink';
-import { SHIRTS } from '../ai/peds';
+import { PANTS, SHIRTS, SKINS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { easeLift, gridHeight, groundLiftNeeded } from '../core/cameraGround';
@@ -58,7 +58,8 @@ import { boot, crumb } from './bootTrail';
 import { gpuTally } from './gpuTally';
 import { LAMP_LIGHT_RANGE } from './water';
 import { setVehicleEnv } from './vehicleHD';
-import { buildHeliHD } from './vehicleSpecialHD';
+import { buildHeliHD, setHdRiders } from './vehicleSpecialHD';
+import { cableCarRiders, type Rider } from './seatedPeople';
 import { prof } from './frameProfiler';
 import { objectProgramKey, programReport, shaderWatch, type ProgramObjectLike } from './shaderWatch';
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
@@ -411,6 +412,8 @@ export class GameRenderer {
     this.baseDome = this.sky.dome.scale.x;
     crumb('world', { detail: 'people' });
     this.people = hdOK && budget.peopleHD ? new PeopleRendererHD(this.camera) : new PeopleRenderer();
+    // the detailed rig draws the cable car's crew and riders (not baked into the car's model)
+    setHdRiders(this.people instanceof PeopleRendererHD);
     if (this.people instanceof PeopleRendererHD) {
       // Ultra animation reads the ground under each foot and hears about hits, talk and carjackings
       const hd = this.people;
@@ -2553,6 +2556,32 @@ export class GameRenderer {
           m.occupants[1].group.visible = npc && (unit ? !unit.crewOut : v.id % 3 === 0);
           m.occupants[1].shirt.color.setHex(v.driver === 'police' ? uniform : SHIRTS[(v.id * 7 + 3) % SHIRTS.length]);
         }
+        // The detailed people rig draws them instead (drawSeated): the figure is only hidden. A driver
+        // slumped dead over the wheel keeps the figure.
+        if (this.people instanceof PeopleRendererHD && camD < 160 && m.root.visible) {
+          const cop = v.driver === 'police';
+          for (let s = 0; s < m.occupants.length && s < 2; s++) {
+            const oc = m.occupants[s];
+            if (!oc.group.visible || (s === 0 && dead)) continue;
+            oc.group.visible = false;
+            const r = (this.seated[this.seatedN] ??= { g: oc.group, seat: 4, drop: 0, knee: 0, shirt: 0, pants: 0, skin: 0, face: 0, hat: null });
+            this.seatedN++;
+            r.g = oc.group;
+            r.seat = s === 0 ? 4 : 5;
+            // the figure was sized to the cabin (k): an adult's head sits ~0.9 m over the cushion
+            const k = (oc.group.children[0]?.scale.y ?? 0.52) / 0.52;
+            r.drop = Math.max(0, 0.9 - 0.83 * k);
+            // knees opened out so the feet stay over a floor ~0.32 m up (low cars: legs out straight)
+            const legRoom = oc.group.position.y - r.drop + 0.1 - 0.32 - 0.1;
+            r.knee = Math.asin(Math.max(0.1, Math.min(0.85, legRoom / 0.42)));
+            r.shirt = oc.shirt.color.getHex();
+            const fc = s === 0 ? driverFace(v.id) : driverFace(v.id) + 17;
+            r.face = s === 0 && me ? 424242 : fc;
+            r.pants = me && s === 0 ? outfitById(sim.outfit).pants : cop ? 0x111827 : PANTS[(fc >>> 3) % PANTS.length];
+            r.skin = me && s === 0 ? 0xe0ac69 : SKINS[(fc >>> 5) % SKINS.length];
+            r.hat = cop && v.spec.kind !== 'swat' && v.spec.kind !== 'guard' ? 0x0b1640 : null;
+          }
+        }
       }
       // The front doors (doorRig.ts): the driver's swings open while the player gets in or out or a
       // driver is dragged out, both while a police crew gets out or back in, the passenger's when a
@@ -2873,6 +2902,69 @@ export class GameRenderer {
   /** The player's hands-up pose, 0..1 (eased). */
   private handsUpT = 0;
 
+  /** Car drivers and front passengers the detailed people rig draws this frame (filled by drawVehicles). */
+  private seated: { g: THREE.Group; seat: number; drop: number; knee: number; shirt: number; pants: number; skin: number; face: number; hat: number | null }[] = [];
+  private seatedN = 0;
+  private drawSeated(pr: PeopleRendererHD): void {
+    const d = this.riderDraw;
+    for (let i = 0; i < this.seatedN; i++) {
+      const r = this.seated[i];
+      r.g.updateWorldMatrix(true, false);
+      const e = r.g.matrixWorld.elements;
+      d.x = e[12];
+      d.y = e[13] - r.drop;
+      d.z = e[14];
+      d.heading = Math.atan2(e[8], e[10]);
+      d.shirt = r.shirt;
+      d.pants = r.pants;
+      d.skin = r.skin;
+      d.hat = r.hat;
+      d.face = r.face;
+      d.seat = r.seat;
+      d.seatKnee = r.knee;
+      d.seatHand = undefined;
+      pr.add(d);
+    }
+    this.seatedN = 0;
+  }
+  private riderDraw: PersonDraw = { x: 0, y: 0, z: 0, heading: 0, phase: 0, speed: 0, pose: 'walk', shirt: 0, pants: 0, skin: 0, hat: null, gun: false, gunSize: 1, deadTime: 0 };
+  /** Each cable car's riders (fixed by its id: worked out once). */
+  private riderSets = new Map<number, Rider[]>();
+  private riderPt = new THREE.Vector3();
+  /** The cable car's gripman, conductor and riders (seatedPeople.ts), posed in the car's body frame. */
+  private drawCableRiders(pr: PeopleRendererHD): void {
+    const sim = this.sim;
+    const p = sim.player;
+    const d = this.riderDraw;
+    for (const id of sim.cableCars.keys()) {
+      const m = this.vehicles.get(id);
+      if (!m || !m.root.visible) continue;
+      m.body.updateWorldMatrix(true, false);
+      const e = m.body.matrixWorld.elements;
+      if (Math.abs(e[12] - p.x) > 160 || Math.abs(e[14] - p.z) > 160) continue;
+      // the body's yaw (its pitch and roll are small: the people sit upright)
+      const yaw = Math.atan2(e[8], e[10]);
+      let list = this.riderSets.get(id);
+      if (!list) this.riderSets.set(id, (list = cableCarRiders(id)));
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        const w = this.riderPt.set(r.x, r.y, r.z).applyMatrix4(m.body.matrixWorld);
+        d.x = w.x;
+        d.y = w.y;
+        d.z = w.z;
+        d.heading = yaw + r.heading;
+        d.shirt = r.shirt;
+        d.pants = r.pants;
+        d.skin = r.skin;
+        d.face = r.face;
+        d.seat = r.seat;
+        d.seatKnee = r.knee;
+        d.seatHand = r.hand;
+        d.hat = null;
+        pr.add(d);
+      }
+    }
+  }
   private pedDraw: PersonDraw = { x: 0, y: 0, z: 0, heading: 0, phase: 0, speed: 0, pose: 'walk', shirt: 0, pants: 0, skin: 0, hat: null, gun: false, gunSize: 1, deadTime: 0 };
   private drawPeople(): void {
     const sim = this.sim;
@@ -2967,6 +3059,10 @@ export class GameRenderer {
       d.slideX = kq ? kq.slideX : !q.alive ? q.vx : undefined;
       d.slideZ = kq ? kq.slideZ : !q.alive ? q.vz : undefined;
       pr.add(d);
+    }
+    if (pr instanceof PeopleRendererHD) {
+      this.drawCableRiders(pr);
+      this.drawSeated(pr);
     }
     pr.end();
     this.blood.update(this.frameDt, this.bloodGround);

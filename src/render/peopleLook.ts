@@ -347,6 +347,8 @@ export function refineLook(tr: LookHost, face: number): Look {
   if (gear & (GEAR.hood | GEAR.hardhat)) {
     // hair that fits under it
     if (tr.hair && tr.hair !== 'crop' && tr.hair !== 'rows') tr.hair = fem ? 'crop' : 'crop';
+    // under a hood even a crop poked out through the crown: the hair is painted on the scalp instead
+    if (gear & GEAR.hood) tr.hair = null;
     o[19] = 3;
   }
   const young = age < 0.55;

@@ -1737,6 +1737,12 @@ function woodMat(color: number, along: 'x' | 'y' | 'z' = 'z'): THREE.MeshStandar
   });
 }
 
+/** The cable car's crew and riders are drawn by the detailed people rig (renderer: seatedPeople.ts). */
+let hdRiders = false;
+export function setHdRiders(on: boolean): void {
+  hdRiders = on;
+}
+
 function buildCableCar(color: number): Built {
   const b = shell();
   const P = new Parts();
@@ -1830,7 +1836,9 @@ function buildCableCar(color: number): Built {
     sign.rotation.y = zs > 0 ? 0 : Math.PI;
     b.chassis.add(back, sign);
   }
-  // People: a gripman at the front lever and riders on the outside benches.
+  // People: a gripman at the front lever and riders on the outside benches (baked figures only when
+  // the detailed people rig isn't drawing them: seatedPeople.ts).
+  if (!hdRiders) {
   const outfits: Outfit[] = [
     { top: pbr(0x1f3a5f, 0.8), legs: pbr(0x23262b, 0.8), shoes: pbr(0x111111, 0.5), head: 'cap', helmet: pbr(0x1f3a5f, 0.7) },
     { top: pbr(0xc9a227, 0.8), legs: pbr(0x3b4a62, 0.8), shoes: pbr(0xe8e2d8, 0.6), head: 'hair' },
@@ -1851,6 +1859,7 @@ function buildCableCar(color: number): Built {
       outfits[oi % outfits.length],
       new XParts(m, P),
     );
+  }
   }
   // Wheels: flanged steel, mostly hidden in the trucks. Order: front then rear, -x then +x.
   for (const z of [2.5, -2.5])
