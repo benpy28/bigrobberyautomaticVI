@@ -15,6 +15,7 @@ import { turfOf, GANGS } from '../world/gangs';
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { CORE, CORE_Z } from '../world/city';
 import { isBoat } from '../vehicle/boat';
+import { CLUB_BUSY_FROM, CLUB_BUSY_TO, COVER_CHARGE, DRINK_PRICE, TIPS } from './club';
 
 export type GuideGroup = 'money' | 'activities' | 'shops' | 'around' | 'alive';
 
@@ -194,6 +195,11 @@ export const GUIDE: readonly GuideEntry[] = [
     id: 'fort', group: 'activities', title: 'The army base',
     how: ['Towers, gate guards and patrols. Seen inside the wire: the alarm and 3 stars.', 'Tanks in the motor pool: taking one is 4 stars at once. Left-click fires the gun.', 'There is a gap in the wire somewhere on the west side.'],
     where: (s) => (s.city.base ? [{ x: (s.city.base.yard.minX + s.city.base.yard.maxX) / 2, z: s.city.base.yard.minZ - 8, label: 'Fort Bayview', note: 'no entry' }] : []),
+  },
+  {
+    id: 'club', group: 'activities', title: 'The Bare Minimum (club)', step: 'Walk in past the bouncer, gun away',
+    how: [`The Strip's gentlemen's club. Open all day, busy from ${CLUB_BUSY_FROM}:00 to 0${CLUB_BUSY_TO}:00 ($${COVER_CHARGE} cover then).`, `E: tip the dancer on the pole ($${TIPS[0]}-$${TIPS[TIPS.length - 1]}), a drink at the bar ($${DRINK_PRICE}), a private dance from a dancer on the floor.`, 'A gun out or a punch thrown and the bouncer throws you out.', 'Keep coming back to one dancer and she may give you her number.'],
+    where: (s) => (s.city.club ? [{ x: s.city.club.doorX, z: s.city.club.doorZ, label: s.city.club.name, note: district(s, s.city.club.doorX, s.city.club.doorZ) }] : []),
   },
   {
     id: 'fun', group: 'activities', title: 'Arcade & jukebox', step: 'Hold E to play ($1)',

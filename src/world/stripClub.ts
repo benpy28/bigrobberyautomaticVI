@@ -1,16 +1,18 @@
 /**
- * The Bare Minimum: a gag venue on the Strip. From the street it's a gentlemen's club in full neon (sign,
- * a martini glass and a high heel in tubes, blacked-out windows, a velvet rope, a red carpet, a bouncer on
- * a stool). Inside it is fully furnished as a club lounge (stage, poles, booths, bar, VIP curtain...) and
- * completely empty: no staff, no customers, no machines, no till, nothing to do. That's the joke.
- * Non-explicit by design: nobody performs here, ever.
+ * The Bare Minimum: the Strip's gentlemen's club. From the street it's a club in full neon (sign, a martini
+ * glass and a high heel in tubes, blacked-out windows, a velvet rope, a red carpet, a bouncer at the rope).
+ * Inside: a lounge with a stage and two poles, a bar (moved a metre off the wall so the bartender stands
+ * behind it: `shiftClubBar`), booths, sofas along the side, a DJ booth at the back. The people and what you
+ * can do there are game/clubRun.ts (rules: systems/club.ts). Non-graphic by design: clubwear, dancing,
+ * deadpan lines, nothing more.
  *
  * Pure. The building is picked from the Strip's clubs with a hash of the city seed (no Rng draw), and never
  * one the activities would take (a contract den, chop shop or heist target: the city passes those in), so
  * nothing else in the city moves.
  */
 import type { Building } from './city';
-import { localPoint } from './interiors';
+import { localPoint, type Frame, type Solid } from './interiors';
+import type { Face, Piece } from './dressing';
 
 export const CLUB_NAME = 'The Bare Minimum';
 export const CLUB_TAGLINE = "GENTLEMEN'S CLUB";
@@ -85,4 +87,163 @@ export function pickStripClub(inp: ClubPickInput): StripClub | null {
     };
   }
   return null;
+}
+
+// ------------------------------------------------------------------ the room
+
+/** How far (m) the bar is moved off the left wall, so the bartender has room behind it. */
+export const BAR_SHIFT = 1.0;
+/** The bar's colour in furnish() (interiors.ts, kind 'club'): how it is told apart from the other pieces. */
+const BAR_COLOR = 0xff2fa8;
+
+/**
+ * Move the club's bar (furnish's 'club' bar: against the left wall, 1.1 m high) `BAR_SHIFT` into the
+ * room. In place, on the club's own furniture only. Returns true if it found the bar.
+ */
+export function shiftClubBar(solids: Solid[], f: Frame, base: number): boolean {
+  for (const s of solids) {
+    if (s.kind !== 'furniture' || s.color !== BAR_COLOR || Math.abs(s.maxY - base - 1.1) > 0.01 || s.minY > base + 0.01) continue;
+    const dx = f.ux * BAR_SHIFT;
+    const dz = f.uz * BAR_SHIFT;
+    s.box = { minX: s.box.minX + dx, maxX: s.box.maxX + dx, minZ: s.box.minZ + dz, maxZ: s.box.maxZ + dz };
+    return true;
+  }
+  return false;
+}
+
+/** A spot in the club: where someone stands (or sits: y is the seat's top) and which way they face. */
+export interface ClubSpot {
+  x: number;
+  z: number;
+  y: number;
+  facing: number;
+}
+
+export interface ClubLayout {
+  base: number;
+  /** The stage: centre, half sizes along u (width) and d (depth), its top. */
+  stage: { x: number; z: number; hw: number; hd: number; top: number };
+  /** The two poles (world), and where a dancer starts her routine at each (on the stage, in front). */
+  poles: { x: number; z: number }[];
+  poleSpots: ClubSpot[];
+  /** Behind the bar, facing the room; the bar's front edge (a segment) for "at the bar". */
+  bartender: ClubSpot;
+  barA: { x: number; z: number };
+  barB: { x: number; z: number };
+  /** Behind the DJ booth, facing the room. */
+  dj: ClubSpot;
+  /** The private dance: your seat (a sofa at the back of the room), where she dances, the booth camera. */
+  vipSeat: ClubSpot;
+  vipDance: ClubSpot;
+  vipCam: { x: number; y: number; z: number; lx: number; ly: number; lz: number };
+  /** Seats for customers (stools and sofas: y = the seat's top) and spots by the stage to stand at. */
+  seats: (ClubSpot & { knee: number })[];
+  rail: ClubSpot[];
+  /** Where a dancer works the floor between sets (clear spots in the room). */
+  floor: ClubSpot[];
+  /** The till (behind the bar's door end). */
+  till: { x: number; z: number };
+}
+
+/** Heading (sim convention: forward = (sin h, cos h)) of a direction given in room coordinates. */
+function headingOf(f: Frame, du: number, dd: number): number {
+  return Math.atan2(du * f.ux + dd * f.ix, du * f.uz + dd * f.iz);
+}
+
+/** Room-coordinate unit vector a piece faces. */
+function faceDir(face: Face): [number, number] {
+  return face === 'door' ? [0, -1] : face === 'back' ? [0, 1] : face === 'left' ? [-1, 0] : [1, 0];
+}
+
+/**
+ * Where everyone goes in the club, from the room's frame and its dressing (pure; the same city always
+ * gives the same layout). `blocked(x, z, r)`: furniture within r of that point (spots that would put
+ * someone inside a table are dropped).
+ */
+export function clubLayout(f: Frame, base: number, pieces: readonly Piece[], blocked: (x: number, z: number, r: number) => boolean): ClubLayout {
+  const W = f.width;
+  const D = f.depth;
+  const at = (u: number, d: number, y: number, du: number, dd: number): ClubSpot => {
+    const p = localPoint(f, u, d);
+    return { x: p.x, z: p.z, y: base + y, facing: headingOf(f, du, dd) };
+  };
+  // The stage (dressing always tries to place it; if it didn't fit, a spot in the middle of the room).
+  const st = pieces.find((p) => p.look === 'stage');
+  const su = st ? st.u : 0;
+  const sd = st ? st.d : D * 0.55;
+  const sw = st ? st.w : 2.4;
+  const sdep = st ? st.dep : 1.9;
+  const top = st ? st.h : 0;
+  const sc = localPoint(f, su, sd);
+  const poles = [-1, 1].map((e) => localPoint(f, su + e * sw * 0.22, sd));
+  // A dancer at a pole starts just in front of it (towards the door), facing the room.
+  const poleSpots = [-1, 1].map((e) => at(su + e * sw * 0.22, sd - 0.32, top, 0, -1));
+  // The bar: furnish's bar runs along the left wall from 0.2 D to 0.8 D, BAR_SHIFT off the wall.
+  const barU = -W / 2 + 0.5 + BAR_SHIFT;
+  const bartender = at(-W / 2 + 0.5, D * 0.5, 0, 1, 0);
+  const a = localPoint(f, barU + 0.4, D * 0.2 + 0.3);
+  const b = localPoint(f, barU + 0.4, D * 0.8 - 0.3);
+  const till = localPoint(f, -W / 2 + 0.5, D * 0.2 + 0.6);
+  // The DJ, behind the booth at the back.
+  const dj = at(0, D - 0.32, 0, 0, -1);
+  // The private dance: the sofa furthest back (the dressing's side sofas, else a booth, else the back corner).
+  const sofas = pieces.filter((p) => p.look === 'sofa').sort((p, q) => q.d - p.d);
+  const booths = pieces.filter((p) => p.look === 'booth').sort((p, q) => q.d - p.d);
+  const sofa = sofas[0] ?? booths[0];
+  let vipSeat: ClubSpot;
+  let vipDance: ClubSpot;
+  if (sofa) {
+    const [fu, fd] = faceDir(sofa.face);
+    // Sit towards the back end of the sofa (clear of a coffee table nearer the door), facing out of it.
+    const along = Math.abs(fu) > 0 ? 1 : 0;
+    const off = Math.min(0.5, sofa.w / 2 - 0.4);
+    const su0 = sofa.u + fu * 0.05 + (along ? 0 : off);
+    const sd0 = sofa.d + fd * 0.05 + (along ? off : 0);
+    vipSeat = at(su0, sd0, 0.45, fu, fd);
+    vipDance = at(su0 + fu * 1.0, sd0 + fd * 1.0, 0, -fu, -fd);
+  } else {
+    vipSeat = at(W / 2 - 0.6, D - 1.6, 0.45, -1, 0);
+    vipDance = at(W / 2 - 1.6, D - 1.6, 0, 1, 0);
+  }
+  // The booth camera: beside and a little behind your shoulder, at seated head height, looking at her.
+  const cdx = vipDance.x - vipSeat.x;
+  const cdz = vipDance.z - vipSeat.z;
+  const cl = Math.hypot(cdx, cdz) || 1;
+  const nx = cdx / cl;
+  const nz = cdz / cl;
+  const vipCam = { x: vipSeat.x - nx * 0.35 + nz * 0.55, y: base + 1.35, z: vipSeat.z - nz * 0.35 - nx * 0.55, lx: vipDance.x, ly: base + 1.1, lz: vipDance.z };
+  // Customers: the stools (facing the stage) and the side sofas other than the VIP one.
+  const seats: (ClubSpot & { knee: number })[] = [];
+  const toStage = (x: number, z: number) => Math.atan2(sc.x - x, sc.z - z);
+  for (const p of pieces) {
+    if (p.look === 'stool') {
+      const q = localPoint(f, p.u, p.d);
+      seats.push({ x: q.x, z: q.z, y: base + p.h, facing: toStage(q.x, q.z), knee: 0.95 });
+    } else if (p.look === 'sofa' && p !== sofa) {
+      const [fu, fd] = faceDir(p.face);
+      const s = at(p.u + fu * 0.05, p.d + fd * 0.05, 0.45, fu, fd);
+      seats.push({ ...s, knee: 1.45 });
+    }
+  }
+  // Standing room along the front of the stage, facing it.
+  const rail: ClubSpot[] = [];
+  for (const k of [-0.9, 0, 0.9]) {
+    const s = at(su + k, sd - sdep / 2 - 0.65, 0, 0, 1);
+    if (!blocked(s.x, s.z, 0.35)) rail.push(s);
+  }
+  // The floor: the room's clear spots (search.ts room points: the dressing keeps furniture off them),
+  // not on the stage.
+  const floor: ClubSpot[] = [];
+  for (const dd of [0.3, 0.6, 0.88]) {
+    for (const uu of [-0.32, 0, 0.32]) {
+      const u = W * uu;
+      const d = Math.max(1.5, Math.min(D - 1.2, D * dd));
+      if (Math.abs(u - su) < sw / 2 + 0.6 && Math.abs(d - sd) < sdep / 2 + 0.6) continue;
+      const s = at(u, d, 0, 0, -1);
+      if (!blocked(s.x, s.z, 0.3)) floor.push(s);
+    }
+  }
+  return {
+    base, stage: { x: sc.x, z: sc.z, hw: sw / 2, hd: sdep / 2, top: base + top }, poles, poleSpots, bartender, barA: a, barB: b, dj, vipSeat, vipDance, vipCam, seats, rail, floor, till,
+  };
 }

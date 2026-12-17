@@ -14,7 +14,7 @@ export const HINTS_KEY = 'bra6-hints-seen';
 export const HINT_RANGE = 30;
 export const HINT_GAP = 60;
 
-export type HintKind = MapIconKind | 'gang';
+export type HintKind = MapIconKind | 'gang' | 'club';
 
 export const HINT_TEXT: Partial<Record<HintKind, string>> = {
   tackle: 'A bait & tackle shop: a rod and bait for fishing.',
@@ -33,6 +33,7 @@ export const HINT_TEXT: Partial<Record<HintKind, string>> = {
   heist: 'Worth a closer look: case it (hang about, gun away) and plan a job.',
   military: 'Fort Bayview: army ground, no entry.',
   gang: 'Gang turf. Keep your gun away round here.',
+  club: "The Bare Minimum: the Strip's club. Dancers, a bar, a bouncer who means it.",
 };
 
 export interface HintSpot {
@@ -46,6 +47,8 @@ export function hintSpots(sim: Simulation): HintSpot[] {
   const out: HintSpot[] = [];
   for (const p of mapPlaces(sim)) if (HINT_TEXT[p.kind]) out.push({ kind: p.kind, x: p.x, z: p.z });
   for (const t of turfOf(sim.city)) out.push({ kind: 'gang', x: t.spot.x, z: t.spot.z });
+  const c = sim.city.club;
+  if (c) out.push({ kind: 'club', x: c.doorX, z: c.doorZ });
   return out;
 }
 

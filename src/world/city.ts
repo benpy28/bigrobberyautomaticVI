@@ -20,7 +20,7 @@ import { GraphNode, WaypointGraph } from './graph';
 import { defaultInterior, DoorInfo, Frame, frameFor, furnish, Interactable, InteriorKind, landmarkInterior, shellSolids, Side, sideFacing, Solid, WALL } from './interiors';
 import { Camera, GameLocation, placeLocations } from './locations';
 import { dressRoom, type DressVariant, type Dressing } from './dressing';
-import { pickStripClub, type StripClub } from './stripClub';
+import { pickStripClub, shiftClubBar, type StripClub } from './stripClub';
 import { pickDens } from '../systems/contracts';
 import { pickChopShops } from '../systems/chopShop';
 import { pickHeists } from '../systems/heists';
@@ -469,7 +469,7 @@ export class City {
   readonly grid: StaticGrid<Solid>;
   /** The furniture solids the lived-in dressing pass added (dressing.ts): the renderers draw them from `dressing(i)`. */
   readonly dressed = new Set<Solid>();
-  /** The Strip's empty club (stripClub.ts): furnished, nobody in it, nothing to do. */
+  /** The Strip's club, The Bare Minimum (stripClub.ts; its people: game/clubRun.ts). */
   club: StripClub | null = null;
   readonly locations: GameLocation[];
   readonly cameras: Camera[];
@@ -653,9 +653,9 @@ export class City {
   }
 
   /**
-   * The Strip's empty club (stripClub.ts): a club no activity would take (the dens, chop shops and heist
+   * The Strip's club (stripClub.ts): a club no activity would take (the dens, chop shops and heist
    * targets the sim will pick are worked out here the same way, from their own streams), furnished again
-   * without its jukebox and arcade cabinet. Nothing else moves.
+   * without its jukebox and arcade cabinet, the bar a metre off the wall for the bartender. Nothing else moves.
    */
   private placeClub(seed: number): void {
     const busy = new Set(pickDens(this).map((d) => d.building));
@@ -671,6 +671,7 @@ export class City {
     for (let k = this.solids.length - 1; k >= 0; k--) if (this.solids[k].building === ci && this.solids[k].kind === 'furniture') this.solids.splice(k, 1);
     for (let k = this.machines.length - 1; k >= 0; k--) if (this.machines[k].building === ci) this.machines.splice(k, 1);
     const res = furnish(b.interior, b.frame, new Rng((seed * 7919 + ci * 104729) >>> 0), ci, b.base, false);
+    shiftClubBar(res.solids, b.frame, b.base);
     this.solids.push(...res.solids);
   }
 

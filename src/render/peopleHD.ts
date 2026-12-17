@@ -38,6 +38,7 @@ import { stainRadius, WOUND_SLOTS, woundSpot } from './woundFx';
 import type { WoundSet } from './woundFx';
 import { uploadPrefix } from './instanceUpload';
 import { Hand, hurtPose, hurtStance, limpDip, newHurtOut, ownSide } from './hurtPose';
+import { DANCE_SWAY, danceBones } from './clubDance';
 import type { HurtIn, HurtOut } from './hurtPose';
 
 /** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
@@ -244,6 +245,15 @@ function makeTraits(p: PersonDraw): Traits {
     shoe = Shoe.Boot;
     shoeHex = 0x6b5236;
     sleeve = r(7, 2) < 0.5 ? 0.62 : 1;
+  } else if (p.wear === 'club') {
+    // Clubwear (the club's dancers): a sleeveless (sequinned) top, shorts or a short skirt, heeled boots.
+    top = r(0, 100) < 0.7 ? Top.Tank : Top.Dress;
+    bot = top === Top.Dress ? Bot.DressBot : r(13, 100) < 0.6 ? Bot.Shorts : Bot.Skirt;
+    shoe = Shoe.Boot;
+    shoeHex = [0x111111, 0xd4af37, 0xc8c8d4][(b3 >>> 5) % 3];
+    sleeve = -0.06;
+    if (bot === Bot.Shorts) leg = 0.4;
+    if (top === Top.Dress) botHex = topHex;
   } else if (p.shirt === 0x222222) {
     top = Top.Hoodie;
     bot = Bot.Joggers;
@@ -795,7 +805,8 @@ export class PeopleRendererHD {
     lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
     this.lv = lv;
 
-    if (p.seat) this.poseSeat(p, tr);
+    if (p.dance) this.poseDance(p, tr);
+    else if (p.seat) this.poseSeat(p, tr);
     else this.poseLod(p, tr, dist, face);
     if (this.hideBody) {
       // still settling (poseDead): not drawn yet, and fully posed next frame
@@ -1809,6 +1820,48 @@ export class PeopleRendererHD {
     this.e.set(0, p.heading, 0, 'YXZ');
     this.q.setFromEuler(this.e);
     root.compose(this.v.set(p.x, sitting ? p.y - 0.84 * h : p.y, p.z), this.q, this.s.set(h, h, h));
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ'));
+      this.M2.compose(this.v.set(off[b * 3], off[b * 3 + 1], off[b * 3 + 2]), this.q, this.s.set(1, 1, 1));
+      W[b].multiplyMatrices(pa >= 0 ? W[pa] : root, this.M2);
+    }
+    this.writeBlock(bt, tr);
+  }
+
+  /**
+   * Dancing in the club (clubDance.ts: the pole routine, a sway, the private dance, the DJ): the rest
+   * pose's joints, the dance's rotations, forward kinematics from the floor. No gait, no IK: the moves
+   * keep the feet under the body.
+   */
+  private poseDance(p: PersonDraw, tr: Traits): void {
+    const bt = this.types[tr.sex];
+    const J = bt.joints;
+    const off = this.off;
+    this.rot.fill(0);
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      for (let k = 0; k < 3; k++) off[b * 3 + k] = J[b * 3 + k] - (pa >= 0 ? J[pa * 3 + k] : 0);
+    }
+    off[B.shL * 3] *= lerp(1, tr.build, 0.8);
+    off[B.shR * 3] *= lerp(1, tr.build, 0.8);
+    off[B.hipL * 3] *= lerp(1, tr.build, 0.5);
+    off[B.hipR * 3] *= lerp(1, tr.build, 0.5);
+    applyProportions(off, tr.look);
+    const h = tr.height;
+    const t = p.danceT ?? this.time;
+    danceBones(p.dance ?? DANCE_SWAY, t, tr.seed, this.rot);
+    // (heels: up on the toes a little, the body with them)
+    const heel = tr.sex === 1 && p.wear === 'club' ? 0.05 : 0;
+    if (heel) {
+      this.addR(B.ankL, -0.35, 0, 0);
+      this.addR(B.ankR, -0.35, 0, 0);
+    }
+    const W = this.W;
+    const root = this.M;
+    this.e.set(0, p.heading, 0, 'YXZ');
+    this.q.setFromEuler(this.e);
+    root.compose(this.v.set(p.x, p.y + heel, p.z), this.q, this.s.set(h, h, h));
     for (let b = 0; b < NBONES; b++) {
       const pa = PARENT[b];
       this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ'));

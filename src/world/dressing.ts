@@ -33,7 +33,7 @@ export type Look =
   | 'flag' | 'judgeBench' | 'witnessBox' | 'lectern' | 'railing' | 'kiosk' | 'ticketMachine' | 'departures'
   | 'hoop' | 'concession' | 'shopfront' | 'directory' | 'rods' | 'iceBed' | 'guitars' | 'stretch' | 'cell'
   | 'ballot' | 'ropePosts' | 'sanitizer' | 'extinguisher' | 'mirrorBall' | 'laptopDesk'
-  // The Strip's empty club (stripClub.ts): a low stage with two chrome poles, bottle shelves behind the bar.
+  // The Strip's club (stripClub.ts): a low stage with two chrome poles, bottle shelves behind the bar.
   | 'stage' | 'bottles';
 
 /** One piece of dressing, in the room's frame (u along the front wall, d inward; y above the floor). */
@@ -75,7 +75,7 @@ export interface DressInput {
 }
 
 export type DressVariant = 'tackle' | 'pawn' | 'fishmarket' | 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital'
-  // The Strip's empty club lounge (stripClub.ts).
+  // The Strip's club lounge (stripClub.ts).
   | 'lounge';
 
 export interface Dressing {
@@ -260,9 +260,9 @@ export function dressRoom(inp: DressInput): Dressing {
     }
   };
   /**
-   * The Strip's empty club: a low stage with two chrome poles (lit edge), bottle shelves over the bar,
+   * The Strip's club: a low stage with two chrome poles (lit edge), bottle shelves over the bar,
    * stools along it, booths and small tables with chairs, a curtained VIP corner with a sofa, a coat check
-   * by the door and neon over it all. Every piece goes where it fits (put); nobody is ever in here.
+   * by the door and neon over it all. Every piece goes where it fits (put); the people are clubRun.ts.
    */
   function lounge(): void {
     const velvet = 0x5a0f2a;
@@ -272,7 +272,8 @@ export function dressRoom(inp: DressInput): Dressing {
       if (put('stage', u * W, d * D, sw, 1.9, 0.4, 'door', 0x1c1220, { slide: 0.5 })) break;
     }
     onLeft('bottles', D * 0.5, Math.min(3.2, D * 0.5), 0.28, 1.0, 0x2a1d18, { y0: 1.35 });
-    for (let d = D * 0.3; d < D * 0.72; d += 0.75) put('stool', -W / 2 + 1.25, d, 0.4, 0.4, 0.75, 'right', 0xb0121f, { small: true });
+    // (the bar stands BAR_SHIFT off the wall: stripClub.ts shiftClubBar)
+    for (let d = D * 0.3; d < D * 0.72; d += 0.75) put('stool', -W / 2 + 2.25, d, 0.4, 0.4, 0.75, 'right', 0xb0121f, { small: true });
     // Booths along the back wall, small tables for two out in the room.
     for (const s of [-1, 1]) put('booth', s * (W / 2 - 1.9), D - 0.75, 1.4, 1.2, 1.2, 'left', velvet, { slide: 0.6 });
     for (const [u, d] of [[0.16, 0.3], [-0.16, 0.3], [0.16, 0.6], [-0.16, 0.6], [0.36, 0.75], [-0.36, 0.45]]) {

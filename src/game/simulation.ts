@@ -85,7 +85,7 @@ import { ContractRun, type ContractSave } from './contractRun';
 import { ChopRun, type ChopSave } from './chopRun';
 import { PickpocketRun } from './pickpocketRun';
 import { FenceRun } from './fenceRun';
-import { ClubRun } from './clubRun';
+import { ClubRun, type ClubSave } from './clubRun';
 import { StreetEventRun } from './streetEventRun';
 import { ServiceRun } from './serviceRun';
 import { distToBody, needsRepair, REPAIR_REACH, repairVehicle } from '../vehicle/repair';
@@ -287,6 +287,8 @@ export interface SaveData {
   /** The car order in hand and the chop shops' cooldowns. */
   chop?: ChopSave;
   heists?: HeistSave;
+  /** The club regular (clubRun.ts). */
+  club?: ClubSave;
   /** Stolen goods still too hot for a pawn shop: item id -> seconds left. */
   hotGoods?: Record<string, number>;
   /** The waypoint you set (map / Guide). */
@@ -798,7 +800,7 @@ export class Simulation {
 
   /** The fence you call from the phone (fenceRun.ts). */
   readonly fence: FenceRun;
-  /** The Strip's empty club: its bouncer, and nobody inside (clubRun.ts). */
+  /** The Strip's club, The Bare Minimum: its bouncer, staff, dancers and customers (clubRun.ts). */
   readonly club: ClubRun;
 
   /** Pickpocketing (pickpocketRun.ts). */
@@ -1644,7 +1646,7 @@ export class Simulation {
     this.contracts.step(dt);
     this.chop.step(input, dt);
     this.fence.step();
-    this.club.step();
+    this.club.step(input, dt);
     this.streetEvents.step(input, dt);
     this.races.step(input, dt);
     this.services.step(dt);
@@ -4021,6 +4023,8 @@ export class Simulation {
       if (p.down && p.alive && stepDownPed(p, dt, this.city)) continue;
       // Dazed by a flashbang, or diving away from a live grenade (throwRun.ts).
       if (this.throws.holdPed(p, dt)) continue;
+      // The club's staff, dancers and customers while calm (clubRun.ts).
+      if (this.club.holdPed(p, dt)) continue;
       const sol = p.soldier;
       if (sol && this.city.base) {
         if (sol.role === 'tower' && !p.alive) {
@@ -7863,6 +7867,7 @@ export class Simulation {
       contracts: this.contracts.save(),
       chop: this.chop.save(),
       heists: this.heists.save(),
+      club: this.club.save(),
       hotGoods: Object.fromEntries([...this.hotGoods].filter(([, t]) => t > this.time).map(([id, t]) => [id, Math.round(t - this.time)])),
       waypoint: this.waypoint ? { ...this.waypoint } : null,
       cars: saveCars(this.ownedCars),
@@ -7935,6 +7940,7 @@ export class Simulation {
     this.contracts.load(d.contracts);
     this.chop.load(d.chop);
     this.heists.load(d.heists);
+    this.club.load(d.club);
     for (const [id, left] of Object.entries(d.hotGoods ?? {})) if (typeof left === 'number' && left > 0) this.hotGoods.set(id, this.time + left);
     const w = d.waypoint;
     if (w && typeof w.x === 'number' && typeof w.z === 'number') this.setWaypoint(w.x, w.z, String(w.label ?? ''), typeof w.ref === 'string' ? w.ref : undefined);
@@ -8614,6 +8620,8 @@ export class Simulation {
     this.races.meets.forEach((m, i) => {
       rows.push({ tag: 'STREET RACES', title: m.name, detail: `${this.city.districtAt(m.x, m.z).name}. Racers meet from 22:00 to 4:00. Pull up in a car and put your money in; the winner takes the pot.`, action: `mark:race:${i}`, shady: true });
     });
+    const cr = this.club.contactRow();
+    if (cr) rows.push(cr);
     this.contracts.dens.forEach((den, i) => {
       const open = tierUnlocked(den.tier, this.contracts.finished);
       rows.push({
@@ -8666,7 +8674,7 @@ export class Simulation {
     if (this.death) return null;
     if (this.mode.mode === 'driving') return this.throws.prompt() ?? this.races.prompt() ?? this.chop.prompt();
     if (this.mode.mode !== 'onFoot') return null;
-    return this.throws.prompt() ?? this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
+    return this.throws.prompt() ?? this.club.prompt() ?? this.contracts.prompt() ?? this.races.prompt() ?? this.heists.prompt() ?? this.streetEvents.prompt() ?? this.fence.prompt() ?? this.pickpocket.prompt();
   }
 
   /** T at someone an activity owns (a handler...): true if it was handled. */
@@ -9651,7 +9659,7 @@ export class Simulation {
       if (this.detection.witnesses.has(p.id)) return true;
       if (p.fixed) return true;
       if (this.activeJob && this.activeJob.pedId === p.id) return true;
-      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id) || this.services.keepsPed(p.id))) return true;
+      if (p.id >= ACTIVITY_ID && (this.contracts.keepsPed(p.id) || this.fence.keepsPed(p.id) || this.club.keepsPed(p.id) || this.streetEvents.keepsPed(p.id) || this.races.keepsPed(p.id) || this.heists.keepsPed(p.id) || this.services.keepsPed(p.id))) return true;
       // The garrison stays while you are anywhere near the fort (it is only posted within 300 m of the
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.

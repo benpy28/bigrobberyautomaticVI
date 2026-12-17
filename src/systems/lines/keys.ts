@@ -104,7 +104,16 @@ export const KEYS = {
   handlerTalkLaundromat: 'Mrs. Albescu, the handler at the laundromat (tier 2)',
   handlerTalkPool: 'Lonnie, the handler at the pool hall (tier 3)',
   fenceTalk: 'Silk the fence',
-  bouncerTalk: "the bouncer on the door of The Bare Minimum, the Strip's club (stripClub.ts): polite, unbothered, plays it straight; the place is always open and always empty",
+  bouncerTalk: "the bouncer on the door of The Bare Minimum, the Strip's gentlemen's club (stripClub.ts / clubRun.ts): polite, unbothered, deadpan; house rules, the cover, the place",
+  bouncerBlock: 'the club bouncer keeping you out at the door because you have a gun out: calm, immovable, dry',
+  bouncerEject: 'the club bouncer throwing you out onto the pavement after you started trouble inside: firm, unhurried, dry',
+  dancerTalk: "a dancer at The Bare Minimum chatting between songs: deadpan, funny, worldly, never explicit (the job, the regulars, her feet, the DJ's taste)",
+  dancerTip: 'a dancer on the pole thanking you for a tip: quick, wry, a little flirty at most, never explicit',
+  dancerPrivate: 'a dancer leading you to the VIP sofa for a private dance: house rules (hands to yourself), businesslike, wry, never explicit',
+  bartenderTalk: 'the bartender at The Bare Minimum: seen it all, dry, the drinks, the regulars, the music',
+  bartenderDrink: 'the club bartender handing you a drink: short, dry',
+  djTalk: "the club's DJ in the booth: earnest about the music, ignored by everyone, takes requests badly",
+  clubPatronTalk: 'a customer at The Bare Minimum: sheepish, defensive, or far too relaxed; funny, never explicit',
 
   // ---- exchanges.ts: people starting conversations -------------------------------------------
   approachYou: 'a stranger starts talking to YOU unprompted (asks the time, directions, a light, spare change, recognises you, compliments your car...)',

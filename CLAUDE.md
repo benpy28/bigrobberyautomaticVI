@@ -837,7 +837,24 @@ Sticky Bomb $450, Firebomb $90, Smoke Grenade $120, Spike Strip $300 (3.5 kg), F
 - Tests: `tests/throwables.test.ts`. Chase measure: `THROWS=10 STARS='[3,4]' npx vitest run tests/throwchase.measure.test.ts`
   (`tests/helpers/throwBot.ts`: drops spikes and smoke when a pursuer is on its tail; chaseBot `setup` / `act` hooks).
 
-- **The Bare Minimum** (`world/stripClub.ts` `city.club`, `game/clubRun.ts` `sim.club`, `render/stripClubView.ts`, `tests/stripClub.test.ts`): a gag Strip club in neon (non-explicit), a fixed bouncer (`bouncerTalk`), furnished inside (dressing `'lounge'`) but no machines, till, staff or customers.
+- **The Bare Minimum** (`world/stripClub.ts` `city.club` + `clubLayout`, `game/clubRun.ts` `sim.club`, rules `systems/club.ts`,
+  `render/stripClubView.ts` frontage, `render/clubDance.ts` dancing, `tests/stripClub.test.ts`): the Strip's gentlemen's club,
+  non-graphic (clubwear, dancing, deadpan lines). Bouncer at the rope (fixed); within `CREW_NEAR` of the door, out of sight,
+  from the activity id range on its own Rng: a bartender behind the bar (moved `BAR_SHIFT` off the wall: `shiftClubBar` in
+  `placeClub`), a DJ (his set is `sim.jukebox`), dancers (2 by day, 4 from 21:00-04:00; `clubRoster` names / clubwear
+  colours) on a pole rota (`onPole`, `STAGE_SET` s) then working the floor, customers on stools / sofas / at the stage.
+  Calm, the club moves them (`club.holdPed` in stepAi, no AI); a gun, a punch, gunfire or a fugitive hands them to the
+  civilian AI (cower, flee, phone it in; they settle back once it's calm). Door: cover `COVER_CHARGE` at night (paid once
+  per visit), kept out with a gun out, broke or barred. E inside, gun away: tip the dancer on a pole (`TIPS` $10/$20/$50
+  per set), a drink ($`DRINK_PRICE`; `club.tipsy`: the renderer sways the camera, so the crosshair), a private dance from a
+  floor dancer (her rate $100-200, `PRIVATE_TIME` s on the back sofa, booth camera `club.view`; E or walking ends it, no
+  refund). Gun out within `EJECT_SEE` of the door or hurting anyone in there at 0 stars: thrown out (`eject`, barred
+  `BAN_TIME`). Gun out at the bar with the bartender there: hold E = a store robbery; with him gone, the till by hand
+  (theft). `REGULAR_AT` tips / dances to one dancer (one per set) and she texts her number: Work > Contacts, tip-offs at a
+  heist target (saved: `club`). Lines: `bouncerTalk/Block/Eject`, `dancerTalk/Tip/Private`, `bartenderTalk/Drink`,
+  `djTalk`, `clubPatronTalk`. Renderer: `PersonDraw.dance` (2 pole: `poleOrbit`, 3 sway, 4 private, 5 DJ) posed by
+  `peopleHD.poseDance` / the plain rig's `lowDance`, `seat` for customers and you, `wear: 'club'` (tank / dress, shorts /
+  skirt, heeled boots): no new programs or draws. Guide `club`, place hint `club`.
 
 ## Machines and customers
 

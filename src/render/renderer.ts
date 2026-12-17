@@ -16,6 +16,9 @@ import { sinkPose } from './boatSink';
 import type { SinkPose } from './boatSink';
 import { PANTS, SHIRTS, SKINS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
+import { POSE_POLE, POSE_SEAT } from '../game/clubRun';
+import { danceYaw, poleOrbit } from './clubDance';
+import { tipsySway } from '../systems/club';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { easeLift, gridHeight, groundLiftNeeded } from '../core/cameraGround';
 import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
@@ -1558,6 +1561,13 @@ export class GameRenderer {
   /** After the frame: this frame's box becomes 'last frame' for the next. */
   private ownCarFrame = new THREE.Matrix4();
 
+  /** The club's booth view (clubRun.ts private dance): how far eased in, where it looks from / at. */
+  private boothK = 0;
+  private boothEye = new THREE.Vector3();
+  private boothLook = new THREE.Vector3();
+  private boothUp = new THREE.Vector3(0, 1, 0);
+  private boothM = new THREE.Matrix4();
+  private boothQ = new THREE.Quaternion();
   /** The chase cam's target last frame (chaseFollow.ts), and whether it was following one. */
   private followPrev = new THREE.Vector3();
   private followOn = false;
@@ -1668,6 +1678,28 @@ export class GameRenderer {
       this.camera.position.y -= hk.dip * k;
     }
     this.recoil = damp(this.recoil, 0, 10, dt);
+    // Tipsy (drinks at the club's bar, clubRun.ts): a slow sway on the view, and so on the crosshair.
+    const ts = tipsySway(sim.club.tipsy, this.elapsed);
+    if (ts.yaw || ts.pitch || ts.roll) {
+      this.camera.rotation.y += ts.yaw;
+      this.camera.rotation.x += ts.pitch;
+      this.camera.rotation.z += ts.roll;
+    }
+    // The club's private dance: the view eases over to the booth (beside your shoulder, on the dance) and back.
+    const cv = sim.club.view;
+    if (cv) {
+      this.boothEye.set(cv.x, cv.y, cv.z);
+      this.boothLook.set(cv.lx, cv.ly, cv.lz);
+    }
+    this.boothK = damp(this.boothK, cv ? 1 : 0, 2.4, dt);
+    if (this.boothK > 0.002) {
+      const k = this.boothK * this.boothK * (3 - 2 * this.boothK);
+      this.boothM.lookAt(this.boothEye, this.boothLook, this.boothUp);
+      this.boothQ.setFromRotationMatrix(this.boothM);
+      this.camera.position.lerp(this.boothEye, k);
+      this.camera.quaternion.slerp(this.boothQ, k);
+      fov = fov + (55 - fov) * k;
+    }
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();
     this.liftOffGround(dt);
@@ -3003,6 +3035,7 @@ export class GameRenderer {
       }
     }
   }
+  private orbitOut = { x: 0, z: 0, heading: 0 };
   private pedDraw: PersonDraw = { x: 0, y: 0, z: 0, heading: 0, phase: 0, speed: 0, pose: 'walk', shirt: 0, pants: 0, skin: 0, hat: null, gun: false, gunSize: 1, deadTime: 0 };
   private drawPeople(): void {
     const sim = this.sim;
@@ -3023,8 +3056,11 @@ export class GameRenderer {
       // Hands up (sim.handsUp: surrendering, H on foot with no gun): eased in and out.
       const up = sim.handsUp && pose === 'walk' ? 1 : 0;
       this.handsUpT += (up - this.handsUpT) * (1 - Math.exp(-this.frameDt / 0.1));
+      // On the club's VIP sofa (clubRun.ts): sat on it, facing the dance.
+      const vip = sim.club.seated && sim.club.layout && pose === 'walk' ? sim.club.layout.vipSeat : null;
       pr.add({
-        x: pp[0], y: pp[1], z: pp[2], heading: kn ? kn.heading : pp[3], phase: p.walkPhase, speed: Math.hypot(p.vx, p.vz), pose,
+        x: vip ? vip.x : pp[0], y: vip ? vip.y : pp[1], z: vip ? vip.z : pp[2], heading: vip ? vip.facing : kn ? kn.heading : pp[3], phase: p.walkPhase, speed: vip ? 0 : Math.hypot(p.vx, p.vz), pose,
+        ...(vip ? { seat: 1, seatKnee: 1.45 } : null),
         shirt: outfitById(sim.outfit).shirt, pants: outfitById(sim.outfit).pants, skin: 0xe0ac69, hat: p.buffs.disguise > 0 ? 0x111111 : null,
         gun: w.id !== 'fists' && p.down <= 0, gunSize: w.id === 'bat' ? 1.6 : w.id === 'knife' ? 0.4 : w.zoom > 2 || w.mobility < 0.9 ? 2.2 : w.automatic ? 1.5 : 1, deadTime: 2,
         face: 424242, weapon: w.id, fire: p.muzzleFlash, aimPitch: this.aimPitch,
@@ -3096,6 +3132,34 @@ export class GameRenderer {
       d.kneel = kq ? kq.kneel : undefined;
       d.slideX = kq ? kq.slideX : !q.alive ? q.vx : undefined;
       d.slideZ = kq ? kq.slideZ : !q.alive ? q.vz : undefined;
+      // The club's people (clubRun.ts): dancing, sat on a stool or sofa, the dancers in clubwear.
+      d.seat = undefined;
+      d.seatKnee = undefined;
+      d.dance = undefined;
+      d.danceT = undefined;
+      d.wear = undefined;
+      const ca = q.alive && !down ? sim.club.actor(q.id) : undefined;
+      if (ca) {
+        if (ca.role === 'dancer') d.wear = 'club';
+        if (ca.calm && ca.arrived && pose === 'walk') {
+          if (ca.pose === POSE_SEAT) {
+            d.seat = 1;
+            d.seatKnee = ca.knee;
+            d.y = ca.spot.y;
+          } else if (ca.pose >= POSE_POLE) {
+            d.dance = ca.pose;
+            d.danceT = Math.max(0, ca.t - (1 - this.alpha) / 60);
+            d.speed = 0;
+            if (ca.pose === POSE_POLE && ca.pole >= 0 && sim.club.layout) {
+              const pole = sim.club.layout.poles[ca.pole];
+              poleOrbit(d.danceT, pole.x, pole.z, this.orbitOut);
+              d.x = this.orbitOut.x;
+              d.z = this.orbitOut.z;
+              d.heading = this.orbitOut.heading;
+            } else d.heading += danceYaw(ca.pose, d.danceT);
+          }
+        }
+      }
       pr.add(d);
     }
     if (pr instanceof PeopleRendererHD) {

@@ -13,6 +13,7 @@ import { WOUND_SLOTS } from './woundFx';
 import type { WoundSet } from './woundFx';
 import { Hand, hurtPose, legSeverity, limpDip, newHurtOut, ownSide } from './hurtPose';
 import type { HurtIn } from './hurtPose';
+import { lowDance, type LowDance } from './clubDance';
 
 export type Pose = 'walk' | 'aim' | 'punch' | 'cower' | 'phone' | 'dead' | 'watch';
 
@@ -85,6 +86,14 @@ export interface PersonDraw {
   /** Seated: knee bend (rad; ~1.5 feet on the floor, less: legs hanging off a high bench). */
   seatKnee?: number;
   seatHand?: number;
+  /**
+   * Dancing (the Strip's club, clubRun.ts / clubDance.ts): 2 the pole routine (x / z already round the
+   * pole), 3 a floor sway, 4 the private dance, 5 the DJ; `danceT` its clock (s).
+   */
+  dance?: number;
+  danceT?: number;
+  /** Clubwear (the club's dancers): a sleeveless top and shorts or a short skirt, heeled boots (Ultra / High). */
+  wear?: 'club';
   slideX?: number;
   slideZ?: number;
 }
@@ -123,6 +132,7 @@ export class PeopleRenderer {
   private s = new THREE.Vector3();
   private c = new THREE.Color();
   private hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+  private dz: LowDance = { roll: 0, lean: 0, aL: 0, aR: 0, zL: 0, zR: 0, legL: 0, legR: 0 };
   private hin: HurtIn = { leg: 0, limp: 0, arm: 0, torso: 0, head: false, run: 0, t: 0, seed: 0, gun: false, gunSide: 1, armsBusy: false };
   private ho = newHurtOut();
   private clock = 0;
@@ -234,6 +244,16 @@ export class PeopleRenderer {
       }
     }
     let px = p.x, pz = p.z;
+    // Dancing (clubDance.ts) or sitting (the club's customers, you on the VIP sofa): the plain rig's version.
+    const dz = this.dz;
+    const dancing = alive && p.dance !== undefined && p.dance > 0;
+    if (dancing) {
+      lowDance(p.dance!, p.danceT ?? this.clock, seed, dz);
+      leanZ += dz.roll;
+      leanX += dz.lean;
+    }
+    const seated = alive && !dancing && p.seat === 1;
+    if (seated) sag += 0.92 - 0.1;
     if (hurt) {
       leanZ -= ho.lean;
       px += Math.cos(p.heading) * ho.stagger;
@@ -255,8 +275,9 @@ export class PeopleRenderer {
     const crouch = p.pose === 'cower' ? -0.35 : -0.35 * kneel;
     const legBend = p.pose === 'cower' ? -1.2 : -1.3 * kneel;
     const hip = 0.92 + crouch;
-    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing * hurtR + legBend - vault * 1.3, 0, 0, hip, p.pants);
-    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing * hurtL + legBend * 0.75 - vault * 1.1, 0, 0, hip, p.pants);
+    const seatLeg = seated ? -1.45 : 0;
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing * hurtR + legBend - vault * 1.3 + seatLeg + (dancing ? dz.legR : 0), 0, 0, hip, p.pants);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing * hurtL + legBend * 0.75 - vault * 1.1 + seatLeg + (dancing ? dz.legL : 0), 0, 0, hip, p.pants);
     this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, (p.pose === 'cower' ? 0.3 : vault * 0.35) + hun, 0, 0, hip, p.shirt);
     const sh = hip + 0.62 * Math.cos(hun);
     // (aL is the -x arm, their right: hurtPose hand index 1; aR the +x arm, their left: index 0)
@@ -281,6 +302,16 @@ export class PeopleRenderer {
     if (vault > 0) {
       aL = -0.55 * vault;
       aR = -0.55 * vault;
+    }
+    if (dancing) {
+      // (the box's -x arm is their right: lowDance's aL)
+      aL = dz.aL;
+      aR = dz.aR;
+      zL = dz.zL;
+      zR = dz.zR;
+    } else if (seated) {
+      aL = -0.5;
+      aR = -0.5;
     }
     if (knocked) {
       // on the way down the arms fly out to break the fall; lying, sprawled; getting up, they push
