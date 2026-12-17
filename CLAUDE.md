@@ -722,7 +722,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   (`blocksPath` via `city.streetBlocks`), a standing hedge stops rounds (`stopsRound`: your hitscan, and police /
   civilian fire at you through one misses); shrubs don't. The camera ignores them. Drawn seated on the slope
   (`footing`: base runs end to end at the lowest ground, sunk 12 cm) with one leaf shader (world-noise lumps, leaf
-  bump, colour patches, soil-dark root; no texture, no tiling). Chunks (110 m) are drawn out to `FOLIAGE_DRAW` (700 m)
+  bump, colour patches, soil-dark root; no texture, no tiling). Ultra / desktop High (`foliageHD.ts`, define `FOL_HD`,
+  still one program): hedges swept from a rounded profile (narrow woody base, rounded shoulders), joined segments
+  open into each other and only a run's ends rounded (`hedgeRuns` -> per-instance `folEnd`), one tone per run; ~4-7 cm
+  leaf cards and sprigs anchored on the shell (`folLeaf`: shape in metres, folded away past ~50 m) break the
+  silhouette; between them a cellular leaf mosaic, fresh growth on top, dark gaps and hollows, bare stems at the
+  foot, light through the leaves from the shadowed sun behind. Shrubs: lobed clumps, same leaves. ~2.1k tris a
+  near hedge segment (was 0.5k), far shell 144 (was 176). Low / Phone keep the plain shells. Chunks (110 m) are drawn out to `FOLIAGE_DRAW` (700 m)
   and cast shadows out to `FOLIAGE_SHADOW` (200 m) from the camera (`FoliageView.cull`, once a frame).
 - **Body parts** (`src/vehicle/parts.ts`): bumpers, bonnet, boot, 4 doors, mirrors, hubcaps and lamps each go intact ->
   dented -> hanging loose (0.45) -> fall off; crashes hit the parts near the contact point, bullets only knock off
