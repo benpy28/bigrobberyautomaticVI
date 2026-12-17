@@ -75,6 +75,16 @@ export interface PersonDraw {
    */
   knock?: number;
   kneel?: number;
+  /**
+   * In a vehicle (Ultra / desktop High rig only; seatedPeople.ts): 1 seated (y = the seat's top),
+   * 2 standing holding a pole with the `seatHand` hand (1 left, -1 right), 3 standing at a lever
+   * (both hands forward and down), 4 at a car's wheel, 5 in a car's passenger seat (4 and 5 lean
+   * back into a reclined seat). Undefined: an ordinary pedestrian.
+   */
+  seat?: number;
+  /** Seated: knee bend (rad; ~1.5 feet on the floor, less: legs hanging off a high bench). */
+  seatKnee?: number;
+  seatHand?: number;
   slideX?: number;
   slideZ?: number;
 }

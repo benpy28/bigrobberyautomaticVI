@@ -190,15 +190,16 @@ interface Traits {
 
 const col = new THREE.Color();
 /** sRGB hex -> linear, kept inside the range real fabrics reflect. */
-function fabric(hex: number, out: number[], o: number, maxA = 0.72): void {
+function fabric(hex: number, out: number[], o: number, maxA = 0.62): void {
   col.setHex(hex);
   const m = Math.max(col.r, col.g, col.b);
   const s = m > maxA ? maxA / m : 1;
   // neon game colours become dyed cloth: a touch less saturated
   const l = col.r * 0.2126 + col.g * 0.7152 + col.b * 0.0722;
-  out[o] = lerp(col.r, l, 0.12) * s;
-  out[o + 1] = lerp(col.g, l, 0.12) * s;
-  out[o + 2] = lerp(col.b, l, 0.12) * s;
+  // (and real dyes on cotton never reach the brightest, purest game colours: a vinyl look)
+  out[o] = lerp(col.r, l, 0.18) * s;
+  out[o + 1] = lerp(col.g, l, 0.18) * s;
+  out[o + 2] = lerp(col.b, l, 0.18) * s;
 }
 
 function makeTraits(p: PersonDraw): Traits {
@@ -291,7 +292,7 @@ function makeTraits(p: PersonDraw): Traits {
     if (top === Top.Jacket) accent = [0xf2f2ef, 0x111111, 0x8a8f96, 0xd9d4c8][(b2 >>> 9) % 4];
     if (top === Top.Dress) botHex = topHex;
   }
-  fabric(topHex, o, 0, uni ? 0.5 : 0.72);
+  fabric(topHex, o, 0, uni ? 0.5 : 0.62);
   o[3] = top;
   fabric(botHex, o, 4);
   o[7] = bot;
@@ -302,11 +303,12 @@ function makeTraits(p: PersonDraw): Traits {
   const lum = col.r * 0.2126 + col.g * 0.7152 + col.b * 0.0722;
   const warm = ((b3 >>> 19) % 100) / 100;
   const k = lum * 0.82 * j;
-  o[8] = k * lerp(1.42, 1.52, warm) + col.r * 0.04;
-  o[9] = k * lerp(0.93, 0.9, warm);
-  o[10] = k * lerp(0.78, 0.66, warm);
+  // (measured skin albedos keep red / green near 1.35-1.45: any redder and lamp light turns arms orange)
+  o[8] = k * lerp(1.34, 1.43, warm) + col.r * 0.04;
+  o[9] = k * lerp(0.94, 0.92, warm);
+  o[10] = k * lerp(0.82, 0.72, warm);
   o[11] = sex;
-  fabric(shoeHex, o, 12, 0.75);
+  fabric(shoeHex, o, 12, 0.5); // (white trainers: worn white, never paper white)
   o[15] = shoe;
   const dark = col.r * 0.2126 + col.g * 0.7152 < 0.25;
   // hair
@@ -793,7 +795,8 @@ export class PeopleRendererHD {
     lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
     this.lv = lv;
 
-    this.poseLod(p, tr, dist, face);
+    if (p.seat) this.poseSeat(p, tr);
+    else this.poseLod(p, tr, dist, face);
     if (this.hideBody) {
       // still settling (poseDead): not drawn yet, and fully posed next frame
       this.hideBody = false;
@@ -872,7 +875,7 @@ export class PeopleRendererHD {
     const law = tr.outfit[23] > 0;
     const held = this.inHand(p, tr);
     if (held) this.drawHeld(held, this.lv.mir ? this.W[B.wrL] : hand, dist, this.lv.mir);
-    if (p.pose === 'phone' || this.anim.texting) this.phone.push(hand);
+    if (p.pose === 'phone' || (this.anim.texting && !p.seat)) this.phone.push(hand);
     if (law && tr.outfit[23] !== 3) {
       // holster on the right hip, with the sidearm in it unless it's in the hand
       this.M.copy(this.W[B.pelvis]).multiply(this.M2.makeTranslation(-0.175 * tr.build, -0.07, 0.0));
@@ -1706,6 +1709,112 @@ export class PeopleRendererHD {
       if (b === B.pelvis) this.legIK(go, off, h);
     }
     this.snapshot(st, dist);
+    this.writeBlock(bt, tr);
+  }
+
+  /**
+   * Someone riding in a vehicle (cable car benches, running boards, the gripman, drivers): a held
+   * pose with a little life in the head and chest, no gait, no feet planted on the ground.
+   */
+  private poseSeat(p: PersonDraw, tr: Traits): void {
+    const bt = this.types[tr.sex];
+    const J = bt.joints;
+    const off = this.off;
+    this.rot.fill(0);
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      for (let k = 0; k < 3; k++) off[b * 3 + k] = J[b * 3 + k] - (pa >= 0 ? J[pa * 3 + k] : 0);
+    }
+    off[B.shL * 3] *= lerp(1, tr.build, 0.8);
+    off[B.shR * 3] *= lerp(1, tr.build, 0.8);
+    off[B.hipL * 3] *= lerp(1, tr.build, 0.5);
+    off[B.hipR * 3] *= lerp(1, tr.build, 0.5);
+    applyProportions(off, tr.look);
+    const h = tr.height;
+    const t = this.time + tr.seed * 100;
+    const kind = p.seat ?? 1;
+    const sitting = kind === 1 || kind === 4 || kind === 5;
+    // a car seat leans back: the pelvis tips back, the thighs and the head come forward again
+    const rec = kind >= 4 ? 0.26 : 0;
+    const breath = Math.sin(t * 1.7) * 0.012;
+    // where they look: now and then somewhere else (a slow turn of the head)
+    const look = Math.sin(t * 0.13 + tr.seed * 9) * 0.55 + Math.sin(t * 0.31) * 0.15;
+    if (sitting) {
+      // (a car's seat is low: legs stretched out to the pedals / the footwell)
+      const knee = p.seatKnee ?? (rec ? 0.55 : 1.45);
+      // thighs forward, a slight lean back into the seat and a softer chest
+      this.setR(B.pelvis, -0.12 - rec, 0, 0);
+      this.setR(B.spine, 0.1 - rec * 0.3 + breath, 0, 0);
+      this.setR(B.chest, 0.06 + breath, 0, 0);
+      for (let k = 0; k < 2; k++) {
+        const s = k === 0 ? 1 : -1;
+        const sp = (tr.seed * 7 + k) % 1;
+        this.setR(k === 0 ? B.hipL : B.hipR, -1.45 + 0.12 + rec * 0.8, 0, s * (0.06 + sp * 0.06));
+        this.setR(k === 0 ? B.kneeL : B.kneeR, knee - (sp - 0.5) * 0.25, 0, 0);
+        this.setR(k === 0 ? B.ankL : B.ankR, rec ? 0.35 : -0.15, 0, 0);
+      }
+      if (kind === 4) {
+        // hands on the wheel
+        for (const o of [0, 5]) {
+          const s = o === 0 ? 1 : -1;
+          this.setR(B.shL + o, -1.05 + rec * 0.7, 0, -s * 0.18);
+          this.setR(B.elL + o, -0.75, 0, 0);
+          this.setR(B.wrL + o, 0, 0, s * 0.3);
+        }
+      } else {
+        // hands in the lap, one on a thigh
+        const on = tr.seed < 0.5 ? 0 : 5;
+        for (const o of [0, 5]) {
+          const s = o === 0 ? 1 : -1;
+          this.setR(B.shL + o, -0.35 + (o === on ? 0.12 : 0), 0, -s * 0.12);
+          this.setR(B.elL + o, o === on ? -0.95 : -1.25, 0, 0);
+          this.setR(B.wrL + o, 0.15, 0, 0);
+        }
+      }
+    } else {
+      this.setR(B.spine, breath + (kind === 3 ? 0.18 : 0), 0, 0);
+      this.setR(B.chest, breath + (kind === 3 ? 0.1 : 0), 0, 0);
+      this.setR(B.hipL, 0, 0, 0.05);
+      this.setR(B.hipR, 0, 0, -0.05);
+      if (kind === 3) {
+        // both hands on the lever in front, braced
+        for (const o of [0, 5]) {
+          const s = o === 0 ? 1 : -1;
+          this.setR(B.shL + o, -0.95, 0, -s * 0.15);
+          this.setR(B.elL + o, -0.55, 0, 0);
+        }
+        this.setR(B.hipL, -0.12, 0, 0.05);
+        this.setR(B.kneeL, 0.2, 0, 0);
+      } else {
+        // one hand up on the pole in front, the other hanging (or in a pocket)
+        const o = (p.seatHand ?? 1) > 0 ? 0 : 5;
+        const s = o === 0 ? 1 : -1;
+        this.setR(B.shL + o, -1.9, 0, -s * 0.12);
+        this.setR(B.elL + o, -0.9, 0, 0);
+        this.setR(B.wrL + o, 0, 0, s * 0.4);
+        this.setR(B.knL + o, 0, 0, -s * 1.4);
+        this.setR(B.fiL + o, 0, 0, -s * 1.5);
+        const f = 5 - o;
+        this.setR(B.shL + f, 0.05, 0, -s * 0.06);
+        this.setR(B.elL + f, -0.25, 0, 0);
+      }
+    }
+    // (at the wheel: eyes on the road, a glance now and then)
+    const lk = kind === 4 ? look * 0.3 : look;
+    this.setR(B.neck, -0.04 + rec * 0.6, lk * 0.35, 0);
+    this.setR(B.head, 0.04 + rec * 0.3, lk * 0.65, 0);
+    // forward kinematics from a root under the seat (sitting) or on the floor (standing)
+    const W = this.W;
+    const root = this.M;
+    this.e.set(0, p.heading, 0, 'YXZ');
+    this.q.setFromEuler(this.e);
+    root.compose(this.v.set(p.x, sitting ? p.y - 0.84 * h : p.y, p.z), this.q, this.s.set(h, h, h));
+    for (let b = 0; b < NBONES; b++) {
+      const pa = PARENT[b];
+      this.q.setFromEuler(this.e.set(this.rot[b * 3], this.rot[b * 3 + 1], this.rot[b * 3 + 2], 'XYZ'));
+      this.M2.compose(this.v.set(off[b * 3], off[b * 3 + 1], off[b * 3 + 2]), this.q, this.s.set(1, 1, 1));
+      W[b].multiplyMatrices(pa >= 0 ? W[pa] : root, this.M2);
+    }
     this.writeBlock(bt, tr);
   }
 

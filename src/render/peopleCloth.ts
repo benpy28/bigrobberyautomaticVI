@@ -187,7 +187,9 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       float t = pplTopT(top);
       bool loose = !(top == 6 || top == 10 || top == 8 || top == 9);
       // loose tops hang from the chest over the waist; a lip at the hem
-      if (loose) t += smoothstep(1.24, 1.06, p.y) * smoothstep(-0.06, 0.04, p.z) * mix(0.003, 0.008, fem);
+      // (ease: the cloth bridges from the chest and shoulder blades instead of shrink-wrapping the
+      // muscles under it, more in front where it falls from the chest, a little at the back and sides)
+      if (loose) t += smoothstep(1.3, 1.08, p.y) * mix(0.4, 1.0, smoothstep(-0.08, 0.05, p.z)) * mix(0.006, 0.01, fem);
       t += (1.0 - smoothstep(0.0, 0.025, p.y - hemY)) * 0.0025;
       if (top == 13) t += (0.5 + 0.5 * cos(p.y * 6.2832 / 0.085)) * 0.007; // quilting channels
       if ((top == 8 || top == 9) && p.y > 1.0 && p.y < 1.43 && abs(n.x) < 0.75) t += 0.018; // plate carrier
@@ -219,7 +221,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
       if (bot == 2) t += smoothstep(legLen - 0.3, legLen, limb) * 0.012; // shorts flare
       bool straight = bot == 1 || bot == 5 || bot == 9 || bot == 10 || bot == 6;
       if (straight) t += smoothstep(0.55, 0.92, limb) * 0.011 + smoothstep(0.05, 0.4, limb) * 0.003;
-      if (bot == 0) t += smoothstep(0.6, 0.92, limb) * 0.005;
+      if (bot == 0) t += smoothstep(0.55, 0.92, limb) * 0.008 + smoothstep(0.05, 0.35, limb) * 0.002; // straight-cut jeans, not tights
       if (bot == 4) t -= smoothstep(legLen - 0.06, legLen - 0.01, limb) * 0.007; // cuffed joggers
       if (bot == 6) t += smoothstep(0.5, 0.7, n.x * side) * (1.0 - smoothstep(0.0, 0.08, abs(p.y - 0.68))) * 0.012; // cargo pockets
       t += (1.0 - smoothstep(0.0, 0.025, legLen - limb)) * 0.0015;

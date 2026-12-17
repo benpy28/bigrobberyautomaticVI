@@ -144,6 +144,92 @@ vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
 
 vec3 pplDenimStitch() { return vec3(0.42, 0.25, 0.07); }
 
+// One fold across a phase x (cycles): a rounded ridge and a narrow valley. x = height (-0.5..0.5),
+// y = how deep in the valley (0..1).
+vec2 pplFold(float x) {
+  float c = 0.5 + 0.5 * cos(x * 6.2832);
+  return vec2(pow(c, 0.55) - 0.5, pow(1.0 - c, 5.0));
+}
+
+// Garment folds (bind space): height in metres and a crease (0..1) for the dye. g = the garment kind
+// (top or bottom code); thick garments fold broader and deeper.
+vec2 pplFolds(vec3 p, vec3 n, int part, bool isTop, bool armP, bool legP, int g, float hemY, float sleeve, float legLen, float side, float seed, float px) {
+  // the folds fade out once they get under ~4 pixels across (they'd only shimmer)
+  float vis = 1.0 - smoothstep(0.009, 0.022, px);
+  if (vis <= 0.0) return vec2(0.0, 0.035);
+  float thick = (isTop && (g == 4 || g == 5 || g == 12 || g == 13 || g == 14)) || (!isTop && (g == 4 || g == 6)) ? 1.0 : 0.0;
+  float tight = (isTop && (g == 6 || g == 8 || g == 9 || g == 10)) || (!isTop && g == 8) ? 1.0 : 0.0;
+  float amp = mix(0.0024, 0.0034, thick) * (1.0 - 0.75 * tight);
+  float wl = mix(1.0, 1.45, thick); // wavelength scale
+  float sd = seed * 13.0;
+  float hh = 0.0, cr = 0.0;
+  vec2 f;
+  if (isTop && !armP) {
+    float ax = abs(p.x);
+    // drag folds fanning from each armpit down and in across the chest and back
+    vec2 q = vec2(ax - 0.15, p.y - 1.31);
+    float r = length(q);
+    float th = atan(-q.y, -q.x); // 0 = towards the middle, pi/2 = straight down
+    float envA = smoothstep(0.03, 0.07, r) * (1.0 - smoothstep(0.12, 0.26 * wl, r)) * step(q.y, 0.03) * smoothstep(-0.2, 0.3, th) * (1.0 - smoothstep(1.3, 1.6, th)) * mix(0.3, 1.0, smoothstep(-0.03, 0.03, p.z)); // (hanging arms pull the front, the back hangs)
+    f = pplFold(th * 3.2 / wl + pplNoise(p * 14.0 + sd) * 0.9 + seed);
+    hh += f.x * envA * amp * 1.1; cr += f.y * envA;
+    // where it hangs loose over the waist: soft ripples round the body, gathering at the sides
+    bool tucked = hemY > 0.99;
+    float band = tucked ? smoothstep(0.99, 1.01, p.y) * (1.0 - smoothstep(1.05, 1.14, p.y))
+                        : smoothstep(hemY, hemY + 0.02, p.y) * (1.0 - smoothstep(hemY + 0.07, hemY + 0.2, p.y));
+    float envW = band * (0.45 + 0.55 * smoothstep(0.3, 0.8, abs(n.x)));
+    float warp = (pplNoise(vec3(p.x * 9.0, p.y * 3.0, p.z * 9.0) + sd) - 0.5) * 0.06;
+    // tucked: the cloth blouses over the belt (vertical pleats); loose: horizontal ripples
+    if (tucked) f = pplFold(atan(p.x, p.z) * 7.0 / wl + warp * 20.0);
+    else f = pplFold((p.y + warp + ax * ax * 0.6) / (0.048 * wl));
+    hh += f.x * envW * amp; cr += f.y * envW * 0.8;
+    // across the back: long folds falling from the shoulder blades
+    float envB = smoothstep(0.0, -0.04, p.z) * smoothstep(1.0, 1.12, p.y) * (1.0 - smoothstep(1.26, 1.36, p.y)) * (1.0 - tight);
+    f = pplFold((p.x + (pplNoise(p * 8.0 + sd) - 0.5) * 0.04) / (0.075 * wl));
+    hh += f.x * envB * amp * 0.6; cr += f.y * envB * 0.5;
+  } else if (isTop && armP) {
+    float phi = atan(n.z, n.x * side); // round the arm
+    // folds out of the armpit, diagonally round the upper arm
+    float envU = (1.0 - smoothstep(0.08, 0.26, vLimb)) * smoothstep(-0.2, 0.5, -n.x * side + 0.3);
+    f = pplFold(vLimb / (0.05 * wl) - phi * 0.45 + pplNoise(p * 20.0 + sd) * 0.6);
+    hh += f.x * envU * amp * 0.9; cr += f.y * envU * 0.8;
+    // long sleeves bunch above the cuff, in rings that wind round the wrist
+    float envC = step(0.5, sleeve) * smoothstep(sleeve - 0.3, sleeve - 0.1, vLimb) * (1.0 - smoothstep(sleeve - 0.04, sleeve, vLimb));
+    f = pplFold(vLimb / (0.034 * wl) + phi * 0.35 + pplNoise(p * 25.0 + sd) * 0.8);
+    hh += f.x * envC * amp; cr += f.y * envC;
+    // short sleeves: the opening hangs in a couple of soft folds
+    float envS = step(sleeve, 0.5) * smoothstep(sleeve - 0.16, sleeve - 0.04, vLimb);
+    f = pplFold(phi * 2.6 / 6.2832 * 3.0 + pplNoise(p * 12.0 + sd) * 0.7);
+    hh += f.x * envS * amp * 0.8; cr += f.y * envS * 0.6;
+  } else if (legP) {
+    float phi = atan(n.z, n.x * side);
+    // from the crotch: diagonals across the top of the thigh (front and inside)
+    float envX = smoothstep(0.01, 0.05, vLimb) * (1.0 - smoothstep(0.14, 0.3, vLimb)) * smoothstep(-0.3, 0.4, n.z - n.x * side * 0.6);
+    f = pplFold(vLimb / (0.05 * wl) + phi * 0.55 + pplNoise(p * 16.0 + sd) * 0.7);
+    hh += f.x * envX * amp; cr += f.y * envX * 0.8;
+    // trouser legs that fall straight from the knee hang in long soft vertical folds
+    float envL = smoothstep(0.55, 0.7, vLimb) * (1.0 - smoothstep(legLen - 0.12, legLen - 0.04, vLimb)) * step(0.85, legLen) * (1.0 - tight);
+    f = pplFold(phi * 2.0 / 6.2832 * 3.0 + vLimb * 2.0 + pplNoise(p * 7.0 + sd) * 0.8);
+    hh += f.x * envL * amp * 0.7; cr += f.y * envL * 0.45;
+    // the hollow behind the knee and the stack over the shoe, a little deeper than the stitched detail
+    float envK = exp(-pow((vLimb - 0.5) / 0.07, 2.0)) * (0.5 + 0.5 * smoothstep(0.2, -0.4, n.z)) * (0.4 + vBend);
+    f = pplFold(vLimb / 0.03 + phi * 0.3 + pplNoise(p * 30.0 + sd) * 0.6);
+    hh += f.x * envK * amp; cr += f.y * envK;
+    float envF = smoothstep(legLen - 0.16, legLen - 0.03, vLimb) * step(0.85, legLen) * (1.0 - tight);
+    f = pplFold(vLimb / 0.028 - phi * 0.4 + pplNoise(p * 28.0 + sd) * 0.9);
+    hh += f.x * envF * amp; cr += f.y * envF;
+  } else if (!isTop && part != 11) {
+    // the seat and the fly: pulled lines fanning from the crotch
+    vec2 q = vec2(p.x, p.y - 0.82);
+    float r = length(q);
+    float th = atan(q.y, abs(q.x));
+    float envP = smoothstep(0.03, 0.06, r) * (1.0 - smoothstep(0.1, 0.17, r)) * step(p.y, 0.95);
+    f = pplFold(th * 2.2 + pplNoise(p * 18.0 + sd) * 0.6);
+    hh += f.x * envP * amp * 0.7; cr += f.y * envP * 0.6;
+  }
+  return vec2(hh * vis, min(cr, 1.0) * vis + 0.035 * (1.0 - vis));
+}
+
 // ------------------------------------------------------------------ the surface
 void pplSurface(inout vec3 col) {
   vec3 p = vRest;
@@ -347,8 +433,8 @@ void pplSurface(inout vec3 col) {
       float th = mix(0.0042, 0.0029, fem) * (0.8 + 0.4 * bs) * (1.0 - 0.5 * smoothstep(-0.01, 0.024, q.x));
       float brow = (1.0 - smoothstep(th * 0.3, th, abs(q.y - yc))) * smoothstep(-0.025, -0.016, q.x) * (1.0 - smoothstep(0.018, 0.028, q.x)) * step(0.05, hp.z);
       float strands = 0.5 + 0.5 * pplNoise(vec3(hp.x * 900.0, hp.y * 160.0, 1.0));
-      vec3 browC = mix(hairC * 0.85, skin * 0.45, 0.3);
-      c = mix(c, browC, brow * strands * mix(0.55, 0.45, fem));
+      vec3 browC = mix(hairC * 0.7, skin * 0.35, 0.25);
+      c = mix(c, browC, brow * strands * mix(0.8, 0.68, fem));
       // beard / stubble
       if (fem < 0.5) {
         float by = ax > 0.06 ? 0.072 : mix(0.026, 0.072, smoothstep(0.034, 0.06, ax));
@@ -401,6 +487,13 @@ void pplSurface(inout vec3 col) {
     }
     // dark skin tones: less red flush, keep sheen
     sheen = skin * 0.12;
+    // contact shadow where a garment edge stands off the skin (sleeve and shorts hems, the neckline):
+    // the layering reads from the street, where the millimetre geometry can't
+    float cs = 0.0;
+    if (armP && sleeve > -0.05) cs = 1.0 - smoothstep(0.0, 0.035, vLimb - sleeve);
+    if (legP && !skirtWearer && legLen < 0.9) cs = max(cs, 1.0 - smoothstep(0.0, 0.035, vLimb - legLen));
+    if (part == 1 || part == 2) cs = max(cs, smoothstep(-0.018, 0.0, nsd) * 0.7);
+    c *= 1.0 - cs * 0.3;
   }
   // ---------------------------------------------------- scalp hair (buzz cut / under a hair mesh)
   if (cls == 4) {
@@ -422,7 +515,7 @@ void pplSurface(inout vec3 col) {
     // the eye's opening: measured fissure width and height (relative to the mean for the sex)
     float k = clamp((u - 0.03) / (0.97 * (1.0 + FM_fissW)), -1.0, 1.0);
     float open = mix(1.0, 1.05, fem) * (1.0 + FM_fissH);
-    float vu = 0.37 * open * pow(max(0.0, 1.0 - k * k), 0.55) - 0.025; // the upper lid covers the top of the iris a little
+    float vu = 0.34 * open * pow(max(0.0, 1.0 - k * k), 0.55) - 0.025; // the upper lid covers the top of the iris a little
     float vl = -0.42 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03; // the lower lid touches the bottom of it
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
     float r = length(vec2(u - 0.02, v + 0.02));
@@ -430,7 +523,7 @@ void pplSurface(inout vec3 col) {
     float ang = atan(v + 0.02, u - 0.02);
     float fib = pplNoise(vec3(ang * 14.0, r * 30.0, seed * 9.0));
     vec3 iris = irisC * (0.6 + 0.8 * fib) * mix(1.25, 0.5, smoothstep(0.32, 0.47, r));
-    vec3 sclera = vec3(0.8, 0.77, 0.73) * mix(1.0, 0.85, smoothstep(0.4, 0.85, abs(u))) + vec3(0.04, 0.0, 0.0) * smoothstep(0.5, 0.9, abs(u));
+    vec3 sclera = vec3(0.6, 0.57, 0.53) * mix(1.0, 0.85, smoothstep(0.4, 0.85, abs(u))) + vec3(0.04, 0.0, 0.0) * smoothstep(0.5, 0.9, abs(u));
     // the limbal ring: a dark rim round the iris (stronger in young eyes)
     iris = mix(iris, irisC * 0.22, smoothstep(0.37, 0.45, r) * (0.55 + 0.35 * (1.0 - age)));
     vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.47, r));
@@ -438,7 +531,9 @@ void pplSurface(inout vec3 col) {
     eye = mix(eye, skin * vec3(1.05, 0.68, 0.66) + vec3(0.04, 0.0, 0.0), (1.0 - smoothstep(-0.86, -0.66, k)) * 0.75);
     eye = mix(eye, vec3(0.008), 1.0 - smoothstep(0.15, 0.165, r));
     // the upper lid shadows the eyeball; lash lines
-    eye *= mix(1.0, 0.72, smoothstep(vu - 0.2, vu, v));
+    eye *= mix(1.0, 0.58, smoothstep(vu - 0.3, vu, v));
+    // the lashes and the brow shade the whole eye a little: whites never read as paper white
+    eye *= mix(0.9, 0.78, smoothstep(-0.2, 0.2, v));
     float liner = makeup >= 2 ? 0.05 : 0.0;
     float lash = smoothstep(vu - 0.09 - fem * 0.03 - liner, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035 + liner * 0.5, v)) * 0.6;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
@@ -446,6 +541,8 @@ void pplSurface(inout vec3 col) {
     eye = mix(eye, skin * vec3(1.0, 0.7, 0.68), (1.0 - smoothstep(vl + 0.01, vl + 0.05, v)) * smoothstep(vl - 0.02, vl + 0.01, v) * 0.5);
     // the lids themselves: skin, with a crease above; liner and shadow for some
     vec3 lid = skin * mix(1.0, 0.82, pplBand(v, vu + 0.16, vu + 0.26, 0.03));
+    // the upper lash line: the darkest line in a face, what makes the eyes read from a distance
+    lid = mix(lid, vec3(0.03, 0.02, 0.016), pplBand(v, vu - 0.03, vu + 0.03 + 0.02 * max(0.0, k), 0.02) * mix(0.55, 0.75, fem));
     if (makeup >= 2) lid = mix(lid, vec3(0.015, 0.01, 0.01), pplBand(v, vu - 0.02, vu + 0.06 + 0.04 * max(0.0, k), 0.02));
     if (makeup == 3) lid = mix(lid, (hB > 0.5 ? vec3(0.16, 0.08, 0.07) : vec3(0.14, 0.07, 0.12)) * mix(1.0, 2.0, skin.r), pplBand(v, vu + 0.04, vu + 0.3, 0.06) * 0.6);
     c = mix(lid, eye, ins);
@@ -472,8 +569,19 @@ void pplSurface(inout vec3 col) {
       float panel = step(0.2, abs(n.x)) * pplBand(p.y, 0.03, 0.065 - p.z * 0.1, px) * pplBand(p.z, -0.04, 0.09, px);
       if (shoe == 4) c = mix(c, accC, panel * 0.85);
       else c = mix(c, c * 0.82, panel * 0.5);
-      c = mix(c, vec3(0.78, 0.76, 0.72), sole);
-      if (seed > 0.8) c = mix(c, vec3(0.45, 0.3, 0.16), sole * step(p.y, 0.012)); // gum sole
+      // toe cap, heel counter and the eyestay: overlays in a second tone, each edged by a stitch line
+      // (a plain white upper read as one blob from the street)
+      float toeCap = smoothstep(0.075, 0.085, p.z) * step(p.y, 0.06);
+      float heel = smoothstep(-0.035, -0.045, p.z) * step(p.y, 0.085);
+      vec3 tone2 = dot(c, vec3(0.33)) > 0.35 ? c * vec3(0.8, 0.8, 0.82) : c * 1.6 + 0.03;
+      c = mix(c, shoe == 4 ? accC * 0.8 : tone2, max(toeCap, heel) * 0.75);
+      c *= 1.0 - (pplLine(p.z - 0.08, 0.0012, px) * step(p.y, 0.06) + pplLine(p.z + 0.04, 0.0012, px) * step(p.y, 0.085)) * 0.35;
+      // the tongue and the lacing sit in a shadowed gap
+      c *= 1.0 - step(0.35, n.y) * smoothstep(0.03, 0.012, abs(lx)) * pplBand(p.z, -0.01, 0.1, px) * 0.25;
+      // foam midsole (off-white, a groove round it) over a darker rubber outsole
+      c = mix(c, vec3(0.52, 0.505, 0.47), sole);
+      c *= 1.0 - pplLine(p.y - 0.014, 0.0015, px) * sole * 0.3;
+      c = mix(c, seed > 0.8 ? vec3(0.4, 0.27, 0.14) : vec3(0.14, 0.135, 0.13), step(p.y, 0.0065) * sole);
       c = mix(c, c * 0.6, pplLine(p.y - 0.024, 0.0012, px));
     } else if (shoe == 1 || shoe == 3) {
       // polished leather: welt, a darker sole, laces up top
@@ -495,7 +603,7 @@ void pplSurface(inout vec3 col) {
     float toeCrease = sin(p.z * 700.0 + pplNoise(p * 120.0) * 4.0) * smoothstep(0.05, 0.1, p.z - side * 0.0) * step(0.03, p.y) * step(0.4, n.y);
     h += toeCrease * 0.00025 * (1.0 - step(0.5, float(shoe == 2)));
     float dust = smoothstep(0.035, 0.0, p.y) * 0.5 + smoothstep(0.55, 0.85, pplFbm(p * 60.0 + seed * 3.0)) * 0.4;
-    dust *= 0.25 + dirt;
+    dust *= 0.45 + dirt;
     c = mix(c, vec3(0.2, 0.185, 0.165), clamp(dust * 0.35, 0.0, 0.5));
     rough = mix(rough, 0.85, clamp(dust * 0.4, 0.0, 0.6));
     pSpec = 0.6;
@@ -526,6 +634,23 @@ void pplSurface(inout vec3 col) {
     c = cls == 9 ? accC : isTop ? topC : botC;
     int st = isTop ? top : bot;
     if (cls == 9) st = 0;
+    if (cls == 9) {
+      // the open front of a jacket stands a centimetre or two off the shirt: its edges shade it
+      float edgeX = top == 14 ? suitV : 0.062 + (1.42 - p.y) * 0.03;
+      c *= 1.0 - (1.0 - smoothstep(0.0, 0.022, edgeX - abs(p.x))) * 0.45;
+      // a tie with most suits
+      if (top == 14 && hA > 0.35 && part == 2) {
+        float tw = 0.011 + (1.42 - p.y) * 0.06;
+        float tie = (1.0 - smoothstep(tw - 0.002, tw, abs(p.x))) * step(1.08, p.y);
+        vec3 tieC = hB > 0.66 ? vec3(0.22, 0.03, 0.04) : hB > 0.33 ? vec3(0.03, 0.05, 0.14) : vec3(0.06, 0.06, 0.065);
+        c = mix(c, tieC * (0.9 + 0.2 * pplNoise(p * 400.0)), tie);
+        c *= 1.0 - pplLine(abs(p.x) - tw, 0.002, px) * 0.4 * step(1.08, p.y);
+      }
+    }
+    if (cls == 2 && hemY < 0.99 && !skirtWearer) {
+      // an untucked top's hem shades the trousers just under it
+      c *= 1.0 - (1.0 - smoothstep(0.0, 0.03, hemY - p.y)) * step(p.y, hemY) * (top == 5 || top == 14 || top == 13 || top == 4 ? 0.4 : 0.25);
+    }
     rough = 0.82;
     sheen = c * 0.6 + 0.04;
     pSpec = 0.45;
@@ -538,8 +663,16 @@ void pplSurface(inout vec3 col) {
     c *= 1.0 + weave * 0.04 * fine;
     // soft drape folds
     float drape = pplNoise(vec3(p.x * 25.0, p.y * 9.0, p.z * 25.0) + seed * 5.0) - 0.5;
-    h += drape * 0.003;
-    c *= 1.0 + drape * 0.06;
+    h += drape * 0.002;
+    c *= 1.0 + drape * 0.05;
+    // Real folds, big enough to read from the street (centimetres, not the weave): where cloth hangs,
+    // is pulled or bunches. A fold is a rounded ridge with a narrow valley; the valleys also darken the
+    // dye a little (light never quite reaches into them), so the cloth keeps its shape in flat shade.
+    {
+      vec2 fd = pplFolds(p, n, part, isTop, armP, legP, cls == 9 ? 0 : (isTop ? top : bot), hemY, sleeve, legLen, side, seed, px);
+      h += fd.x;
+      c *= 1.0 - fd.y * 0.24;
+    }
 
     if (isTop) {
       // folds inside the elbow and under the arms; set-in sleeve and side seams; hems
@@ -891,7 +1024,8 @@ void pplSurface(inout vec3 col) {
   pRough = max(rough, mix(0.15, 0.06, pWet));
   pMetal = metal;
   pH = h;
-  pSheen = sheen;
+  // (fuzz catches a little light at grazing angles; much more and every outline glows like vinyl)
+  pSheen = sheen * (cls == 0 || cls == 5 ? 0.4 : 0.55);
   col = c * mix(1.0, vAO, 0.35);
 }
 `;
@@ -926,7 +1060,7 @@ function skinLighting(chunk: string): string {
     `vec3 irrD = irradiance;
 	if ( pSkin > 0.0 ) {
 		float ndlW = dot( geometryNormal, directLight.direction );
-		vec3 w = vec3( 0.42, 0.2, 0.13 ) * mix( 1.0, 1.7, smoothstep( 25.0, 110.0, pCurv ) );
+		vec3 w = vec3( 0.32, 0.18, 0.12 ) * mix( 1.0, 1.7, smoothstep( 25.0, 110.0, pCurv ) );
 		vec3 wrapL = clamp( ( vec3( ndlW ) + w ) / ( 1.0 + w ), 0.0, 1.0 );
 		wrapL *= wrapL;
 		vec3 soft = directLight.color * wrapL * mix( vec3( 1.0 ), vec3( 1.06, 0.97, 0.95 ), 0.5 );
@@ -958,7 +1092,7 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
         // occlusion on skin is warmer than grey: light that scattered through the tissue fills the creases with red
         'reflectedLight.indirectDiffuse *= mix(vec3(vAO), pow(vec3(vAO), vec3(0.72, 1.04, 1.18)) * vec3(1.03, 0.99, 0.97), pSkin);\n' +
         // and skin never takes the sky's blue-grey ambient as it is: some of it comes back out warm
-        'reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.55, 0.15))) * vec3(1.1, 0.97, 0.88), 0.4 * pSkin);\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
+        'reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, vec3(dot(reflectedLight.indirectDiffuse, vec3(0.3, 0.55, 0.15))) * vec3(1.06, 0.98, 0.93), 0.3 * pSkin);\nreflectedLight.indirectSpecular *= mix(1.0, vAO, 0.7);');
     addRoomLight(s);
   };
   m.customProgramCacheKey = () => 'peopleBodyHD' + (double ? '2' : '1') + (far ? 'f' : '');
