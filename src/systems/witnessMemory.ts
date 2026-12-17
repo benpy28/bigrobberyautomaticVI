@@ -11,7 +11,8 @@
  */
 import type { Key } from './lines/keys';
 
-export type SeenKind = 'kill' | 'copKill' | 'hurt' | 'robbery' | 'carTheft' | 'runOver' | 'crash' | 'blast' | 'stunt' | 'pavement' | 'copWreck' | 'heliLost';
+export type SeenKind = 'kill' | 'copKill' | 'hurt' | 'robbery' | 'carTheft' | 'runOver' | 'crash' | 'blast' | 'stunt' | 'pavement' | 'copWreck' | 'heliLost'
+  | 'shots' | 'mugSeen' | 'pickSeen' | 'smash' | 'fled';
 
 /** Records kept (oldest reused first). */
 export const MEMORY_CAP = 256;
@@ -27,6 +28,20 @@ export const FRESH = 6;
 export const RECOGNISE_FOR = 15 * 60;
 /** And only after this long (the moment itself has its own shouts). */
 export const RECOGNISE_AFTER = 25;
+/** Someone who saw you (did something, ran past, hid) tells an officer searching for you within this long (s). */
+export const TIP_FOR = 4 * 60;
+/** Someone you helped covers for you this long (s). */
+export const COVER_FOR = 30 * 60;
+/** You ran past while wanted: one shout per person this often (s). */
+export const FLED_GAP = 60;
+/** Hiding: stood still this long (s), while wanted and not seen by the police, and this close (m) is noticed. */
+export const HIDE_STILL = 4;
+export const HIDE_SEE = 12;
+/** An officer who saw you in a chase knows you again (at 0 stars) after this long, for this long (s). */
+export const COP_KNOW_AFTER = 90;
+export const COP_KNOW_FOR = 30 * 60;
+/** And this close (m). */
+export const COP_KNOW_RANGE = 14;
 
 export interface Mem {
   id: number;
@@ -65,6 +80,25 @@ export interface Mem {
   pavementAt: number;
   copWreckAt: number;
   heliLostAt: number;
+  /** Shots fired by you near them (nobody hit, maybe), a mugging / pickpocketing of someone else seen. */
+  shotsAt: number;
+  sawMugAt: number;
+  /** The mugging they saw was at a cash machine. */
+  mugAtm: boolean;
+  sawPickAt: number;
+  /** A parked car you smashed up. */
+  smashAt: number;
+  /** You ran past them while wanted; the last time they shouted about it. */
+  fledAt: number;
+  fledFor: number;
+  /** They noticed you hiding. */
+  hidingAt: number;
+  /** The plate of the car you crashed (a stolen car crashed where they saw it taken). */
+  crashPlate: string;
+  /** What they last told (or kept from) the police about you (the event time). */
+  tipFor: number;
+  /** An officer: the last time they had eyes on you in a chase. */
+  copSawAt: number;
   /** You helped them (a street event) / bought from them. */
   savedAt: number;
   paidAt: number;
@@ -94,6 +128,9 @@ function blank(m: Mem, id: number, now: number): Mem {
   m.robbedAt = m.muggedAt = m.carTheftAt = m.runOverAt = m.crashAt = m.blastAt = m.stuntAt = m.pavementAt = m.copWreckAt = m.heliLostAt = NEVER;
   m.car = m.colour = m.plate = '';
   m.savedAt = m.paidAt = NEVER;
+  m.shotsAt = m.sawMugAt = m.sawPickAt = m.smashAt = m.fledAt = m.fledFor = m.hidingAt = m.tipFor = m.copSawAt = NEVER;
+  m.mugAtm = false;
+  m.crashPlate = '';
   m.shoutedFor = NEVER;
   m.shoutAt = NEVER;
   m.cryFor = m.knewFor = NEVER;
@@ -180,7 +217,22 @@ export class WitnessMemory {
 
 /** The latest thing in a memory and when (for "one shout per thing seen"). */
 export function latestEvent(m: Mem): number {
-  return Math.max(m.killAt, m.hurtAt, m.robbedAt, m.carTheftAt, m.runOverAt, m.crashAt, m.blastAt, m.stuntAt, m.pavementAt, m.copWreckAt, m.heliLostAt);
+  return Math.max(m.killAt, m.hurtAt, m.robbedAt, m.carTheftAt, m.runOverAt, m.crashAt, m.blastAt, m.stuntAt, m.pavementAt, m.copWreckAt, m.heliLostAt,
+    m.shotsAt, m.sawMugAt, m.sawPickAt, m.smashAt);
+}
+
+/** The last time they saw you at all (did something, ran past, hid). */
+export function lastSeen(m: Mem): number {
+  return Math.max(latestEvent(m), m.fledAt, m.hidingAt);
+}
+
+/**
+ * Some people outdoors call to their own people (a friend, a kid, a partner at the window) instead of
+ * shouting about you: a fixed share by person and event (a hash, no Rng draw).
+ */
+export function callsFamily(m: Mem, ev: number): boolean {
+  const h = Math.imul(m.id ^ 0x2c1b3c6d, 0x297a2d39) ^ Math.floor(ev * 8);
+  return ((h >>> 0) % 7) < 2;
 }
 
 /** What the person is like, for the choice of reaction. */
@@ -202,12 +254,17 @@ export function talkKeyOf(m: Mem, now: number, w: Who): Key | null {
   }
   if (m.hurts > 0 && recent(m.hurtAt, 15 * 60) && (w.inPlace || m.building >= 0)) return 'survivorHurt';
   if (recent(m.muggedAt, 20 * 60)) return 'talkMuggedByYou';
+  if (recent(m.hidingAt, 10 * 60) && w.stars > 0) return 'talkSawHiding';
+  if (recent(m.sawMugAt, 15 * 60)) return 'talkSawMugging';
+  if (recent(m.sawPickAt, 15 * 60)) return 'talkSawPickpocket';
   if (recent(m.robbedAt, 20 * 60)) return 'talkSawRobbery';
   if (recent(m.runOverAt, 15 * 60)) return 'talkSawRunOver';
   if (m.hurts > 0 && recent(m.hurtAt, 15 * 60)) return 'survivorHurt';
   if (recent(m.carTheftAt, 15 * 60) && m.car) return 'talkSawCarTheft';
   if (recent(m.copWreckAt, 10 * 60) || recent(m.stuntAt, 10 * 60) || recent(m.pavementAt, 10 * 60) || recent(m.heliLostAt, 10 * 60)) return 'talkSawChase';
   if (recent(m.blastAt, 15 * 60)) return 'talkSawBlast';
+  if (recent(m.smashAt, 10 * 60)) return 'talkSawSmash';
+  if (recent(m.shotsAt, 10 * 60)) return 'talkSawShots';
   if (recent(m.crashAt, 10 * 60)) return 'talkSawCrash';
   if (recent(m.savedAt, 30 * 60)) return 'talkSavedByYou';
   if (recent(m.paidAt, 20 * 60) && w.stars === 0) return 'talkPaidByYou';
@@ -217,7 +274,7 @@ export function talkKeyOf(m: Mem, now: number, w: Who): Key | null {
 /** G to someone with a memory of violence: they react to what they saw, not as a stranger would. */
 export function provokeKeyOf(m: Mem, now: number): Key | null {
   if ((m.kills > 0 && now - m.killAt < 20 * 60) || (m.hurts > 0 && now - m.hurtAt < 15 * 60)) return 'provokeSurvivor';
-  if (now - Math.max(m.robbedAt, m.muggedAt, m.carTheftAt, m.runOverAt, m.blastAt) < 15 * 60) return 'provokeWitness';
+  if (now - Math.max(m.robbedAt, m.muggedAt, m.carTheftAt, m.runOverAt, m.blastAt, m.shotsAt, m.sawMugAt, m.sawPickAt, m.smashAt) < 15 * 60) return 'provokeWitness';
   return null;
 }
 
@@ -230,6 +287,8 @@ export interface ShoutCtx {
   gunOut: boolean;
   /** They and you are in the same building. */
   sameBuilding: boolean;
+  /** They're outdoors (calling to their own people is an outdoor thing). */
+  outdoors?: boolean;
 }
 
 /**
@@ -240,18 +299,28 @@ export interface ShoutCtx {
 export function shoutKeyOf(m: Mem, now: number, c: ShoutCtx): Key | null {
   const ev = latestEvent(m);
   const fresh = (t: number) => now - t < FRESH && t > m.shoutedFor;
+  const family = !!c.outdoors && c.d > 10 && callsFamily(m, ev);
   // The moment itself.
-  if (fresh(m.killAt)) return c.gunOut && c.d < 30 ? 'shoutGunWarn' : 'shoutKilled';
-  if (fresh(m.hurtAt) && c.gunOut && c.d < 30) return c.sameBuilding ? 'shoutWarnOthers' : 'shoutGunWarn';
+  if (fresh(m.killAt)) return family ? 'shoutFamily' : c.gunOut && c.d < 30 ? 'shoutGunWarn' : 'shoutKilled';
+  if (fresh(m.hurtAt) && c.gunOut && c.d < 30) return family ? 'shoutFamily' : c.sameBuilding ? 'shoutWarnOthers' : 'shoutGunWarn';
   if (fresh(m.runOverAt)) return 'shoutRunOver';
   if (fresh(m.carTheftAt) && m.car) return 'shoutCarTheft';
   if (fresh(m.copWreckAt)) return 'shoutCopWreck';
   if (fresh(m.heliLostAt)) return 'shoutHeliLost';
   if (fresh(m.stuntAt)) return 'stuntWow';
   if (fresh(m.pavementAt)) return 'shoutPavement';
-  if (fresh(m.crashAt)) return 'shoutCrash';
+  // The car they saw you take, crashed (where they saw it taken).
+  if (fresh(m.crashAt)) return m.plate && m.crashPlate === m.plate && now - m.carTheftAt < 10 * 60 ? 'shoutCrashStolen' : 'shoutCrash';
+  if (fresh(m.sawMugAt)) return m.mugAtm ? 'shoutSawAtm' : 'shoutSawMugging';
+  if (fresh(m.sawPickAt)) return 'shoutSawPickpocket';
+  if (fresh(m.smashAt)) return 'shoutSmashedCar';
+  if (fresh(m.blastAt) && family) return 'shoutFamily';
+  // Shots and nobody hit (a hit or a killing has its own shouts, above).
+  if (fresh(m.shotsAt) && now - Math.max(m.killAt, m.hurtAt) > FRESH) return family ? 'shoutFamily' : 'shoutShotsFired';
   // A survivor you left behind: calling for help once you're off (not at you).
   if (m.kills > 0 && now - m.killAt > 8 && now - m.killAt < 90 && m.cryFor < m.killAt && c.d > 12) return 'survivorCryOut';
+  // You running past them while wanted.
+  if (now - m.fledAt < 2 && now - m.fledFor > FLED_GAP && now - m.shoutAt > 8) return 'shoutFleeingPast';
   // You again, later: they know you.
   if (m.knewFor < ev && now - ev > RECOGNISE_AFTER && now - ev < RECOGNISE_FOR && now - m.shoutAt > RECOGNISE_AFTER && c.d < (c.driving ? 22 : 30)) {
     if (m.kills > 0 && m.killAt >= ev - 1) return 'shoutYouKilled';
@@ -261,10 +330,36 @@ export function shoutKeyOf(m: Mem, now: number, c: ShoutCtx): Key | null {
   return null;
 }
 
+/**
+ * The police are searching for you and an officer is right by someone who saw you lately: they tell
+ * the officer which way you went (or, if you helped them, cover for you). Once per thing seen.
+ */
+export function tipKeyOf(m: Mem, now: number): Key | null {
+  const seen = lastSeen(m);
+  if (m.tipFor >= seen) return null;
+  if (now - m.savedAt < COVER_FOR) return 'copLostCover';
+  if (now - seen < TIP_FOR) return 'copLostTellWay';
+  return null;
+}
+
+/** Hiding (stood still, wanted, the police without a fix on you) and this person close by. */
+export function hideNoticed(stars: number, liveFix: boolean, stillFor: number, d: number): boolean {
+  return stars > 0 && !liveFix && stillFor >= HIDE_STILL && d < HIDE_SEE;
+}
+
+/** An officer who had eyes on you in a chase earlier meets you at 0 stars (no disguise): once. */
+export function copKnowsYou(m: Mem, now: number, d: number, stars: number, disguised: boolean): boolean {
+  return stars === 0 && !disguised && d < COP_KNOW_RANGE && m.knewFor < m.copSawAt && now - m.copSawAt > COP_KNOW_AFTER && now - m.copSawAt < COP_KNOW_FOR;
+}
+
 /** They said it: the same thing isn't shouted again. */
 export function markShouted(m: Mem, key: Key, now: number): void {
   m.shoutAt = now;
   if (key === 'survivorCryOut') m.cryFor = m.killAt;
   else if (key === 'shoutYouKilled' || key === 'shoutRecognise' || key === 'recogniseCar') m.knewFor = latestEvent(m);
+  else if (key === 'shoutFleeingPast') m.fledFor = now;
+  else if (key === 'shoutHiding') m.hidingAt = now;
+  else if (key === 'copLostTellWay' || key === 'copLostCover') m.tipFor = lastSeen(m);
+  else if (key === 'copRecogniseYou') m.knewFor = m.copSawAt;
   else m.shoutedFor = latestEvent(m);
 }
