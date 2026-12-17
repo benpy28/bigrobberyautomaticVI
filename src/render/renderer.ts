@@ -1698,7 +1698,7 @@ export class GameRenderer {
       this.boothQ.setFromRotationMatrix(this.boothM);
       this.camera.position.lerp(this.boothEye, k);
       this.camera.quaternion.slerp(this.boothQ, k);
-      fov = fov + (55 - fov) * k;
+      fov = fov + (70 - fov) * k;
     }
     this.camera.fov = damp(this.camera.fov, fov, 8, dt);
     this.camera.updateProjectionMatrix();

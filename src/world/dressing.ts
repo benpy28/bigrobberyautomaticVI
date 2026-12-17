@@ -272,7 +272,7 @@ export function dressRoom(inp: DressInput): Dressing {
       if (put('stage', u * W, d * D, sw, 1.9, 0.4, 'door', 0x1c1220, { slide: 0.5 })) break;
     }
     onLeft('bottles', D * 0.5, Math.min(3.2, D * 0.5), 0.28, 1.0, 0x2a1d18, { y0: 1.35 });
-    // (the bar stands BAR_SHIFT off the wall: stripClub.ts shiftClubBar)
+    // (the bar's counter stands BAR_SHIFT further out: stripClub.ts shiftClubBar)
     for (let d = D * 0.3; d < D * 0.72; d += 0.75) put('stool', -W / 2 + 2.25, d, 0.4, 0.4, 0.75, 'right', 0xb0121f, { small: true });
     // Booths along the back wall, small tables for two out in the room.
     for (const s of [-1, 1]) put('booth', s * (W / 2 - 1.9), D - 0.75, 1.4, 1.2, 1.2, 'left', velvet, { slide: 0.6 });

@@ -115,12 +115,13 @@ describe('the strip club (world)', () => {
     // Every other club keeps its jukebox and arcade cabinet.
     const other = city.buildings.findIndex((b, k) => k !== i && b.interior === 'club' && b.frame.width > 6.4 && b.landmark === undefined);
     expect(city.machines.some((m) => m.building === other)).toBe(true);
-    // Nothing solid where the bartender, the DJ, the dancers at the poles or the VIP dance stand.
+    // Nothing solid where the DJ, the dancers at the poles or the VIP dance stand (the bartender stands
+    // inside the bar's box, between its back bar and its counter: below).
     const sim = new Simulation(1);
     const L = sim.club.layout!;
     const solidAt = (x: number, z: number, y: number) =>
       sim.city.solids.some((s) => s.building === i && s.collide && s.kind === 'furniture' && x > s.box.minX && x < s.box.maxX && z > s.box.minZ && z < s.box.maxZ && y > s.minY && y < s.maxY);
-    for (const sp of [L.bartender, L.dj, ...L.poleSpots, L.vipDance, ...L.rail, ...L.floor]) {
+    for (const sp of [L.dj, ...L.poleSpots, L.vipDance, ...L.rail, ...L.floor]) {
       expect(solidAt(sp.x, sp.z, sp.y + 0.5), JSON.stringify(sp)).toBe(false);
       expect(sim.city.buildingAt(sp.x, sp.z)).toBe(i);
     }
@@ -131,6 +132,17 @@ describe('the strip club (world)', () => {
     const barMid = { x: (L.barA.x + L.barB.x) / 2, z: (L.barA.z + L.barB.z) / 2 };
     expect(dist(L.bartender.x, L.bartender.z, barMid.x, barMid.z)).toBeGreaterThan(0.8);
     expect(solidAt((L.bartender.x + barMid.x) / 2, (L.bartender.z + barMid.z) / 2, L.base + 0.8)).toBe(true);
+    // The bar's box runs from the wall out past the counter front: the counter (drawn at its room side)
+    // is over a metre in front of him, the back bar (drawn at its wall side) behind him.
+    const bar = sim.city.solids.find((s) => s.building === i && s.kind === 'furniture' && s.color === 0xff2fa8 && s.maxY - L.base > 1.05 && s.maxY - L.base < 1.15)!;
+    const f = sim.city.buildings[i].frame;
+    const along = (x: number, z: number) => (x - f.ox) * f.ux + (z - f.oz) * f.uz;
+    const lo = Math.min(along(bar.box.minX, bar.box.minZ), along(bar.box.maxX, bar.box.maxZ));
+    const hi = Math.max(along(bar.box.minX, bar.box.minZ), along(bar.box.maxX, bar.box.maxZ));
+    const bu = along(L.bartender.x, L.bartender.z);
+    expect(bu - lo).toBeGreaterThan(0.3);
+    expect(hi - bu).toBeGreaterThan(1.2);
+    expect(hi - lo).toBeGreaterThan(1.7);
   });
 });
 

@@ -849,14 +849,14 @@ Sticky Bomb $450, Firebomb $90, Smoke Grenade $120, Spike Strip $300 (3.5 kg), F
 - **The Bare Minimum** (`world/stripClub.ts` `city.club` + `clubLayout`, `game/clubRun.ts` `sim.club`, rules `systems/club.ts`,
   `render/stripClubView.ts` frontage, `render/clubDance.ts` dancing, `tests/stripClub.test.ts`): the Strip's gentlemen's club,
   non-graphic (clubwear, dancing, deadpan lines). Bouncer at the rope (fixed); within `CREW_NEAR` of the door, out of sight,
-  from the activity id range on its own Rng: a bartender behind the bar (moved `BAR_SHIFT` off the wall: `shiftClubBar` in
+  from the activity id range on its own Rng: a bartender behind the bar (its box `BAR_SHIFT` deeper, counter out, back bar on the wall: `shiftClubBar` in
   `placeClub`), a DJ (his set is `sim.jukebox`), dancers (2 by day, 4 from 21:00-04:00; `clubRoster` names / clubwear
   colours) on a pole rota (`onPole`, `STAGE_SET` s) then working the floor, customers on stools / sofas / at the stage.
   Calm, the club moves them (`club.holdPed` in stepAi, no AI); a gun, a punch, gunfire or a fugitive hands them to the
   civilian AI (cower, flee, phone it in; they settle back once it's calm). Door: cover `COVER_CHARGE` at night (paid once
   per visit), kept out with a gun out, broke or barred. E inside, gun away: tip the dancer on a pole (`TIPS` $10/$20/$50
   per set), a drink ($`DRINK_PRICE`; `club.tipsy`: the renderer sways the camera, so the crosshair), a private dance from a
-  floor dancer (her rate $100-200, `PRIVATE_TIME` s on the back sofa, booth camera `club.view`; E or walking ends it, no
+  floor dancer (her rate $100-200, `PRIVATE_TIME` s on the back sofa, booth camera `club.view`: side on, from the roomier side; E or walking ends it, no
   refund). Gun out within `EJECT_SEE` of the door or hurting anyone in there at 0 stars: thrown out (`eject`, barred
   `BAN_TIME`). Gun out at the bar with the bartender there: hold E = a store robbery; with him gone, the till by hand
   (theft). `REGULAR_AT` tips / dances to one dancer (one per set) and she texts her number: Work > Contacts, tip-offs at a
