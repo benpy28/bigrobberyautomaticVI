@@ -71,7 +71,7 @@ export const DRAW_CATEGORIES = [
 ] as const;
 export type DrawCategory = (typeof DRAW_CATEGORIES)[number];
 
-const BUILDINGS = new Set(['facade', 'roofs', 'buildingDetail', 'trim', 'fireEscapes', 'dressBuildings', 'shopSigns', 'neon', 'blades', 'landmarks', 'fort']);
+const BUILDINGS = new Set(['facade', 'roofs', 'roofsHD', 'buildingDetail', 'trim', 'fireEscapes', 'dressBuildings', 'shopSigns', 'neon', 'blades', 'landmarks', 'fort']);
 const STREET = new Set(['streetHD', 'streetDressing', 'busShelters', 'metro', 'props', 'cctv', 'signals', 'transit']);
 const GROUND = new Set(['terrain', 'water', 'beach', 'roads', 'ground']);
 
