@@ -217,7 +217,8 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     bridges), Westgate (London-inspired: brick terraces, the River Wend, the clock tower, the army base in
     the south-west corner), Palm Crest (Beverly Hills-inspired: villas on lawns with pools and hedges,
     hills, two lakes); the docks and the Wharf stretch along the coast. Water (`city.water`) sits
-    `WATER_DROP` below the street behind 0.6 m quay walls; `waterLevelAt` / `waterAt` / `isBridge`.
+    `WATER_DROP` below the street behind 0.6 m quay walls (canals, the river, the docks; lakes and ponds have
+    natural banks, below); `waterLevelAt` / `waterAt` / `isBridge`.
     Hardcoded road indices for the core are offset by 16 (x) and 8 (z); pick random spawn nodes from a
     ring near the player (`nodesNear`), never from the whole map.
     Not a uniform grid: block depths vary outside the core (`GAPS_X` / `GAPS_Z`, the core keeps 60 m).
@@ -235,6 +236,15 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     the water meshes all use it (`src/world/shapes.ts`: `blob`, `inShape`, `edgePieces`). The ground mesh is cut along
     every outline (`terrainCut.ts` `cutGround`, `tests/groundWater.test.ts`): the bank is the terrain right to the
     edge, the bed `WATER_BED` under the surface, and the quay wall (`cityMesh.ts` `quayBox`) covers the step.
+    **Lakes and ponds have no walls** (`src/world/lakeShore.ts`, pure, `tests/lakeShore.test.ts`): Mirror Lake, Crest
+    Reservoir, Founders Pond and Crest Lake carve a bank into `city.terrain()` itself (a `ShoreField` per lake: 2 m
+    grid of signed distance, bank width, steepness): the park slopes down to the waterline (width by the drop and a
+    seeded steepness round the ring, at most `BANK_MAX_SLOPE`; `fitShore` pulls the outline in where the bank would
+    not fit in the park, keeping the drop) and a shelf runs under the water to `BED_MAX`. So walking, cars, props,
+    the camera clamp and rain all follow it; lake water shallower than `WADE_DEPTH` is wading, you walk out anywhere
+    (`city.onBank`, `lakeOnLine` keeps AI shortcuts off the water). The ground mesh pins the cut to the waterline and
+    to `shoreContours` (bank / shelf lines at the terrain), sand / pebbles / mud band (`shoreBand`), reeds and rocks
+    in the deck batch: no new draws or programs.
     Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares

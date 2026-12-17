@@ -1,12 +1,14 @@
 /**
- * People in the water (pure: no Three.js, no DOM). Canals, the river, the lakes and the bay
- * sit WATER_DROP below the street behind waist-high quay walls: someone who jumps (or is
- * knocked) over one falls to the water and swims. Swimmers pass under bridges like boats,
- * the quay walls are hard edges, and you get out where there's a landing within reach (E or
- * Space) or by swimming into a low bank (the beach).
+ * People in the water (pure: no Three.js, no DOM). Canals and the river sit WATER_DROP below
+ * the street behind waist-high quay walls: someone who jumps (or is knocked) over one falls to
+ * the water and swims. The lakes and ponds have natural banks (lakeShore.ts): you walk down
+ * one, wade the shallows (under WADE_DEPTH) and swim where it gets deep, and walk back out.
+ * Swimmers pass under bridges like boats, the quay walls are hard edges, and you get out where
+ * there's a landing within reach (E or Space) or by swimming into a low bank (the beach, a lake shore).
  */
 import type { City, WaterRegion } from '../world/city';
 import { distToPoly, inShape } from '../world/shapes';
+import { WADE_DEPTH } from '../world/lakeShore';
 
 /** Swimming speed (m/s) and flat-out crawl (drains energy). */
 export const SWIM_SPEED = 1.2;
@@ -23,7 +25,8 @@ export const SWIM_SPRINT_DRAIN = 0.6;
 /**
  * The water surface a person at (x, z, height y) would be in, or null on land. Bridge decks
  * are land for someone up on them (y above the water) and water for a swimmer underneath.
- * The beach shallows (the first metres of the bay) are wading depth, not swimming.
+ * The beach shallows (the first metres of the bay) and a lake's shallows by its bank are
+ * wading depth, not swimming.
  */
 export function swimSurfaceAt(city: City, x: number, z: number, y: number): number | null {
   // Same answers as city.waterLevelAt / waterAt (the exact outlines and the curved coast), through a
@@ -37,6 +40,8 @@ export function swimSurfaceAt(city: City, x: number, z: number, y: number): numb
   const inland = inlandWaterAt(city, x, z);
   if (!inland) return null;
   const level = inland.level;
+  // A lake's shallows by the bank: wading (standing on the bed), not swimming.
+  if (inland.kind === 'lake' && level - city.terrain(x, z) < WADE_DEPTH) return null;
   if (y > level + 0.5 && city.isBridge(x, z)) return null;
   return level;
 }
