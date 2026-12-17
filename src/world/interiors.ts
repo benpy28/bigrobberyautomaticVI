@@ -9,14 +9,18 @@
  */
 import type { AABB } from '../core/math';
 import { Rng } from '../core/rng';
+import type { FloorPlan } from './floorPlan';
 
 export const WALL = 0.6;
 export const CEILING = 4.2;
 export const DOOR_WIDTH = 1.7; // wide enough for people, too narrow for any car
 export const DOOR_HEIGHT = 2.7;
 
-/** 'doorway' is an invisible plug in each door that only stops cars (bikes fit). */
-export type SolidKind = 'wall' | 'core' | 'lintel' | 'furniture' | 'doorway';
+/**
+ * 'doorway' is an invisible plug in each door that only stops cars (bikes fit). 'partition': an inside wall
+ * between rooms (floorPlan.ts): blocks people, rounds and sight like a wall; drawn with the interiors.
+ */
+export type SolidKind = 'wall' | 'core' | 'lintel' | 'furniture' | 'doorway' | 'partition';
 
 export interface Solid {
   box: AABB;
@@ -99,7 +103,7 @@ export function localBox(f: Frame, u: number, d: number, hu: number, hd: number)
  * Shell solids, anchored to the terrain: floor at `base` (street level at the
  * door), walls reaching down to `groundMin` so a sloping hill never shows a gap.
  */
-export function shellSolids(box: AABB, side: Side, height: number, color: number, building: number, base = 0, groundMin = 0): Solid[] {
+export function shellSolids(box: AABB, side: Side, height: number, color: number, building: number, base = 0, groundMin = 0, ceiling = CEILING): Solid[] {
   const lo = Math.min(base, groundMin) - 1;
   const s = (b: AABB, minY: number, maxY: number, kind: SolidKind): Solid => ({
     box: b, minY: minY === 0 ? lo : base + minY, maxY: base + maxY, kind, building, color, glow: 0, collide: true,
@@ -133,10 +137,21 @@ export function shellSolids(box: AABB, side: Side, height: number, color: number
       out.push(s({ ...w, minZ: cz - half, maxZ: cz + half }, 0, DOOR_HEIGHT, 'doorway'));
     }
   }
-  if (height > CEILING) {
-    out.push(s({ minX: box.minX + T, maxX: box.maxX - T, minZ: box.minZ + T, maxZ: box.maxZ - T }, CEILING, height, 'core'));
+  if (height > ceiling) {
+    out.push(s({ minX: box.minX + T, maxX: box.maxX - T, minZ: box.minZ + T, maxZ: box.maxZ - T }, ceiling, height, 'core'));
   }
   return out;
+}
+
+/** Inside walls between rooms, colour of plaster. */
+export const PARTITION_COLOR = 0xe9e4da;
+
+/** A floor plan's walls (and the lintels over its openings) as solids, in world space. */
+export function partitionSolids(f: Frame, plan: FloorPlan, base: number, building: number): Solid[] {
+  return plan.walls.map((w) => ({
+    box: localBox(f, (w.u0 + w.u1) / 2, (w.d0 + w.d1) / 2, (w.u1 - w.u0) / 2, (w.d1 - w.d0) / 2),
+    minY: base + w.y0, maxY: base + w.y1, kind: 'partition' as const, building, color: PARTITION_COLOR, glow: 0, collide: true,
+  }));
 }
 
 export type InteractKind = 'vending' | 'coffee' | 'fountain' | 'atm' | 'jukebox' | 'arcade';
@@ -244,7 +259,7 @@ function decorate(kind: InteriorKind, W: number, D: number, add: AddFn, rng: Rng
 }
 
 /** `withMachines` false: no machines by the front wall (the Strip's empty club, stripClub.ts). */
-export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0, withMachines = true): FurnishResult {
+export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0, withMachines = true, staffDoor: number | null = null): FurnishResult {
   const solids: Solid[] = [];
   const W = f.width;
   const D = f.depth;
@@ -254,6 +269,18 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
     hd = Math.min(hd, D / 2 - 0.05);
     u = Math.max(-W / 2 + hu + 0.02, Math.min(W / 2 - hu - 0.02, u));
     d = Math.max(hd + 0.02, Math.min(D - hd - 0.02, d));
+    // The staff door in the back wall (floorPlan.ts): anything standing against the back wall in front of
+    // it (a gun wall, the diner's bar) is cut short of it.
+    if (staffDoor !== null && collide && y0 < 1.9 && d + hd > D - 1.5) {
+      const a = staffDoor - 0.95;
+      const b = staffDoor + 0.95;
+      if (u - hu < b && u + hu > a) {
+        const left = a - (u - hu);
+        const right = u + hu - b;
+        if (left < 0.25 && right < 0.25) return;
+        if (left >= right) { hu = left / 2; u = a - hu; } else { hu = right / 2; u = b + hu; }
+      }
+    }
     solids.push({ box: localBox(f, u, d, hu, hd), minY: base + y0, maxY: base + y1, kind: 'furniture', building, color, glow, collide });
   };
   const back = D - 0.6;
@@ -373,14 +400,9 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
       for (let i = 0; i < 2; i++) add(W / 2 - 1.2, 3 + i * 1.6, 0.9, 0.35, 0, 0.6, 0x24324f); // lobby sofas
       break;
     }
-    case 'apartment': {
-      add(-W / 4, D * 0.45, 1.0, 0.45, 0, 0.8, rng.pick([0xff7a6b, 0x5a8cff, 0x2ef2a0])); // sofa
-      add(-W / 4, D * 0.45 - 1.5, 0.6, 0.4, 0, 0.45, 0x7c5a3a); // coffee table
-      add(-W / 4, D * 0.45 + 1.6, 0.9, 0.1, 0.6, 1.3, 0x111111, 0.6); // tv
-      add(W / 4, back - 1.2, 1.0, 1.1, 0, 0.6, 0xf9f0dc); // bed
-      add(W / 2 - 0.4, 1.6, 0.3, 0.6, 0, 1.9, 0x7c5a3a); // shelf
+    case 'apartment':
+      // Homes are laid out room by room (floorPlan.ts) and furnished by the dressing pass (dressing.ts).
       break;
-    }
     case 'warehouse': {
       const n = 4 + rng.int(0, 4);
       for (let i = 0; i < n; i++) {
@@ -403,9 +425,11 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
       break;
     }
   }
-  // Ceiling light panels (non-colliding, glow).
-  for (let d = 2; d < D - 1; d += 4) add(0, d, Math.min(1.2, W / 4), 0.3, CEILING - 0.08, CEILING - 0.02, 0xfff6e0, 1.3, false);
-  decorate(kind, W, D, add, new Rng((building * 7919 + 17) >>> 0));
+  if (kind !== 'apartment') {
+    // Ceiling light panels (non-colliding, glow).
+    for (let d = 2; d < D - 1; d += 4) add(0, d, Math.min(1.2, W / 4), 0.3, CEILING - 0.08, CEILING - 0.02, 0xfff6e0, 1.3, false);
+    decorate(kind, W, D, add, new Rng((building * 7919 + 17) >>> 0));
+  }
   // Machines by the front wall, either side of the door (clear of the doorway and the corner plants).
   const machines: Interactable[] = [];
   if (W > 6.4 && withMachines) {

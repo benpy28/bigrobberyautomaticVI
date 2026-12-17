@@ -42,4 +42,42 @@ export class StaticGrid<T extends { box: AABB }> {
         }
       }
   }
+
+  /**
+   * Visit each item in a cell the segment (ax,az)-(bx,bz) passes through, once; `fn` returning true stops
+   * the walk. Every item a segment test can hit is visited (an item is in every cell its box overlaps),
+   * but a long diagonal skips the cells of its bounding box it never crosses (`forEachIn` visits them all:
+   * a street-long sight line went through every room on both sides).
+   */
+  forEachAlong(ax: number, az: number, bx: number, bz: number, fn: (item: T, index: number) => boolean | void): void {
+    const q = ++this.query;
+    const cs = this.cellSize;
+    const x0 = Math.min(ax, bx);
+    const x1 = Math.max(ax, bx);
+    const dx = bx - ax;
+    const c0 = this.cell(x0);
+    const c1 = this.cell(x1);
+    for (let cx = c0; cx <= c1; cx++) {
+      // The segment's z span inside this column (all of it for a vertical segment).
+      let za = az;
+      let zb = bz;
+      if (Math.abs(dx) > 1e-9) {
+        const xa = Math.max(x0, cx * cs);
+        const xb = Math.min(x1, (cx + 1) * cs);
+        za = az + ((xa - ax) / dx) * (bz - az);
+        zb = az + ((xb - ax) / dx) * (bz - az);
+      }
+      const zLo = this.cell(Math.min(za, zb) - 1e-6);
+      const zHi = this.cell(Math.max(za, zb) + 1e-6);
+      for (let cz = zLo; cz <= zHi; cz++) {
+        const list = this.cells.get(this.key(cx, cz));
+        if (!list) continue;
+        for (const i of list) {
+          if (this.stamp[i] === q) continue;
+          this.stamp[i] = q;
+          if (fn(this.items[i], i) === true) return;
+        }
+      }
+    }
+  }
 }

@@ -17,7 +17,8 @@
  */
 import type { AABB } from '../core/math';
 import { Rng } from '../core/rng';
-import { CEILING, localBox, type Frame, type InteriorKind, type Solid } from './interiors';
+import { CEILING, DOOR_WIDTH, localBox, type Frame, type InteriorKind, type Solid } from './interiors';
+import { innerBlocks, planSpots, PART, type FloorPlan, type PlanRect, type PlanRoom } from './floorPlan';
 
 /** Which way a piece's front faces: towards the door, the back wall, the left (-u) or right (+u) wall. */
 export type Face = 'door' | 'back' | 'left' | 'right';
@@ -34,7 +35,10 @@ export type Look =
   | 'hoop' | 'concession' | 'shopfront' | 'directory' | 'rods' | 'iceBed' | 'guitars' | 'stretch' | 'cell'
   | 'ballot' | 'ropePosts' | 'sanitizer' | 'extinguisher' | 'mirrorBall' | 'laptopDesk'
   // The Strip's club (stripClub.ts): a low stage with two chrome poles, bottle shelves behind the bar.
-  | 'stage' | 'bottles';
+  | 'stage' | 'bottles'
+  // Rooms of a floor plan (floorPlan.ts): bathrooms, a home's lobby, columns, small wall pieces.
+  | 'toilet' | 'basin' | 'bathtub' | 'shower' | 'towelRail' | 'stairs' | 'lift' | 'mailboxes' | 'column' | 'wallShelf'
+  | 'plaque' | 'shoeRack' | 'dresser' | 'console' | 'radiator' | 'sideTable' | 'single' | 'deskLamp';
 
 /** One piece of dressing, in the room's frame (u along the front wall, d inward; y above the floor). */
 export interface Piece {
@@ -58,7 +62,14 @@ export interface Piece {
   small: boolean;
   /** Per-piece variation for the renderers. */
   seed: number;
+  /** A look's style (pictures: abstract / landscape / photo / poster / map / botanical / lines / seascape / skyline;
+   *  rugs: medallion / stripes / kilim / checks / plain / speckle), picked per room. */
+  variant?: number;
 }
+
+/** How many styles pictures and rugs come in (renderers: interiorsHD's art and rug patterns). */
+export const ART_STYLES = 9;
+export const RUG_STYLES = 6;
 
 export interface DressInput {
   kind: InteriorKind;
@@ -72,6 +83,9 @@ export interface DressInput {
   variant?: DressVariant;
   /** Dev: told why each piece that didn't fit was left out. */
   debug?: (look: Look, why: string) => void;
+  /** The ground floor's rooms (floorPlan.ts); `frame` is then its first room, `whole` the whole floor. */
+  plan?: FloorPlan;
+  whole?: Frame;
 }
 
 export type DressVariant = 'tackle' | 'pawn' | 'fishmarket' | 'cityhall' | 'courthouse' | 'station' | 'arena' | 'mall' | 'hospital'
@@ -134,6 +148,14 @@ export function dressRoom(inp: DressInput): Dressing {
   const solids: Solid[] = [];
   if (W < 3 || D < 3) return { pieces, solids };
   const rng = new Rng(dressSeed(inp.seed, building));
+  const plan = inp.plan && inp.plan.rooms.length ? inp.plan : null;
+  const whole = inp.whole ?? f;
+  const ceil = plan ? plan.ceiling : CEILING;
+  const home = kind === 'apartment' && !!plan;
+  /** The room being dressed (the first room unless a plan room is being done). */
+  let RB: PlanRect = { u0: -W / 2, u1: W / 2, d0: 0, d1: D };
+  /** Rooms carved out of the one being dressed (a shower room in a corner): nothing goes there. */
+  let forbid: PlanRect[] = [];
   const hall = variant === 'cityhall' || variant === 'courthouse' || variant === 'station' || variant === 'arena' || variant === 'mall' || (variant === 'hospital' && W > 40);
 
   // What's there already, in room coordinates (rugs and floor decals take no room).
@@ -149,6 +171,8 @@ export function dressRoom(inp: DressInput): Dressing {
     if (r.y1 - r.y0 <= 0.05 && r.y0 < 0.06) continue;
     occ.push(r);
   }
+  // The partitions (and their lintels).
+  const walls: Rect[] = plan ? plan.walls.map((w) => ({ u0: w.u0, u1: w.u1, d0: w.d0, d1: w.d1, y0: w.y0, y1: w.y1 })) : [];
 
   // Places the game uses.
   const zones: Zone[] = [];
@@ -156,21 +180,63 @@ export function dressRoom(inp: DressInput): Dressing {
   const circle = (u: number, d: number, r: number, name = 'spot') => (zoneName.push(name), zones.push({ u, d, r, hu: 0, hd: 0 }));
   const rect = (u: number, d: number, hu: number, hd: number, name = 'area') => (zoneName.push(name), zones.push({ u, d, r: 0, hu, hd }));
   const { counterD, clerkD, markerD } = counterLine(f);
-  rect(0, (Math.max(3.2, markerD + 1.1)) / 2, hall ? 1.6 : 1.25, Math.max(3.2, markerD + 1.1) / 2, 'corridor');
+  const corr = home ? 2.2 : Math.max(3.2, markerD + 1.1);
+  rect(0, corr / 2, hall ? 1.6 : 1.25, corr / 2, 'corridor');
   if (hall) rect(0, 3.4, 3.4, 3.4, 'hallDoor');
   if (W > 6.4 && MACHINE_KINDS.has(kind)) for (const s of [-1, 1]) rect(s * (W / 2 - 1.6), 1.05, 0.75, 1.05, 'machine');
   if (COUNTER_KINDS.has(kind)) {
     circle(0, clerkD, 0.85, 'clerk');
     circle(0, markerD, 0.95, 'marker');
   }
-  roomSpots(f).forEach((p, i) => circle(p.u, p.d, 0.85, `room${i}`));
-  if (SAFE_KINDS.has(kind)) circle(-W / 2 + 0.9, D - 0.9, 1.0, 'safe');
-  if (kind === 'apartment') circle(W / 4 - 1.7, D - 1.8, 0.8, 'bedside');
+  if (!home) roomSpots(f).forEach((p, i) => circle(p.u, p.d, 0.85, `room${i}`));
+  if (SAFE_KINDS.has(kind)) {
+    if (plan?.safe) circle(plan.safe.u, plan.safe.d, 0.6, 'safe');
+    else circle(-W / 2 + 0.9, D - 0.9, 1.0, 'safe');
+  }
+  // Doors, the other rooms' spots (raids sweep every room), the bed side, a home's front door.
+  /** Zones that wall pieces keep off too (door openings): index from here on. */
+  const tallFrom = zones.length;
+  // The street door itself (a picture or a board on the front wall was hung across the opening).
+  rect(0, 0.4, DOOR_WIDTH / 2 + 0.15, 0.4, 'streetDoor');
+  if (plan) {
+    for (const dr of plan.doors) {
+      if (dr.closed) continue;
+      // The opening and a step either side of it.
+      if (dr.alongU) rect(dr.u, dr.d, dr.w / 2 + 0.12, PART / 2 + 0.85, 'door');
+      else rect(dr.u, dr.d, PART / 2 + 0.85, dr.w / 2 + 0.12, 'door');
+    }
+    if (plan.staffDoor !== null) rect(plan.staffDoor, D, 0.6, 1.0, 'staffDoor');
+  }
+  const tallTo = zones.length;
+  if (plan) {
+    planSpots(plan).forEach((p, i) => {
+      if (p.room === 0 && !home) return; // the first room's are the nine above
+      circle(p.u, p.d, 0.65, `plan${i}`);
+    });
+    if (plan.bedSide) circle(plan.bedSide.u, plan.bedSide.d, 0.45, 'bedside');
+    // Keep the closed doors (other flats) clear on the lobby side.
+    for (const dr of plan.doors) if (dr.closed) rect(dr.u, dr.alongU ? dr.d - 0.5 : dr.d, dr.alongU ? dr.w / 2 + 0.1 : 0.5, dr.alongU ? 0.5 : dr.w / 2 + 0.1, 'closedDoor');
+  }
   if (kind === 'diner') circle(W / 2 - 1.3, Math.max(2.5, D - 2.6), 0.9, 'handler');
   if (kind === 'club') circle(-W / 2 + 1.4, D * 0.5, 0.9, 'handler');
   if (kind === 'gunstore') rect(W / 2 - 0.9, D * 0.35, 0.9, 0.95, 'locker');
 
   const placed: Rect[] = [];
+  // What a piece in the room being dressed can meet (a piece stays in RB, gaps are at most 0.55 m):
+  // the whole lists for the first room, the ones near RB for each plan room (a big flat has ~40 walls).
+  let wallsIn = walls;
+  let occIn = occ;
+  let placedIn = placed;
+  /** The zones that reach into a plan room being dressed (null: all of them). */
+  let zonesIn: number[] | null = null;
+  const zoneNear = (z: Zone) => {
+    const eu = z.r > 0 ? z.r : z.hu;
+    const ed = z.r > 0 ? z.r : z.hd;
+    return z.u + eu > RB.u0 && z.u - eu < RB.u1 && z.d + ed > RB.d0 && z.d - ed < RB.d1;
+  };
+  const nearRB = (o: Rect) => o.u1 > RB.u0 - 0.6 && o.u0 < RB.u1 + 0.6 && o.d1 > RB.d0 - 0.6 && o.d0 < RB.d1 + 0.6;
+  /** Pieces put in unchecked (`force`): the last check never takes them out. */
+  const forced = new Set<number>();
   const overlaps = (r: Rect, list: Rect[], pad: number): boolean => {
     for (const o of list) {
       if (r.y1 <= o.y0 || r.y0 >= o.y1) continue;
@@ -182,11 +248,23 @@ export function dressRoom(inp: DressInput): Dressing {
   /** Room for a piece (local rectangle and height band)? */
   let why = '';
   const fits = (r: Rect, floor: boolean, flat: boolean, gap = 0.03): boolean => {
-    if (r.u0 < -W / 2 + 0.01 || r.u1 > W / 2 - 0.01 || r.d0 < 0.01 || r.d1 > D - 0.01 || r.y1 > CEILING - 0.02) return (why = 'room'), false;
-    if (flat) return !overlaps(r, placed.filter((p) => p.y1 - p.y0 <= 0.05), 0);
-    if (floor) for (let i = 0; i < zones.length; i++) if (!clearOf(zones[i], r.u0, r.u1, r.d0, r.d1)) return (why = zoneName[i]), false;
-    if (overlaps(r, occ, gap)) return (why = 'furniture'), false;
-    if (overlaps(r, placed, gap)) return (why = 'placed'), false;
+    if (r.u0 < RB.u0 + 0.01 || r.u1 > RB.u1 - 0.01 || r.d0 < RB.d0 + 0.01 || r.d1 > RB.d1 - 0.01 || r.y1 > ceil + 0.001) return (why = 'room'), false;
+    for (const k of forbid) if (r.u0 < k.u1 && r.u1 > k.u0 && r.d0 < k.d1 && r.d1 > k.d0) return (why = 'inner room'), false;
+    if (flat) {
+      for (const o of placedIn) if (o.y1 - o.y0 <= 0.05 && r.y1 > o.y0 && r.y0 < o.y1 && r.u1 > o.u0 && r.u0 < o.u1 && r.d1 > o.d0 && r.d0 < o.d1) return false;
+      return true;
+    }
+    if (floor) {
+      if (zonesIn) {
+        for (const i of zonesIn) if (!clearOf(zones[i], r.u0, r.u1, r.d0, r.d1)) return (why = zoneName[i]), false;
+      } else for (let i = 0; i < zones.length; i++) if (!clearOf(zones[i], r.u0, r.u1, r.d0, r.d1)) return (why = zoneName[i]), false;
+    }
+    if (!floor && r.y0 < 2.4) {
+      for (let i = tallFrom; i < tallTo; i++) if ((!zonesIn || zoneNear(zones[i])) && !clearOf(zones[i], r.u0, r.u1, r.d0, r.d1)) return (why = zoneName[i]), false;
+    }
+    if (overlaps(r, wallsIn, 0)) return (why = 'wall'), false;
+    if (overlaps(r, occIn, gap)) return (why = 'furniture'), false;
+    if (overlaps(r, placedIn, gap)) return (why = 'placed'), false;
     return true;
   };
 
@@ -199,6 +277,10 @@ export function dressRoom(inp: DressInput): Dressing {
     slide?: number;
     /** Room to leave round it (an aisle to the next table). */
     gap?: number;
+    /** A style (pictures, rugs: `Piece.variant`). */
+    variant?: number;
+    /** Goes in where asked, unchecked (the bed on the plan's spot: the game's own place for it). */
+    force?: boolean;
   }
   const SLIDES = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.6, -1.6];
   /**
@@ -214,18 +296,22 @@ export function dressRoom(inp: DressInput): Dressing {
     const floor = !flat && y0 < 0.3;
     const seed = rng.int(0, 0x7fffffff);
     // Against a side wall it slides along d, against the front or back wall along u.
-    const atSide = Math.abs(Math.abs(u) + hu - W / 2) < 0.05;
-    const atEnd = d - hd < 0.05 || d + hd > D - 0.05;
+    const atSide = Math.abs(u - hu - RB.u0) < 0.05 || Math.abs(u + hu - RB.u1) < 0.05;
+    const atEnd = d - hd < RB.d0 + 0.05 || d + hd > RB.d1 - 0.05;
     const slide = o.slide ?? (atSide || atEnd ? 1.6 : 0);
     for (const k of SLIDES) {
       if (Math.abs(k) > slide + 1e-6) continue;
       const pu = atSide || !atEnd ? u : u + k;
       const pd = atSide || !atEnd ? d + k : d;
       const r: Rect = { u0: pu - hu, u1: pu + hu, d0: pd - hd, d1: pd + hd, y0, y1: y0 + h };
-      if (!fits(r, floor, flat, o.gap)) continue;
+      if (!o.force && !fits(r, floor, flat, o.gap)) continue;
       placed.push(r);
+      if (placedIn !== placed) placedIn.push(r);
       const collide = o.collide ?? (floor && !o.small);
-      pieces.push({ look, u: pu, d: pd, w, dep, h, y0, face, color, glow: o.glow ?? 0, collide, small: o.small ?? false, seed });
+      const pc: Piece = { look, u: pu, d: pd, w, dep, h, y0, face, color, glow: o.glow ?? 0, collide, small: o.small ?? false, seed };
+      if (o.variant !== undefined) pc.variant = o.variant;
+      if (o.force) forced.add(pieces.length);
+      pieces.push(pc);
       if (collide) solids.push({ box: localBox(f, pu, pd, hu, hd), minY: base + y0, maxY: base + y0 + h, kind: 'furniture', building, color, glow: 0, collide: true });
       return true;
     }
@@ -250,7 +336,7 @@ export function dressRoom(inp: DressInput): Dressing {
     for (const s of [-1, 1]) for (let k = 0; k < n; k++) {
       const d = D * (0.2 + (0.65 * (k + 0.5)) / n) + rng.range(-0.4, 0.4);
       const w = rng.range(0.5, 1.0);
-      onSide(s, 'picture', d, w, 0.04, w * rng.range(0.7, 1.1), pick(ART), { y0 });
+      onSide(s, 'picture', d, w, 0.04, w * rng.range(0.7, 1.1), pick(ART), { y0, variant: rng.int(0, ART_STYLES - 1) });
     }
   };
   const bins = (n: number) => {
@@ -467,6 +553,7 @@ export function dressRoom(inp: DressInput): Dressing {
       break;
     }
     case 'apartment': {
+      if (home) break; // room by room below
       // A home: a kitchen run with a fridge along the back wall, a dining table, an armchair by the sofa,
       // nightstands and a wardrobe by the bed, a desk with a laptop, a coat rack and shoes by the door,
       // a bookshelf, plants, a mirror and pictures.
@@ -526,6 +613,7 @@ export function dressRoom(inp: DressInput): Dressing {
       break;
     }
   }
+  if (plan) dressPlan(plan);
   return done();
 
   /**
@@ -537,11 +625,17 @@ export function dressRoom(inp: DressInput): Dressing {
     const band = (y0: number, y1: number) => y1 > 0.2 && y0 < 1.8;
     const before: Rect[] = [];
     for (const s of inp.existing) if (s.kind === 'furniture' && s.collide && band(s.minY - base, s.maxY - base)) before.push(toLocal(s.box, s.minY, s.maxY));
-    const keys: { u: number; d: number }[] = [...roomSpots(f)];
+    for (const w of walls) if (band(w.y0, w.y1)) before.push(w);
+    const keys: { u: number; d: number; r?: number }[] = home ? [] : [...roomSpots(f)];
     if (COUNTER_KINDS.has(kind)) keys.push({ u: 0, d: markerD }, { u: 0, d: clerkD });
     if (W > 6.4 && MACHINE_KINDS.has(kind)) keys.push({ u: -(W / 2 - 1.6), d: 1.4 }, { u: W / 2 - 1.6, d: 1.4 });
-    if (SAFE_KINDS.has(kind)) keys.push({ u: -W / 2 + 0.9, d: D - 0.9 });
-    if (kind === 'apartment') keys.push({ u: W / 4 - 1.7, d: D - 1.8 });
+    if (SAFE_KINDS.has(kind)) keys.push(plan?.safe ?? { u: -W / 2 + 0.9, d: D - 0.9 });
+    if (plan) {
+      // The plan's own spots: within reach (0.9 m), not just in the room.
+      for (const p of planSpots(plan)) keys.push({ u: p.u, d: p.d, r: 0.9 });
+      if (plan.bedSide) keys.push({ ...plan.bedSide, r: 0.9 });
+      if (plan.home) keys.push({ ...plan.home, r: 0.9 });
+    } else if (kind === 'apartment') keys.push({ u: W / 4 - 1.7, d: D - 1.8 });
     if (kind === 'diner') keys.push({ u: W / 2 - 1.3, d: Math.max(2.5, D - 2.6) });
     if (kind === 'club') keys.push({ u: -W / 2 + 1.4, d: D * 0.5 });
     // the pieces that block a walker, with their solids
@@ -551,22 +645,26 @@ export function dressRoom(inp: DressInput): Dressing {
       if (!p.collide) return;
       const { hu, hd } = pieceHalf(p);
       const r: Rect = { u0: p.u - hu, u1: p.u + hu, d0: p.d - hd, d1: p.d + hd, y0: p.y0, y1: p.y0 + p.h };
-      if (band(r.y0, r.y1)) mine.push({ piece: i, solid: si, r });
+      if (band(r.y0, r.y1) && !forced.has(i)) mine.push({ piece: i, solid: si, r });
+      else if (band(r.y0, r.y1)) before.push(r);
       si++;
     });
     if (!mine.length) return { pieces, solids };
-    const free0 = freeGrid(W, D, before);
+    // The whole floor (the plan's rooms share the first room's origin).
+    const GW = plan ? whole.width : W;
+    const GD = plan ? whole.depth : D;
+    const free0 = freeGrid(GW, GD, before);
     // Usually nothing is cut off: one flood with everything in settles it.
-    const gAll = reachGrid(W, D, freeGrid(W, D, mine.map((m) => m.r), free0));
-    if (keys.every((k) => reachedNear(gAll, W, k.u, k.d))) return { pieces, solids };
-    const g0 = reachGrid(W, D, free0);
-    const need = keys.filter((k) => reachedNear(g0, W, k.u, k.d));
+    const gAll = reachGrid(GW, GD, freeGrid(GW, GD, mine.map((m) => m.r), free0));
+    if (keys.every((k) => reachedNear(gAll, GW, k.u, k.d, k.r ?? 1.3))) return { pieces, solids };
+    const g0 = reachGrid(GW, GD, free0);
+    const need = keys.filter((k) => reachedNear(g0, GW, k.u, k.d, k.r ?? 1.3));
     const dropPiece = new Set<number>();
     const dropSolid = new Set<number>();
     for (let guard = 0; guard <= mine.length; guard++) {
       const live = mine.filter((m) => !dropPiece.has(m.piece));
-      const g = reachGrid(W, D, freeGrid(W, D, live.map((m) => m.r), free0));
-      const lost = need.find((k) => !reachedNear(g, W, k.u, k.d));
+      const g = reachGrid(GW, GD, freeGrid(GW, GD, live.map((m) => m.r), free0));
+      const lost = need.find((k) => !reachedNear(g, GW, k.u, k.d, k.r ?? 1.3));
       if (!lost || !live.length) break;
       let best = live[0];
       let bestD = Infinity;
@@ -580,6 +678,351 @@ export function dressRoom(inp: DressInput): Dressing {
     }
     if (!dropPiece.size) return { pieces, solids };
     return { pieces: pieces.filter((_p, i) => !dropPiece.has(i)), solids: solids.filter((_s, i) => !dropSolid.has(i)) };
+  }
+
+  /**
+   * The plan's other rooms, each dressed by what it is (a home's rooms all of them): the kitchen, the
+   * bathroom, the bedroom round the bed on the plan's own spot, the hall, a study, a lobby with the
+   * mailboxes, the stairs and the lift; a shop's stock room, staff room, office, galley and WC. Columns
+   * hold up big shop floors. Every piece is kept in its room (RB) and off the doorways (`fits`).
+   */
+  function dressPlan(pl: FloorPlan): void {
+    if (!home) columns(pl);
+    pl.rooms.forEach((rm, i) => {
+      if (i === 0 && !home) return; // the shop floor: done above
+      RB = { u0: rm.u0, u1: rm.u1, d0: rm.d0, d1: rm.d1 };
+      forbid = innerBlocks(pl, i);
+      wallsIn = walls.filter(nearRB);
+      occIn = occ.filter(nearRB);
+      placedIn = placed.filter(nearRB);
+      zonesIn = [];
+      for (let k = 0; k < zones.length; k++) if (zoneNear(zones[k])) zonesIn.push(k);
+      const style = rm.seed % ART_STYLES;
+      const rug = (rm.seed >>> 4) % RUG_STYLES;
+      switch (rm.role) {
+        case 'living': living(rm, style, rug); break;
+        case 'kitchen': kitchen(rm, true); break;
+        case 'bedroom': bedroom(pl, i, rm, style, rug); break;
+        case 'bath': bath(rm, false); break;
+        case 'wc': bath(rm, true); break;
+        case 'hall': hallway(rm, style, rug); break;
+        case 'study': study(rm, style); break;
+        case 'lobby': lobby(rm, style); break;
+        case 'stock': stock(rm); break;
+        case 'staff': staffRoom(rm, style); break;
+        case 'office': backOffice(rm, style); break;
+        case 'galley': galley(rm); break;
+        default: break;
+      }
+    });
+    RB = { u0: -W / 2, u1: W / 2, d0: 0, d1: D };
+    forbid = [];
+    wallsIn = walls;
+    occIn = occ;
+    placedIn = placed;
+    zonesIn = null;
+  }
+
+  /** The four walls of the room being dressed: a piece with its back to one, `t` 0..1 along it. */
+  type Wall = 'back' | 'left' | 'right' | 'front';
+  function wallLen(wl: Wall): number {
+    return wl === 'left' || wl === 'right' ? RB.d1 - RB.d0 : RB.u1 - RB.u0;
+  }
+  function onWall(wl: Wall, look: Look, t: number, w: number, dep: number, h: number, color: number, o: Opt = {}): boolean {
+    const len = wallLen(wl);
+    const a = Math.max(w / 2 + 0.02, Math.min(len - w / 2 - 0.02, len * t));
+    switch (wl) {
+      case 'back': return put(look, RB.u0 + a, RB.d1 - dep / 2 - 0.02, w, dep, h, 'door', color, o);
+      case 'front': return put(look, RB.u0 + a, RB.d0 + dep / 2 + 0.02, w, dep, h, 'back', color, o);
+      case 'left': return put(look, RB.u0 + dep / 2 + 0.02, RB.d0 + a, w, dep, h, 'right', color, o);
+      default: return put(look, RB.u1 - dep / 2 - 0.02, RB.d0 + a, w, dep, h, 'left', color, o);
+    }
+  }
+  /** Try each wall (in this order) and a few spots along it; the first that fits. */
+  function anyWall(walls: readonly Wall[], look: Look, w: number, dep: number, h: number, color: number, o: Opt = {}, ts = [0.5, 0.25, 0.75, 0.1, 0.9]): Wall | null {
+    for (const wl of walls) {
+      if (wallLen(wl) < w + 0.1) continue;
+      for (const t of ts) if (onWall(wl, look, t, w, dep, h, color, { slide: 0.3, ...o })) return wl;
+    }
+    return null;
+  }
+  /** Walls ordered longest first (rugs, sofas), with a seeded tie-break. */
+  function wallsBy(longest: boolean): Wall[] {
+    const all: Wall[] = ['back', 'left', 'right', 'front'];
+    const k = all.map((wl) => ({ wl, v: wallLen(wl) + rng.range(0, 0.3) }));
+    k.sort((a, b) => (longest ? b.v - a.v : a.v - b.v));
+    return k.map((x) => x.wl);
+  }
+  function opposite(wl: Wall): Wall {
+    return wl === 'back' ? 'front' : wl === 'front' ? 'back' : wl === 'left' ? 'right' : 'left';
+  }
+  function cu(): number {
+    return (RB.u0 + RB.u1) / 2;
+  }
+  function cd(): number {
+    return (RB.d0 + RB.d1) / 2;
+  }
+  /** The way a piece with its back to this wall faces. */
+  function faceOf(wl: Wall): Face {
+    return wl === 'back' ? 'door' : wl === 'front' ? 'back' : wl === 'left' ? 'right' : 'left';
+  }
+  /** A point `off` m out from the middle of a wall (t along it). */
+  function offWall(wl: Wall, t: number, off: number): { u: number; d: number } {
+    const len = wallLen(wl);
+    const a = len * t;
+    if (wl === 'back') return { u: RB.u0 + a, d: RB.d1 - off };
+    if (wl === 'front') return { u: RB.u0 + a, d: RB.d0 + off };
+    if (wl === 'left') return { u: RB.u0 + off, d: RB.d0 + a };
+    return { u: RB.u1 - off, d: RB.d0 + a };
+  }
+  /** Pictures on the walls of the room, one style per room. */
+  function roomArt(n: number, style: number, y0 = 1.45): void {
+    let k = 0;
+    for (const wl of wallsBy(true)) {
+      if (k >= n) break;
+      const w = rng.range(0.5, 1.0);
+      const h = w * rng.range(0.65, 1.15);
+      if (anyWall([wl], 'picture', w, 0.04, h, pick(ART), { y0, variant: (style + k) % ART_STYLES }, [0.5, 0.3, 0.7])) k++;
+    }
+  }
+  /** A kitchen run (base units with the sink and hob, wall cupboards over, the fridge at its end). */
+  function kitchenRun(walls: readonly Wall[], maxLen: number): Wall | null {
+    const col = pick([0xdedede, 0xf2efe6, 0x2f3a45, 0x5b6b5a, 0xc8b89a, 0x1f2a36]);
+    for (const wl of walls) {
+      const len = Math.min(maxLen, wallLen(wl) - 1.6);
+      for (let L = Math.floor(len / 0.6) * 0.6; L >= 1.8; L -= 0.6) {
+        for (const t of [0.5, 0.3, 0.7]) {
+          if (!onWall(wl, 'kitchen', t, L, 0.62, 0.92, col, { slide: 0.4 })) continue;
+          const kp = pieces[pieces.length - 1];
+          const side = wl === 'left' || wl === 'right';
+          const along = side ? kp.d - RB.d0 : kp.u - RB.u0;
+          const len2 = wallLen(wl);
+          onWall(wl, 'wallCab', along / len2, L, 0.35, 0.7, col, { y0: 1.5, slide: 0 });
+          // The fridge at one end of the run.
+          for (const e of [1, -1]) {
+            const at = (along + e * (L / 2 + 0.41)) / len2;
+            if (onWall(wl, 'fridge', at, 0.7, 0.68, 1.85, pick([0xe8e8e6, 0xc0c4c8, 0x2b2b2b]), { slide: 0 })) break;
+          }
+          return wl;
+        }
+      }
+    }
+    return null;
+  }
+  /** A table for four with its chairs where it fits, nearest the middle of the room first. */
+  function dining(): boolean {
+    const col = pick(WOOD);
+    const cands: { u: number; d: number }[] = [];
+    for (const fu of [0.5, 0.32, 0.68, 0.2, 0.8]) for (const fd of [0.5, 0.32, 0.68, 0.2, 0.8]) cands.push({ u: RB.u0 + (RB.u1 - RB.u0) * fu, d: RB.d0 + (RB.d1 - RB.d0) * fd });
+    for (const c of cands) {
+      if (put('diningSet', c.u, c.d, 1.4, 1.9, 0.76, 'door', col, { slide: 0, gap: 0.1 })) return true;
+      if (put('diningSet', c.u, c.d, 1.4, 1.9, 0.76, 'left', col, { slide: 0, gap: 0.1 })) return true;
+    }
+    return false;
+  }
+  function kitchen(rm: PlanRect, table: boolean): void {
+    const wl = kitchenRun(wallsBy(true), 3.6);
+    if (table) dining();
+    if (wl) anyWall([opposite(wl)], 'wallShelf', 0.9, 0.22, 0.3, pick(WOOD), { y0: 1.5, small: true });
+    anyWall(['front', 'left', 'right'], 'bin', 0.32, 0.32, 0.5, 0xc0c4c8, { small: true });
+    void rm;
+  }
+  function living(rm: PlanRoom, style: number, rug: number): void {
+    if (rm.kitchenette) kitchenRun(['back', 'left', 'right'], 3.0);
+    // The sofa against a long wall facing in, the TV on its unit across from it, the coffee table between.
+    const upholstery = pick(UPHOLSTERY);
+    let sofaWall: Wall | null = null;
+    for (const wl of wallsBy(true)) {
+      if (wl === 'front' && RB.d0 < 0.05) continue; // the front wall has the street door and windows
+      if (anyWall([wl], 'sofa', 2.1, 0.92, 0.85, upholstery, {}, [0.5, 0.35, 0.65])) { sofaWall = wl; break; }
+    }
+    if (sofaWall) {
+      const sp = pieces[pieces.length - 1];
+      const tw = opposite(sofaWall);
+      const t = sofaWall === 'left' || sofaWall === 'right' ? (sp.d - RB.d0) / wallLen(tw) : (sp.u - RB.u0) / wallLen(tw);
+      const tvW = rng.range(1.25, 1.6);
+      onWall(tw, 'tv', t, tvW, 0.45, 0.62 + tvW * 0.56, 0x0c0c0d, { glow: 1, slide: 0.8 });
+      // Coffee table and rug in the middle of the pair.
+      const tvp = pieces[pieces.length - 1];
+      const gotTv = tvp.look === 'tv';
+      const mu = gotTv ? (sp.u + tvp.u) / 2 : sp.u;
+      const md = gotTv ? (sp.d + tvp.d) / 2 : sp.d;
+      const side = sofaWall === 'left' || sofaWall === 'right';
+      const toward = (a: number, b: number) => Math.sign(b - a) || 1;
+      const cu1 = gotTv ? mu : sp.u + (side ? toward(sp.u, cu()) * 1.1 : 0);
+      const cd1 = gotTv ? md : sp.d + (side ? 0 : toward(sp.d, cd()) * 1.1);
+      put('rug', cu1, cd1, side ? 2.0 : 2.6, side ? 2.6 : 2.0, 0.01, faceOf(sofaWall), pick([0x7f5539, 0x6d597a, 0x264653, 0xb56576, 0x8a7a68, 0x3d5a80]), { variant: rug });
+      put('coffeeTable', cu1, cd1, side ? 0.6 : 1.1, side ? 1.1 : 0.6, 0.42, 'door', pick(WOOD), { small: true, slide: 0.3 });
+      // An armchair at one end of the sofa, a floor lamp at the other.
+      const ends = side ? [{ u: sp.u + toward(sp.u, cu()) * 0.3, d: sp.d + 1.65 }, { u: sp.u + toward(sp.u, cu()) * 0.3, d: sp.d - 1.65 }] : [{ u: sp.u + 1.65, d: sp.d + toward(sp.d, cd()) * 0.3 }, { u: sp.u - 1.65, d: sp.d + toward(sp.d, cd()) * 0.3 }];
+      const af: Face = side ? (ends[0].d > sp.d ? 'back' : 'door') : sofaWall === 'back' ? 'door' : 'back';
+      if (!put('armchair', ends[0].u, ends[0].d, 0.85, 0.85, 0.85, af, pick(UPHOLSTERY), { slide: 0.3 })) put('floorLamp', ends[0].u, ends[0].d, 0.4, 0.4, 1.6, 'door', 0x222222, { small: true, slide: 0.3 });
+      put('floorLamp', ends[1].u, ends[1].d, 0.4, 0.4, 1.6, 'door', 0x222222, { small: true, slide: 0.3 });
+    }
+    anyWall(wallsBy(false), 'bookshelf', rng.range(0.8, 1.2), 0.34, rng.range(1.7, 2.1), pick(WOOD));
+    if (!rm.kitchenette && rng.chance(0.6)) anyWall(wallsBy(true), 'sideTable', 1.2, 0.42, 0.8, pick(WOOD));
+    else if (rm.kitchenette) dining();
+    for (let k = 0; k < 2; k++) {
+      const c = offWall(k ? 'back' : 'front', k ? 0.08 : 0.92, 0.35);
+      put('plant', c.u, c.d, 0.5, 0.5, rng.range(0.9, 1.5), 'door', 0x3a6b35, { slide: 0.6 });
+    }
+    roomArt(rng.int(2, 3), style);
+    anyWall(wallsBy(false), 'clock', 0.35, 0.05, 0.35, 0x222222, { y0: 2.25, small: true });
+    anyWall(wallsBy(false), 'radiator', 0.9, 0.1, 0.6, 0xf2f2f0, { y0: 0.12, small: true, collide: false });
+  }
+  /** Find a spot for a bed (not on the plan's spot: a second bedroom). */
+  function freeBed(w: number): Piece | null {
+    for (const wl of wallsBy(false)) {
+      if (wallLen(wl) < w + 1.0) continue;
+      for (const t of [0.5, 0.3, 0.7]) {
+        const len = 2.05;
+        const c = offWall(wl, t, len / 2 + 0.02);
+        if (put('bed', c.u, c.d, w, len, 0.55, faceOf(wl), pick([0x6b4a32, 0x3a2e26, 0xe9e4da, 0x5c6670]), { slide: 0 })) return pieces[pieces.length - 1];
+      }
+    }
+    return null;
+  }
+  function bedroom(pl: FloorPlan, i: number, _rm: PlanRect, style: number, rug: number): void {
+    let bp: Piece | null = null;
+    if (pl.bed && pl.bed.room === i) {
+      const b = pl.bed;
+      // The plan's face is where the foot points, as a piece's front.
+      put('bed', b.u, b.d, b.w, b.len, 0.55, b.face, pick([0x6b4a32, 0x3a2e26, 0xe9e4da, 0x5c6670]), { force: true, collide: true });
+      bp = pieces[pieces.length - 1];
+    } else bp = freeBed(rng.chance(0.5) ? 1.4 : 0.95);
+    if (bp) {
+      // A rug under the foot of the bed, a nightstand either side of the head.
+      const side = bp.face === 'left' || bp.face === 'right';
+      const back = bp.face === 'door' ? 1 : bp.face === 'back' ? -1 : bp.face === 'right' ? -1 : 1; // the head's side
+      const hu = (side ? bp.dep : bp.w) / 2;
+      const hd = (side ? bp.w : bp.dep) / 2;
+      put('rug', bp.u + (side ? -back * 0.35 : 0), bp.d + (side ? 0 : -back * 0.35), side ? bp.dep * 0.7 : bp.w + 0.9, side ? bp.w + 0.9 : bp.dep * 0.7, 0.01, bp.face, pick([0x7f5539, 0x6d597a, 0x264653, 0xb56576, 0xd8cfc0]), { variant: rug });
+      for (const e of [-1, 1]) {
+        if (side) put('nightstand', bp.u + back * (hu - 0.22), bp.d + e * (hd + 0.27), 0.45, 0.4, 0.55, bp.face, 0x6b4a32, { slide: 0 });
+        else put('nightstand', bp.u + e * (hu + 0.27), bp.d + back * (hd - 0.22), 0.45, 0.4, 0.55, bp.face, 0x6b4a32, { slide: 0 });
+      }
+      // Art over the bed head.
+      const wa = Math.min(1.2, bp.w);
+      if (side) put('picture', bp.u + back * (hu + 0.0), bp.d, wa, 0.04, 0.6, bp.face, pick(ART), { y0: 1.25, variant: style, slide: 0 });
+      else put('picture', bp.u, bp.d + back * (hd + 0.0), wa, 0.04, 0.6, bp.face, pick(ART), { y0: 1.25, variant: style, slide: 0 });
+    }
+    anyWall(wallsBy(true), 'wardrobe', rng.range(1.0, 1.6), 0.6, rng.range(2.0, 2.2), pick([0xf2f0ea, 0x6b4a32, 0x3a2e26, 0xd8cfc0]));
+    if (rng.chance(0.7)) {
+      const wl = anyWall(wallsBy(false), 'dresser', 1.0, 0.45, 0.8, pick(WOOD));
+      if (wl) {
+        const dp = pieces[pieces.length - 1];
+        const t = (wl === 'left' || wl === 'right' ? dp.d - RB.d0 : dp.u - RB.u0) / wallLen(wl);
+        onWall(wl, 'mirror', t, 0.6, 0.04, 0.8, 0xc0c4c8, { y0: 1.0, slide: 0 });
+      }
+    }
+    roomArt(1, style + 3);
+    put('plant', RB.u0 + 0.35, RB.d1 - 0.35, 0.45, 0.45, 1.0, 'door', 0x3a6b35, { slide: 0.5, small: true });
+    anyWall(wallsBy(false), 'radiator', 0.8, 0.1, 0.6, 0xf2f2f0, { y0: 0.12, small: true, collide: false });
+  }
+  function bath(_rm: PlanRect, wc: boolean): void {
+    const tile = pick([0xf2f2f0, 0xe8e2d6, 0xdfe7ea]);
+    const walls = wallsBy(true);
+    // The bath (or a shower tray) along the longest wall it fits, the toilet, the basin with a mirror.
+    if (!wc) {
+      if (!anyWall(walls, 'bathtub', 1.7, 0.75, 0.58, tile, { slide: 0.2 }, [0.0, 1.0, 0.5])) anyWall(walls, 'shower', 0.9, 0.9, 2.05, tile, { slide: 0.2 }, [0.0, 1.0, 0.5]);
+    }
+    anyWall(wallsBy(false), 'toilet', 0.4, 0.66, 0.8, 0xf6f6f4, {}, [0.85, 0.15, 0.5, 0.3, 0.7]);
+    const bw = anyWall(walls, 'basin', wc ? 0.45 : 0.6, wc ? 0.35 : 0.46, 0.86, 0xf6f6f4, {}, [0.5, 0.3, 0.7, 0.15, 0.85]);
+    if (bw) {
+      const bp = pieces[pieces.length - 1];
+      const t = (bw === 'left' || bw === 'right' ? bp.d - RB.d0 : bp.u - RB.u0) / wallLen(bw);
+      onWall(bw, 'mirror', t, wc ? 0.4 : 0.55, 0.03, 0.7, 0xc0c4c8, { y0: 1.15, slide: 0 });
+    }
+    if (!wc) {
+      anyWall(walls, 'towelRail', 0.6, 0.08, 0.7, 0xcccccc, { y0: 0.7, small: true, collide: false });
+      put('rug', cu(), cd(), 0.8, 0.5, 0.01, 'door', pick([0xf1faee, 0x8ecae6, 0xd8cfc0]), { variant: 4 });
+    }
+  }
+  function hallway(_rm: PlanRect, style: number, rug: number): void {
+    const len = RB.d1 - RB.d0;
+    put('rug', cu(), cd() + 0.2, Math.min(0.8, RB.u1 - RB.u0 - 0.4), Math.max(1.0, len - 1.6), 0.01, 'door', pick([0x7f5539, 0x6d597a, 0x264653, 0xb56576]), { variant: rug === 4 ? 1 : rug });
+    anyWall(['left', 'right'], 'coatRack', 0.4, 0.3, 1.8, 0x3a2e26, { small: true, collide: false }, [0.15, 0.3]);
+    anyWall(['left', 'right'], 'console', 0.9, 0.3, 0.8, pick(WOOD), { small: true, collide: false }, [0.55, 0.75, 0.4]);
+    anyWall(['left', 'right'], 'mirror', 0.5, 0.03, 0.9, 0xc0c4c8, { y0: 1.15, small: true }, [0.55, 0.75, 0.4]);
+    anyWall(['right', 'left'], 'shoeRack', 0.7, 0.3, 0.45, pick(WOOD), { small: true, collide: false }, [0.2, 0.35]);
+    anyWall(['left', 'right'], 'picture', 0.6, 0.04, 0.5, pick(ART), { y0: 1.5, variant: style }, [0.85, 0.7]);
+  }
+  function study(_rm: PlanRect, style: number): void {
+    const wl = anyWall(wallsBy(true), 'laptopDesk', 1.2, 0.6, 0.76, pick(WOOD));
+    if (wl) {
+      const dp = pieces[pieces.length - 1];
+      const n = wl === 'back' ? -1 : wl === 'front' ? 1 : 0;
+      const m = wl === 'left' ? 1 : wl === 'right' ? -1 : 0;
+      put('chair', dp.u + m * 0.6, dp.d + n * 0.6, 0.48, 0.5, 0.9, faceOf(opposite(wl)), 0x2a2a2a, { small: true, slide: 0.3 });
+    }
+    anyWall(wallsBy(false), 'bookshelf', 1.0, 0.34, 2.0, pick(WOOD));
+    anyWall(wallsBy(false), 'filing', 0.5, 0.6, 1.0, 0x6b7280);
+    roomArt(1, style + 5);
+    put('plant', RB.u1 - 0.35, RB.d1 - 0.35, 0.45, 0.45, 1.1, 'door', 0x3a6b35, { slide: 0.5, small: true });
+  }
+  function lobby(_rm: PlanRect, style: number): void {
+    // Stairs up one side wall, the lift door on the other, the mailboxes by the door, a plant, a notice board.
+    const s = rng.chance(0.5) ? 1 : -1;
+    const stairsW: Wall = s > 0 ? 'right' : 'left';
+    const liftW: Wall = s > 0 ? 'left' : 'right';
+    onWall(stairsW, 'stairs', 0.55, Math.min(3.2, RB.d1 - RB.d0 - 0.2), 1.1, ceil, 0x9a8f80, { slide: 0.2 });
+    onWall(liftW, 'lift', 0.6, 1.1, 0.12, 2.2, 0xb8bcc0, { slide: 0.6, collide: false });
+    anyWall(['front'], 'mailboxes', 1.4, 0.3, 0.9, pick([0x8a7a5a, 0x5a6b7a, 0xb8bcc0]), { y0: 0.8, collide: false }, [0.2, 0.8]);
+    anyWall(['front', 'back'], 'board', 0.9, 0.04, 0.6, 0xc9a66b, { y0: 1.4, small: true }, [0.85, 0.15, 0.3]);
+    anyWall(['back'], 'plaque', 0.5, 0.03, 0.3, 0xc9b27c, { y0: 1.5, small: true }, [0.5, 0.35]);
+    put('plant', RB.u0 + 0.45, RB.d0 + 0.45, 0.6, 0.6, 1.4, 'door', 0x3a6b35, { slide: 0.6 });
+    put('rug', 0, 0.9, 1.4, 0.9, 0.01, 'back', 0x3a3a3a, { variant: 4 });
+    roomArt(1, style);
+  }
+  function stock(_rm: PlanRect): void {
+    for (const wl of wallsBy(true)) {
+      const len = wallLen(wl);
+      for (let t = 0.2; t < 0.95; t += 1.9 / len) onWall(wl, 'shelving', t, 1.7, 0.5, Math.min(2.2, ceil - 0.3), 0x7a7f86, { slide: 0.2 });
+    }
+    for (let k = 0; k < 3; k++) put('boxes', cu() + rng.range(-1, 1), cd() + rng.range(-1, 1), 0.7, 0.6, pick([0.6, 1.0]), 'door', pick(BOX), { slide: 0.8, collide: true });
+    anyWall(['front'], 'bin', 0.5, 0.5, 0.9, 0x2f6b3a, { small: true });
+  }
+  function staffRoom(_rm: PlanRect, style: number): void {
+    kitchenRun(wallsBy(false), 1.8);
+    put('table4', cu(), cd(), 1.5, 1.6, 0.76, 'door', 0xe9e2d2, { slide: 0.6, gap: 0.1 });
+    anyWall(wallsBy(true), 'lockers', 1.2, 0.5, 1.9, pick([0x4a5340, 0x5a6b7a, 0x8a8f99]));
+    anyWall(wallsBy(true), 'board', 0.9, 0.04, 0.6, 0xc9a66b, { y0: 1.4, small: true });
+    roomArt(1, style);
+  }
+  function backOffice(_rm: PlanRect, style: number): void {
+    const wl = anyWall(wallsBy(true), 'workstation', 1.4, 0.75, 0.76, pick(WOOD));
+    void wl;
+    anyWall(wallsBy(false), 'filing', 0.5, 0.6, 1.3, 0x6b7280);
+    anyWall(wallsBy(false), 'bookshelf', 0.9, 0.34, 1.9, pick(WOOD));
+    anyWall(wallsBy(true), 'whiteboard', 1.2, 0.04, 0.8, 0xf6f6f4, { y0: 1.1, small: true });
+    roomArt(1, style + 2);
+    put('plant', RB.u1 - 0.35, RB.d1 - 0.35, 0.45, 0.45, 1.1, 'door', 0x3a6b35, { slide: 0.5, small: true });
+  }
+  function galley(_rm: PlanRect): void {
+    const wl = anyWall(['back'], 'grill', Math.min(3.0, RB.u1 - RB.u0 - 1.2), 0.7, 0.95, 0xb8bcc0, { collide: true });
+    if (wl) {
+      const gp = pieces[pieces.length - 1];
+      put('hood', gp.u, gp.d, gp.w, 0.75, 0.55, 'door', 0xc0c4c8, { y0: 2.1, slide: 0 });
+    }
+    put('trolley', cu(), cd() - 0.3, 1.6, 0.7, 0.9, 'door', 0xc8ccd2, { slide: 0.6 }); // the steel prep table
+    anyWall(['left', 'right', 'front'], 'fridge', 0.8, 0.75, 2.0, 0xc8ccd2);
+    anyWall(['left', 'right', 'front'], 'shelving', 1.4, 0.45, 2.0, 0xb8bcc0);
+    anyWall(['left', 'right'], 'basin', 0.6, 0.5, 0.9, 0xc0c4c8);
+  }
+  /** Columns on a big open floor: a grid clear of the counter, the doors and the spots people use. */
+  function columns(pl: FloorPlan): void {
+    const r0 = pl.rooms[0];
+    const w = r0.u1 - r0.u0;
+    const dd = r0.d1 - r0.d0;
+    if (w < 13 || dd < 12 || kind === 'apartment' || hall || variant === 'lounge') return;
+    const nu = Math.max(1, Math.round(w / 7) - 1);
+    const nd = Math.max(1, Math.round(dd / 7) - 1);
+    const col = pick([0xe9e4da, 0xd6d0c4, 0x8a8f99]);
+    for (let a = 1; a <= nu; a++) for (let b = 1; b <= nd; b++) {
+      const u = r0.u0 + (w * a) / (nu + 1);
+      const d = r0.d0 + (dd * b) / (nd + 1);
+      put('column', u, d, 0.4, 0.4, ceil, 'door', col, { slide: 0.5 });
+    }
   }
 
   /** A corner shop (and the bait shop, pawn shop and fish market, which use the same room). */

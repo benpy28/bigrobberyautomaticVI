@@ -16,6 +16,7 @@
  */
 import { circleVsAABB, dist } from '../core/math';
 import type { City } from '../world/city';
+import { planSpots } from '../world/floorPlan';
 
 export type SearchKind = 'perimeter' | 'interior' | 'foot';
 
@@ -111,6 +112,7 @@ export class SearchCoordinator {
   readonly claimed = new Map<string, number>();
   private footSpots: SearchPoint[] = [];
   private rooms = new Map<number, SearchPoint[]>();
+  private fronts = new Map<number, SearchPoint[]>();
   private ladders: SearchPoint[] = [];
   private ladderBuilding: number[] = [];
 
@@ -252,31 +254,48 @@ export class SearchCoordinator {
   }
 
   /**
-   * Spots to check inside a building: a grid across the ground floor, clear of
-   * furniture, from the door to the back wall.
+   * Spots to check inside a building, clear of furniture: a grid across the room the door opens into, from
+   * the door to its back wall, then a spot or more in every other room of the floor plan (floorPlan.ts
+   * `planSpots`: a raid sweeps the kitchen, the bathroom and the stock room too).
    */
   roomPoints(building: number): SearchPoint[] {
     const cached = this.rooms.get(building);
     if (cached) return cached;
-    const f = this.city.buildings[building].frame;
-    const base = this.city.buildings[building].base;
+    this.buildPoints(building);
+    return this.rooms.get(building)!;
+  }
+
+  /** The room points in the room the door opens into (where customers stand). */
+  frontPoints(building: number): SearchPoint[] {
+    const cached = this.fronts.get(building);
+    if (cached) return cached;
+    this.buildPoints(building);
+    return this.fronts.get(building)!;
+  }
+
+  private buildPoints(building: number): void {
+    const bd = this.city.buildings[building];
+    const f = bd.frame;
+    const base = bd.base;
     const out: SearchPoint[] = [];
+    const front: SearchPoint[] = [];
     let k = 0;
-    for (const dd of [0.3, 0.6, 0.88]) {
-      for (const uu of [-0.32, 0, 0.32]) {
-        const d = Math.max(1.5, Math.min(f.depth - 1.2, f.depth * dd));
-        const u = f.width * uu;
-        const x = f.ox + f.ix * d + f.ux * u;
-        const z = f.oz + f.iz * d + f.uz * u;
-        let blocked = false;
-        this.city.forEachSolidNear(x, z, 0.6, base + 0.2, base + 1.8, (b) => {
-          if (circleVsAABB(x, z, 0.6, b.box).hit) blocked = true;
-        });
-        if (!blocked) out.push({ key: `b${building}:${k++}`, kind: 'foot', x, z });
-      }
+    for (const p of planSpots(bd.plan)) {
+      const x = f.ox + f.ix * p.d + f.ux * p.u;
+      const z = f.oz + f.iz * p.d + f.uz * p.u;
+      // A small room's spot (just inside its door) needs less room round it.
+      const r = Math.min(0.6, p.r);
+      let blocked = false;
+      this.city.forEachSolidNear(x, z, r, base + 0.2, base + 1.8, (b) => {
+        if (circleVsAABB(x, z, r, b.box).hit) blocked = true;
+      });
+      if (blocked) continue;
+      const pt: SearchPoint = { key: `b${building}:${k++}`, kind: 'foot', x, z };
+      out.push(pt);
+      if (p.room === 0) front.push(pt);
     }
     this.rooms.set(building, out);
-    return out;
+    this.fronts.set(building, front);
   }
 
   /** Points worth checking right now. */

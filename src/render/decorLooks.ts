@@ -401,7 +401,8 @@ export function lookParts(p: Piece, lite: boolean): DPart[] {
     case 'picture': {
       P('satin', 'box', 0, Y + H / 2, 0, W, H, D, 0x2a2420);
       P('matte', 'box', 0, Y + H / 2, D / 2 + 0.002, W - 0.06, H - 0.06, 0.004, 0xf3f0e8);
-      P('art', 'box', 0, Y + H / 2, D / 2 + 0.005, W - 0.14, H - 0.14, 0.004, c);
+      // (the print's thickness carries its style to Ultra's art shader: 4 mm the old abstract, 5 + v mm style v + 1)
+      P('art', 'box', 0, Y + H / 2, D / 2 + 0.005, W - 0.14, H - 0.14, p.variant === undefined ? 0.004 : 0.005 + 0.001 * p.variant, c);
       break;
     }
     case 'mirror': {
@@ -433,7 +434,156 @@ export function lookParts(p: Piece, lite: boolean): DPart[] {
       P('emit', 'cyl', 0, Y + H / 2, 0, W, H, D * 0.8, 0xfff0d0);
       break;
     case 'rug':
-      P('rug', 'box', 0, 0.035, 0, W, 0.012, D, c);
+      // (the thickness carries the pattern to Ultra's rug shader: 12 mm the old medallion, 13 + v mm style v + 1)
+      P('rug', 'box', 0, 0.035, 0, W, p.variant === undefined ? 0.012 : 0.013 + 0.001 * p.variant, D, c);
+      break;
+    case 'toilet': {
+      // Pan, seat and lid, the cistern against the wall.
+      P('gloss', 'box', 0, 0.2, 0.08, W * 0.85, 0.4, D * 0.55, c);
+      P('gloss', 'rbox', 0, 0.41, 0.1, W, 0.04, D * 0.62, 0xf8f8f6);
+      P('gloss', 'box', 0, 0.62, -D / 2 + 0.1, W, 0.38, 0.18, c);
+      P('chrome', 'box', 0, 0.83, -D / 2 + 0.1, 0.06, 0.02, 0.04, 0xcccccc, true);
+      break;
+    }
+    case 'basin': {
+      if (H > 0.75 && W >= 0.55) {
+        // A vanity unit with the basin on top.
+        B('satin', -W / 2, 0.08, -D / 2, W / 2, H - 0.06, D / 2, pick([0xf2efe8, 0x8a6b4a, 0x5a6b7a, 0xdedede]));
+        B('gloss', -W / 2 - 0.01, H - 0.06, -D / 2, W / 2 + 0.01, H, D / 2 + 0.01, 0xf6f6f4);
+      } else {
+        P('gloss', 'box', 0, H * 0.5, -D / 2 + 0.06, 0.12, H, 0.12, c); // pedestal
+        B('gloss', -W / 2, H - 0.16, -D / 2, W / 2, H, D / 2, c);
+      }
+      P('matte', 'box', 0, H + 0.002, 0.03, W * 0.7, 0.004, D * 0.55, 0xd8dde2);
+      P('chrome', 'cyl', 0, H + 0.1, -D / 2 + 0.06, 0.03, 0.2, 0.03, 0xcccccc, true);
+      P('chrome', 'box', 0, H + 0.19, -D / 2 + 0.12, 0.03, 0.02, 0.12, 0xcccccc, true);
+      break;
+    }
+    case 'bathtub': {
+      B('gloss', -W / 2, 0, -D / 2, W / 2, H, D / 2, c);
+      P('gloss', 'rbox', 0, H - 0.03, 0, W - 0.12, 0.06, D - 0.12, 0xf8f8f6);
+      P('matte', 'box', 0, H - 0.05, 0, W - 0.2, 0.02, D - 0.2, 0xdfe7ea);
+      P('chrome', 'cyl', -W / 2 + 0.12, H + 0.12, 0, 0.03, 0.24, 0.03, 0xcccccc, true);
+      if (!lite) P('fabric', 'box', 0, 1.2, D / 2 + 0.02, W, 1.6, 0.01, pick([0xe8f0f4, 0xf1efe9, 0x9fc5d4, 0xd8cfc0]));
+      break;
+    }
+    case 'shower': {
+      B('gloss', -W / 2, 0, -D / 2, W / 2, 0.08, D / 2, 0xf6f6f4);
+      for (const e of [-1, 1]) P('glass', 'box', e * (W / 2 - 0.005), 1.0, 0, 0.01, 1.9, D, 0xffffff);
+      P('glass', 'box', -W * 0.15, 1.0, D / 2 - 0.005, W * 0.7, 1.9, 0.01, 0xffffff);
+      for (const e of [-1, 1]) P('chrome', 'box', e * (W / 2 - 0.005), 1.0, D / 2 - 0.01, 0.025, 1.92, 0.025, 0xcccccc, true);
+      P('chrome', 'cyl', 0, H - 0.15, -D / 2 + 0.12, 0.2, 0.02, 0.2, 0xcccccc);
+      P('chrome', 'box', 0, H - 0.35, -D / 2 + 0.03, 0.03, 0.5, 0.03, 0xcccccc, true);
+      break;
+    }
+    case 'towelRail': {
+      P('chrome', 'box', 0, Y + H * 0.8, 0, W, 0.025, 0.025, c);
+      for (const e of [-1, 1]) P('chrome', 'box', e * (W / 2 - 0.02), Y + H * 0.8, -D / 4, 0.02, 0.02, D / 2, c, true);
+      P('fabric', 'box', -W * 0.1, Y + H * 0.55, 0.02, W * 0.6, H * 0.5, 0.03, pick([0xf1faee, 0x8ecae6, 0xe5989b, 0xd8cfc0, 0x2a9d8f]));
+      break;
+    }
+    case 'stairs': {
+      // A straight flight up along the wall (x along the flight), a handrail on the open side (+z).
+      const n = Math.max(6, Math.round(H / 0.18));
+      const run = W / n;
+      for (let i = 0; i < n; i++) {
+        const sh = (i + 1) * (H / n);
+        P('satin', 'box', -W / 2 + (i + 0.5) * run, sh / 2, 0, run + 0.002, sh, D, c);
+        P('wood', 'box', -W / 2 + (i + 0.5) * run, sh + 0.01, 0, run, 0.02, D + 0.02, 0x6b4a32, true);
+      }
+      const rz = D / 2 - 0.03;
+      P('wood', 'box', 0, H / 2 + 0.9, rz, Math.hypot(W, H), 0.05, 0.05, 0x4a3020, false, 0, Math.atan2(H, W));
+      if (!lite) for (let i = 1; i < n; i += 2) P('metal', 'box', -W / 2 + (i + 0.5) * run, (i + 0.5) * (H / n) + 0.45, rz, 0.02, 0.9, 0.02, 0x333333);
+      break;
+    }
+    case 'lift': {
+      // Brushed steel doors in a frame, call buttons, a floor indicator.
+      P('brushed', 'box', 0, H / 2, 0, W + 0.2, H + 0.1, D, 0x8e959c);
+      for (const e of [-1, 1]) P('brushed', 'box', e * W / 4, H / 2, D / 2 + 0.005, W / 2 - 0.01, H - 0.05, 0.01, c);
+      P('satin', 'box', W / 2 + 0.22, 1.1, D / 2 - 0.02, 0.1, 0.22, 0.03, 0x2a2b2d);
+      P('neon', 'cyl', W / 2 + 0.22, 1.15, D / 2, 0.035, 0.01, 0.035, 0xffb000, true, Math.PI / 2);
+      P('screen', 'box', 0, H + 0.2, D / 2, 0.3, 0.1, 0.01, 0x1a2a44);
+      break;
+    }
+    case 'mailboxes': {
+      B('metal', -W / 2, Y, -D / 2, W / 2, Y + H, D / 2, c);
+      const cols = Math.max(2, Math.round(W / 0.3));
+      const rows = Math.max(2, Math.round(H / 0.22));
+      if (!lite) for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+        const x = -W / 2 + (i + 0.5) * (W / cols);
+        const y = Y + (j + 0.5) * (H / rows);
+        P('brushed', 'box', x, y, D / 2 + 0.005, W / cols - 0.02, H / rows - 0.02, 0.01, 0xb8bcc0);
+        P('matte', 'box', x, y + 0.05, D / 2 + 0.012, W / cols * 0.5, 0.012, 0.004, 0x1a1a1a);
+      }
+      break;
+    }
+    case 'column':
+      P('satin', 'box', 0, H / 2, 0, W, H, D, c);
+      P('satin', 'box', 0, 0.06, 0, W + 0.04, 0.12, D + 0.04, 0x3a3d42, true);
+      break;
+    case 'wallShelf': {
+      P('wood', 'box', 0, Y + 0.02, 0, W, 0.03, D, c);
+      if (!lite) for (let i = 0; i < 4; i++) {
+        const bh = 0.12 + rnd() * 0.12;
+        P(rnd() < 0.5 ? 'gloss' : 'book', 'box', -W / 2 + 0.12 + i * (W - 0.24) / 3, Y + 0.035 + bh / 2, 0, 0.08 + rnd() * 0.06, bh, D * 0.6, pick([0xe9e6df, 0x2b2b2d, 0xb5643c, 0x7d8b7a, ...BOOKS]));
+      }
+      break;
+    }
+    case 'plaque':
+      P('brushed', 'box', 0, Y + H / 2, 0, W, H, D, c);
+      if (!lite) for (let i = 0; i < 3; i++) P('matte', 'box', 0, Y + H * (0.75 - i * 0.25), D / 2 + 0.002, W * (0.8 - i * 0.15), 0.02, 0.003, 0x2a2420);
+      break;
+    case 'shoeRack': {
+      for (const y of [0.05, 0.25]) P('wood', 'box', 0, y, 0, W, 0.025, D, c);
+      for (const e of [-1, 1]) P('wood', 'box', e * (W / 2 - 0.015), H / 2, 0, 0.03, H, D, c);
+      if (!lite) for (let i = 0; i < 3; i++) for (const y of [0.07, 0.27]) {
+        if (rnd() < 0.3) continue;
+        P('leather', 'rbox', -W / 2 + 0.15 + i * (W - 0.3) / 2, y + 0.05, 0.02, 0.1, 0.09, 0.26, pick([0x2a1d14, 0x1a1a1a, 0x8a1c22, 0xe8e2d0, 0x3a6ea5]));
+      }
+      break;
+    }
+    case 'dresser': {
+      B('wood', -W / 2, 0.08, -D / 2, W / 2, H, D / 2 - 0.02, c);
+      for (let i = 0; i < 3; i++) {
+        const y = 0.14 + i * ((H - 0.14) / 3);
+        P('wood', 'box', 0, y + (H - 0.14) / 6, D / 2 - 0.01, W - 0.04, (H - 0.14) / 3 - 0.02, 0.02, c);
+        P('chrome', 'box', 0, y + (H - 0.14) / 6, D / 2 + 0.01, 0.16, 0.02, 0.02, 0xc8b070, true);
+      }
+      legs(W - 0.04, D - 0.04, 0.08, c, 0.04, 'wood');
+      if (!lite) P('gloss', 'cyl', W * 0.3, H + 0.08, 0, 0.12, 0.16, 0.12, pick([0xe9e6df, 0x2b2b2d, 0xb5643c]));
+      break;
+    }
+    case 'console':
+    case 'sideTable': {
+      P('wood', 'box', 0, H - 0.02, 0, W, 0.04, D, c);
+      legs(W, D, H - 0.04, c, 0.035, 'wood');
+      if (!lite) {
+        if (p.look === 'sideTable') P('emit', 'cone', W * 0.3, H + 0.3, 0, 0.3, 0.26, 0.3, 0xfff0d0);
+        if (p.look === 'sideTable') P('gloss', 'cyl', W * 0.3, H + 0.08, 0, 0.1, 0.16, 0.1, 0x2b2b2d);
+        P('gloss', 'cyl', -W * 0.25, H + 0.1, 0, 0.12, 0.2, 0.12, pick([0xe9e6df, 0xb5643c, 0x7d8b7a]));
+        P('book', 'box', 0, H + 0.03, 0.02, 0.22, 0.03, 0.16, pick(BOOKS));
+      }
+      break;
+    }
+    case 'radiator': {
+      const n = Math.max(3, Math.round(W / 0.08));
+      if (lite) P('satin', 'box', 0, Y + H / 2, 0, W, H, D, c);
+      else for (let i = 0; i < n; i++) P('satin', 'box', -W / 2 + (i + 0.5) * (W / n), Y + H / 2, 0, W / n - 0.015, H, D, c);
+      P('chrome', 'cyl', -W / 2 - 0.04, Y + 0.05, 0, 0.04, 0.1, 0.04, 0xcccccc, true);
+      break;
+    }
+    case 'single': {
+      P('wood', 'box', 0, 0.18, 0, W, 0.2, D, c);
+      P('fabric', 'rbox', 0, 0.36, 0, W - 0.04, 0.18, D - 0.08, 0xf1efe9);
+      P('fabric', 'rbox', 0, 0.46, 0.15, W + 0.02, 0.08, D - 0.5, pick([0x8ecae6, 0xe76f51, 0x2a9d8f, 0xe9c46a]));
+      P('wood', 'box', 0, 0.5, -D / 2 + 0.03, W, 0.65, 0.05, c);
+      P('fabric', 'rbox', 0, 0.52, -D / 2 + 0.3, W * 0.7, 0.12, 0.32, 0xfaf8f2, true);
+      break;
+    }
+    case 'deskLamp':
+      P('metal', 'cyl', 0, 0.015, 0, 0.14, 0.03, 0.14, 0x222222);
+      P('metal', 'box', 0, 0.2, 0, 0.02, 0.36, 0.02, 0x222222, false, 0.3);
+      P('emit', 'cone', 0, 0.38, 0.06, 0.14, 0.1, 0.14, 0xfff0d0);
       break;
     case 'decal':
       P('matte', 'box', 0, 0.03, 0, W, 0.008, D, c);

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { City } from '../src/world/city';
-import { CEILING, type InteriorKind, type Solid } from '../src/world/interiors';
+import type { InteriorKind, Solid } from '../src/world/interiors';
+import { planSpots } from '../src/world/floorPlan';
 import { dressRoom, roomSpots } from '../src/world/dressing';
 import type { Frame } from '../src/world/interiors';
 import { circleVsAABB } from '../src/core/math';
@@ -79,10 +80,12 @@ describe('interior dressing', () => {
   let city: City;
   const legacy: Solid[][] = [];
   const dressed: Solid[][] = [];
+  const parts: Solid[][] = [];
   beforeAll(() => {
     city = new City(1);
-    for (let i = 0; i < city.buildings.length; i++) { legacy.push([]); dressed.push([]); }
+    for (let i = 0; i < city.buildings.length; i++) { legacy.push([]); dressed.push([]); parts.push([]); }
     for (const s of city.solids) {
+      if (s.kind === 'partition' && s.building >= 0) parts[s.building].push(s);
       if (s.kind !== 'furniture' || s.building < 0) continue;
       (city.dressed.has(s) ? dressed : legacy)[s.building].push(s);
     }
@@ -113,12 +116,18 @@ describe('interior dressing', () => {
       // rugs and floor markings take no room (a table can stand on a rug)
       const old = legacy[i].map((s) => toLocal(f, b.base, s)).filter((o) => o.y1 - o.y0 > 0.05 || o.y0 >= 0.06);
       const mine = dressed[i].map((s) => toLocal(f, b.base, s));
+      const walls = parts[i].map((s) => toLocal(f, b.base, s));
+      const way = b.interior === 'apartment' ? 2.2 : 2.6;
+      // The way in from the street door, in the room it opens into.
+      const r0 = b.plan.rooms[0];
+      const wu = Math.min(1.2, (r0.u1 - r0.u0) / 2);
       mine.forEach((r, k) => {
         const tag = `${b.interior} #${i} piece ${k} (${dressed[i][k].color.toString(16)})`;
         const bad = (why: string) => { nBad++; if (fails.length < 12) fails.push(`${tag}: ${why} u ${r.u0.toFixed(2)}..${r.u1.toFixed(2)} d ${r.d0.toFixed(2)}..${r.d1.toFixed(2)} y ${r.y0.toFixed(2)}..${r.y1.toFixed(2)} W ${f.width.toFixed(1)} D ${f.depth.toFixed(1)}`); };
         if (r.u0 < -f.width / 2 - 0.02 || r.u1 > f.width / 2 + 0.02 || r.d0 < -0.02 || r.d1 > f.depth + 0.02) bad('outside the room');
-        if (r.y0 < -0.01 || r.y1 > CEILING) bad('through the floor / ceiling');
-        if (r.d0 < 2.6 && r.u0 < 1.2 && r.u1 > -1.2) bad('in the way in');
+        if (r.y0 < -0.01 || r.y1 > b.plan.ceiling + 0.01) bad('through the floor / ceiling');
+        if (r.d0 < way && r.u0 < wu && r.u1 > -wu) bad('in the way in');
+        walls.forEach((o) => { if (overlap(r, o, 0.005)) bad('in a partition wall'); });
         old.forEach((o) => { if (overlap(r, o, 0.01)) bad(`overlaps old furniture u ${o.u0.toFixed(2)}..${o.u1.toFixed(2)} d ${o.d0.toFixed(2)}..${o.d1.toFixed(2)} y ${o.y0.toFixed(2)}..${o.y1.toFixed(2)}`); });
         for (let m = k + 1; m < mine.length; m++) if (overlap(r, mine[m], 0.01)) bad('overlaps piece ' + m);
         checked++;
@@ -140,32 +149,47 @@ describe('interior dressing', () => {
     city.buildings.forEach((b, i) => {
       const f = b.frame;
       const loc = (x: number, z: number) => ({ u: (x - f.ox) * f.ux + (z - f.oz) * f.uz, d: (x - f.ox) * f.ix + (z - f.oz) * f.iz });
-      // room points: the same nine spots are free with and without the dressing (search.ts roomPoints)
-      for (const p of roomSpots(f)) {
+      // room points: the spots are free with and without the dressing (search.ts roomPoints: the first room's
+      // nine, a spot or more in every other room)
+      const spots = [...(b.interior === 'apartment' ? [] : roomSpots(b.room)), ...planSpots(b.plan).filter((p) => p.room > 0 || b.interior === 'apartment')];
+      for (const p of spots) {
         const x = f.ox + f.ix * p.d + f.ux * p.u, z = f.oz + f.iz * p.d + f.uz * p.u;
         const blocked = (list: Solid[]) => list.some((s) => s.collide && s.maxY > b.base + 0.2 && s.minY < b.base + 1.8 && circleVsAABB(x, z, 0.6, s.box).hit);
-        if (!blocked(legacy[i]) && blocked(dressed[i])) lostRoom++;
+        if (!blocked(legacy[i]) && blocked(dressed[i])) {
+          lostRoom++;
+          if (fails.length < 10) fails.push(`${b.interior} #${i} spot ${p.u.toFixed(2)},${p.d.toFixed(2)} blocked`);
+        }
       }
       // reachability of every place the game sends you or someone to
       const band = (list: Solid[]) => list.filter((s) => s.collide && s.maxY > b.base + 0.2 && s.minY < b.base + 1.8).map((s) => toLocal(f, b.base, s));
-      const before = reach(f, band(legacy[i]));
-      const after = reach(f, [...band(legacy[i]), ...band(dressed[i])]);
-      const keys: { u: number; d: number; what: string }[] = [];
+      // The bed stands where the floor plan put it (floorPlan.ts picks a spot that keeps every room reachable).
+      const bedR: LRect[] = [];
+      const pb = b.plan.bed;
+      if (pb) {
+        const side = pb.face === 'left' || pb.face === 'right';
+        const hu = (side ? pb.len : pb.w) / 2, hd = (side ? pb.w : pb.len) / 2;
+        bedR.push({ u0: pb.u - hu, u1: pb.u + hu, d0: pb.d - hd, d1: pb.d + hd, y0: 0, y1: 0.55 });
+      }
+      const before = reach(f, [...band(legacy[i]), ...band(parts[i]), ...bedR]);
+      const after = reach(f, [...band(legacy[i]), ...band(parts[i]), ...band(dressed[i])]);
+      const keys: { u: number; d: number; what: string; r?: number }[] = [];
       keys.push({ ...loc(b.marker.x, b.marker.z), what: 'marker' });
       if (b.clerk) keys.push({ ...loc(b.clerk.x, b.clerk.z), what: 'clerk' });
-      roomSpots(f).forEach((p) => keys.push({ ...p, what: 'room point' }));
+      spots.forEach((p) => keys.push({ u: p.u, d: p.d, what: 'room point', r: 'room' in p ? 0.9 : 1.3 }));
       for (const m of machBy.get(i) ?? []) { const l = loc(m.x, m.z); keys.push({ u: l.u, d: l.d + 1.0, what: 'machine' }); }
       for (const l of lootBy.get(i) ?? []) keys.push({ ...loc(l.x, l.z), what: 'loot' });
-      if (b.interior === 'apartment') keys.push({ u: f.width / 4 - 1.7, d: f.depth - 1.8, what: 'bed' });
+      if (b.plan.bedSide) keys.push({ ...b.plan.bedSide, what: 'bed', r: 0.9 });
+      if (b.plan.home) keys.push({ ...b.plan.home, what: 'home', r: 0.9 });
       for (const k of keys) {
-        if (near(f, before, k.u, k.d, 1.3) && !near(f, after, k.u, k.d, 1.3)) {
+        const r = k.r ?? 1.3;
+        if (near(f, before, k.u, k.d, r) && !near(f, after, k.u, k.d, r)) {
           lostReach++;
           if (fails.length < 10) fails.push(`${b.interior} #${i} ${k.what}`);
         }
       }
     });
-    expect(lostRoom).toBe(0);
     expect(fails).toEqual([]);
+    expect(lostRoom).toBe(0);
     expect(lostReach).toBe(0);
   });
 
@@ -175,7 +199,7 @@ describe('interior dressing', () => {
       expect(again, `#${i}`).toEqual(dressed[i].map((s) => [s.box.minX, s.box.minZ, s.box.maxX, s.box.maxZ, s.minY, s.maxY]));
     }
     const b = city.buildings[100];
-    const inp = { kind: b.interior, frame: b.frame, base: b.base, building: 100, seed: 1, existing: legacy[100] };
+    const inp = { kind: b.interior, frame: b.room, whole: b.frame, plan: b.plan, base: b.base, building: 100, seed: 1, existing: legacy[100] };
     expect(dressRoom(inp).pieces).toEqual(dressRoom(inp).pieces);
   });
 });

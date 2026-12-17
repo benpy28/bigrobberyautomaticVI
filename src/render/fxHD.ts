@@ -1012,7 +1012,7 @@ export class EffectsHD {
   private wallScorch(sim: Simulation, x: number, z: number, gy: number, cy: number): void {
     const hits: { d: number; px: number; pz: number; nx: number; nz: number }[] = [];
     sim.city.forEachSolidNear(x, z, 7, gy, gy + 3, (sol) => {
-      if (sol.kind !== 'wall' && sol.kind !== 'core') return;
+      if (sol.kind !== 'wall' && sol.kind !== 'core' && sol.kind !== 'partition') return;
       const b = sol.box;
       const px = Math.max(b.minX, Math.min(b.maxX, x));
       const pz = Math.max(b.minZ, Math.min(b.maxZ, z));

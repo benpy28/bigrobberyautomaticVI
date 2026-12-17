@@ -322,7 +322,7 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     the bay, where they sink: see "Cars in water"); `bounds.maxX` is the furthest point of land. Woodland
     clumps (tree props) grow outside the west, north and south edges and on the headland and the point.
   - `interiors.ts` — **every building is hollow and walk-in**: four 0.6 m walls, a 1.7 m door facing
-    the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from 4.2 m, and
+    the street (too narrow for cars; bikes fit), a lintel, an upper-floor "core" from the plan's ceiling, and
     furniture by interior type (store, bank, gunstore, dealership, hospital, police, diner, club,
     office, apartment, warehouse, boutique). Invisible `doorway` solids block only vehicles.
     `dressing.ts` (pure, own seed per building) then dresses every room by kind (and the landmark halls,
@@ -335,9 +335,36 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     own floor colours (`LANDMARK_FLOORS`); Ultra: `interiorsHD` builders and materials, no new programs).
     Nothing drawn outside may reach into a hall: the station's vault is built cut at the roof
     (`vaultGeometry`; the whole cylinder's ribs were solid discs across the concourse, a black view).
+    **Floor plans** (`floorPlan.ts`, pure, own Rng per building: `planSeed`; `tests/floorPlan.test.ts`): every
+    ground floor is split into rooms (`b.plan`: rooms with a role, partition walls, doors; `b.room` = the room
+    the front door opens into, symmetric about the door: the shop / home maths (markers, clerks, counters,
+    customers, the locker, handlers, hiding) runs in it). Homes (3.0 m ceiling, `HOME_CEILING`): a studio, rooms
+    one behind the other (narrow houses), or a hall with living room, kitchen, bedroom (the double bed:
+    `plan.bed`, sleep at `plan.bedSide`), bathroom, study / second bedroom; a big footprint gets a shared lobby
+    (mailboxes, stairs, lift, the other flats' closed doors) with one flat behind; a wide shallow one is sealed
+    to a terrace house. Shops, diners, clubs, offices, gun stores, warehouses: the front of house capped to a
+    believable size (`SHOP_CAP`, the rest sealed as the units next door), a staff door (`plan.staffDoor`) to a
+    back strip (stock room / galley / staff room / office, a WC in a corner); banks, the hospital, police,
+    dealerships, halls and the Strip's club stay one room. Partitions are sim solids (kind `'partition'`,
+    0.12 m, a lintel over each 0.95 m opening): they block people, rounds and sight (`lineOfSight`); safes
+    (`plan.safe`), beds and every room are reachable from the door (flood fills in both tests). Foot routing
+    goes door to door (`planStep` / `navigation.ts` `planWay`); raids sweep every room (`search.ts`
+    `roomPoints` = `planSpots`; customers use `frontPoints`). `dressPlan` (dressing.ts) furnishes each room by
+    role at real sizes (2.1 m sofa, 1.25-1.6 m TV, 1.4-1.8 m bed, kitchen runs with the fridge at the end,
+    bathroom suites, stairs / lift / mailboxes, stock shelving, galley grills), a picture / rug style per room
+    (`Piece.variant`). Drawn: Ultra / desktop High room by room (`interiorsHD` `planShell`: per-room floor,
+    ceiling at the plan height, walls lined in the room's own paint, skirting, cornice, cased openings with a
+    threshold, closed flat doors, front windows with blinds or curtains, one light fitting per room by role),
+    each part lit by its room's zone (`roomZones.ts`: lamp kinds 12-16 = kitchen spots, bathroom tube, bedroom
+    pendant, hall dome, back-of-house batten; roomB.y carries the low-ceiling and no-window bits; people too via
+    `roomLight.ts`), floors / walls by role and room seed (tiles, mosaic, carpet, boards, terrazzo, wallpapers),
+    art and rug styles from the print / rug thickness (no new programs); Low / Phone / touch High: partitions in
+    the furniture batches, a floor colour per room (`ROLE_FLOORS`), the ceiling at the plan height.
   - `locations.ts` — picks buildings for stores, the bank, gun stores, dealerships, hospital and
     police station; CCTV cameras mounted inside.
-  - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids).
+  - `graph.ts` (A* waypoint graph), `spatial.ts` (static uniform grid for solids; `forEachAlong` visits only the
+    cells a segment crosses: sight lines and rounds use it; `forEachSolidNear` has its own split, shells on 24 m
+    cells and room furniture / partitions on 6 m, `tests/spatialAlong.test.ts`).
 - `src/player/player.ts` — on-foot controller (walk/sprint/jump, collision), 13 weapons with distinct
   damage/rate/spread/pellets/explosive/zoom/mobility, buffs (speed/jump/disguise/adrenaline).
   On-foot collision is `src/core/footCollision.ts` (`sim.footWorld`): every collider is a box with a top (solids,
@@ -597,7 +624,9 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   3 stars, 2 at 4-5, 3 at 6 (`raidTeams`). A car (a SWAT truck from 4) is sent to the door and its crew sweeps every
   room (`roomPoints`), then the next building; cleared ones aren't redone for `RAID_RECHECK`. They don't know which
   building: they work down the list. Sitting tight in a building inside the raid ring, the escape clock runs at
-  `HOLED_UP_RATE` (0.2x), so hiding isn't a safe wait; slipping out the back and away unseen still works.
+  `HOLED_UP_RATE` (0.2x), so hiding isn't a safe wait; slipping out the back and away unseen still works. At any
+  star level, still in the building they saw you go into while officers on foot are in it (`sweptBuilding`), the
+  clock runs at that rate too: they go room to room (back rooms, the toilet) before giving up.
 - Star design (`wanted.ts`): one or two killings = 1-2 stars; a store job 2, the bank just under 3 (`BANK_JOB_HEAT`:
   heat 99, two stars at once whatever your record; the third as soon as anything else comes in). A live pursuit
   builds heat on its own, faster the longer it runs (`pursuitHeatRate`, `pursuitTime` winds down at half speed
@@ -722,7 +751,13 @@ Disguise kit makes the player look 1.7× further away to witnesses and to police
   (`blocksPath` via `city.streetBlocks`), a standing hedge stops rounds (`stopsRound`: your hitscan, and police /
   civilian fire at you through one misses); shrubs don't. The camera ignores them. Drawn seated on the slope
   (`footing`: base runs end to end at the lowest ground, sunk 12 cm) with one leaf shader (world-noise lumps, leaf
-  bump, colour patches, soil-dark root; no texture, no tiling). Chunks (110 m) are drawn out to `FOLIAGE_DRAW` (700 m)
+  bump, colour patches, soil-dark root; no texture, no tiling). Ultra / desktop High (`foliageHD.ts`, define `FOL_HD`,
+  still one program): hedges swept from a rounded profile (narrow woody base, rounded shoulders), joined segments
+  open into each other and only a run's ends rounded (`hedgeRuns` -> per-instance `folEnd`), one tone per run; ~4-7 cm
+  leaf cards and sprigs anchored on the shell (`folLeaf`: shape in metres, folded away past ~50 m) break the
+  silhouette; between them a cellular leaf mosaic, fresh growth on top, dark gaps and hollows, bare stems at the
+  foot, light through the leaves from the shadowed sun behind. Shrubs: lobed clumps, same leaves. ~2.1k tris a
+  near hedge segment (was 0.5k), far shell 144 (was 176). Low / Phone keep the plain shells. Chunks (110 m) are drawn out to `FOLIAGE_DRAW` (700 m)
   and cast shadows out to `FOLIAGE_SHADOW` (200 m) from the camera (`FoliageView.cull`, once a frame).
 - **Body parts** (`src/vehicle/parts.ts`): bumpers, bonnet, boot, 4 doors, mirrors, hubcaps and lamps each go intact ->
   dented -> hanging loose (0.45) -> fall off; crashes hit the parts near the contact point, bullets only knock off

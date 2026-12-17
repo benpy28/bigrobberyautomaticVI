@@ -62,7 +62,7 @@ describe('inventory taps against the sim: the gun locker with no keyboard', () =
     const sim = new Simulation(41);
     const p = sim.player;
     const g = sim.locations.filter((l) => l.kind === 'gunstore')[0];
-    const f = g.building.frame;
+    const f = g.building.room;
     p.x = f.ox + f.ux * (f.width / 2 - 1.1) + f.ix * (f.depth * 0.35);
     p.z = f.oz + f.uz * (f.width / 2 - 1.1) + f.iz * (f.depth * 0.35);
     p.y = g.building.base;

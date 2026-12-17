@@ -1236,11 +1236,11 @@ export class Simulation {
     const dy = by - ay;
     const dz = bz - az;
     let blocked = false;
-    this.city.grid.forEachIn(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), (b) => {
-      if (blocked) return;
+    this.city.grid.forEachAlong(ax, az, bx, bz, (b) => {
       if (!b.collide || b.kind === 'furniture' || b.kind === 'doorway') return;
       const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, 1);
       if (t >= 0 && t < 1) blocked = true;
+      return blocked;
     });
     // What stands on the roofs (plant, tanks, parapets, billboards: roofProps.ts) hides you too.
     return !blocked && this.roofProps.rayBlock(ax, ay, az, dx, dy, dz, 1, ROOF_RAY_ALL) >= 1;
@@ -2577,7 +2577,7 @@ export class Simulation {
     let tMax = max;
     const ex = ox + dx * max;
     const ez = oz + dz * max;
-    this.city.grid.forEachIn(Math.min(ox, ex), Math.min(oz, ez), Math.max(ox, ex), Math.max(oz, ez), (b) => {
+    this.city.grid.forEachAlong(ox, oz, ex, ez, (b) => {
       if (!b.collide || b.kind === 'doorway') return;
       const t = rayVsBox3(ox, oy, oz, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, tMax);
       if (t >= 0 && t < tMax) tMax = t;
@@ -4209,7 +4209,7 @@ export class Simulation {
     let best = tMax;
     const ex = ax + dx * tMax;
     const ez = az + dz * tMax;
-    this.city.grid.forEachIn(Math.min(ax, ex), Math.min(az, ez), Math.max(ax, ex), Math.max(az, ez), (b) => {
+    this.city.grid.forEachAlong(ax, az, ex, ez, (b) => {
       if (!b.collide || b.kind === 'doorway') return;
       const t = rayVsBox3(ax, ay, az, dx, dy, dz, b.box.minX, b.minY, b.box.minZ, b.box.maxX, b.maxY, b.box.maxZ, best);
       if (t >= 0 && t < best) {
@@ -5226,8 +5226,10 @@ export class Simulation {
       const c = this.searchCentre();
       // From five stars there's no area to leave: the whole city is looking.
       const outside = this.wanted.stars > 0 && this.wanted.stars < CITYWIDE_STARS && dist(this.px, this.pz, c.x, c.z) > this.searchRadius() * 1.1;
-      const holedUp = !outside && !this.liveFix && this.wanted.stars >= RAID_STARS && !this.playerUpHigh()
-        && this.search.inRaidReach(this.city.buildingAt(this.px, this.pz), this.searchState, this.wanted.stars, this.time);
+      const inside = this.city.buildingAt(this.px, this.pz);
+      const holedUp = !outside && !this.liveFix && !this.playerUpHigh()
+        && ((this.wanted.stars >= RAID_STARS && this.search.inRaidReach(inside, this.searchState, this.wanted.stars, this.time))
+          || this.sweptBuilding(inside));
       this.wanted.update(dt, this.liveFix, this.policeSearchingArea(), outside, holedUp);
       const clean = stepHotCash(this.hotCash, this.wanted.stars, dt);
       if (clean > 0) this.addCash(clean, 'The heat is off: the money is yours');
@@ -5520,7 +5522,7 @@ export class Simulation {
     if (this.mode.mode !== 'onFoot' || this.riding) return false;
     for (const l of this.locations) {
       if (l.kind !== 'gunstore') continue;
-      const f = l.building.frame;
+      const f = l.building.room;
       const x = f.ox + f.ux * (f.width / 2 - 1.1) + f.ix * (f.depth * 0.35);
       const z = f.oz + f.uz * (f.width / 2 - 1.1) + f.iz * (f.depth * 0.35);
       if (dist(x, z, this.px, this.pz) < 1.4 && Math.abs(this.player.y - l.building.base) < 1.5) return true;
@@ -5713,8 +5715,9 @@ export class Simulation {
         if (h < 40) {
           const bd = this.city.buildings[b];
           const f = bd.frame;
-          const d = Math.max(1.5, f.depth * 0.75);
-          const r = this.spawnPed(f.ox + f.ix * d, f.oz + f.iz * d, 'civ');
+          // In the living room (floorPlan.ts `home`).
+          const hm = bd.plan.home ?? { u: 0, d: Math.max(1.5, f.depth * 0.75) };
+          const r = this.spawnPed(f.ox + f.ux * hm.u + f.ix * hm.d, f.oz + f.uz * hm.u + f.iz * hm.d, 'civ');
           r.mode = 'idle';
           r.timer = 1e9;
           r.heading = Math.atan2(-f.ix, -f.iz);
@@ -6256,7 +6259,7 @@ export class Simulation {
     const sz = b.door.z - p.z;
     const L2 = sx * sx + sz * sz || 1;
     const u = Math.max(0, Math.min(1, ((this.px - p.x) * sx + (this.pz - p.z) * sz) / L2));
-    const f = b.frame;
+    const f = b.room;
     p.mode = 'flee';
     p.timer = 16;
     p.navT = 0;
@@ -6296,7 +6299,7 @@ export class Simulation {
       if (dist(b.door.x, b.door.z, this.px, this.pz) > 80) return;
       if (b.interior === 'diner' && !this.isOpen('diner')) return; // closed for the night
       if ((posted.get(i) ?? 0) >= n) return;
-      const spots = this.search.roomPoints(i);
+      const spots = this.search.frontPoints(i);
       if (!spots.length) return;
       const s = spots[this.rng.int(0, spots.length - 1)];
       const p = this.spawnPed(s.x + this.rng.range(-0.4, 0.4), s.z + this.rng.range(-0.4, 0.4), 'civ');
@@ -7442,7 +7445,7 @@ export class Simulation {
       this.dinerSpots = this.city.buildings
         .filter((b) => b.interior === 'diner')
         .map((b) => {
-          const f = b.frame;
+          const f = b.room;
           const d = Math.min(4, f.depth * 0.45);
           return { x: f.ox + f.ix * d, z: f.oz + f.iz * d, y: b.base };
         });
@@ -8137,13 +8140,12 @@ export class Simulation {
     return { x: node.x, y: this.city.groundHeight(node.x, node.z), z: node.z, heading: p.heading };
   }
 
-  /** Where your bed is in a home you own. */
+  /** Where your bed is in a home you own: where you stand beside it (floorPlan.ts `bedSide`). */
   bedOf(building: number): { x: number; z: number } {
-    const f = this.city.buildings[building].frame;
-    // Beside the bed (furnish() puts it at u = W/4, d = D - 1.8, 2 m wide), on the room side.
-    const u = f.width / 4 - 1.0 - 0.7;
-    const d = f.depth - 1.8;
-    return { x: f.ox + f.ux * u + f.ix * d, z: f.oz + f.uz * u + f.iz * d };
+    const b = this.city.buildings[building];
+    const f = b.frame;
+    const s = b.plan.bedSide ?? { u: f.width / 4 - 1.7, d: f.depth - 1.8 };
+    return { x: f.ox + f.ux * s.u + f.ix * s.d, z: f.oz + f.uz * s.u + f.iz * s.d };
   }
 
   /** Standing at an ATM: inside a store or the bank, or at one of the street ATMs. */
@@ -9048,7 +9050,7 @@ export class Simulation {
     }
     if (best >= 0) {
       const b = this.city.buildings[best];
-      const f = b.frame;
+      const f = b.room;
       // A spot a few metres inside, off to the side of the doorway.
       const side = side0 ?? (this.rng.chance(0.5) ? 1 : -1);
       p.coverX = f.ox + f.ix * Math.min(3.5, f.depth * 0.4) + f.ux * side * Math.min(2.5, f.width * 0.3);
@@ -10384,6 +10386,18 @@ export class Simulation {
   }
 
   /** Are any officers (in cars, on foot or in the air) actually in the search area? */
+  /**
+   * Still in the building they saw you go into while officers on foot are in it going room to room: the
+   * escape clock runs at the holed-up rate, so a back room or the toilet is no place to wait it out (the
+   * rooms behind the shop floor used to be one room they took in from the door).
+   */
+  private sweptBuilding(bi: number): boolean {
+    const s = this.searchState;
+    if (bi < 0 || this.wanted.stars <= 0 || !s || s.building !== bi) return false;
+    for (const p of this.peds) if (p.role === 'cop' && p.alive && this.city.buildingAt(p.x, p.z) === bi) return true;
+    return false;
+  }
+
   policeSearchingArea(): boolean {
     if (this.wanted.stars === 0) return false;
     if (this.heli?.alive && !this.heli.standDown) return true;

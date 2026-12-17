@@ -9,6 +9,7 @@
 import { AABB, clamp, dist, forward, right, segmentVsAABB, wrapAngle } from '../core/math';
 import type { City } from '../world/city';
 import { WALL } from '../world/interiors';
+import { planStep } from '../world/floorPlan';
 import { brakeDecel, forwardSpeed, lateralLimit, steerTowards, VehicleInput, VehicleState } from '../vehicle/vehicle';
 
 /** True if a corridor `halfWidth` wide between two ground points is free of walls. */
@@ -460,7 +461,9 @@ export function footWaypoint(city: City, ax: number, az: number, bx: number, bz:
   const ba = city.buildingAt(ax, az);
   const bb = city.buildingAt(bx, bz);
   if (ba >= 0 && ba !== bb) {
-    // Leave our building first.
+    // Leave our building first: out of a back room through the doors, then the street door.
+    const via = planWay(city, ba, ax, az, null);
+    if (via) return via.through ? via : roomStep(city, ax, az, via.x, via.z);
     const inner = doorPoint(city, ba, true);
     const outer = doorPoint(city, ba, false);
     return dist(ax, az, inner.x, inner.z) > 1.2 && !city.lineOfSight(ax, az, outer.x, outer.z) ? inner : outer;
@@ -497,8 +500,33 @@ function blockerOnFoot(city: City, ax: number, az: number, bx: number, bz: numbe
   return best;
 }
 
+/**
+ * Through a building's floor plan (floorPlan.ts): the next doorway to walk to from (ax, az) towards (bx, bz),
+ * or towards the street door (`null` target), or null when both are in the same room.
+ */
+function planWay(city: City, bi: number, ax: number, az: number, to: { x: number; z: number } | null): { x: number; z: number; through: boolean } | null {
+  const b = city.buildings[bi];
+  if (b.plan.rooms.length < 2) return null;
+  const f = b.frame;
+  const au = (ax - f.ox) * f.ux + (az - f.oz) * f.uz;
+  const ad = (ax - f.ox) * f.ix + (az - f.oz) * f.iz;
+  const bu = to ? (to.x - f.ox) * f.ux + (to.z - f.oz) * f.uz : 0;
+  const bd = to ? (to.x - f.ox) * f.ix + (to.z - f.oz) * f.iz : 0.6;
+  const s = planStep(b.plan, au, ad, bu, bd);
+  if (!s) return null;
+  return { x: f.ox + f.ux * s.u + f.ix * s.d, z: f.oz + f.uz * s.u + f.iz * s.d, through: s.through };
+}
+
 /** Inside a room: walk straight if nothing's in the way, else around the nearest clear corner of what is. */
-function roomStep(city: City, ax: number, az: number, bx: number, bz: number): { x: number; z: number } {
+function roomStep(city: City, ax0: number, az0: number, bx0: number, bz0: number): { x: number; z: number } {
+  // Another room of the same building: the doorway on the way there first.
+  const bi = city.buildingAt(ax0, az0);
+  const via = bi >= 0 ? planWay(city, bi, ax0, az0, { x: bx0, z: bz0 }) : null;
+  if (via?.through) return via; // through the doorway
+  const ax = ax0;
+  const az = az0;
+  const bx = via ? via.x : bx0;
+  const bz = via ? via.z : bz0;
   const blk = blockerOnFoot(city, ax, az, bx, bz);
   if (!blk) return { x: bx, z: bz };
   const m = 0.5;

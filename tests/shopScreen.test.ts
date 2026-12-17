@@ -261,7 +261,7 @@ describe('sim.shopBuy (the shop screen buys by row id)', () => {
   it('T at the gun locker sets the flag the screen reads; closeLocker clears it', () => {
     const sim = new Simulation(41);
     const g = sim.locations.filter((l) => l.kind === 'gunstore')[0];
-    const f = g.building.frame;
+    const f = g.building.room;
     sim.player.x = f.ox + f.ux * (f.width / 2 - 1.1) + f.ix * (f.depth * 0.35);
     sim.player.z = f.oz + f.uz * (f.width / 2 - 1.1) + f.iz * (f.depth * 0.35);
     sim.player.y = g.building.base;
