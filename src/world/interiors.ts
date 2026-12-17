@@ -243,7 +243,8 @@ function decorate(kind: InteriorKind, W: number, D: number, add: AddFn, rng: Rng
   }
 }
 
-export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0): FurnishResult {
+/** `withMachines` false: no machines by the front wall (the Strip's empty club, stripClub.ts). */
+export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number, base = 0, withMachines = true): FurnishResult {
   const solids: Solid[] = [];
   const W = f.width;
   const D = f.depth;
@@ -407,7 +408,7 @@ export function furnish(kind: InteriorKind, f: Frame, rng: Rng, building: number
   decorate(kind, W, D, add, new Rng((building * 7919 + 17) >>> 0));
   // Machines by the front wall, either side of the door (clear of the doorway and the corner plants).
   const machines: Interactable[] = [];
-  if (W > 6.4) {
+  if (W > 6.4 && withMachines) {
     (MACHINES[kind] ?? []).forEach((m, i) => {
       if (!m) return;
       const u = (i === 0 ? -1 : 1) * (W / 2 - 1.6);

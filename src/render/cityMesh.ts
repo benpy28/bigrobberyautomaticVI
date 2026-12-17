@@ -35,6 +35,7 @@ import { GLOW_MATS, lookParts } from './decorLooks';
 import { faceYaw } from '../world/dressing';
 import { DESKTOP_ULTRA, type RenderBudget } from './budget';
 import { fencePieces } from '../world/military';
+import { addStripClub } from './stripClubView';
 
 export interface CityView {
   group: THREE.Group;
@@ -650,6 +651,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       }
     }
   }
+  section = 'stripClub';
+  addStripClub(city, group, trim, neon, ranged, hd);
   section = 'dressBuildings';
   group.add(dressBuildings(city, hd ? { uNight, uTime } : undefined));
   section = 'roofsHD';

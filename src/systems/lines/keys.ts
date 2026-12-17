@@ -104,6 +104,7 @@ export const KEYS = {
   handlerTalkLaundromat: 'Mrs. Albescu, the handler at the laundromat (tier 2)',
   handlerTalkPool: 'Lonnie, the handler at the pool hall (tier 3)',
   fenceTalk: 'Silk the fence',
+  bouncerTalk: "the bouncer on the door of The Bare Minimum, the Strip's club (stripClub.ts): polite, unbothered, plays it straight; the place is always open and always empty",
 
   // ---- exchanges.ts: people starting conversations -------------------------------------------
   approachYou: 'a stranger starts talking to YOU unprompted (asks the time, directions, a light, spare change, recognises you, compliments your car...)',

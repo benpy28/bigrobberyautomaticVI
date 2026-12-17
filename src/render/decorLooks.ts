@@ -830,6 +830,40 @@ export function lookParts(p: Piece, lite: boolean): DPart[] {
       P('gloss', 'cyl', 0, Y + H / 2, 0, W * 0.8, H, W * 0.8, c);
       P('satin', 'box', 0, Y + H + 0.04, 0, 0.06, 0.08, 0.1, 0x222222, true);
       break;
+    case 'stage': {
+      // A low black stage, a chrome kick rail and a lit edge, two chrome poles up to the ceiling.
+      B('satin', -W / 2, 0, -D / 2, W / 2, H, D / 2, c);
+      P('gloss', 'box', 0, H + 0.005, 0, W - 0.04, 0.01, D - 0.04, 0x0d0a10);
+      P('chrome', 'box', 0, H - 0.03, D / 2 + 0.01, W, 0.04, 0.02, 0xcccccc);
+      P('neon', 'box', 0, 0.06, D / 2 + 0.012, W - 0.1, 0.03, 0.01, 0xff2fa8);
+      for (const e of [-1, 1]) P('neon', 'box', e * (W / 2 + 0.012), 0.06, 0, 0.01, 0.03, D - 0.1, 0xff2fa8, true);
+      const top = 4.2;
+      for (const e of [-1, 1]) {
+        const x = e * W * 0.22;
+        P('chrome', 'cyl', x, (H + top) / 2, 0, 0.05, top - H, 0.05, 0xd8d8d8);
+        P('chrome', 'cyl', x, H + 0.02, 0, 0.16, 0.04, 0.16, 0xd8d8d8, true);
+      }
+      break;
+    }
+    case 'bottles': {
+      // Three glass shelves of bottles on a mirrored back panel.
+      B('wood', -W / 2, Y, -D / 2, W / 2, Y + H, -D / 2 + 0.03, c);
+      P('chrome', 'box', 0, Y + H / 2, -D / 2 + 0.035, W - 0.1, H - 0.1, 0.005, 0x9aa0a6);
+      for (let k = 0; k < 3; k++) {
+        const y = Y + 0.05 + k * (H / 3);
+        P('glass', 'box', 0, y, 0, W, 0.02, D, 0xffffff);
+        if (lite) {
+          P('prodBox', 'box', 0, y + 0.13, 0, W - 0.1, 0.24, D * 0.6, pick([0x7a4a1a, 0x2f5d3a, 0xd9b45a]));
+          continue;
+        }
+        for (let x = -W / 2 + 0.08; x < W / 2 - 0.06; x += 0.11 + rnd() * 0.05) {
+          const bh = 0.2 + rnd() * 0.12;
+          P('gloss', 'cyl', x, y + 0.01 + bh / 2, (rnd() - 0.5) * D * 0.3, 0.07, bh, 0.07, pick([0x7a4a1a, 0x2f5d3a, 0xd9b45a, 0x8a1c22, 0xe8e2d0, 0x3a6ea5]));
+        }
+      }
+      P('neon', 'box', 0, Y + H + 0.02, -D / 2 + 0.06, W - 0.1, 0.03, 0.02, 0xb44dff);
+      break;
+    }
     case 'mirrorBall':
       P('metal', 'cyl', 0, (Y + 0.5 + 4.2) / 2, 0, 0.01, 4.2 - Y - 0.5, 0.01, 0x333333, true);
       P('chrome', 'sph', 0, Y + 0.25, 0, 0.5, 0.5, 0.5, c);

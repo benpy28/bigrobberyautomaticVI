@@ -1282,7 +1282,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   /** What stands on each flat roof: the simulation's layout (roofProps.ts), so it is all solid. */
   const roofs = roofLayouts(city);
   /** Buildings with a shop sign hanging 0.35 m off the wall over the door. */
-  const signed = new Set(city.locations.map((l) => l.building));
+  // (The Strip's club has its own big sign: stripClubView.ts.)
+  const signed = new Set([...city.locations.map((l) => l.building), ...(city.club ? [city.buildings[city.club.building]] : [])]);
   computeExposure(city, faces);
 
   city.buildings.forEach((b, i) => {
@@ -1817,7 +1818,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     }
     const stacked = (style === 'waterfront' || style === 'mural' || (style === 'tower' && H(21) < 0.4)) && (b.interior === 'apartment' || b.interior === 'club' || b.interior === 'diner' || b.interior === 'boutique' || style === 'tower');
-    if (stacked && b.height > 9) {
+    // (Not on the Strip's club: its big sign hangs across the first floor, stripClubView.ts.)
+    if (stacked && b.height > 9 && city.club?.building !== i) {
       const slabCol = style === 'tower' ? 0xcfd3d8 : shade(stoneCol, 1.05);
       for (const ff of fs) {
         if (!visible(ff) || (!ff.street && H(22) < 0.5)) continue;
