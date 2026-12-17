@@ -22,6 +22,8 @@ export function corridorClear(city: City, ax: number, az: number, bx: number, bz
   }
   // Signal poles, trees and lamp standards are as solid as a wall to a car.
   if (city.streetBlocks?.(ax, az, bx, bz, halfWidth)) return false;
+  // Nor into a lake or pond (no quay wall round them: the bank runs down into the water).
+  if (city.lakeOnLine?.(ax, az, bx, bz)) return false;
   // Keep cars off building interiors and the far side of the beach.
   return city.buildingAt(bx, bz) < 0;
 }

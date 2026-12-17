@@ -117,6 +117,95 @@ export function quayBox(city: Pick<City, 'terrain'>, level: number, a: { x: numb
   };
 }
 
+/** A repeatable 0..1 hash of two numbers (render-only dressing: the same every load). */
+function hash2(a: number, b: number): number {
+  const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+const REED_COLORS = [0x6f7a3a, 0x7d8a44, 0x8f8f52, 0x5f6b33, 0xa89c66];
+const ROCK_COLORS = [0x8a8478, 0x6f6a60, 0x9a9182, 0x5e5850, 0x7a7266];
+
+/**
+ * Natural lake shores (lakeShore.ts), render-only: clumps of reeds standing in the shallows along the
+ * gentler banks and rocks half sunk at the waterline (more of them on the steep banks), as boxes in an
+ * existing batch.
+ */
+function lakeShoreDressing(city: City, out: Pick<BoxBatch, 'add'>): void {
+  for (const f of city.shoreFields) {
+    const L = f.level;
+    for (const [ri, r] of f.rings.entries()) {
+      const P = r.pts;
+      const n = P.length;
+      let carry = 0;
+      for (let i = 0; i < n; i++) {
+        const a = P[i];
+        const b = P[(i + 1) % n];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 1e-3) continue;
+        const tx = (b.x - a.x) / len;
+        const tz = (b.z - a.z) / len;
+        // Normal pointing into the water.
+        let nx = -tz;
+        let nz = tx;
+        const mx = (a.x + b.x) / 2;
+        const mz = (a.z + b.z) / 2;
+        if (!city.waterAt(mx + nx * 0.8, mz + nz * 0.8)) {
+          nx = -nx;
+          nz = -nz;
+        }
+        for (let u = carry; u < len; u += 2.5) {
+          const x0 = a.x + tx * u;
+          const z0 = a.z + tz * u;
+          const st = r.steep[i] + (r.steep[(i + 1) % n] - r.steep[i]) * (u / len);
+          const h = hash2(x0 * 0.37 + ri, z0 * 0.41);
+          // Reeds: the gentler the shore, the more of them.
+          if (st < 0.6 && h < 0.42 * (1 - st / 0.6) + 0.05) {
+            const off = 0.2 + hash2(z0, x0) * 1.4;
+            const cx = x0 + nx * off;
+            const cz = z0 + nz * off;
+            const stems = 8 + Math.floor(hash2(cx, cz) * 12);
+            for (let k = 0; k < stems; k++) {
+              const ang = hash2(cx + k, cz) * Math.PI * 2;
+              const rad = Math.sqrt(hash2(cz, cx + k)) * 1.1;
+              const sx = cx + Math.sin(ang) * rad + tx * (hash2(k, cx) - 0.5) * 1.6;
+              const sz = cz + Math.cos(ang) * rad + tz * (hash2(k, cz) - 0.5) * 1.6;
+              const base = city.terrain(sx, sz) - 0.1;
+              if (L - base > 1.2 || base > L + 0.6) continue;
+              const top = Math.max(base, L) + 0.8 + hash2(sx, sz) * 1.1;
+              out.add(sx, (top + base) / 2, sz, 0.04, top - base, 0.04, REED_COLORS[Math.floor(hash2(sz, k) * REED_COLORS.length)], ang, (hash2(sx, k) - 0.5) * 0.3, (hash2(k, sz) - 0.5) * 0.3);
+            }
+          }
+          // Rocks at the waterline: a few on the beaches, more along the steep banks.
+          const hr = hash2(z0 * 0.53 + ri, x0 * 0.29);
+          if (hr < 0.04 + 0.3 * st * st) {
+            const count = 1 + Math.floor(hash2(x0, z0 + 3) * 3);
+            for (let k = 0; k < count; k++) {
+              const along = (hash2(k, x0) - 0.5) * 2.4;
+              const off = -0.8 + hash2(z0, k) * 1.8;
+              const rx = x0 + tx * along - nx * off;
+              const rz = z0 + tz * along - nz * off;
+              const size = 0.35 + hash2(rx, rz) * (0.4 + 0.8 * st);
+              const sy = size * (0.5 + 0.35 * hash2(rz, rx));
+              const g = city.terrain(rx, rz);
+              out.add(rx, g + sy * 0.18, rz, size * (0.8 + 0.5 * hash2(k, rz)), sy, size * (0.7 + 0.4 * hash2(rx, k)), ROCK_COLORS[Math.floor(hash2(rx + k, rz) * ROCK_COLORS.length)], hash2(rz, rx + k) * Math.PI, (hash2(rx, rz + k) - 0.5) * 0.45, (hash2(rz + k, rx) - 0.5) * 0.45);
+            }
+            // A stone or two up the steepest banks.
+            if (st > 0.7 && hash2(x0 + 9, z0) < 0.5) {
+              const up = (0.3 + 0.4 * hash2(x0, z0 + 9)) * (r.width[i] || 4);
+              const rx = x0 - nx * up;
+              const rz = z0 - nz * up;
+              const size = 0.4 + hash2(rx, rz) * 0.7;
+              out.add(rx, city.terrain(rx, rz) + size * 0.12, rz, size, size * 0.55, size * 0.8, ROCK_COLORS[Math.floor(hash2(rz, rx) * ROCK_COLORS.length)], hash2(rx, rz) * Math.PI, (hash2(rx, 1) - 0.5) * 0.5, (hash2(1, rz) - 0.5) * 0.5);
+            }
+          }
+        }
+        carry = Math.max(0, (Math.ceil((len - carry) / 2.5) * 2.5 + carry) - len);
+      }
+    }
+  }
+}
+
 /**
  * Instanced helper: collects box transforms + colours, then builds one InstancedMesh.
  * Kept as flat arrays (16 floats and a hex colour an instance), not a Matrix4 and a Color object each:
@@ -424,6 +513,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     sheet.position.y = w.level;
     sheet.receiveShadow = true;
     sheets.push(sheet);
+    // Lakes and ponds have natural banks (the terrain runs into the water: lakeShore.ts), no wall.
+    if (w.kind === 'lake') continue;
     // Channel walls below the street, following the banks (not where the water carries on under a bridge).
     const qc = hd ? 0x8a7d6c : 0x9c8a72;
     const o = w.open ?? {};
@@ -433,7 +524,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
         const a = ring[i];
         const b = ring[(i + 1) % ring.length];
         // River and canal stretches: skip the straight ends where they run on (vertical edges at minX / maxX).
-        if (w.kind !== 'lake' && Math.abs(a.x - b.x) < 0.01 && ((o.minX && Math.abs(a.x - w.box.minX) < 0.01) || (o.maxX && Math.abs(a.x - w.box.maxX) < 0.01))) continue;
+        if (Math.abs(a.x - b.x) < 0.01 && ((o.minX && Math.abs(a.x - w.box.minX) < 0.01) || (o.maxX && Math.abs(a.x - w.box.maxX) < 0.01))) continue;
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 0.05) continue;
         const q = quayBox(city, w.level, a, b);
@@ -442,6 +533,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
       }
     }
   }
+  // Reeds in the shallows and rocks at the waterline round the lakes (in the decks' batch: no new draw or program).
+  lakeShoreDressing(city, deck);
   // One region per block made ~70 sheets: merge them per material in 600 m cells (same shader, world positions).
   group.add(...mergeByCell(sheets, 600));
   // Bridges: a deck wherever a road (with its pavements) crosses a canal or the river.
@@ -606,11 +699,15 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   }
 
   section = 'fireEscapes';
-  // ---- Fire escapes: ladder, a landing every floor, the gooseneck over the parapet (roofView.ts).
+  // ---- Fire escapes: ladder, landings / stair flights / a cage, the gooseneck over the parapet and the arrival on the roof (roofView.ts).
   const roofLayoutList = roofLayouts(city);
-  const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList);
+  const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList, {
+    glow: hd ? nightGlow(uNight, 0.12, 1.4) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+  });
+  escGroup.name = 'fireEscapes';
   group.add(escGroup);
-  ranged.push(...rangeItems(escGroup, 450));
+  // (the small parts carry their own, shorter range)
+  for (const c of escGroup.children) ranged.push(rangeItem(c, (c.userData.range as number | undefined) ?? 450));
   // Low / High: the roof dressing as plain boxes (Ultra's buildingDetail draws the same layout in detail).
   if (!hd) group.add(buildRoofsLite(city, roofLayoutList));
 

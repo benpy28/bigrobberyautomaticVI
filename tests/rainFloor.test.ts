@@ -17,7 +17,9 @@ describe('rainFloor', () => {
       for (let z = w.box.minZ; z <= w.box.maxZ; z += 1) {
         if (city.waterAt(x, z) !== w || city.isBridge(x, z) || city.roofAt(x, z) > -Infinity) continue;
         expect(rainFloor(city, x, z)).toBeCloseTo(w.level, 5);
-        expect(rainFloor(city, x, z)).toBeLessThan(city.terrain(x, z) - 0.5);
+        // (a canal's under its street; a lake's bed shelves away under its surface: lakeShore.ts)
+        if (w.kind === 'lake') expect(rainFloor(city, x, z)).toBeGreaterThanOrEqual(city.terrain(x, z) - 1e-6);
+        else expect(rainFloor(city, x, z)).toBeLessThan(city.terrain(x, z) - 0.5);
         n++;
       }
     }

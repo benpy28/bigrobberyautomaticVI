@@ -10,7 +10,7 @@
  * are stood on, waist-high ones vaulted and tall ones block (`RoofProps.footBoxes`).
  */
 import type { Building, City } from './city';
-import { fireEscapes, ROOF_DECK } from './roofs';
+import { escapeLook, escapeStepZ, escapeWorld, fireEscapes, ROOF_DECK, type FireEscape } from './roofs';
 import { rayVsOrientedBox } from '../core/math';
 
 /** Deterministic per-building hash (the renderer's colours and details use the same one). */
@@ -83,7 +83,13 @@ export type RoofItemKind =
   | 'crown'
   | 'bmu'
   | 'billboard'
-  | 'rail';
+  | 'rail'
+  // At the top of a fire escape (drawn with it, roofView.ts; laid out by `escapeArrival`):
+  | 'escrail' // a short railing either side of the landing; k: which side its warning plate faces (+1 / -1 local x, 0 none)
+  | 'hatch' // a roof hatch on its curb
+  | 'chair' // a folding chair someone sits out on
+  | 'crate' // a wooden crate (h over 0.8: two stacked)
+  | 'planter'; // two potted plants
 
 /**
  * An item on a roof. (x, z) is the centre of its footprint on the deck, w along its local x and d along
@@ -129,7 +135,7 @@ export function parapetHeight(b: Building, i: number): number {
 }
 
 /** Lay out one building's roof (null: not a flat roof). Same answers every run. */
-export function roofLayout(city: City, i: number, escapeTops: { x: number; z: number }[] = []): RoofLayout | null {
+export function roofLayout(city: City, i: number, escapes: FireEscape[] = []): RoofLayout | null {
   const b = city.buildings[i];
   if (!flatRoofStyle(b)) return null;
   const H = (k: number) => roofHash(i, k);
@@ -166,7 +172,12 @@ export function roofLayout(city: City, i: number, escapeTops: { x: number; z: nu
   // Free spots on the roof (rejection sampling around things already there). The fire escape's
   // landing on the roof is kept clear.
   const taken: [number, number, number][] = [];
-  for (const e of escapeTops) taken.push([e.x, e.z, 1.3]);
+  for (const e of escapes) {
+    taken.push([e.topX, e.topZ, 1.3]);
+    // and the arrival round it (side rails, a hatch, a chair...: escapeArrival)
+    const [ax, az] = escapeWorld(e, 0, escapeStepZ(e) - 0.1);
+    taken.push([ax, az, 2.2]);
+  }
   if (b.roof === 1) taken.push([bx0 + bw * 0.2, bz0, 2.2]);
   if (b.roof === 2) taken.push([bx0, bz0 + bd * 0.2, bw * 0.3 + 1.2]);
   if (b.roof === 3 || style === 'waterfront') taken.push([bx0, bz0, 1.4]);
@@ -197,7 +208,7 @@ export function roofLayout(city: City, i: number, escapeTops: { x: number; z: nu
       const sx = f.alongX ? w : d2;
       const sz = f.alongX ? d2 : w;
       // (extensions overlapping an escape landing would wall it in: keep the landing free)
-      if (escapeTops.every((e) => Math.abs(e.x - cx3) > sx / 2 + 1.2 || Math.abs(e.z - cz3) > sz / 2 + 1.2)) {
+      if (escapes.every((e) => Math.abs(e.topX - cx3) > sx / 2 + 1.2 || Math.abs(e.topZ - cz3) > sz / 2 + 1.2)) {
         add('extension', cx3, cz3, sx, sz, 3.34);
         const [rx2, rz2] = P(f, 0, -0.6);
         add('rail', rx2, rz2, w, 0.08, 1.0, f.ry, 0, 0, true, fs.indexOf(f));
@@ -294,9 +305,11 @@ export function roofLayout(city: City, i: number, escapeTops: { x: number; z: nu
     }
   }
   // A billboard over the street on a few mid-rise roofs: three posts, a catwalk and the poster.
-  if (style !== 'tower' && b.height > 8 && b.height < 32 && f.w > 11 && H(320) < 0.1) {
-    const bw2 = Math.min(12, f.w - 2);
-    const off = (H(321) - 0.5) * (f.w - bw2 - 1);
+  const bw2 = Math.min(12, f.w - 2);
+  const off = (H(321) - 0.5) * (f.w - bw2 - 1);
+  // (not over a fire escape's top: its posts would stand in the way in from the ladder)
+  const clearOfEscapes = escapes.every((e) => Math.abs((e.x - f.cx) * f.tx + (e.z - f.cz) * f.tz - off) > bw2 / 2 + 1.5);
+  if (style !== 'tower' && b.height > 8 && b.height < 32 && f.w > 11 && H(320) < 0.1 && clearOfEscapes) {
     const [cx3, cz3] = P(f, off, -2.2);
     add('billboard', cx3, cz3, bw2, 0.4, 2.4 + bw2 / 2 + 0.15, f.ry, 0, 0, false, fs.indexOf(f));
     for (const s2 of [-0.4, 0, 0.4]) {
@@ -312,16 +325,95 @@ export function roofLayout(city: City, i: number, escapeTops: { x: number; z: nu
       add('rail', x, z, q.w - 1.2, 0.08, 1.1, q.ry, 0, 0, true, fi);
     });
   }
+  for (const e of escapes) escapeArrival(b, e, items);
   return { building: i, deck, parapet: ph, crown, items };
+}
+
+/** Do two items' footprints overlap (with a margin)? Separating axes on two turned rectangles. */
+function itemsOverlap(a: RoofItem, b: RoofItem, margin: number): boolean {
+  const axes: [number, number][] = [];
+  for (const r of [a.ry, b.ry]) axes.push([Math.cos(r), -Math.sin(r)], [Math.sin(r), Math.cos(r)]);
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  for (const [ax, az] of axes) {
+    const ext = (it: RoofItem) => {
+      const c = Math.cos(it.ry);
+      const s = Math.sin(it.ry);
+      // half extents along the item's local x (c, -s) and z (s, c), projected on the axis
+      return (Math.abs(ax * c - az * s) * it.w) / 2 + (Math.abs(ax * s + az * c) * it.d) / 2;
+    };
+    if (Math.abs(dx * ax + dz * az) > ext(a) + ext(b) + margin) return false;
+  }
+  return true;
+}
+
+/**
+ * What stands at the top of a fire escape (drawn with it, roofView.ts): a short railing either side
+ * of the landing, and on some a roof hatch and a bit of roof life (a chair, crates, potted plants, an
+ * old dish). Nothing within reach of the step-off point or in the way straight in from it (the
+ * railings make a 1.6 m lane), and nothing over anything else on the roof: a piece that doesn't fit
+ * is left out.
+ */
+function escapeArrival(b: Building, e: FireEscape, items: RoofItem[]): void {
+  const L = escapeLook(e);
+  const sz = escapeStepZ(e);
+  const s = L.side;
+  const inner = PARAPET_T - 0.03; // how near the outer wall a footprint may come
+  const fits = (it: RoofItem, edge: number): boolean => {
+    const c = Math.cos(it.ry);
+    const sn = Math.sin(it.ry);
+    for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const lx = (u * it.w) / 2;
+      const lz = (v * it.d) / 2;
+      const x = it.x + lx * c + lz * sn;
+      const z = it.z - lx * sn + lz * c;
+      if (x < b.box.minX + edge || x > b.box.maxX - edge || z < b.box.minZ + edge || z > b.box.maxZ - edge) return false;
+    }
+    // (the rails cross the guard rail along the parapet, as rails meet; the rest keep off it)
+    return items.every((o) => o.kind === 'billboard' || (it.kind === 'escrail' && (o.kind === 'rail' || o.kind === 'escrail')) || !itemsOverlap(it, o, 0.05));
+  };
+  const put = (kind: RoofItemKind, lx: number, lz: number, w: number, d: number, h: number, k = 0, ry = 0, edge = inner + 0.08): boolean => {
+    const [x, z] = escapeWorld(e, lx, lz);
+    const it: RoofItem = { kind, x, z, ry: e.facing + ry, w, d, h, k, lift: 0, solid: true, face: -1 };
+    if (!fits(it, edge)) return false;
+    items.push(it);
+    return true;
+  };
+  // Side rails from the parapet's inner face in past the step-off point; the warning plate on the
+  // far one from the hatch, facing the lane.
+  const z0 = -ESC_PARAPET_IN - 0.07;
+  const z1 = sz - 0.35;
+  for (const x of [-ESC_RAIL_X, ESC_RAIL_X]) put('escrail', x, (z0 + z1) / 2, 0.06, z0 - z1, 1.05, Math.sign(x) === -s ? s : 0, 0, inner);
+  if (L.hatch) put('hatch', s * 2.05, sz - 0.6, 1.0, 1.0, 0.62) || put('hatch', -s * 2.05, sz - 0.6, 1.0, 1.0, 0.62);
+  const tries: [number, number][] = [[s * 1.75, sz - 0.95], [s * 1.6, -1.5], [-s * 1.75, sz - 0.95], [-s * 1.6, -1.5]];
+  const life = (kind: RoofItemKind, w: number, d: number, h: number, ry: number) => {
+    for (const [lx, lz] of tries) if (put(kind, lx, lz, w, d, h, 0, ry)) return;
+  };
+  const tilt = (escHashLocal(e.building) - 0.5) * 1.2;
+  if (L.life === 'chair') life('chair', 0.5, 0.55, 0.85, Math.PI * 0.75 * s + tilt * 0.4);
+  else if (L.life === 'crates') life('crate', 0.7, 0.7, escHashLocal(e.building + 7) < 0.5 ? 0.62 : 1.2, tilt * 0.3);
+  else if (L.life === 'plants') {
+    if (!put('planter', s * 1.55, -1.45, 1.0, 0.5, 0.62)) put('planter', -s * 1.55, -1.45, 1.0, 0.5, 0.62);
+  } else if (L.life === 'dish') life('dish', 0.7, 0.7, 1.45, tilt * 3);
+}
+
+/** The parapet's inner face, as a local z depth from the ladder (the wall face is ESCAPE_GAP in). */
+const ESC_PARAPET_IN = 0.45 + PARAPET_T;
+/** The side rails stand this far either side of the ladder's line. */
+export const ESC_RAIL_X = 0.8;
+
+function escHashLocal(i: number): number {
+  const s = Math.sin(i * 17.31 + 4.7) * 24634.6345;
+  return s - Math.floor(s);
 }
 
 /** Every flat roof's layout (index = building index; null for the others). */
 export function roofLayouts(city: City): (RoofLayout | null)[] {
-  const tops = new Map<number, { x: number; z: number }[]>();
+  const tops = new Map<number, FireEscape[]>();
   for (const e of fireEscapes(city)) {
     let l = tops.get(e.building);
     if (!l) tops.set(e.building, (l = []));
-    l.push({ x: e.topX, z: e.topZ });
+    l.push(e);
   }
   return city.buildings.map((_, i) => roofLayout(city, i, tops.get(i) ?? []));
 }
@@ -348,8 +440,8 @@ export const ROOF_RAY_ALL = 2;
 
 /** Thin things you see past (rounds still stop on them); rails stop neither. */
 function rayClass(kind: RoofItemKind): number {
-  if (kind === 'rail') return ROOF_RAY_NONE;
-  if (kind === 'antenna' || kind === 'vent' || kind === 'turbine' || kind === 'dish') return ROOF_RAY_ROUNDS;
+  if (kind === 'rail' || kind === 'escrail') return ROOF_RAY_NONE;
+  if (kind === 'antenna' || kind === 'vent' || kind === 'turbine' || kind === 'dish' || kind === 'chair' || kind === 'planter') return ROOF_RAY_ROUNDS;
   return ROOF_RAY_ALL;
 }
 

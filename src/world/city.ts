@@ -24,6 +24,7 @@ import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
 import { blob, distToPoly, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
+import { buildShoreField, fitShore, inShoreField, sampleShore, shoreBand, shoreHeight, type ShoreField } from './lakeShore';
 import { coastMax, coastX } from './coast';
 import { ROOF_DECK } from './roofs';
 import {
@@ -448,6 +449,8 @@ export class City {
   readonly shoreX: number;
   /** The shore path round each superblock lake (walkable rings, also painted on the ground). */
   readonly lakePaths: Pt[][] = [];
+  /** Natural banks round the lakes and ponds (lakeShore.ts): `terrain` falls to the water over them. */
+  private readonly shores: ShoreField[] = [];
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
   readonly solids: Solid[] = [];
   readonly grid: StaticGrid<Solid>;
@@ -512,6 +515,7 @@ export class City {
     this.planSuperblocks();
     this.planStreets();
     this.generateBlocks(rng);
+    this.planPonds();
     // Fort Bayview takes the blocks in the south-west corner: the streets between them are closed and
     // what was built there is cleared (the blocks are still generated, so the rest of the city doesn't change).
     this.base = planBase(this.blocks);
@@ -615,7 +619,7 @@ export class City {
     // Nothing standing in the water (lamps on a lake shore, palms on the river mouth...).
     for (let i = this.props.length - 1; i >= 0; i--) {
       const p = this.props[i];
-      if ((this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) || p.x > this.coastX(p.z) - 3) this.props.splice(i, 1);
+      if ((this.waterAt(p.x, p.z) && !this.isBridge(p.x, p.z)) || p.x > this.coastX(p.z) - 3 || this.shoreDistance(p.x, p.z) < 1.5) this.props.splice(i, 1);
     }
     this.planSolids();
     if (this.base) {
@@ -771,7 +775,10 @@ export class City {
       for (let a = 0; a <= 8; a++)
         for (let b = 0; b <= 8; b++) low = Math.min(low, this.terrain(inner.minX + ((inner.maxX - inner.minX) * a) / 8, inner.minZ + ((inner.maxZ - inner.minZ) * b) / 8));
       const level = low - WATER_DROP;
-      this.water.push(this.lakeRegion(q, inner, level));
+      const w = this.lakeRegion(q, inner, level);
+      this.water.push(w);
+      const f = this.addShore(w, inner, q.bx0 * 31 + q.bz0 * 7);
+      this.lakePaths.push(this.shorePath(f, inner, inner.maxX - inner.minX > 300));
     }
   }
 
@@ -788,7 +795,7 @@ export class City {
     const rx = (fit.maxX - fit.minX) / 2;
     const rz = (fit.maxZ - fit.minZ) / 2;
     const seed = q.bx0 * 31 + q.bz0 * 7;
-    const outer = blob(cx, cz, rx, rz, seed, {
+    const blobOuter = blob(cx, cz, rx, rz, seed, {
       wobble: big ? 0.2 : 0.14,
       points: big ? 160 : 96,
       fit,
@@ -797,6 +804,8 @@ export class City {
         ? [{ angle: 0.5, depth: -0.32, width: 0.22 }, { angle: 2.6, depth: -0.26, width: 0.18 }, { angle: 4.3, depth: 0.14, width: 0.35 }, { angle: 5.4, depth: -0.2, width: 0.16 }]
         : [{ angle: 1.9, depth: -0.18, width: 0.25 }],
     });
+    // No quay: where the lawn stands well above the water the shore is pulled in to make room for a bank.
+    const outer = fitShore(blobOuter, cx, cz, inner, (x, z) => this.baseTerrain(x, z), level);
     const holes: Pt[][] = [];
     if (q.island) {
       // Two wooded islands, kept well inside the shore.
@@ -814,18 +823,6 @@ export class City {
       });
     }
     const shape: Shape = holes.length ? { outer, holes } : { outer };
-    // The shore path: a ring a few metres out from the water.
-    const ring: Pt[] = [];
-    for (let i = 0; i < outer.length; i += big ? 4 : 3) {
-      const p = outer[i];
-      const dx = p.x - cx;
-      const dz = p.z - cz;
-      const d = Math.hypot(dx, dz) || 1;
-      const x = Math.max(inner.minX + 2, Math.min(inner.maxX - 2, p.x + (dx / d) * 5));
-      const z = Math.max(inner.minZ + 2, Math.min(inner.maxZ - 2, p.z + (dz / d) * 5));
-      ring.push({ x, z });
-    }
-    this.lakePaths.push(ring);
     return { kind: 'lake', box: polyBox(outer), shape, level, name: q.name, moor: true, sb: true };
   }
 
@@ -995,14 +992,9 @@ export class City {
           });
         });
       }
-      if (b.lake) {
-        const fit = { minX: b.box.minX + SIDEWALK + 3, maxX: b.box.maxX - SIDEWALK - 3, minZ: b.box.minZ + SIDEWALK + 3, maxZ: b.box.maxZ - SIDEWALK - 3 };
-        const name = b.sb !== undefined ? 'Founders Pond' : 'Crest Lake';
-        const cx = (fit.minX + fit.maxX) / 2;
-        const cz = (fit.minZ + fit.maxZ) / 2;
-        const outer = blob(cx, cz, (fit.maxX - fit.minX) / 2, (fit.maxZ - fit.minZ) / 2, b.bx * 13 + b.bz, { fit, wobble: 0.18, points: 64, bays: [{ angle: 2.2, depth: -0.2, width: 0.3 }] });
-        this.water.push({ kind: 'lake', box: polyBox(outer), shape: { outer }, level: this.terrain(cx, cz) - WATER_DROP, name, moor: true });
-      }
+      // (planned with its bank right after the blocks: planPonds)
+      const pond = this.ponds.get(b);
+      if (pond) this.water.push(pond);
     }
     // Quays: a waist-high wall along every edge where pavement meets water.
     const wall = (box: AABB) => {
@@ -1046,11 +1038,111 @@ export class City {
         }
       }
     }
-    // Lakes and ponds: a low wall all round the shore, and round each island.
-    for (const w of this.water) {
-      if (w.kind !== 'lake') continue;
-      follow(w.shape.outer.map((p) => outward(p, w.shape.outer, t / 2)), true);
-      for (const h of w.shape.holes ?? []) follow(h.map((p) => outward(p, h, -t / 2)), true);
+    // Lakes and ponds have no wall: the ground falls to the water as a natural bank (lakeShore.ts).
+  }
+
+  /**
+   * A lake's or pond's natural bank (lakeShore.ts): from now on `terrain` falls to the water over it.
+   * Its own seed; the natural terrain (`baseTerrain`) sets the drop.
+   */
+  private addShore(w: WaterRegion, inner: AABB, seed: number): ShoreField {
+    const f = buildShoreField(w.shape, w.level, inner, (x, z) => this.baseTerrain(x, z), seed);
+    this.shores.push(f);
+    return f;
+  }
+
+  /** The shore path round a superblock lake: a ring along the top of the bank (5 m out at least), inside the park. */
+  private shorePath(f: ShoreField, inner: AABB, big: boolean): Pt[] {
+    const r = f.rings[0];
+    const outer = r.pts;
+    const b = polyBox(outer);
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+    const ring: Pt[] = [];
+    for (let i = 0; i < outer.length; i += big ? 4 : 3) {
+      const p = outer[i];
+      const dx = p.x - cx;
+      const dz = p.z - cz;
+      const d = Math.hypot(dx, dz) || 1;
+      const room = Math.min(p.x - inner.minX, inner.maxX - p.x, p.z - inner.minZ, inner.maxZ - p.z);
+      const out = Math.max(5, Math.min(r.width[i] * 0.8, room - 2.5));
+      const x = Math.max(inner.minX + 2, Math.min(inner.maxX - 2, p.x + (dx / d) * out));
+      const z = Math.max(inner.minZ + 2, Math.min(inner.maxZ - 2, p.z + (dz / d) * out));
+      ring.push({ x, z });
+    }
+    return ring;
+  }
+
+  /** The natural lakes' and ponds' banks (lakeShore.ts), for the renderer. */
+  get shoreFields(): readonly ShoreField[] {
+    return this.shores;
+  }
+
+  /** The shore field covering (x, z), or null. */
+  shoreFieldAt(x: number, z: number): ShoreField | null {
+    for (const f of this.shores) if (inShoreField(f, x, z)) return f;
+    return null;
+  }
+
+  /**
+   * Metres from (x, z) to the nearest natural lake shore (+ on land, - in the water), or Infinity
+   * away from every lake.
+   */
+  shoreDistance(x: number, z: number): number {
+    const f = this.shoreFieldAt(x, z);
+    if (!f) return Infinity;
+    sampleShore(f, x, z, this.shoreTmp);
+    return this.shoreTmp.d;
+  }
+
+  private readonly shoreTmp = { d: 0, w: 0, k: 0, s: 0 };
+
+  /** On a lake's or pond's bank (dry, but where the ground falls to the water)? */
+  onBank(x: number, z: number): boolean {
+    const f = this.shoreFieldAt(x, z);
+    if (!f) return false;
+    sampleShore(f, x, z, this.shoreTmp);
+    return this.shoreTmp.d >= 0 && this.shoreTmp.d < this.shoreTmp.w + 0.5;
+  }
+
+  /** Does the line from a to b cross a natural lake or pond (no quay wall stops a car there any more)? */
+  lakeOnLine(ax: number, az: number, bx: number, bz: number): boolean {
+    for (const f of this.shores) {
+      const q = f.inner;
+      if (Math.max(ax, bx) < q.minX || Math.min(ax, bx) > q.maxX || Math.max(az, bz) < q.minZ || Math.min(az, bz) > q.maxZ) continue;
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 2));
+      for (let i = 0; i <= n; i++) {
+        const x = ax + ((bx - ax) * i) / n;
+        const z = az + ((bz - az) * i) / n;
+        if (inShoreField(f, x, z) && this.shoreDistance(x, z) < 0.5) return true;
+      }
+    }
+    return false;
+  }
+
+  private readonly ponds = new Map<Block, WaterRegion>();
+
+  /**
+   * The ponds (Founders Pond, Crest Lake), each filling a block: outlined and given their banks as soon
+   * as the blocks exist, so everything placed on the ground round them later stands on the bank.
+   */
+  private planPonds(): void {
+    for (const b of this.blocks) {
+      if (!b.lake) continue;
+      const fit = { minX: b.box.minX + SIDEWALK + 3, maxX: b.box.maxX - SIDEWALK - 3, minZ: b.box.minZ + SIDEWALK + 3, maxZ: b.box.maxZ - SIDEWALK - 3 };
+      const inner = { minX: b.box.minX + SIDEWALK, maxX: b.box.maxX - SIDEWALK, minZ: b.box.minZ + SIDEWALK, maxZ: b.box.maxZ - SIDEWALK };
+      const name = b.sb !== undefined ? 'Founders Pond' : 'Crest Lake';
+      const cx = (fit.minX + fit.maxX) / 2;
+      const cz = (fit.minZ + fit.maxZ) / 2;
+      // Below the lowest of its lawn, so the bank falls to it all round.
+      let low = this.baseTerrain(cx, cz);
+      for (let a = 0; a <= 6; a++) for (let c = 0; c <= 6; c++) low = Math.min(low, this.baseTerrain(inner.minX + ((inner.maxX - inner.minX) * a) / 6, inner.minZ + ((inner.maxZ - inner.minZ) * c) / 6));
+      const level = Math.min(this.baseTerrain(cx, cz) - WATER_DROP, low - 0.6);
+      const shaped = blob(cx, cz, (fit.maxX - fit.minX) / 2, (fit.maxZ - fit.minZ) / 2, b.bx * 13 + b.bz, { fit, wobble: 0.18, points: 64, bays: [{ angle: 2.2, depth: -0.2, width: 0.3 }] });
+      const outer = fitShore(shaped, cx, cz, inner, (x, z) => this.baseTerrain(x, z), level);
+      const w: WaterRegion = { kind: 'lake', box: polyBox(outer), shape: { outer }, level, name, moor: true };
+      this.ponds.set(b, w);
+      this.addShore(w, inner, b.bx * 13 + b.bz + 5).lawn = true;
     }
   }
 
@@ -2281,14 +2373,24 @@ export class City {
   }
 
 
-  /** Natural terrain height (hills), without buildings. */
+  /** Natural terrain height (hills), without buildings; the banks of the lakes and ponds fall to their water. */
   terrain(x: number, z: number): number {
+    const h = terrainHeight(x, z, this.shoreX);
+    const S = this.shores;
+    for (let i = 0; i < S.length; i++) if (inShoreField(S[i], x, z)) return shoreHeight(S[i], h, x, z);
+    return h;
+  }
+
+  /** The hills alone (no lake banks): what sets a lake's level and how far its bank drops. */
+  private baseTerrain(x: number, z: number): number {
     return terrainHeight(x, z, this.shoreX);
   }
 
   /** Terrain slope at (x,z). */
   gradient(x: number, z: number): { gx: number; gz: number } {
-    return terrainGradient(x, z, this.shoreX);
+    if (!this.shoreFieldAt(x, z)) return terrainGradient(x, z, this.shoreX);
+    const e = 0.5;
+    return { gx: (this.terrain(x + e, z) - this.terrain(x - e, z)) / (2 * e), gz: (this.terrain(x, z + e) - this.terrain(x, z - e)) / (2 * e) };
   }
 
   /** Walkable / drivable ground height: building floors, else terrain. */
@@ -2337,6 +2439,10 @@ export class City {
     const w = this.waterAt(x, z);
     const bridge = !!w && this.isBridge(x, z);
     if (w && !bridge) return 'water';
+    // A lake's or pond's waterline: mud / sand / pebbles.
+    const sf = this.shoreFieldAt(x, z);
+    const band = sf ? shoreBand(sf, x, z) : null;
+    if (band) return band;
     const fa = this.base?.area;
     if (fa && x > fa.minX && x < fa.maxX && z > fa.minZ && z < fa.maxZ) return baseGround(this.base!, x, z);
     const plan = this.planRoad(x, z);
@@ -2377,6 +2483,8 @@ export class City {
       return Math.min(d1, d2) < 1.1 ? 'dirt' : 'grass';
     }
     if (blk.district === 'palmcrest' && !blk.lake && edge >= SIDEWALK) return 'grass';
+    // A pond's block: lawn down to the water inside the pavement.
+    if (sf?.lawn) return 'grass';
     return pave;
   }
 
@@ -2580,21 +2688,6 @@ function fract(v: number): number {
   return v - Math.floor(v);
 }
 
-/** A polygon vertex pushed `d` metres outwards (away from the polygon's centre; negative = inwards). */
-function outward(p: Pt, poly: Pt[], d: number): Pt {
-  let cx = 0;
-  let cz = 0;
-  for (const q of poly) {
-    cx += q.x;
-    cz += q.z;
-  }
-  cx /= poly.length;
-  cz /= poly.length;
-  const dx = p.x - cx;
-  const dz = p.z - cz;
-  const l = Math.hypot(dx, dz) || 1;
-  return { x: p.x + (dx / l) * d, z: p.z + (dz / l) * d };
-}
 
 /** Index of the road whose strip contains v, or -1. */
 function roadAt(roads: Road[], v: number): number {
