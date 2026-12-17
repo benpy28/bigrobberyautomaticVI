@@ -571,6 +571,10 @@ const begin = () => startLoop(stepper, (_alpha, frameDt) => {
     loaderHidden = true;
     crumb('play', { detail: 'first frame' });
     if (guard.fellBack) sim.notify(fallbackNotice(guard, crashedPreset));
+    // A GPU crash can leave Chrome drawing on the CPU until it is fully restarted: seconds a frame.
+    if (view.softwareGpu() && !/[?&]soft/.test(location.search)) {
+      sim.notify('Your browser is drawing without the graphics card (very slow). Fully quit and reopen the browser, and check hardware acceleration is on.');
+    }
     // The first frame has been drawn (shaders compiled, the scene settled behind the loading screen:
     // GameRenderer.precompile): fade the loading screen out (~0.3 s) rather than cut.
     requestAnimationFrame(() => {

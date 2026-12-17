@@ -2028,6 +2028,15 @@ export class GameRenderer {
     this.lamps.forEach((l, i) => (g.items[fill[cellOf(l)]++] = i));
   }
 
+  /** True when the browser draws WebGL without the graphics card (SwiftShader / llvmpipe / Microsoft Basic Render). */
+  softwareGpu(): boolean {
+    try {
+      return /swiftshader|llvmpipe|software|basic render/i.test(this.gpuName());
+    } catch {
+      return false;
+    }
+  }
+
   private gpuName(): string {
     const gl = this.renderer.getContext();
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
