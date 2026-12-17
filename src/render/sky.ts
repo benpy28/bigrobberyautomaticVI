@@ -1,39 +1,17 @@
 /** Sky dome + sun/moon lighting with a full day/night cycle. */
 import * as THREE from 'three';
-
-interface Key { t: number; top: number; horizon: number; sun: number; sunI: number; hemi: number; hemiI: number }
-
-// t: 0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset.
-const KEYS: Key[] = [
-  { t: 0.0, top: 0x060418, horizon: 0x24124a, sun: 0x8fa8ff, sunI: 0.45, hemi: 0x6a5aaa, hemiI: 0.9 },
-  { t: 0.21, top: 0x0d0b2a, horizon: 0x4a2a6a, sun: 0x8fa8ff, sunI: 0.4, hemi: 0x7a6aba, hemiI: 0.9 },
-  { t: 0.27, top: 0x5b78c9, horizon: 0xff9a6a, sun: 0xffb27a, sunI: 1.4, hemi: 0xffc0a0, hemiI: 0.8 },
-  { t: 0.4, top: 0x4aa3ff, horizon: 0xbfe6ff, sun: 0xfff3dc, sunI: 2.6, hemi: 0xcfe8ff, hemiI: 1.0 },
-  { t: 0.6, top: 0x4aa3ff, horizon: 0xbfe6ff, sun: 0xfff3dc, sunI: 2.6, hemi: 0xcfe8ff, hemiI: 1.0 },
-  { t: 0.72, top: 0x40307a, horizon: 0xff7a59, sun: 0xffa66a, sunI: 2.2, hemi: 0xffc0d8, hemiI: 1.25 },
-  { t: 0.79, top: 0x1a1240, horizon: 0xb4407a, sun: 0xff6a8a, sunI: 0.9, hemi: 0xa07ad0, hemiI: 1.0 },
-  { t: 1.0, top: 0x060418, horizon: 0x24124a, sun: 0x8fa8ff, sunI: 0.45, hemi: 0x6a5aaa, hemiI: 0.9 },
-];
+import { LIGHT_SWITCH_ELEV, skyColours, sunElevation } from './skyKeys';
 
 function sample(t: number): { top: THREE.Color; horizon: THREE.Color; sun: THREE.Color; sunI: number; hemi: THREE.Color; hemiI: number } {
-  let a = KEYS[0];
-  let b = KEYS[KEYS.length - 1];
-  for (let i = 0; i < KEYS.length - 1; i++) {
-    if (t >= KEYS[i].t && t <= KEYS[i + 1].t) {
-      a = KEYS[i];
-      b = KEYS[i + 1];
-      break;
-    }
-  }
-  const k = (t - a.t) / Math.max(1e-6, b.t - a.t);
-  const c = (x: number, y: number) => new THREE.Color(x).lerp(new THREE.Color(y), k);
-  return { top: c(a.top, b.top), horizon: c(a.horizon, b.horizon), sun: c(a.sun, b.sun), sunI: a.sunI + (b.sunI - a.sunI) * k, hemi: c(a.hemi, b.hemi), hemiI: a.hemiI + (b.hemiI - a.hemiI) * k };
+  const k = skyColours(t);
+  const c = (v: number[]) => new THREE.Color().setRGB(v[0], v[1], v[2], THREE.SRGBColorSpace);
+  return { top: c(k.top), horizon: c(k.horizon), sun: c(k.sun), sunI: k.sunI, hemi: c(k.hemi), hemiI: k.hemiI };
 }
 
 export class Sky {
   readonly dome: THREE.Mesh;
   readonly sun = new THREE.DirectionalLight(0xffffff, 2);
-  readonly hemi = new THREE.HemisphereLight(0xffffff, 0x302040, 0.8);
+  readonly hemi = new THREE.HemisphereLight(0xffffff, 0x2a3040, 0.8);
   readonly uniforms = {
     uTop: { value: new THREE.Color() },
     uHorizon: { value: new THREE.Color() },
@@ -98,7 +76,7 @@ export class Sky {
       k.hemiI *= 1 + overcast * 0.15;
     }
     const ang = (t - 0.25) * Math.PI * 2; // 0 at sunrise
-    const elev = Math.sin(ang);
+    const elev = sunElevation(t);
     const dir = new THREE.Vector3(Math.cos(ang) * 0.8, elev, 0.45).normalize();
     this.night = Math.min(1, Math.max(0, -elev * 3 + 0.35));
     this.uniforms.uTop.value.copy(k.top);
@@ -106,7 +84,7 @@ export class Sky {
     this.uniforms.uSunDir.value.copy(dir);
     this.uniforms.uNight.value = this.night;
     // At night the "sun" light becomes the moon from the opposite side.
-    const lightDir = elev > -0.05 ? dir : dir.clone().negate().setY(Math.max(0.35, -dir.y));
+    const lightDir = elev > LIGHT_SWITCH_ELEV ? dir : dir.clone().negate().setY(Math.max(0.35, -dir.y));
     this.sun.position.copy(focus).addScaledVector(lightDir, 200);
     this.sun.target.position.copy(focus);
     this.sun.color.copy(k.sun);
