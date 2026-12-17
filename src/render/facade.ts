@@ -402,6 +402,9 @@ FLay fLayout(float cls, float sd) {
   } else if (cls < 6.5) {
     L.cell = 3.1; L.winW = 2.1 + 0.3 * j2; L.winH = 2.3; L.arch = 0.28; L.panes = vec2(4.0, 6.0);
     L.rev = 0.38; L.roomK = 3.0; L.depth = 9.0; L.frame = vec3(0.04, 0.045, 0.05); L.kind = 2.0;
+    // Steel sashes: black, factory green, battleship grey or red-oxide primer.
+    float fs = fract(j * 5.3);
+    if (fs > 0.45) L.frame = fs < 0.68 ? vec3(0.06, 0.1, 0.075) : fs < 0.86 ? vec3(0.16, 0.17, 0.18) : vec3(0.2, 0.08, 0.05);
   } else {
     L.cell = 3.2 + 0.6 * j; L.winW = 1.3 + 0.2 * j2; L.flH = 3.3; L.sill = 0.9; L.winH = 1.7; L.panes = vec2(2.0, 1.0); L.rev = 0.28;
   }
@@ -1004,12 +1007,25 @@ vec3 dayEmis = vec3(0.0);
         float fwid = tower ? 0.03 : upvc ? 0.075 : 0.055;
         float frameM = 1.0 - fBand(g.x, fwid, ow - fwid, wu) * fBand(g.y, fwid, gTop - fwid, wy);
         vec2 pn = vec2(g.x / ow * L.panes.x, g.y / oh * L.panes.y);
-        float hwx = (tower ? 0.03 : 0.011) * L.panes.x / ow;
-        float hwy = 0.011 * L.panes.y / oh;
+        // Steel factory sash: rolled T-section glazing bars ~4 cm wide, drawn at every distance (box-filtered).
+        bool ind = cls > 5.5 && cls < 6.5;
+        float hwx = (tower ? 0.03 : ind ? 0.021 : 0.011) * L.panes.x / ow;
+        float hwy = (ind ? 0.019 : 0.011) * L.panes.y / oh;
         float bars = max(fPulse(pn.x + hwx, 0.0, 2.0 * hwx, wu * L.panes.x / ow), fPulse(pn.y + hwy, 0.0, 2.0 * hwy, wy * L.panes.y / oh));
+        // A centre-pivot vent in some factory windows: a heavier frame round a block of panes, tilted open.
+        vec2 pc = floor(pn);
+        float ventW = ind && fH(vec2(wid, 50.0)) < 0.4 ? 1.0 : 0.0;
+        float vr0 = floor(L.panes.y * 0.5) - 1.0 + step(0.5, fH(vec2(wid, 51.0)));
+        float vc0 = floor(L.panes.x * 0.5) - 1.0;
+        vec2 vLo = vec2(vc0, vr0) * vec2(ow / L.panes.x, oh / L.panes.y);
+        vec2 vHi = (vec2(vc0, vr0) + 2.0) * vec2(ow / L.panes.x, oh / L.panes.y);
+        float vent = ventW * fBand(g.x, vLo.x, vHi.x, wu) * fBand(g.y, vLo.y, vHi.y, wy);
+        float ventOpen = vent * step(0.45, fH(vec2(wid, 52.0)));
+        float ventFrame = ventW * (fBand(g.x, vLo.x - 0.035, vHi.x + 0.035, wu) * fBand(g.y, vLo.y - 0.035, vHi.y + 0.035, wy)) * (1.0 - fBand(g.x, vLo.x + 0.02, vHi.x - 0.02, wu) * fBand(g.y, vLo.y + 0.02, vHi.y - 0.02, wy));
+        bars = max(bars, ventFrame);
         float rail = fBand(g.y, oh * 0.5 - 0.028, oh * 0.5 + 0.028, wy) * step(1.5, L.panes.y) * (cls > 5.5 && cls < 6.5 ? 0.0 : 1.0);
         if (upvc) rail = fBand(g.y, oh * 0.74 - 0.04, oh * 0.74 + 0.04, wy) * step(1.2, oh);
-        float fm = clamp(max(max(frameM, bars * (tower ? 1.0 : det)), rail), 0.0, 1.0) * inG;
+        float fm = clamp(max(max(frameM, bars * (tower || ind ? 1.0 : det)), rail), 0.0, 1.0) * inG;
         float gl = inG * (1.0 - fm);
         // Spandrel bands of a curtain wall: the same glass with an opaque back pan.
         float spandrel = cls > 3.5 && cls < 4.5 ? 1.0 - fBand(g.y, 0.85, L.flH - 0.45, wy) : 0.0;
@@ -1133,17 +1149,27 @@ vec3 dayEmis = vec3(0.0);
             roomDay = mix(roomDay, vec3(0.6) * slat, bm);
           }
         } else {
-          // Factory glazing: odd panes painted over, wired glass gone milky, a few broken.
-          vec2 pid2 = floor(pn) + vec2(ci * 7.0, row * 5.0) + sd * 31.0;
+          // Factory glazing, window by window: most clear with the odd pane painted over or gone milky (wired
+          // glass), some with the lower rows whitewashed for privacy, a few weathered milky all over with
+          // replacement panes in clear; one paint colour per building. A few panes are broken.
+          vec2 pid2 = pc + vec2(ci * 7.0, row * 5.0) + sd * 31.0;
           float ph2 = fH(pid2 + 3.0);
-          float paintP = ph2 < 0.18 ? 1.0 : 0.0;
-          float milky = ph2 > 0.75 ? 0.6 : 0.0;
-          vec3 pc2 = fH(pid2 + 5.0) < 0.5 ? vec3(0.35, 0.42, 0.45) : vec3(0.42, 0.4, 0.33);
-          room = mix(room, pc2 * lit * 0.2, paintP);
-          roomDay = mix(roomDay, pc2, paintP);
+          float wk = fH(vec2(wid, 53.0));
+          float lowRows = wk > 0.62 && wk < 0.86 ? 1.0 + step(0.74, wk) : 0.0;
+          float paintP = step(ph2, 0.025) + step(pc.y + 0.5, lowRows);
+          float milky = wk >= 0.86 ? 0.55 * step(0.12, ph2) : 0.45 * step(0.955, ph2);
+          paintP = min(paintP, 1.0) * (1.0 - ventOpen);
+          float bp2 = fH(vec2(sd, 54.0));
+          vec3 pc2 = bp2 < 0.45 ? vec3(0.62, 0.62, 0.57) : bp2 < 0.75 ? vec3(0.34, 0.42, 0.38) : vec3(0.36, 0.42, 0.48);
+          pc2 *= 0.9 + 0.15 * fH(pid2 + 5.0);
+          room = mix(room, pc2 * lit * 0.25, paintP);
+          roomDay = mix(roomDay, pc2 * 1.5, paintP);
           room = mix(room, vec3(0.7, 0.68, 0.6) * lit * 0.4, milky);
-          roomDay = mix(roomDay, vec3(0.75, 0.74, 0.7), milky);
-          paneOut = ph2 > 0.97 - 0.05 * gk ? 1.0 : 0.0;
+          roomDay = mix(roomDay, vec3(0.75, 0.74, 0.7) * 1.3, milky);
+          // An open vent shows the dark room round its tilted sash.
+          room *= 1.0 - 0.5 * ventOpen;
+          roomDay *= 1.0 - 0.5 * ventOpen;
+          paneOut = ph2 > 0.985 - 0.025 * gk ? (1.0 - ventOpen) * (1.0 - paintP) : 0.0;
         }
         room = mix(room, vec3(0.0), spandrel);
         roomDay = mix(roomDay, vec3(0.03), spandrel);
@@ -1153,6 +1179,7 @@ vec3 dayEmis = vec3(0.0);
         // Grime on the glass: thicker toward the bottom and the corners, worse on old fronts and rough streets.
         float dirt = (0.1 + 0.45 * age) * (0.4 + 0.9 * fH(vec2(wid, 40.0))) * (1.0 - far)
           * (0.35 + 0.8 * (1.0 - smoothstep(0.0, 0.55, wn.y)) + 0.6 * (1.0 - smoothstep(0.0, 0.2, min(wn.x, 1.0 - wn.x)))) * (0.6 + 0.6 * fN(g * 3.0 + wid * 20.0));
+        if (ind) dirt *= 0.75 + 0.5 * fH(pc + vec2(ci * 7.0, row * 5.0) + sd * 17.0);
         dirt = clamp(dirt, 0.0, 0.8) * gl * (tower ? 0.3 : 1.0) * (1.0 - openW);
 
         // Glass: tinted reflective coating on towers, plain float glass elsewhere.
@@ -1204,10 +1231,14 @@ vec3 dayEmis = vec3(0.0);
         nOverK = revK;
         vec2 pid = floor(pn) + vec2(ci * 7.0 + roomI, row * 13.0) + sd * 91.0;
         vec2 pf = fract(pn) - 0.5;
-        float wob = cls > 3.5 && cls < 5.5 ? 0.012 : 0.022;
+        // Small steel-framed panes lie flat in one sash: little tilt, and the reflection only shifts a
+        // little from pane to pane (a strong per-pane jump turned a 24-pane window into a mosaic).
+        float wob = cls > 3.5 && cls < 5.5 ? 0.012 : ind ? 0.005 : 0.022;
         vec2 tilt = (vec2(fH(pid), fH(pid + 17.0)) - 0.5) * wob + pf * vec2(1.0, -1.0) * wob * 0.6;
+        // An open vent's sash pivots out at the bottom: its glass looks down at the street.
+        tilt.y -= 0.22 * ventOpen;
         vec3 gn = normalize(Nw + Tw * tilt.x + vec3(0.0, tilt.y, 0.0));
-        fPane = fH(pid + 3.0);
+        fPane = ind ? 0.5 + (fH(pid + 3.0) - 0.5) * 0.3 - 0.25 * ventOpen : fH(pid + 3.0);
         if (gl * cov > 0.5 && revK < 0.5) { nOver = gn; nOverK = 1.0 - far; }
         // Boarded up: plywood over the opening (a few anywhere, more on the ground floor of rough streets).
         float boardP = tower || (L.kind > 0.5 && L.kind < 1.5) ? 0.0 : gf ? 0.004 + 0.08 * gk * gk : 0.012 * gk * gk * gk;

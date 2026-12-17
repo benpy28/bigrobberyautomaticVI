@@ -105,7 +105,10 @@ spoked wheels; `roundBox` replaces box() for the other body styles; lorries get 
 grille panel, low lamps, a deep bumper, entry steps, grab handles and mirrors on arms (`lorryCabHD`), heavies twin
 rear tyres (`wheelHD(..., dual)`, in the wheel's own group), the fire engine a crew cab and its pumper body
 (`fireEngineHD`), the ambulance a box module behind the van cab (`ambulanceModuleHD`); all into the kit's material
-buckets, existing materials only), facade relief (frames, mullions, sills, bricks).
+buckets, existing materials only), facade relief (frames, mullions, sills, bricks). Warehouse windows are steel factory
+sashes (`facade.ts` class `industrial`: 4 cm bars, panes nearly coplanar so the reflection doesn't jump pane to pane,
+whitewashed lower rows / odd milky panes / pivot vents per window); their roofs are ridge-and-furrow gables inside the
+walls (`landmarks.ts`). Shop windows' stock (`bdShelf`) is packs with gaps, fading to an average under ~2 px.
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
 instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's

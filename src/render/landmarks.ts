@@ -386,9 +386,24 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
       }
       case 'warehouse': {
         boxes.add(d.x + f.x * 0.1 + r.x * fw * 0.25, b.base + 2.2, d.z + f.z * 0.1 + r.z * fw * 0.25, Math.min(5, fw * 0.35), 4.2, 0.15, 0x5a5f66, d.facing);
+        // Ridge-and-furrow factory roof: three gables side by side across the depth, ridges along the street
+        // front, each with a strip of roof glazing on its back slope. (The prism's ridge runs along its local
+        // z, which ry = facing + 90 deg turns along the facade, so z is the facade's width and x one bay's
+        // depth; swapped, each bay stuck out over the street and the back yard as a flat grey slab.)
+        const bay = (fd - 0.4) / 3;
+        const rise = Math.min(2.2, bay * 0.6);
+        const len = fw - 0.3;
+        const slope = Math.atan2(rise, bay / 2);
+        const run = Math.hypot(rise, bay / 2);
         for (let k = 0; k < 3; k++) {
-          const t = (k - 1) / 3;
-          roofs.add(bx - f.x * fd * t, top, bz - f.z * fd * t, fw, 2.2, fd / 3.2, 0x7d8590, d.facing + Math.PI / 2, 0);
+          const t = (k - 1) * bay;
+          const cx = bx - f.x * t;
+          const cz = bz - f.z * t;
+          roofs.add(cx, top, cz, bay, rise, len, 0x7d8590, d.facing + Math.PI / 2, 0);
+          // Glazing on the slope facing away from the street: a thin dark panel lying on it, in from the ends.
+          const gx = cx - f.x * bay * 0.25;
+          const gz = cz - f.z * bay * 0.25;
+          boxes.add(gx, top + rise / 2 + 0.03, gz, len - 1.2, 0.05, run * 0.62, 0x2a323a, d.facing, -slope);
         }
         break;
       }
