@@ -291,7 +291,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
     switch (b.style) {
       case 'victorian': {
         // Steep gable roof running back from the street, painted trim, a two-storey bay window.
-        roofs.add(bx, top, bz, fw + 0.4, Math.min(5, fw * 0.5), fd + 0.4, fx ? [0x3a3836, 0x4a4038, 0x33373a, 0x5a4a3e][bi % 4] : shade(bcol, 0.55), d.facing + Math.PI / 2 * 0 + (d.side === 'x-' || d.side === 'x+' ? 0 : 0));
+        // (Ultra / High: the roof is built in roofsHD.ts: eaves, barge boards, shingles, a chimney)
+        if (!fx) roofs.add(bx, top, bz, fw + 0.4, Math.min(5, fw * 0.5), fd + 0.4, shade(bcol, 0.55), d.facing);
         for (const y of [b.base + 4.3, top - 0.25]) boxes.add(d.x + f.x * 0.12, y, d.z + f.z * 0.12, fw, 0.25, 0.2, 0xffffff, d.facing);
         const bwx = d.x + f.x * 0.55 - r.x * fw * 0.22;
         const bwz = d.z + f.z * 0.55 - r.z * fw * 0.22;
@@ -311,7 +312,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         boxes.add(gx, top + 0.05, gz, fw + 0.1, 0.25, 0.6, 0xf3efe6, d.facing);
         for (let y = b.base + 4.6; y < top - 1; y += 3.4) boxes.add(d.x + f.x * 0.05, y, d.z + f.z * 0.05, fw * 0.8, 0.12, 0.12, 0xf3efe6, d.facing);
         boxes.add(d.x + f.x * 0.6, top + 4.4, d.z + f.z * 0.6, 0.18, 0.18, 1.2, 0x3b2a1a, d.facing);
-        roofs.add(bx, top, bz, fw * 0.9, 2.2, fd, fx ? [0x3b3a3c, 0x4b3a32, 0x2f3134][bi % 3] : shade(bcol, 0.5), d.facing + Math.PI / 2);
+        // The roof runs back from the gable (it was turned across the house and hung out over the side).
+        if (!fx) roofs.add(bx, top, bz, fw * 0.9, 2.2, fd, shade(bcol, 0.5), d.facing);
         break;
       }
       case 'terrace': {
@@ -321,7 +323,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
           const cx = bx + r.x * sgn * fw * 0.3;
           const cz2 = bz + r.z * sgn * fw * 0.3;
           boxes.add(cx, top + 1.0, cz2, 0.9, 2.0, 0.6, shade(bcol, 0.8));
-          for (let k = -1; k <= 1; k++) cones.add(cx + r.x * k * 0.25, top + 2.2, cz2 + r.z * k * 0.25, 0.18, 0.4, 0.18, 0xa0522d);
+          // chimney pots: round clay pots (Ultra / High), not little pyramids
+          for (let k = -1; k <= 1; k++) (fx ? cyls : cones).add(cx + r.x * k * 0.25, top + 2.2, cz2 + r.z * k * 0.25, fx ? 0.1 : 0.18, 0.4, fx ? 0.1 : 0.18, 0xa0522d);
         }
         boxes.add(d.x + f.x * 0.8, b.base + 0.2, d.z + f.z * 0.8, 1.6, 0.4, 1.4, 0xd6cfc0, d.facing);
         for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.2 + r.x * sgn * 1.8, b.base + 0.5, d.z + f.z * 1.2 + r.z * sgn * 1.8, 1.8, 1.0, 0.05, 0x111111, d.facing);
@@ -330,7 +333,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
       case 'mansion': {
         // Villa: terracotta hip roof, columns at the door, a hedge round the lot and a pool out the back.
         const s = Math.max(fw, fd);
-        cones.add(bx, top + 1.4, bz, s * 0.78, 2.8, s * 0.78, 0xc65d3b, Math.PI / 4);
+        if (!fx) cones.add(bx, top + 1.4, bz, s * 0.78, 2.8, s * 0.78, 0xc65d3b, Math.PI / 4);
         for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.1 + r.x * sgn * 1.6, b.base + 2.2, d.z + f.z * 1.1 + r.z * sgn * 1.6, 0.4, 4.4, 0.4, 0xfffdf7, d.facing);
         boxes.add(d.x + f.x * 1.1, b.base + 4.5, d.z + f.z * 1.1, 4.0, 0.3, 1.0, 0xfffdf7, d.facing);
         const hx = bx - f.x * (fd / 2 + 2.5);
@@ -351,14 +354,16 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
           const a = (k * Math.PI) / 2;
           (fx ? faces : glows).add(bx + Math.sin(a) * (s / 2 + 0.05), top + 13, bz + Math.cos(a) * (s / 2 + 0.05), s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
         }
-        cones.add(bx, top + 25, bz, s * 0.9, 14, s * 0.9, 0x3b4a5a, Math.PI / 4);
+        if (!fx) cones.add(bx, top + 25, bz, s * 0.9, 14, s * 0.9, 0x3b4a5a, Math.PI / 4);
         break;
       }
       case 'pagoda': {
         // Flared tiled roof in two tiers, red columns and a lantern at the door.
         const s = Math.max(fw, fd) * 0.82;
-        cones.add(bx, top + 1.6, bz, s, 3.2, s, 0x2e7d32, Math.PI / 4);
-        cones.add(bx, top + 4.4, bz, s * 0.55, 2.6, s * 0.55, 0xb22222, Math.PI / 4);
+        if (!fx) {
+          cones.add(bx, top + 1.6, bz, s, 3.2, s, 0x2e7d32, Math.PI / 4);
+          cones.add(bx, top + 4.4, bz, s * 0.55, 2.6, s * 0.55, 0xb22222, Math.PI / 4);
+        }
         for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 0.9 + r.x * sgn * 1.4, b.base + 1.8, d.z + f.z * 0.9 + r.z * sgn * 1.4, 0.35, 3.6, 0.35, 0xb22222, d.facing);
         glows.add(d.x + f.x * 1.2, b.base + 3.1, d.z + f.z * 1.2, 0.6, 0.8, 0.6, 0xff3020, d.facing);
         break;
@@ -390,12 +395,13 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         // front, each with a strip of roof glazing on its back slope. (The prism's ridge runs along its local
         // z, which ry = facing + 90 deg turns along the facade, so z is the facade's width and x one bay's
         // depth; swapped, each bay stuck out over the street and the back yard as a flat grey slab.)
+        // Ultra / High: the same three bays built in detail in roofsHD.ts (sheet, eaves, gutters, glazing).
         const bay = (fd - 0.4) / 3;
         const rise = Math.min(2.2, bay * 0.6);
         const len = fw - 0.3;
         const slope = Math.atan2(rise, bay / 2);
         const run = Math.hypot(rise, bay / 2);
-        for (let k = 0; k < 3; k++) {
+        for (let k = 0; k < 3 && !fx; k++) {
           const t = (k - 1) * bay;
           const cx = bx - f.x * t;
           const cz = bz - f.z * t;
@@ -423,7 +429,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
       case 'arena':
       case 'mall':
       case 'hospital':
-        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs, boxes, glows, cones, cyls, balls, vaults, faces: fx ? faces : glows });
+        // (Ultra / High: the pediments are roofsHD.ts's; the civic prisms go to a batch that is dropped)
+        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs: fx ? new Batch() : roofs, boxes, glows, cones, cyls, balls, vaults, faces: fx ? faces : glows });
         break;
       default:
         break;
@@ -517,7 +524,8 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
       }
       const e = at(3.2, 0);
       B.boxes.add(e.x, b.base + 0.6 + ph + 0.5, e.z, pw + 1, 1, 4.6, stone, h);
-      B.roofs.add(e.x, b.base + 0.6 + ph + 1, e.z, pw + 1, 3.2, 4.6, stone, h + Math.PI / 2);
+      // (the pediment's ridge runs back from the front: turned across, it stuck out sideways as a slab)
+      B.roofs.add(e.x, b.base + 0.6 + ph + 1, e.z, pw + 1, 3.2, 4.6, stone, h);
       B.boxes.add(bx, top + 0.4, bz, fw + 0.6, 0.8, fd + 0.6, stone, h);
       const dr = Math.min(fw, fd) * 0.22;
       B.cyls.add(bx, top + 3.5, bz, dr, 6, dr, stone);
@@ -542,7 +550,7 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
       }
       const e = at(3.4, 0);
       B.boxes.add(e.x, b.base + 0.8 + ph + 0.7, e.z, fw - 2, 1.4, 5, stone, h);
-      B.roofs.add(e.x, b.base + 0.8 + ph + 1.4, e.z, fw * 0.45, 3, 5, stone, h + Math.PI / 2);
+      B.roofs.add(e.x, b.base + 0.8 + ph + 1.4, e.z, fw * 0.45, 3, 5, stone, h);
       B.boxes.add(bx, top + 0.45, bz, s.bw + 0.8, 0.9, s.bd + 0.8, stone);
       // Scales of justice in gold on the pediment.
       B.glows.add(e.x + f.x * 2.6, b.base + ph + 3.3, e.z + f.z * 2.6, 1.6, 0.25, 0.1, 0xd9b45a, h);

@@ -9,6 +9,7 @@ import { buildStairwell, HOLE_X, HOLE_Z, metroStairMaterial, stairFade, StairKin
 import { barkLiteMaterial } from './bark';
 import { roofLayouts } from '../world/roofProps';
 import { buildFireEscapes, buildRoofsLite } from './roofView';
+import { buildRoofsHD } from './roofsHD';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
@@ -597,7 +598,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
     }
     if (b.height <= CEILING) floors.add(bx, by + b.height + 0.05, bz, bw, 0.1, bd, 0x555060);
     // Roof parapet + clutter.
-    if (b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid') {
+    // (Ultra / High: villas and canal houses get their pitched roofs from roofsHD.ts, on eaves, no parapet)
+    if (b.style !== 'victorian' && b.style !== 'pagoda' && b.style !== 'pyramid' && !(hd && (b.style === 'mansion' || b.style === 'canalhouse'))) {
       roofCap(b, bx, by + b.height + 0.3, bz, bw + 0.3, 0.6, bd + 0.3, new THREE.Color(b.color).multiplyScalar(0.8).getHex());
       roofCap(b, bx, by + b.height + 0.35, bz, bw - 0.6, 0.62, bd - 0.6, 0x3b3946);
     }
@@ -650,6 +652,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   }
   section = 'dressBuildings';
   group.add(dressBuildings(city, hd ? { uNight, uTime } : undefined));
+  section = 'roofsHD';
+  if (hd) group.add(buildRoofsHD(city));
   section = 'buildingDetail';
   if (hd) group.add(buildingDetail(city, uNight));
   section = 'streetDressing';
@@ -918,8 +922,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
         }
       }
       if (s.kind === 'hangar') {
-        // A curved roof: three stepped slabs along its length.
-        for (const [k, f] of [[0, 0.85], [1, 0.55], [2, 0.22]] as const) fort.add(x, gy + s.h + 0.45 + k * 0.9, z, w * f + 0.4, 0.9, d + 0.4, 0x5a5e4c);
+        // A curved roof: three stepped slabs along its length (Ultra / High: a barrel vault, roofsHD.ts).
+        if (!hd) for (const [k, f] of [[0, 0.85], [1, 0.55], [2, 0.22]] as const) fort.add(x, gy + s.h + 0.45 + k * 0.9, z, w * f + 0.4, 0.9, d + 0.4, 0x5a5e4c);
       } else if (s.kind === 'hq') {
         // A roof slab, a dark window band round each floor and a porch over the door.
         fort.add(x, gy + s.h + 0.15, z, w + 0.6, 0.3, d + 0.6, 0x4a4d40);
@@ -936,7 +940,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
         fort.add(x, gy + s.h + 0.5, z + d / 2 - 0.05, w, 0.08, 0.08, 0x3d4036);
         fort.add(x - w / 2 + 0.05, gy + s.h + 0.5, z, 0.08, 0.08, d, 0x3d4036);
         fort.add(x + w / 2 - 0.05, gy + s.h + 0.5, z, 0.08, 0.08, d, 0x3d4036);
-      } else if (s.kind === 'barracks') fort.add(x, gy + s.h + 0.1, z, w + 0.6, 0.2, d + 0.6, 0x4a4d40);
+      } else if (s.kind === 'barracks' && !hd) fort.add(x, gy + s.h + 0.1, z, w + 0.6, 0.2, d + 0.6, 0x4a4d40);
       else if (s.kind === 'container') for (let k = -2; k <= 2; k++) fort.add(x + (w > d ? k * w * 0.2 : 0), gy + s.h / 2, z + (w > d ? 0 : k * d * 0.2), w > d ? 0.06 : w + 0.04, s.h - 0.1, w > d ? d + 0.04 : 0.06, 0x2a2a2a);
     }
     // The flag in front of the HQ.
