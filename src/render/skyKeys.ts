@@ -16,7 +16,7 @@ export interface SkyKey { t: number; top: number; horizon: number; sun: number; 
 /** Below this sun elevation (sine) the directional light is the moon, from the other side of the sky. */
 export const LIGHT_SWITCH_ELEV = -0.05;
 
-const NIGHT: Omit<SkyKey, 't'> = { top: 0x06080f, horizon: 0x1a1f2c, sun: 0xa8b6d4, sunI: 0.42, hemi: 0x5e6679, hemiI: 1.0 };
+const NIGHT: Omit<SkyKey, 't'> = { top: 0x06080f, horizon: 0x1a1f2c, sun: 0xa8b6d4, sunI: 0.42, hemi: 0x5e6679, hemiI: 1.12 };
 const DAY: Omit<SkyKey, 't'> = { top: 0x4aa3ff, horizon: 0xbfe6ff, sun: 0xfff3dc, sunI: 2.6, hemi: 0xcfe8ff, hemiI: 1.0 };
 
 export const SKY_KEYS: readonly SkyKey[] = [
