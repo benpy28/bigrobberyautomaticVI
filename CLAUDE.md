@@ -248,7 +248,8 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     the camera clamp and rain all follow it; lake water shallower than `WADE_DEPTH` is wading, you walk out anywhere
     (`city.onBank`, `lakeOnLine` keeps AI shortcuts off the water). The ground mesh pins the cut to the waterline and
     to `shoreContours` (bank / shelf lines at the terrain), sand / pebbles / mud band (`shoreBand`), reeds and rocks
-    in the deck batch: no new draws or programs.
+    in the deck batch: no new draws or programs. A lake's park is one lawn (`city.lakeParkKind`, painted the same): gravel only
+    on the shore path and the paths in from the corners (`city.lakeSpurs`), no block pavements or corner paths down the bank.
     Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares

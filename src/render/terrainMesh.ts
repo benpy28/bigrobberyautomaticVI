@@ -5,7 +5,7 @@
  * flat boxes and lets roads climb the hills naturally.
  */
 import * as THREE from 'three';
-import { City, CORE, CORE_Z, DISTRICTS, DistrictId, SIDEWALK } from '../world/city';
+import { City, CORE, CORE_Z, DISTRICTS, DistrictId, SIDEWALK, LAKE_PATH_HALF, LAKE_SPUR_HALF } from '../world/city';
 import { GroundLamps, groundMaterialHD, GroundUniforms } from './groundShader';
 import { SAND_GLSL, SAND_WATERLINE } from './sandGLSL';
 import { coastGLSL } from '../world/coast';
@@ -404,9 +404,10 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
       g.stroke();
     }
   }
+  // A lake's or pond's park is one lawn down to the water (no block pavements or corner paths down the bank).
   for (const f of city.shoreFields) {
     const q = f.inner;
-    if (f.lawn) rect(q.minX, q.minZ, q.maxX, q.maxZ, GRASS);
+    rect(q.minX, q.minZ, q.maxX, q.maxZ, GRASS);
   }
   for (const a of city.closedAreas()) {
     const b = a.box;
@@ -443,11 +444,12 @@ function paintMask(city: City, minX: number, maxX: number, minZ: number, maxZ: n
   }
   paintShores(g, city, (x) => (x - minX) * sx, (z) => (z - minZ) * sz, sx, true);
   g.strokeStyle = DIRT;
-  g.lineWidth = 2.6 * sx;
+  g.lineWidth = 2 * LAKE_PATH_HALF * sx;
   for (const ring of city.lakePaths) {
     poly(ring);
     g.stroke();
   }
+  lakeSpurs(g, city, (x) => (x - minX) * sx, (z) => (z - minZ) * sz, sx);
   // Coastal hills: scrub over rock.
   for (let z = minZ; z < maxZ; z += 4) {
     const cxs = city.coastX(z);
@@ -566,10 +568,11 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
       g.closePath();
     }
   };
-  // A pond's block is lawn down to the water inside its pavement.
+  // A pond's block is lawn down to the water inside its pavement; a lake's park is one lawn (its blocks'
+  // pavements and corner-to-corner paths ran straight down the bank: city.lakeParkKind).
   for (const f of city.shoreFields) {
     const q = f.inner;
-    if (f.lawn) rect(q.minX, q.minZ, q.maxX, q.maxZ, '#5a9a4a');
+    rect(q.minX, q.minZ, q.maxX, q.maxZ, '#5a9a4a');
   }
   for (const w of city.water) {
     g.fillStyle = '#4d4a3c';
@@ -583,11 +586,12 @@ function paintGround(city: City, minX: number, maxX: number, minZ: number, maxZ:
   }
   paintShores(g, city, X, Z, sx, false);
   g.strokeStyle = '#cbbf9a';
-  g.lineWidth = 2.6 * sx;
+  g.lineWidth = 2 * LAKE_PATH_HALF * sx;
   for (const ring of city.lakePaths) {
     poly(ring);
     g.stroke();
   }
+  lakeSpurs(g, city, X, Z, sx);
 
   // Ultra draws markings, kerbs and grime procedurally in the ground shader.
   if (hd) return canvasTexture(c, free);
@@ -675,6 +679,28 @@ function canvasTexture(c: HTMLCanvasElement, free: boolean): THREE.CanvasTexture
   t.anisotropy = 8;
   if (free) t.onUpdate = shrinkCanvasOnUpload;
   return t;
+}
+
+/** The gravel paths in from the corners round a lake's park to its shore path (city.lakeSpurs), in the current stroke style. */
+function lakeSpurs(g: CanvasRenderingContext2D, city: City, X: (x: number) => number, Z: (z: number) => number, s: number): void {
+  // Only inside the parks (a link may run on across the pavement and the street to the far kerb).
+  g.save();
+  g.beginPath();
+  for (const f of city.shoreFields) {
+    if (f.lawn) continue;
+    const q = f.inner;
+    g.rect(X(q.minX), Z(q.minZ), X(q.maxX) - X(q.minX), Z(q.maxZ) - Z(q.minZ));
+  }
+  g.clip();
+  g.lineWidth = 2 * LAKE_SPUR_HALF * s;
+  g.lineCap = 'round';
+  g.beginPath();
+  for (const [a, b] of city.lakeSpurs) {
+    g.moveTo(X(a.x), Z(a.z));
+    g.lineTo(X(b.x), Z(b.z));
+  }
+  g.stroke();
+  g.restore();
 }
 
 /**

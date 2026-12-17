@@ -23,7 +23,7 @@ import { dressRoom, type DressVariant, type Dressing } from './dressing';
 import { SHORE_TO_COAST, terrainGradient, terrainHeight } from './terrain';
 import { CABLE_CAR_ROAD } from './terrainConstants';
 import { wetSurface, type SurfaceKind } from './surface';
-import { blob, distToPoly, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
+import { blob, distToPoly, distToSeg, edgePieces, inPoly, inShape, pieceBox, polyBox, Pt, Shape } from './shapes';
 import { buildShoreField, fitShore, inShoreField, sampleShore, shoreBand, shoreHeight, type ShoreField } from './lakeShore';
 import { coastMax, coastX } from './coast';
 import { ROOF_DECK } from './roofs';
@@ -418,6 +418,9 @@ export const SUPERBLOCKS: Superblock[] = [
 /** Pedestrian streets (closed stretches of side street between built-up blocks). */
 const PLAZA_COUNT = 12;
 export const SIDEWALK = 5;
+/** Half widths of a superblock lake's gravel shore path and the paths in to it (as painted: 2.6 m / 2.2 m). */
+export const LAKE_PATH_HALF = 1.3;
+export const LAKE_SPUR_HALF = 1.1;
 export const STREET_WIDTH = 14;
 export const AVENUE_WIDTH = 24;
 export const BEACH_WIDTH = 55;
@@ -449,6 +452,12 @@ export class City {
   readonly shoreX: number;
   /** The shore path round each superblock lake (walkable rings, also painted on the ground). */
   readonly lakePaths: Pt[][] = [];
+  /**
+   * The straight paths in from the corners round each superblock lake's park to its shore path (the
+   * pedestrian links, also painted as gravel). The park is one lawn: no block pavements or corner-to-corner
+   * paths running down the bank (`lakeParkKind`).
+   */
+  readonly lakeSpurs: [Pt, Pt][] = [];
   /** Natural banks round the lakes and ponds (lakeShore.ts): `terrain` falls to the water over them. */
   private readonly shores: ShoreField[] = [];
   /** All collidable / renderable boxes: walls, lintels, upper-floor cores, furniture. */
@@ -1650,7 +1659,11 @@ export class City {
             best = id;
           }
         });
-        if (best >= 0) link(n.id, best);
+        if (best >= 0) {
+          link(n.id, best);
+          const p = this.peds.nodes[best];
+          this.lakeSpurs.push([{ x: n.x, z: n.z }, { x: p.x, z: p.z }]);
+        }
       }
     }
   }
@@ -2443,6 +2456,7 @@ export class City {
     const sf = this.shoreFieldAt(x, z);
     const band = sf ? shoreBand(sf, x, z) : null;
     if (band) return band;
+    if (sf && !sf.lawn) return this.lakeParkKind(x, z);
     const fa = this.base?.area;
     if (fa && x > fa.minX && x < fa.maxX && z > fa.minZ && z < fa.maxZ) return baseGround(this.base!, x, z);
     const plan = this.planRoad(x, z);
@@ -2486,6 +2500,21 @@ export class City {
     // A pond's block: lawn down to the water inside the pavement.
     if (sf?.lawn) return 'grass';
     return pave;
+  }
+
+  private lakePathBoxes: AABB[] | null = null;
+
+  /** Inside a superblock lake's park: lawn, gravel on the shore path and the paths in to it. */
+  private lakeParkKind(x: number, z: number): SurfaceKind {
+    this.lakePathBoxes ??= this.lakePaths.map((r) => polyBox(r));
+    for (let i = 0; i < this.lakePaths.length; i++) {
+      const ring = this.lakePaths[i];
+      const b = this.lakePathBoxes[i];
+      if (x < b.minX - 2 || x > b.maxX + 2 || z < b.minZ - 2 || z > b.maxZ + 2) continue;
+      if (distToPoly(ring, x, z) < LAKE_PATH_HALF) return 'dirt';
+    }
+    for (const [a, q] of this.lakeSpurs) if (distToSeg(x, z, a, q) < LAKE_SPUR_HALF) return 'dirt';
+    return 'grass';
   }
 
   /**
