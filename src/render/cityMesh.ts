@@ -611,6 +611,7 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   const escGroup = buildFireEscapes(city, !hd && !barkLite, roofLayoutList, {
     glow: hd ? nightGlow(uNight, 0.12, 1.4) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
   });
+  escGroup.name = 'fireEscapes';
   group.add(escGroup);
   // (the small parts carry their own, shorter range)
   for (const c of escGroup.children) ranged.push(rangeItem(c, (c.userData.range as number | undefined) ?? 450));
