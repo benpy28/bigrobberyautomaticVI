@@ -14,6 +14,7 @@ import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { City } from '../world/city';
 import { footing, type Foliage, type FoliageItem } from '../world/foliage';
+import { bushGeometryHD, endsAttribute, hedgeGeometryHD, patchLeafHD, withEnds } from './foliageHD';
 
 /** Unit hedge block (x -0.5..0.5, y 0..1, z -0.5..0.5), rounded over the top, welded so it can be lumped. */
 function hedgeGeometry(): THREE.BufferGeometry {
@@ -71,9 +72,22 @@ float folNoise(vec3 x) {
 }
 `;
 
-/** One leafy material for hedges and shrubs (one program; instance colours tint it). */
-function leafMaterial(lump: number): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0 });
+/**
+ * One leafy material for hedges and shrubs (one program; instance colours tint it). `hd` (Ultra /
+ * desktop High): the swept hedge with leaves and the cellular leaf shading (foliageHD.ts), one
+ * program as well (the define makes it a different one from Low's, never both in one session).
+ */
+function leafMaterial(lump: number, hd: boolean, hedge: boolean): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: hd ? 0.74 : 0.86, metalness: 0 });
+  if (hd) {
+    m.defines = { FOL_HD: 1 };
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uLump = { value: lump };
+      patchLeafHD(sh, NOISE, hedge);
+    };
+    m.customProgramCacheKey = () => 'foliage-leaf-hd';
+    return m;
+  }
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uLump = { value: lump };
     sh.vertexShader = sh.vertexShader
@@ -199,15 +213,21 @@ export class FoliageView {
   private foot: { y0: number; y1: number }[] = [];
   private shown = new Set<number>();
   private dirty = new Set<THREE.InstancedMesh>();
+  /** HD: the hedge runs (end flags, neighbours), to round the ends either side of a flattened stretch. */
+  private runs: Map<number, HedgeRun> | null = null;
   /** Each chunk's LOD, its two meshes and its ground circle, for the range culling (`cull`). */
   private chunks: { lod: THREE.LOD; near: THREE.InstancedMesh; far: THREE.InstancedMesh; x: number; z: number; r: number }[] = [];
 
-  constructor(private readonly foliage: Foliage, city: City, ultra: boolean) {
+  constructor(private readonly foliage: Foliage, city: City, ultra: boolean, hd = ultra) {
     const items = foliage.items;
     const ground = (x: number, z: number) => city.terrain(x, z);
     // One material per kind (one program), shared by every chunk and both levels.
-    const mats = { hedge: leafMaterial(0.11), bush: leafMaterial(0.14) };
-    const geos = { hedge: [hedgeGeometry(), hedgeGeometryFar()], bush: [bushGeometry(), bushGeometryFar()] };
+    const mats = hd ? { hedge: leafMaterial(0.05, true, true), bush: leafMaterial(0.07, true, false) } : { hedge: leafMaterial(0.11, false, true), bush: leafMaterial(0.14, false, false) };
+    const geos = hd
+      ? { hedge: [hedgeGeometryHD(false), hedgeGeometryHD(true)], bush: [bushGeometryHD(false), bushGeometryHD(true)] }
+      : { hedge: [hedgeGeometry(), hedgeGeometryFar()], bush: [bushGeometry(), bushGeometryFar()] };
+    const runs = hd ? hedgeRuns(items) : null;
+    this.runs = runs;
     const buckets = new Map<string, number[]>();
     items.forEach((it, i) => {
       const key = (it.kind === 'hedge' ? 'h:' : 'b:') + foliageCell(it.x, it.z);
@@ -226,8 +246,10 @@ export class FoliageView {
       cx /= list.length;
       cz /= list.length;
       const cy = ground(cx, cz);
-      const near = new THREE.InstancedMesh(geos[kind][0], mats[kind], list.length);
-      const far = new THREE.InstancedMesh(geos[kind][1], mats[kind], list.length);
+      // HD: each chunk's own end flags (which ends close a run) on the shared geometry.
+      const ends = hd ? endsAttribute(list.length) : null;
+      const near = new THREE.InstancedMesh(ends ? withEnds(geos[kind][0], ends) : geos[kind][0], mats[kind], list.length);
+      const far = new THREE.InstancedMesh(ends ? withEnds(geos[kind][1], ends) : geos[kind][1], mats[kind], list.length);
       near.count = 0;
       for (const i of list) {
         const it = items[i];
@@ -235,6 +257,15 @@ export class FoliageView {
         this.slot[i] = { mesh: near, k };
         this.foot[i] = footing(it, ground);
         this.place(i, it, 0, 0, 0);
+        if (runs && ends) {
+          // One tone per run (a tone per segment showed every joint); privet, box, laurel greens.
+          const r = runs.get(i);
+          const t = r ? r.tone : it.seed;
+          ends.setXY(k, r ? r.a : 1, r ? r.b : 1);
+          const col = it.kind === 'hedge' ? _c.setHex(HEDGE_TONES[Math.floor(t * HEDGE_TONES.length) % HEDGE_TONES.length]).multiplyScalar(0.92 + t * 0.16) : _c.setHex(BUSH_TONES[Math.floor(it.seed * 4)]).multiplyScalar(0.9 + it.seed * 0.2);
+          near.setColorAt(k, col);
+          continue;
+        }
         const col = it.kind === 'hedge' ? (ultra ? 0x37552b : 0x356b3e) : [0x3d6b2c, 0x4f7a34, 0x355e2a, 0x5d8c3a][Math.floor(it.seed * 4)];
         near.setColorAt(k, _c.setHex(col).multiplyScalar(0.9 + it.seed * 0.2));
       }
@@ -338,7 +369,111 @@ export class FoliageView {
       for (const m of this.dirty) m.instanceMatrix.needsUpdate = true;
       this.dirty.clear();
     }
+    if (this.runs) {
+      let changed = this.flatKey.size !== fol.flat.size;
+      if (!changed) {
+        for (const i of fol.flat.keys()) {
+          if (this.flatKey.has(i)) continue;
+          changed = true;
+          break;
+        }
+      }
+      if (changed) this.reEnd();
+    }
   }
+
+  /** Items flattened when the ends were last set. */
+  private flatKey = new Set<number>();
+
+  /**
+   * HD: a joined end is open into its neighbour; next to a flattened (or grown back) segment that
+   * would show a hollow tube, so an end is rounded wherever the two sides differ (standing / flat).
+   * Runs only when the set of flattened items changes.
+   */
+  private reEnd(): void {
+    const runs = this.runs!;
+    const flat = this.foliage.flat;
+    const touched = new Set<number>();
+    for (const i of flat.keys()) if (!this.flatKey.has(i)) touched.add(i);
+    for (const i of this.flatKey) if (!flat.has(i)) touched.add(i);
+    this.flatKey = new Set(flat.keys());
+    const redo = new Set<number>();
+    for (const i of touched) {
+      const r = runs.get(i);
+      if (!r) continue;
+      redo.add(i);
+      if (r.na >= 0) redo.add(r.na);
+      if (r.nb >= 0) redo.add(r.nb);
+    }
+    for (const i of redo) {
+      const r = runs.get(i)!;
+      const f = flat.has(i);
+      const a = r.na < 0 || flat.has(r.na) !== f ? 1 : 0;
+      const b = r.nb < 0 || flat.has(r.nb) !== f ? 1 : 0;
+      const { mesh, k } = this.slot[i];
+      const ends = mesh.geometry.getAttribute('folEnd') as THREE.InstancedBufferAttribute;
+      ends.setXY(k, a, b);
+      ends.needsUpdate = true;
+    }
+  }
+}
+
+/** HD hedge greens (privet, box, laurel, a yellower privet) and shrub greens. */
+const HEDGE_TONES = [0x3a5a2b, 0x34522a, 0x2f4f2c, 0x42602c];
+const BUSH_TONES = [0x3d6b2c, 0x4a7232, 0x355e2a, 0x55803a];
+
+export interface HedgeRun {
+  /** 1 = the -axis / +axis end closes the run (rounded), 0 = it meets the next segment. */
+  a: number;
+  b: number;
+  /** The segment met at that end (item index), or -1. */
+  na: number;
+  nb: number;
+  /** The run's tone (0..1). */
+  tone: number;
+}
+
+/**
+ * Hedge segments joined end to end into runs: per segment whether its -axis / +axis end closes the
+ * run (1: rounded) or meets the next segment (0), and the run's tone (0..1, from its first segment).
+ */
+export function hedgeRuns(items: readonly FoliageItem[]): Map<number, HedgeRun> {
+  const key = (x: number, z: number) => `${Math.round(x * 10)},${Math.round(z * 10)}`;
+  const at = new Map<string, number[]>();
+  const hedges: number[] = [];
+  items.forEach((it, i) => {
+    if (it.kind !== 'hedge') return;
+    hedges.push(i);
+    for (const s of [-1, 1]) {
+      const k = key(it.x + it.ax * it.hl * s, it.z + it.az * it.hl * s);
+      let l = at.get(k);
+      if (!l) at.set(k, (l = []));
+      l.push(i);
+    }
+  });
+  const parent = new Map<number, number>(hedges.map((i) => [i, i]));
+  const find = (i: number): number => {
+    while (parent.get(i) !== i) i = parent.get(i)!;
+    return i;
+  };
+  const out = new Map<number, HedgeRun>();
+  const joined = (i: number, s: number) => {
+    const it = items[i];
+    const l = at.get(key(it.x + it.ax * it.hl * s, it.z + it.az * it.hl * s)) ?? [];
+    for (const j of l) {
+      if (j === i || Math.abs(it.ax * items[j].ax + it.az * items[j].az) < 0.95) continue;
+      parent.set(find(j), find(i));
+      return j;
+    }
+    return -1;
+  };
+  for (const i of hedges) {
+    const na = joined(i, -1);
+    const nb = joined(i, 1);
+    out.set(i, { a: na < 0 ? 1 : 0, b: nb < 0 ? 1 : 0, na, nb, tone: 0 });
+  }
+  for (const i of hedges) out.get(i)!.tone = items[find(i)].seed;
+  return out;
 }
 
 /** How far the root is sunk into the ground (m); the height grows by as much so the top stays put. */

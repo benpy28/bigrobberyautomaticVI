@@ -515,7 +515,7 @@ export class GameRenderer {
     this.scene.add(this.blood.group);
     this.people.group.name ||= 'people';
     this.effects.group.name ||= 'effects';
-    this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra);
+    this.foliageView = new FoliageView(sim.foliage, sim.city, this.ultra, cityHD);
     this.foliageView.group.name ||= 'foliage';
     this.debrisView.group.name ||= 'debris';
     this.scene.add(this.cityView.group, this.people.group, this.effects.group, this.foliageView.group, this.debrisView.group, this.throwView.group);
