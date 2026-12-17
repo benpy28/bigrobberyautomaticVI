@@ -64,6 +64,7 @@ import { objectProgramKey, programReport, shaderWatch, type ProgramObjectLike } 
 import { FOCUS_AIM, FOCUS_CALM, newFocusPull, resetFocus, stepFocus } from './focusPull';
 import { cullByRange } from './rangeCull';
 import { captureDraws, type DrawReport } from './drawStats';
+import type { OutlandRing } from './outlands';
 import { interiorSeen, OccluderGrid, type InteriorDoors } from './interiorCull';
 import { CarBatcher, noteInstancedProgram } from './carBatch';
 import { NEAR_FULL, NEAR_LAMPS, NEAR_OFF, nearBuild, newNearState, nearOff, nearOn, nearRelease, nearProbeMeshes, nearSync, type NearState } from './carNear';
@@ -159,6 +160,8 @@ export class GameRenderer {
   // Camera rig state.
   yaw = 0;
   pitch = 0.28;
+  /** Ultra: the outlands' skyline round the camera (outlands.ts). */
+  private outlandRing: OutlandRing | null = null;
   private camPos = new THREE.Vector3();
   private lastMouse = 0;
   private recoil = 0;
@@ -486,6 +489,11 @@ export class GameRenderer {
     // (safe mode: none, the counters, shelves and machines stay)
     const dress = opts.safe && !SAFE_MODE.dressing ? 'none' : this.low || budget.name === 'phone' ? 'block' : 'parts';
     this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, dress);
+    // Ultra sees past the outlands' far edge: a ring just inside the far plane carries their skyline.
+    if (this.ultra && this.cityView.outlands) {
+      this.outlandRing = this.cityView.outlands.ring();
+      this.cityView.group.add(this.outlandRing.mesh);
+    }
     if (this.people instanceof PeopleRendererHD && this.cityView.streamInteriors) this.roomPicker = new RoomPicker(sim.city);
     if (this.people instanceof PeopleRendererHD && this.cityView.terrain.lampUniforms) bindStreetLamps(this.cityView.terrain.lampUniforms);
     crumb('world', { detail: 'lights, effects' });
@@ -1779,6 +1787,7 @@ export class GameRenderer {
     }
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
+    this.outlandRing?.update(this.camera.position.x, this.camera.position.y, this.camera.position.z, this.camera.near, this.camera.far);
     this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
 
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
