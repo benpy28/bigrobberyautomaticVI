@@ -107,6 +107,12 @@ rear tyres (`wheelHD(..., dual)`, in the wheel's own group), the fire engine a c
 (`fireEngineHD`), the ambulance a box module behind the van cab (`ambulanceModuleHD`); all into the kit's material
 buckets, existing materials only), facade relief (frames, mullions, sills, bricks).
 4096 shadow map over +-150 m, longer view (far 1700, fog x1.5), camera roll into corners.
+Outlands (`src/render/outlands.ts`, Ultra and desktop High, renderer only, `tests/outlands.test.ts`): past the ground
+mesh (`groundRect`) the land rolls into hills and ridges (farm patchwork, hedges, scrub, rock, forest), with ~11k low-poly
+trees, farmsteads, pylons and a country road, all one vertex-coloured mesh (1 draw, ~300k tris, 1 program) whose first
+row IS the ground mesh's edge (same vertices and heights); it falls into the bay (the ocean sheet runs on north and
+south). Ultra: a ring just short of where the post chain reads depth as sky (`ringRadius`, ~1300 m) follows the camera
+and stands up to the skyline beyond (`OutlandRing`, CPU-filled from a 48 m height grid when the camera moves).
 Far cars (Ultra and desktop High): past `LOD_MID` a car is drawn from its kind's merged copy (`vehicleLod.ts`), drawn
 instanced across cars (`carBatch.ts`, only programs the precompile built): one batch per kind and slot. A kind's
 paints (colour, finish, wear, chrome) share one batch (`userData.batchFamily`), each car's look in instanced

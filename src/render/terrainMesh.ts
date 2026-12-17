@@ -84,22 +84,29 @@ export function buildTerrain(city: City, hd = false, budget: RenderBudget = DESK
 }
 
 /**
+ * The ground mesh's rectangle and its 4 m grid: 170 m past the city on the west, north and south, 40 m
+ * past the furthest land into the bay. The outlands (outlands.ts) start at its edge.
+ */
+export function groundRect(city: Pick<City, 'bounds'>): { minX: number; maxX: number; minZ: number; maxZ: number; nx: number; nz: number } {
+  const b = city.bounds;
+  const margin = 170;
+  const minX = b.minX - margin;
+  const maxX = b.maxX + 40;
+  const minZ = b.minZ - margin;
+  const maxZ = b.maxZ + margin;
+  const step = 4;
+  return { minX, maxX, minZ, maxZ, nx: Math.round((maxX - minX) / step), nz: Math.round((maxZ - minZ) / step) };
+}
+
+/**
  * The ground's geometry (no textures, no DOM: tested in Node): the 4 m terrain grid over the map, the
  * shore shelving under the bay, the water cut out along its outlines and the rooms and metro stairwells
  * cut out under their floors. `grid` is the camera's ground check.
  */
 export function groundMesh(city: City): { geo: THREE.BufferGeometry; grid: GroundGrid; minX: number; maxX: number; minZ: number; maxZ: number } {
-  const b = city.bounds;
-  const margin = 170;
-  const minX = b.minX - margin;
-  const maxX = city.bounds.maxX + 40;
-  const minZ = b.minZ - margin;
-  const maxZ = b.maxZ + margin;
+  const { minX, maxX, minZ, maxZ, nx, nz } = groundRect(city);
   const W = maxX - minX;
   const D = maxZ - minZ;
-  const step = 4;
-  const nx = Math.round(W / step);
-  const nz = Math.round(D / step);
   const geo = groundPlane(minX, minZ, W, D, nx, nz);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {

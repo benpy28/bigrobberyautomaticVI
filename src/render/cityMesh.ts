@@ -14,7 +14,9 @@ import * as THREE from 'three';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
 import { mergeByCell, mergeStatic } from './staticMerge';
 import { Building, City, LIGHT_CYCLE, SIDEWALK, type TravelAxis } from '../world/city';
-import { buildTerrain, TerrainView } from './terrainMesh';
+import { shelfHeight } from './rainFloor';
+import { buildTerrain, groundRect, TerrainView } from './terrainMesh';
+import { buildOutlands, OUT_REACH, OutlandField, OutlandHeights, OutlandRing, outlandMaterial } from './outlands';
 import { buildLandmarks, dressBuildings } from './landmarks';
 import { buildingDetail } from './buildingDetail';
 import { buildStreetDressing } from './streetDressing';
@@ -59,6 +61,11 @@ export interface CityView {
   ranged: RangeItem[];
   /** Ultra: pick the street detail levels and refill the shared far chunks (once per frame, before rendering). */
   updateFar?: (camera: THREE.Camera) => void;
+  /**
+   * Ultra / desktop High: the land past the city edge (outlands.ts). `ring()` makes Ultra's skyline ring
+   * (the renderer adds it and calls `update` once a frame).
+   */
+  outlands?: { mesh: THREE.Mesh; ring(): OutlandRing };
 }
 
 const LOC_COLORS: Record<string, string> = {
@@ -93,6 +100,9 @@ export interface PropInstance {
   /** Light pools vanish rather than fall. */
   hide: boolean;
 }
+
+/** The HD ground's colour just past the city (groundShader.ts dry grass), where the outlands start (sRGB). */
+const OUTLAND_SEAM = 0x7d8a55;
 
 /** Quay walls stand this far over the bank (a coping stone: never flush with the ground, no gap to it). */
 export const QUAY_LIP = 0.06;
@@ -423,6 +433,15 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   // ---- Ground: sculpted hills with the street plan painted on.
   const terrain = buildTerrain(city, hd, budget, barkLite);
   group.add(terrain.mesh);
+  // Ultra / desktop High: rolling country, woods and ridges past the edge instead of a flat plane.
+  let outlands: CityView['outlands'];
+  if (hd) {
+    const rect = groundRect(city);
+    const mat = outlandMaterial();
+    const mesh = buildOutlands(city, rect, new THREE.Color(OUTLAND_SEAM), mat);
+    group.add(mesh);
+    outlands = { mesh, ring: () => new OutlandRing(new OutlandHeights(new OutlandField(city, rect)), (x, z) => shelfHeight(city, x, z), mat) };
+  }
 
   section = 'facade';
   // ---- Buildings: walls, lintels and upper floors with the window shader.
@@ -1193,7 +1212,9 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   group.add(new THREE.Mesh(mergeGeometries(whites), mat(0xffffff)));
   for (const g of whites) g.dispose();
   // The bay: a sheet whose west edge follows the curve of the coast (10 m inland, under the sand).
-  const oceanGeo = new THREE.PlaneGeometry(900, D + 900, 90, 180).rotateX(-Math.PI / 2);
+  // (with the outlands it runs on past their coast to the north and south: same vertex spacing)
+  const seaD = hd ? D + 900 + 2 * OUT_REACH : D + 900;
+  const oceanGeo = new THREE.PlaneGeometry(900, seaD, 90, Math.round((180 * seaD) / (D + 900))).rotateX(-Math.PI / 2);
   {
     const op = oceanGeo.attributes.position as THREE.BufferAttribute;
     // Metres out from the sheet's inland edge (10 m inland of the coast): the swell dies away in the shallows.
@@ -1260,5 +1281,5 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar, outlands };
 }
