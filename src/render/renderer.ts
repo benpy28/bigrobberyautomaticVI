@@ -31,6 +31,7 @@ import { magCapacity, npcReloadTime } from '../player/magazine';
 import { SPECS, type VehicleKind } from '../vehicle/specs';
 import { buildCity, CityView } from './cityMesh';
 import { lampHeads } from './streetHD';
+import type { WindInput } from './windLitter';
 import { PeopleRenderer, Pose, setWoundDarkLow, type PersonDraw } from './people';
 import { PeopleRendererHD, setWoundDarkHD } from './peopleHD';
 import { bindStreetLamps, RoomPicker } from './roomLight';
@@ -146,6 +147,8 @@ export class GameRenderer {
   private throwView = new ThrowView();
   private foliageView: FoliageView;
   private debrisView = new DebrisView();
+  /** What the blowing litter reads each frame (windLitter.ts), filled in place. */
+  private windInput: WindInput = { weather: 'clear', intensity: 0, wetness: 0, vehicles: [], peds: [], player: { x: 0, z: 0, vx: 0, vz: 0 } };
   private heli: THREE.Group;
   private heliRotor: THREE.Mesh;
   private heliTail: THREE.Mesh;
@@ -1882,6 +1885,19 @@ export class GameRenderer {
     // (after the stream: it sets its small parts' visibility, which a chunk out of sight overrides)
     this.cullInteriors();
     this.cityView.updateFar?.(this.camera);
+    if (this.cityView.updateWind) {
+      const pl = sim.playerVehicle ?? sim.player;
+      this.windInput.weather = w.kind;
+      this.windInput.intensity = w.intensity;
+      this.windInput.wetness = sim.weather.wetness;
+      this.windInput.vehicles = sim.vehicles;
+      this.windInput.peds = sim.peds;
+      this.windInput.player.x = pl.x;
+      this.windInput.player.z = pl.z;
+      this.windInput.player.vx = pl.vx;
+      this.windInput.player.vz = pl.vz;
+      this.cityView.updateWind(frameDt, this.elapsed, this.windInput);
+    }
     this.drawFallenProps();
     this.foliageView.update(sim.time);
     this.foliageView.cull(this.camera.position.x, this.camera.position.z);
