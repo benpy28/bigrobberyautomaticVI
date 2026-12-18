@@ -26,7 +26,12 @@ type Priv = { onVehicleDestroyed(v: unknown): void; lastPlayerHit: Map<number, n
 describe('deaths in blasts count', () => {
   it('a car you blew up: the people beside it and the driver in it are your killings, and bodies lie by the wreck', () => {
     const sim = quiet();
-    const car = sim.spawnVehicle('sedan', sim.player.x + 25, sim.player.z, 0);
+    let car = sim.spawnVehicle('sedan', sim.player.x + 25, sim.player.z, 0);
+    // (No passenger: NPC cars with id % 3 === 0 carry one, which would make it four.)
+    if (car.id % 3 === 0) {
+      sim.vehicles = sim.vehicles.filter((v) => v !== car);
+      car = sim.spawnVehicle('sedan', sim.player.x + 25, sim.player.z, 0);
+    }
     car.driver = 'npc';
     const a = sim.spawnPed(car.x + 2, car.z, 'civ');
     const b = sim.spawnPed(car.x - 2, car.z + 1, 'civ');

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Simulation } from '../src/game/simulation';
 import { emptyInput, InputFrame } from '../src/core/input';
 import { dist, forward, right } from '../src/core/math';
-import { findEnterable, JACK_MAX_SPEED } from '../src/core/stateMachine';
+import { findEnterable, JACK_DURATION, JACK_MAX_SPEED } from '../src/core/stateMachine';
 import { frontSeats, jackReaction, occupantHit, rageFor, RAGE_SNAP, seatWorld } from '../src/ai/drivers';
 import { createVehicle, speed } from '../src/vehicle/vehicle';
 import { weaponIndex, WEAPONS } from '../src/player/player';
@@ -114,6 +114,7 @@ describe('people inside cars', () => {
     expect(sim.mode.mode).toBe('entering');
     const j = (sim as unknown as { jack: { reaction: string } }).jack;
     j.reaction = 'comply';
+    sim.mode.timer = JACK_DURATION - DT; // (whatever the roll was: a plain pull)
     const before = sim.peds.length;
     // Mid-pull the driver is still in the seat and the car hasn't moved.
     run(sim, 0.4);
@@ -127,12 +128,14 @@ describe('people inside cars', () => {
 
   it('a driver who floors it gets away and throws you clear', () => {
     const sim = quiet();
-    const car = stoppedCar(sim);
+    // (A calm one: a hothead snaps at the bump and gets out to fight instead of driving off.)
+    const car = stoppedCar(sim, (t) => t < 0.4);
     const l = right(car.heading);
     sim.player.x = car.x - l.x * 2;
     sim.player.z = car.z - l.z * 2;
     sim.step({ ...emptyInput(), interact: true }, DT);
     (sim as unknown as { jack: { reaction: string } }).jack.reaction = 'floor';
+    sim.mode.timer = JACK_DURATION - DT;
     const z0 = car.z;
     run(sim, 2);
     expect(sim.mode.mode).toBe('onFoot');
@@ -149,7 +152,7 @@ describe('people inside cars', () => {
     sim.step({ ...emptyInput(), interact: true }, DT);
     const jack = (sim as unknown as { jack: { reaction: string } }).jack;
     jack.reaction = 'resist';
-    sim.mode.timer += 1.4;
+    sim.mode.timer = JACK_DURATION - DT + 1.4;
     run(sim, 1.2);
     expect(sim.mode.mode).toBe('entering'); // still struggling
     run(sim, 1.5);

@@ -759,6 +759,12 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
         brain.passFail = brain.edge ? 0 : passFail;
         // No way round just now: look again in a moment.
         brain.personT = brain.edge ? 0 : PERSON_PASS_AFTER - 0.75;
+        // Someone pinned against the bonnet (between us and a parked car, say) with no way round them:
+        // back off a little to let them out, rather than both wait there for good.
+        if (!brain.edge && (brain.personStill ?? 0) > PINNED_BACK_OFF && (px - v.x) ** 2 + (pz - v.z) ** 2 < (v.spec.length / 2 + 2.2) ** 2 && roomBehind(v, ctx, 4)) {
+          brain.reverse = 1.2 * (v.spec.mass > 4000 ? 1.6 : 1);
+          brain.personStill = 0;
+        }
       }
     } else brain.personT = 0;
   } else if (!edging) brain.personT = 0;
@@ -860,6 +866,9 @@ function driveTraffic(brain: TrafficBrain, v: VehicleState, ctx: AiContext, dt: 
   return input;
 }
 
+/** Waiting this long (s) on someone pinned at the bonnet with no way round: back off to let them out. */
+export const PINNED_BACK_OFF = 6;
+
 /** Speed (m/s) going round a fire. */
 export const HAZARD_PASS_SPEED = 5;
 /** How far ahead (m) fires are looked for. */
@@ -948,7 +957,9 @@ function clearOfLane(o: VehicleState, g: LaneGeometry, myLat: number, hw: number
   const lo = Math.min(myLat, 0);
   const hi = Math.max(myLat, 0);
   const gap = lat > hi ? lat - hi : lat < lo ? lo - lat : -1;
-  return gap > half + hw + 0.1;
+  // (Right at the edge counts: a bus in the middle of its lane clears a van parked at the kerb of
+  // a side street by inches, and judging that as in the way held one there for good.)
+  return gap >= half + hw;
 }
 
 /** Radius (m) of an ordinary car's line through a turn (longer vehicles: their own turning circle). */

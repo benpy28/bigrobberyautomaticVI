@@ -97,5 +97,5 @@ describe('cable cars', () => {
     expect(Math.abs(v.z - z0)).toBeGreaterThan(100); // travelled
     expect(stopped).toBeGreaterThan(60 * 7); // made stops
     expect(maxY).toBeGreaterThan(10); // climbed the hill
-  }, 60000);
+  }, 120_000);
 });

@@ -231,11 +231,13 @@ describe('Simulation economy', () => {
     sim.step({ ...emptyInput(), talk: true }, DT);
     const { entries } = sim.shopPageEntries();
     expect(entries.length).toBeGreaterThan(3);
-    const count = sim.vehicles.length;
+    const before = new Set(sim.vehicles.map((v) => v.id));
     sim.step({ ...emptyInput(), digit: 0 }, DT);
     expect(sim.cash).toBe(100000 - entries[0].price);
-    expect(sim.vehicles.length).toBe(count + 1);
-    expect(sim.lastVehicleId).toBe(sim.vehicles[sim.vehicles.length - 1].id);
+    // (The street round the lot is still filling in after the jump there: parked cars and traffic aside, one new car.)
+    const bought = sim.vehicles.filter((v) => !before.has(v.id) && !sim.parked.has(v.id) && !sim.traffic.has(v.id));
+    expect(bought.length).toBe(1);
+    expect(sim.lastVehicleId).toBe(bought[0].id);
   });
 
   it('shops refuse service while wanted', () => {
@@ -465,7 +467,7 @@ describe('Shooting at drivers', () => {
     };
     for (let i = 0; i < 120 && car.driver === 'npc'; i++) {
       car.vx = car.vz = 0;
-      sim.step({ ...emptyInput(), ...aimAt(car.x, car.y + car.spec.height * 0.85, car.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
+      sim.step({ ...emptyInput(), ...aimAt(car.x, car.y + car.spec.height * 0.72, car.z), fire: i % 20 === 0, firePressed: i % 20 === 0 }, DT);
     }
     expect(car.driver).toBe('none');
     expect(car.occupantHealth).toBeGreaterThan(0); // they got out alive

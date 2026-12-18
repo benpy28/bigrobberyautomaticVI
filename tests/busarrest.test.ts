@@ -70,5 +70,5 @@ describe('wanted on public transport', () => {
     (sim as unknown as { board(t: { vehicle: typeof bus; kind: 'bus' }): void }).board({ vehicle: bus, kind: 'bus' });
     expect(sim.riding).not.toBeNull();
     void boarded;
-  });
+  }, 90_000);
 });

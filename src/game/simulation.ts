@@ -101,6 +101,8 @@ import { lostSpeed, RAID_STARS, RAID_SWAT_STARS, searchAreaRadius, searchCentre,
 import { CABLE_CAR_ROAD } from '../world/terrainConstants';
 import { afterburnRate, AFTERBURN, burnRate, cabinBurn, FIRE_AVOID, FIRE_REACH, fireDistance, fireExposure, newFireSource, vehicleFire, vehicleHeat, WRECK_FLAMES, type FireSource } from '../vehicle/fire';
 import { DetectionSystem, EARSHOT, HEARING_RANGE, INTIMIDATE_RANGE, inViewCone, Report, WITNESS_FOV, WITNESS_RANGE } from '../systems/detection';
+import { NearIndex, PAIR } from '../core/nearIndex';
+import { CATCH_UP_TIME, JUMP_DIST, lifeTarget, PED_BASE, TRAFFIC_BASE } from '../world/streetLife';
 
 /** Seconds a pursuit carries on to where the suspect was heading after losing sight. */
 const HOT_PURSUIT = 6;
@@ -130,12 +132,22 @@ export const BOAT_CREW_ABOVE = 0.9;
 export const BLAST_BEHIND_WALL = 0.2;
 /** Through a floor or roof a blast only reaches someone this close (m), and then weakly. */
 export const BLAST_ADJACENT = 2;
-export const TRAFFIC_TARGET = 30;
-export const PED_TARGET = 72;
-export const TRAFFIC_SPAWN_MIN = 90;
+/** Base ambient budgets (x the hour, weather and district: streetLife.ts `lifeTarget`). */
+export const TRAFFIC_TARGET = TRAFFIC_BASE;
+export const PED_TARGET = PED_BASE;
+/** Traffic tops up in this ring round the player (out of view), people from PED_SPAWN_MIN to PED_SPAWN_MAX (a tight ring:
+ * the same crowd, and so the same cost, reads busier on the streets you can see). */
+export const TRAFFIC_SPAWN_MIN = 70;
+export const PED_SPAWN_MIN = 30;
+export const PED_SPAWN_MAX = 85;
 export const TRAFFIC_SPAWN_MAX = 210;
 export const TRAFFIC_DESPAWN = 250;
-export const PED_DESPAWN = 150;
+export const PED_DESPAWN = 105;
+/** A found body is cleared once you are this far off (m). */
+export const BODY_DESPAWN = 150;
+/** A traffic driver's look round it (m, square half-width): cars, then people (stepAi). */
+const NEAR_CARS = 170;
+const NEAR_PEOPLE = 80;
 /** Half-angle of the view cone (radians) used to keep spawning out of sight: wider than any lens, with margin. */
 export const VIEW_HALF_ANGLE = 1.15;
 /** People are small: past this they're not worth keeping in view. */
@@ -148,7 +160,7 @@ export const LANDING_REACH = 5;
 export const PARK_FILL = 125;
 export const PARK_DESPAWN = 170;
 /** Hard cap on parked cars (keeps the vehicle count and draw calls in budget). */
-export const PARK_MAX = 64;
+export const PARK_MAX = 100;
 const ALARM_CAMERA = -1;
 
 /** Key in `sim.bodies` for a body sitting in a vehicle (people's bodies use their ped id, never negative). */
@@ -425,6 +437,8 @@ export function pedRunOverDamage(speed: number): number {
 }
 /** A vehicle hitting someone faster than this (m/s, ~18 km/h) knocks them off their feet. */
 export const PED_KNOCKDOWN_SPEED = 5;
+/** An AI vehicle coming at someone slower than this (m/s, the part that touches them) only brushes them aside. */
+export const SIDE_BRUSH_SPEED = 2.5;
 
 /** Seconds a wounded driver of a (nearly) stopped car takes to get out. */
 export const BAIL_DELAY = 0.5;
@@ -630,6 +644,7 @@ export class Simulation {
   constructor(seed = 1337) {
     this.rng = new Rng(seed);
     this.parkRng = new Rng(seed ^ 0x9a4c);
+    this.popRng = new Rng(seed ^ 0x5f0b);
     this.weatherRng = new Rng(seed ^ 0x3e77);
     this.newsRng = new Rng(seed ^ 0x6e65);
     this.armyRng = new Rng(seed ^ 0x4a52);
@@ -739,6 +754,10 @@ export class Simulation {
     // Kerbside parking spots (~10k): worked out here, while the game loads, not in the first
     // second of play (it was a 30-50 ms step).
     this.curb = this.kerbSpots();
+    // The kerbs round the start filled now, behind the loading screen (after this, only out of view).
+    this.fillKerbs = true;
+    this.stepParking(0);
+    this.fillKerbs = false;
     this.contracts = new ContractRun(this);
     this.chop = new ChopRun(this, new Set(this.contracts.dens.map((d) => d.building)));
     this.pickpocket = new PickpocketRun(this);
@@ -3964,6 +3983,9 @@ export class Simulation {
     }
   }
 
+  /** Reused per-driver lists for stepAi (no allocation per car). */
+  private readonly nearCars: VehicleState[] = [];
+  private readonly nearPeds: PedState[] = [];
   private stepAi(ctx: AiContext, dt: number): void {
     // How long the suspect's car has been sitting still (on foot counts as stopped).
     this.playerStoppedFor = this.playerOnFoot || this.playerSpeed() < 1.5 ? this.playerStoppedFor + dt : 0;
@@ -3971,12 +3993,32 @@ export class Simulation {
     const intel = this.intel();
     this.inputs.clear();
     this.lap('police');
+    // Each driver looks at the cars and people round it, not the whole list (a car's furthest look,
+    // an overtake's oncoming check, is well inside NEAR_CARS): the same answers, a fraction of the work
+    // with the kerbs full (NEAR_PEOPLE likewise for the people checks: 25-40 m at most).
+    const allCars = ctx.vehicles;
+    const allPeds = ctx.peds;
+    // (Positions as of the start of the AI pass: a car moves centimetres while the others decide.)
+    this.carIndex.build(allCars);
+    this.pedIndex.build(allPeds);
+    const nearCars = this.nearCars;
+    const nearPeds = this.nearPeds;
     for (const [id, b] of this.traffic) {
       const v = this.vehicleById(id);
       if (!v || !v.alive || v.driver !== 'npc') continue;
       // Hotheads (and anyone already wound up) don't go round you: they stay and fume.
       b.fuming = this.temperOf(id) > 0.62 || (this.rage.get(id)?.mode ?? 'calm') !== 'calm';
-      let inp = stepTraffic(b, v, ctx, dt);
+      this.carIndex.near(v.x, v.z, NEAR_CARS, nearCars);
+      this.pedIndex.near(v.x, v.z, NEAR_PEOPLE, nearPeds);
+      ctx.vehicles = nearCars;
+      ctx.peds = nearPeds;
+      let inp: VehicleInput;
+      try {
+        inp = stepTraffic(b, v, ctx, dt);
+      } finally {
+        ctx.vehicles = allCars;
+        ctx.peds = allPeds;
+      }
       if (id === this.streetEvents.drunkCar) this.streetEvents.weave(v, inp);
       if (v.spec.kind === 'bus') this.busAtStops(v, inp, dt);
       // Pulled over with you aboard: stop right here and open up.
@@ -4579,14 +4621,26 @@ export class Simulation {
     }
   }
 
+  /** The vehicles sorted along x, rebuilt where needed in a step (stepImpacts, stepAi). */
+  private readonly carIndex = new NearIndex<VehicleState>();
+  private readonly pedIndex = new NearIndex<PedState>();
+  private readonly carPairs: number[] = [];
   private stepImpacts(dt: number): void {
     const pv = this.playerVehicle;
     const vs = this.vehicles;
-    for (let i = 0; i < vs.length; i++) {
-      for (let j = i + 1; j < vs.length; j++) {
+    // Only pairs within 7 m can touch: found by a sweep along x (NearIndex), met in the same order
+    // as the old double loop over every pair (200 cars with the kerbs full: 20k pairs a step).
+    this.carIndex.build(vs);
+    const pairs = this.carIndex.pairs(7, this.carPairs);
+    for (let k = 0; k < pairs.length; k++) {
+      {
+        const i = Math.floor(pairs[k] / PAIR);
+        const j = pairs[k] - i * PAIR;
         const a = vs[i];
         const b = vs[j];
-        if (dist2(a.x, a.z, b.x, b.z) > 49) continue;
+        if (!a || !b || dist2(a.x, a.z, b.x, b.z) > 49) continue;
+        // Two cars at rest (the parked kerbs: nose to tail 6.5 m apart) can't run into each other.
+        if (a.vx === 0 && a.vz === 0 && b.vx === 0 && b.vz === 0 && a.yawRate === 0 && b.yawRate === 0 && !a.airborne && !b.airborne) continue;
         const aAlive = a.alive;
         const bAlive = b.alive;
         // Who drove into whom: each car's speed towards the other, before the hit.
@@ -4639,6 +4693,19 @@ export class Simulation {
         if (dist2(p.x, p.z, v.x, v.z) > 16) continue;
         for (const c of collisionCircles(v)) {
           if (dist2(p.x, p.z, c.x, c.z) > (c.r + PED_RADIUS) ** 2) continue;
+          // Someone walking into the side of a car driving on (a truck pulling round the corner
+          // of a crossing): brushed aside, not run over. Judged by how fast that part of the car
+          // comes at them; the player's car keeps the plain speed rule.
+          if (v !== pv) {
+            const nx = p.x - c.x;
+            const nz = p.z - c.z;
+            const nd = Math.sqrt(nx * nx + nz * nz) || 1;
+            if (((v.vx - p.vx) * nx + (v.vz - p.vz) * nz) / nd < SIDE_BRUSH_SPEED) {
+              p.vx += (v.vx - p.vx) * 0.2 + (nx / nd) * 0.5;
+              p.vz += (v.vz - p.vz) * 0.2 + (nz / nd) * 0.5;
+              break;
+            }
+          }
           // One hit per person per second (it used to land every step they overlapped): a slow
           // nudge pushes them aside and hurts a little; a real hit sends them flying (down).
           const last = this.pedRunOverAt.get(p.id);
@@ -8288,6 +8355,14 @@ export class Simulation {
   }
   /** Own random stream so kerbside parking doesn't shift the rest of the city. */
   private readonly parkRng: Rng;
+  /** The ambient crowd and traffic (populate): their own stream, so their numbers never shift the main one. */
+  private readonly popRng: Rng;
+  /** Seconds left of the catch-up after a jump (streetLife.ts JUMP_DIST): top up every step. */
+  private refillT = 0;
+  /** A respawn just happened under the black: fill the new streets at the end of this step's population. */
+  private fillPending = false;
+  private lastPx = NaN;
+  private lastPz = NaN;
   private parkTimer = 0;
   private pumpBill = 0;
   private dryWarned = false;
@@ -8410,14 +8485,16 @@ export class Simulation {
    * go again once you're PARK_DESPAWN away and they're out of sight. A car taken from a spot leaves
    * it empty until you've left the area.
    */
+  /** fillAround: the kerbs fill at once, in view or not (behind a loading screen or the black). */
+  private fillKerbs = false;
   private stepParking(dt: number): void {
     this.parkTimer -= dt;
-    if (this.parkTimer > 0) return;
+    if (this.parkTimer > 0 && this.refillT <= 0) return;
     // Little and often: a few cars per quarter second (the step budget allows a handful of new vehicles per step).
     this.parkTimer = 0.25;
     this.curb ??= this.kerbSpots();
     const curb = this.curb;
-    const first = this.time < 1.5;
+    const first = this.fillKerbs;
     // (Deleting the entry being visited is safe while iterating a Map or Set.)
     for (const [si, id] of this.curbCar) {
       const v = this.vehicleById(id);
@@ -9543,7 +9620,12 @@ export class Simulation {
     this.spawnTimer -= dt;
     this.policeSpawnTimer -= dt;
     this.roadblockTimer -= dt;
-    if (this.spawnTimer <= 0) {
+    // A jump (teleport, the metro, a respawn): top the area up every step for a while, still out of view.
+    if (!(Math.abs(this.px - this.lastPx) < JUMP_DIST && Math.abs(this.pz - this.lastPz) < JUMP_DIST)) this.refillT = CATCH_UP_TIME;
+    this.lastPx = this.px;
+    this.lastPz = this.pz;
+    if (this.refillT > 0) this.refillT -= dt;
+    if (this.spawnTimer <= 0 || this.refillT > 0) {
       this.spawnTimer = 0.4;
       this.populate(false);
     }
@@ -9670,8 +9752,8 @@ export class Simulation {
       if (!p.alive) {
         const body = this.bodies.get(p.id);
         if (body && !body.found) return p.deadTime < 400; // lies there until someone finds it
-        if (p.deadTime >= 90 || d >= PED_DESPAWN) this.bodies.delete(p.id);
-        return p.deadTime < 90 && d < PED_DESPAWN;
+        if (p.deadTime >= 90 || d >= BODY_DESPAWN) this.bodies.delete(p.id);
+        return p.deadTime < 90 && d < BODY_DESPAWN;
       }
       // Someone in plain view isn't whisked away: they go once out of sight (or really far).
       if (d < PED_DESPAWN) return true;
@@ -9679,6 +9761,11 @@ export class Simulation {
       if (!keep) this.keptPeds.delete(p.id);
       return keep;
     });
+    // After a respawn (under the black, the old area gone): the new streets filled at once.
+    if (this.fillPending) {
+      this.fillPending = false;
+      this.fillAround();
+    }
   }
 
   /** Spawn one traffic car of a given kind at a valid spot out of view. Returns null if none found. */
@@ -9701,10 +9788,33 @@ export class Simulation {
     return null;
   }
 
-  /** Keep traffic and pedestrians topped up around the player. */
+  /**
+   * Keep traffic and pedestrians topped up around the player, to the hour's and the district's target
+   * (streetLife.ts). `initial` / `fill`: everything at once, in view or not (the start of the game, or
+   * behind the loading screen / the respawn's black: `fillAround`); otherwise a few at a time, out of view.
+   * Drawn from the population's own stream (`popRng`): the main stream never shifts with the crowd.
+   */
   populate(initial: boolean): void {
-    const trafficTarget = Math.round(TRAFFIC_TARGET * crowdFactor(this.hour, 'traffic', this.weather));
-    const pedTarget = Math.round(PED_TARGET * crowdFactor(this.hour, 'peds', this.weather));
+    const main = this.rng;
+    this.rng = this.popRng;
+    try {
+      this.populateFrom(initial);
+    } finally {
+      this.rng = main;
+    }
+  }
+
+  /** Ambient people on foot counted against the street target (not shop customers, clerks or gangs). */
+  streetCrowd(): number {
+    let n = 0;
+    for (const p of this.peds) if (p.role === 'civ' && p.alive && p.gang === undefined && p.id < EXTRA_CLERK_ID && !p.post) n++;
+    return n;
+  }
+
+  private populateFrom(initial: boolean): void {
+    const district = this.city.districtAt(this.px, this.pz).id;
+    const trafficTarget = lifeTarget('traffic', district, crowdFactor(this.hour, 'traffic', this.weather));
+    const pedTarget = lifeTarget('peds', district, crowdFactor(this.hour, 'peds', this.weather));
     let budget = initial ? trafficTarget : 2;
     const tRing = this.nodesNear('traffic', this.px, this.pz, 0, TRAFFIC_SPAWN_MAX + 80);
     for (let n = 0; n < (initial ? 600 : 40) && budget > 0 && this.traffic.size < trafficTarget && tRing.length; n++) {
@@ -9718,7 +9828,8 @@ export class Simulation {
       if (!initial && this.inView(pose.x, pose.z)) continue;
       const v = this.spawnVehicle(this.rng.pick(CIVILIAN_KINDS), pose.x, pose.z, pose.heading);
       v.driver = 'npc';
-      if (!initial) {
+      // Under way (not parked in the lane): the start of the game too, once the street's been filled.
+      if (!initial || this.fillKerbs) {
         const fwd = forward(v.heading);
         v.vx = fwd.x * 10;
         v.vz = fwd.z * 10;
@@ -9726,22 +9837,64 @@ export class Simulation {
       this.traffic.set(v.id, createTrafficBrain(v.id, a, b));
       budget--;
     }
-    // (The extra shops' clerks are indoors all over the city: they don't stand in for the street crowd.)
-    const civCount = () => this.peds.filter((p) => p.role === 'civ' && p.alive && p.gang === undefined && p.id < EXTRA_CLERK_ID).length;
+    // (The extra shops' clerks are indoors all over the city: they don't stand in for the street crowd;
+    // nor do the customers posted inside the shops.)
+    let crowd = this.streetCrowd();
     let pb = initial ? pedTarget : 3;
-    const pRing = this.nodesNear('peds', this.px, this.pz, initial ? 6 : 55, 130);
-    for (let n = 0; n < (initial ? 600 : 30) && pb > 0 && civCount() < pedTarget && pRing.length; n++) {
+    const rMin = initial ? 6 : PED_SPAWN_MIN;
+    const pRing = this.nodesNear('peds', this.px, this.pz, rMin, PED_SPAWN_MAX);
+    for (let n = 0; n < (initial ? 800 : 30) && pb > 0 && crowd < pedTarget && pRing.length; n++) {
       const id = pRing[this.rng.int(0, pRing.length - 1)];
       const node = this.city.peds.nodes[id];
-      const d = dist(node.x, node.z, this.px, this.pz);
-      if (d > 130 || d < (initial ? 6 : 55)) continue;
       if (!initial && this.inView(node.x, node.z)) continue;
-      const p = this.spawnPed(node.x + this.rng.range(-1, 1), node.z + this.rng.range(-1, 1));
+      // Spread along the pavement, not bunched on the corners.
       const nb = this.city.peds.neighbours(id);
+      const to = nb[this.rng.int(0, nb.length - 1)];
+      const tn = this.city.peds.nodes[to] ?? node;
+      const t = this.rng.range(0, 0.5);
+      const x = node.x + (tn.x - node.x) * t + this.rng.range(-0.8, 0.8);
+      const z = node.z + (tn.z - node.z) * t + this.rng.range(-0.8, 0.8);
+      const d = dist(x, z, this.px, this.pz);
+      if (d > PED_SPAWN_MAX || d < rMin) continue;
+      if (!initial && this.inView(x, z)) continue;
+      const p = this.spawnPed(x, z);
       p.from = id;
-      p.to = nb[this.rng.int(0, nb.length - 1)];
+      p.to = to;
       pb--;
+      crowd++;
     }
+  }
+
+  /**
+   * Fill the streets round the player at once, in view or not: only behind a loading screen or the
+   * respawn's black (main.ts after the load, `respawn`). Traffic and people to the target, the kerbs'
+   * parked cars, the shops' customers.
+   */
+  fillAround(): void {
+    // Unseen now: the ambient crowd, traffic and parked cars left far from here go first (a save that
+    // puts you across the city from where the game started), so they don't count against this street.
+    for (const v of [...this.vehicles]) {
+      const d = dist(v.x, v.z, this.px, this.pz);
+      if (v.id >= ACTIVITY_ID || v.id === this.mode.vehicleId || v.id === this.lastVehicleId || this.isOwnedCar(v.id)) continue;
+      if ((this.traffic.has(v.id) && !this.police.has(v.id) && d > TRAFFIC_DESPAWN) || (this.parked.has(v.id) && d > PARK_DESPAWN)) {
+        this.parked.delete(v.id);
+        this.keptCars.delete(v.id);
+        this.removeVehicle(v.id);
+      }
+    }
+    this.peds = this.peds.filter((p) => !(p.role === 'civ' && p.alive && !p.fixed && !p.post && p.gang === undefined && p.id < EXTRA_CLERK_ID && !this.detection.witnesses.has(p.id) && dist(p.x, p.z, this.px, this.pz) > PED_DESPAWN));
+    this.parkTimer = 0;
+    this.fillKerbs = true;
+    try {
+      this.populate(true);
+      this.stepParking(0);
+    } finally {
+      this.fillKerbs = false;
+    }
+    this.customerT = 0;
+    this.stepCustomers(0);
+    this.lastPx = this.px;
+    this.lastPz = this.pz;
   }
 
   /** Junctions (or pedestrian corners) within a ring around a point: random picks only from these on a big map. */
@@ -10364,6 +10517,8 @@ export class Simulation {
     for (const u of this.police.values()) if (u.mode !== 'patrol') u.mode = 'leave';
     this.peds = this.peds.filter((p) => p.role !== 'cop');
     this.bus.emit('wantedChanged', { stars: 0, previous: 0 });
+    // The hospital / station street filled behind the black (stepPopulation, once the old area's gone).
+    this.fillPending = true;
   }
 
   /** Short descriptive state for the HUD's detection panel. */

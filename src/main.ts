@@ -530,6 +530,9 @@ if (wq === 'rain' || wq === 'fog' || wq === 'clear') {
   sim.weather.wetness = wq === 'rain' ? 1 : 0;
   sim.weather.timer = 600;
 }
+// The streets round the start filled for this hour and weather (people, traffic, the kerbs) while the
+// loading screen is still up, so the first frame isn't an empty street (spawning is out of view after this).
+sim.fillAround();
 sim.bus.on('slept', () => save());
 sim.bus.on('arcade', () => phone.openApp('arcade'));
 

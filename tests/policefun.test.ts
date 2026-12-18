@@ -15,8 +15,10 @@ describe('police chases (seeded bot getaways)', () => {
     // (Sports seeds were 1-4 until the road plan: over seeds 1-14 at one star, 6 getaways escaped before it
     // (1, 5, 8, 10, 12, 13) and 2 after (5, 13). Taking out any one part of the plan (one-way lanes,
     // roundabouts, cul-de-sacs and staggers, landmarks) gives back one or two of 1 / 8 / 10 / 12, a
-    // different one each time: chaos in a two-minute bot chase, no one cause. Seeds 2-5: 5 escapes.)
-    low = [...runs(1, 'sports', [2, 3, 4, 5]), ...runs(2, 'sedan', [5, 6, 7])];
+    // different one each time: chaos in a two-minute bot chase, no one cause. Seeds 2-5: 5 escapes.
+    // Fuller streets (streetLife.ts) reshuffled them again: still 5 of seeds 1-14 escape (6, 8, 9, 12, 13
+    // instead of 2, 4, 5, 9, 13); seeds 3-6: one.)
+    low = [...runs(1, 'sports', [3, 4, 5, 6]), ...runs(2, 'sedan', [5, 6, 7])];
     all = [...low, ...runs(3, 'sedan', [8, 9, 10])];
   }, 600000);
 

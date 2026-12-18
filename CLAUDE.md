@@ -1106,7 +1106,8 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 - Kerbside parking (`curbSpots` in `src/vehicle/fuel.ts`, `sim.stepParking`): both kerbs of every side street are
   lined with parked cars that suit the district (villas: luxury cars; docks: pickups, vans, dented beaters), avenues
   only mid-block and sparsely, never by junctions, crosswalks, bus stops, hydrants, doors, drives or the street in
-  front of a police station. Cars fill in up to 125 m from you, only where you can't see them (`sim.inView`), and go
+  front of a police station. Mostly full (`CURB_FILL`: ~3 in 4 side-street spots; villas and warehouses fewer; at most
+  `PARK_MAX` 100). Cars fill in up to 125 m from you, only where you can't see them (`sim.inView`), and go
   past 170 m once out of sight; the same kerb fills the same way every visit (own `parkRng`, so parking never shifts the main stream). A parked car is rarely
   more than ~25 m away on a side street, ~45 m on an avenue (`tests/fuel.test.ts`). No keys: hot-wire them.
 
@@ -1213,7 +1214,21 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
 - No pop-in: ambient cars, parked cars and people spawn only where the camera can't see (`sim.inView`:
   view cone from `cameraYaw` + a roof-height march for buildings in the way) and stay while in plain view
   until out of sight or past `sim.drawDistance` (set by main.ts from the graphics setting; people 250 m).
-  Budgets unchanged. `tests/popin.test.ts` checks a long drive.
+  `tests/popin.test.ts` checks a long drive.
+- Street life (`src/world/streetLife.ts`, `tests/streetLife.test.ts`): the ambient targets are `PED_BASE` people
+  (spawned 30-85 m out, gone past 105 m unseen) and `TRAFFIC_BASE` cars (70-210 m, gone past 250 m) x the hour /
+  weather (`crowdFactor`) x the district you're in (`DISTRICT_LIFE`: Financial District, the Wharf, Lantern Row busy;
+  Palm Crest, Dogpatch quiet); shop customers don't count against the street crowd (`sim.streetCrowd()`). Drawn
+  from their own stream (`popRng`): the crowd never shifts the main one. A jump of over `JUMP_DIST` in a step
+  (teleport, the metro) tops up every step for `CATCH_UP_TIME` s, still out of view. `sim.fillAround()` fills the
+  streets at once in view or not, only behind a cover: main.ts after the load (and the constructor fills the kerbs),
+  the respawn under its black (`fillPending`). Debug teleports: call it after moving the player. Measure:
+  `LIFE=1 npx vitest run tests/streetlife.measure.test.ts --silent=false` (people within 60 m, moving cars within
+  120 m, parked within 60 m). Traffic AI looks only at the cars within 170 m / people within 80 m of each driver
+  (`NearIndex`, `src/core/nearIndex.ts`, also the 7 m pair sweep in `stepImpacts`), so fuller streets cost less.
+  Fuller streets met two old gaps: someone walking into the side of an AI car that's pulling away is brushed aside, not
+  run over (judged by how fast the touching part comes at them, `SIDE_BRUSH_SPEED`; your car keeps the plain rule),
+  and a parked car exactly at the edge of the lane strip is clear (`clearOfLane`: a bus beside a kerbside van).
 
 ## The army
 

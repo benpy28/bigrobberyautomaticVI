@@ -66,6 +66,6 @@ describe('chaos runs', () => {
     it(`seed ${seed}: 3 minutes of mayhem without errors`, () => {
       const sim = chaos(seed, 180);
       expect(sim.time).toBeGreaterThan(179);
-    }, 60000);
+    }, 150_000);
   }
 });

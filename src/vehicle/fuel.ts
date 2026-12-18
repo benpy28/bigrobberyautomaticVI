@@ -77,9 +77,18 @@ export const AVENUE_FILL = 0.5;
 
 /**
  * How full the kerbs are, by district (the rest of the spots stay empty).
- * Tight old neighbourhoods are packed; villas have drives and garages.
+ * Mostly full in the daytime city (three cars in four on a side street); tight old neighbourhoods
+ * are packed; the warehouses' kerbs have loading bays; villas have drives and garages.
  */
 export const CURB_FILL: Record<DistrictId, number> = {
+  heights: 0.82, coral: 0.78, lantern: 0.8, canals: 0.76, westgate: 0.78, downtown: 0.72, harbor: 0.62, strip: 0.68, palmcrest: 0.5,
+};
+
+/**
+ * Avenues park sparsely (they carry the buses, the chases and anyone going round someone in the road):
+ * this share of the spots, x AVENUE_FILL. (The side streets filled up; the avenues stayed as they were.)
+ */
+export const AVENUE_CURB_FILL: Record<DistrictId, number> = {
   heights: 0.62, coral: 0.58, lantern: 0.58, canals: 0.58, westgate: 0.56, downtown: 0.52, harbor: 0.52, strip: 0.52, palmcrest: 0.55,
 };
 
@@ -154,7 +163,7 @@ export function curbSpots(city: City, avoid: { x: number; z: number; r?: number 
   const spot = (x: number, z: number, heading: number, alongX: boolean, avenue: boolean): CurbSpot | null => {
     if (!clear(x, z, alongX)) return null;
     const district = city.districtAt(x, z).id;
-    const fill = CURB_FILL[district] * (avenue ? AVENUE_FILL : 1);
+    const fill = avenue ? AVENUE_CURB_FILL[district] * AVENUE_FILL : CURB_FILL[district];
     const taken = hash01(Math.round(x * 4), Math.round(z * 4), city.seed) < fill;
     return { x, z, heading, district, taken };
   };

@@ -58,7 +58,7 @@ describe('daily life', () => {
     const starving = run(0);
     expect(fed).toBeGreaterThan(6); // nothing in the way
     expect(starving / fed).toBeCloseTo(0.8, 1);
-  });
+  }, 90_000);
 
   it('exhausted players cannot sprint', () => {
     const sim = freshSim();

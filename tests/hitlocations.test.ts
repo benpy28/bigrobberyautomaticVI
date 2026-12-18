@@ -100,6 +100,8 @@ describe('arms and legs', () => {
       for (let i = 0; i < 60 * 8 && p.alive; i++) {
         p.x = sim.player.x;
         p.z = sim.player.z + 7;
+        // (Standing: one who cowers drops under the arm-height aim.)
+        if ((p.mode as string) === 'cower') p.mode = 'flee';
         const f = i % 20 === 0;
         if (f) shots++;
         // Leg height, then arm height (aimed off the centre line onto the arm).

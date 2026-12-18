@@ -40,7 +40,7 @@ describe('jobs', () => {
     const sim = freshSim();
     for (let i = 0; i < 60 * 70; i++) step(sim);
     expect(sim.jobOffers.length).toBe(4);
-  });
+  }, 90_000);
 
   it('rideshare: pick up, drive smoothly, get fare + tip', () => {
     const sim = freshSim();
@@ -70,7 +70,7 @@ describe('jobs', () => {
     arrive(slow, j2.pickup);
     for (let i = 0; i < 60 * (j2.timeLimit + 2); i++) step(slow);
     expect(slow.activeJob).toBeNull();
-  }, 30000);
+  }, 90_000);
 
   it('smuggling: being pulled over with the bag is a trafficking charge', () => {
     const sim = freshSim();

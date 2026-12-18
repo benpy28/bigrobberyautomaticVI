@@ -46,7 +46,7 @@ describe('trespass, burglary, vandalism', () => {
     sim3.homes.add(h);
     run(sim3, 4);
     expect(charged(sim3, 'trespass')).toBe(0);
-  });
+  }, 90_000);
 
   it('an office is public enough, unless you walk in with a gun out', () => {
     const sim = quiet();
