@@ -30,6 +30,7 @@ import { wallColor } from './wallColor';
 import { forward, right } from '../core/math';
 import { BOX, bladeSignMaterial, chainLinkMaterial, CONE, CYL, glow, mat, nightGlow, posterMaterial, textTexture } from './materials';
 import { buildStreetHD } from './streetHD';
+import type { WindInput, WindLitter } from './windLitter';
 import { quayMaterial, waterMaterial } from './water';
 import { buildInteriorsHD } from './interiorsHD';
 import { planned, worldRect } from './roomZones';
@@ -68,6 +69,10 @@ export interface CityView {
   camRelief: CamSolid[];
   /** Ultra: pick the street detail levels and refill the shared far chunks (once per frame, before rendering). */
   updateFar?: (camera: THREE.Camera) => void;
+  /** Ultra / desktop High: the wind, loose litter blowing about (windLitter.ts), once per frame. */
+  updateWind?: (dt: number, elapsed: number, input: WindInput) => void;
+  /** Ultra / desktop High: litter counts and the blowing pool (dev). */
+  litter?: { counts: Record<string, number>; wind: WindLitter };
   /**
    * Ultra / desktop High: the land past the city edge (outlands.ts). `ring()` makes Ultra's skyline ring
    * (the renderer adds it and calls `update` once a frame).
@@ -1319,5 +1324,5 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar, outlands, camRelief: (detail?.userData.camRelief as CamSolid[] | undefined) ?? [] };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar, updateWind: street?.updateWind, litter: street?.litter, outlands, camRelief: (detail?.userData.camRelief as CamSolid[] | undefined) ?? [] };
 }

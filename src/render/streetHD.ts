@@ -21,6 +21,8 @@ import type { PropInstance } from './cityMesh';
 import { NEAR_SHADOW_LAYER } from './cityShadow';
 import { dressingTreeSpots } from './streetDressing';
 import { buildStreetClutter } from './streetClutter';
+import { buildStreetLitter } from './streetLitter';
+import { WindLitter, type WindInput } from './windLitter';
 import { BARK_DATE, BARK_LINDEN, BARK_MAPLE, BARK_PLANE, BARK_QUEEN, barkMaterial } from './bark';
 
 type V3 = THREE.Vector3;
@@ -238,10 +240,19 @@ export const BOXG = new THREE.BoxGeometry(1, 1, 1);
 // ---------------------------------------------------------------------------
 // Materials
 
+/**
+ * The renderer's wind, shared with the street trees' sway (windLitter.ts drives it): `amp` 1 = the old
+ * fixed sway, `dir` the way it blows (XZ). `HARD_WET` = street wetness: the hard material's low parts
+ * (litter, the foot of bins and boxes) darken and turn glossy in the wet.
+ */
+export const WIND_U = { amp: { value: 1 }, dir: { value: new THREE.Vector2(-0.857, 0.514) } };
+export const HARD_WET = { value: 0 };
+
 /** Hard-surface material: colour, roughness and metalness come from the vertices; instance colour only where aTint says. */
 export function hardMaterial(): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1 });
   m.onBeforeCompile = (sh) => {
+    sh.uniforms.uHardWet = HARD_WET;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec2 aRM;\nattribute float aTint;\nvarying vec2 vRM;\nvarying vec3 vGrimePos;\nvarying float vLocalY;')
       .replace(
@@ -266,6 +277,7 @@ export function hardMaterial(): THREE.MeshStandardMaterial {
         varying vec2 vRM;
         varying vec3 vGrimePos;
         varying float vLocalY;
+        uniform float uHardWet;
         float gHash(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
         float gNoise(vec3 p) {
           vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -283,9 +295,12 @@ export function hardMaterial(): THREE.MeshStandardMaterial {
         diffuseColor.rgb *= 1.0 - splash * 0.38 - (streak - 0.5) * 0.12;
         float rust = smoothstep(0.66, 0.86, gNoise(vGrimePos * 4.1 + 17.0) * 0.7 + gn * 0.3 + splash * 0.25) * smoothstep(0.15, 0.4, vRM.y);
         vec3 rustCol = mix(vec3(0.20, 0.09, 0.035), vec3(0.42, 0.20, 0.07), gNoise(vGrimePos * 23.0));
-        diffuseColor.rgb = mix(diffuseColor.rgb, rustCol, rust * 0.85);`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, rustCol, rust * 0.85);
+        // Wet street: things lying in it (litter, leaves, the feet of bins) soak dark and glossy.
+        float wetLow = uHardWet * (1.0 - smoothstep(0.03, 0.3, vLocalY));
+        diffuseColor.rgb *= 1.0 - wetLow * 0.4;`,
       )
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = max(mix(vRM.x, 0.9, max(rust, splash * 0.5)), 0.15);')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = max(mix(mix(vRM.x, 0.9, max(rust, splash * 0.5)), 0.16, wetLow * 0.85), 0.15);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vRM.y * 0.55 * (1.0 - rust); // the city sky light is dim: full metals read black');
   };
   m.customProgramCacheKey = () => 'streetHD-hard';
@@ -307,8 +322,10 @@ function foliageMaterial(map: THREE.Texture, uTime: { value: number }, key: stri
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uTime;
     sh.uniforms.uPass = uPass;
+    sh.uniforms.uWindAmp = WIND_U.amp;
+    sh.uniforms.uWindDir = WIND_U.dir;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWindAmp;\nuniform vec2 uWindDir;')
       .replace(
         '#include <begin_vertex>',
         `vec3 transformed = vec3(position);
@@ -319,9 +336,12 @@ function foliageMaterial(map: THREE.Texture, uTime: { value: number }, key: stri
         float ph = ip.x * 0.13 + ip.z * 0.17;
         float wgt = length(position.xz) * 0.035 + max(position.y - 2.5, 0.0) * 0.012;
         float sway = sin(uTime * 1.1 + ph) * 0.6 + sin(uTime * 2.37 + ph * 1.7) * 0.25;
-        transformed.x += sway * wgt;
-        transformed.z += sin(uTime * 0.83 + ph * 1.3) * wgt * 0.6;
-        transformed += normal * sin(uTime * 6.5 + dot(position, vec3(3.1, 2.3, 1.7))) * 0.025 * min(wgt * 8.0, 1.0);`,
+        // The renderer's wind (windLitter.ts): a lean downwind and the sway along it, scaled by its strength.
+        vec2 wd = uWindDir;
+        vec2 wc = vec2(-wd.y, wd.x);
+        vec2 sw = wd * (sway + 0.35 * (uWindAmp - 0.6)) + wc * sin(uTime * 0.83 + ph * 1.3) * 0.6;
+        transformed.xz += sw * wgt * uWindAmp;
+        transformed += normal * sin(uTime * 6.5 + dot(position, vec3(3.1, 2.3, 1.7))) * 0.025 * min(wgt * 8.0, 1.0) * (0.5 + 0.5 * uWindAmp);`,
       );
     sh.fragmentShader = sh.fragmentShader
       // Leaf cards carry rounded crown normals: don't flip them for the back face.
@@ -1655,6 +1675,10 @@ export interface StreetHD {
   poolMat: THREE.MeshBasicMaterial;
   /** Once per frame before rendering: street cell levels and the shared far chunks (FarPacker). */
   updateFar(camera: THREE.Camera): void;
+  /** Once per frame: the wind, the loose leaves and paper blowing about, the shared wind / wet uniforms. */
+  updateWind(dt: number, elapsed: number, input: WindInput): void;
+  /** Static litter and the pool blowing about (dev: `game.view.cityView.litter`). */
+  litter: { counts: Record<string, number>; wind: WindLitter };
 }
 
 const LENS_HUE = { red: [1, 0.1, 0.06], amber: [1, 0.55, 0.06], green: [0.1, 1, 0.55] } as const;
@@ -1947,6 +1971,11 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
 
   // The lived-in layer: rubbish, bins, bikes, posters, scaffolding, road works, pigeons, lanterns.
   group.add(buildStreetClutter(city, { hard, uNight, registry, far }));
+  // Loose litter and leaves (static, gathered round the camera) and the ones blowing about.
+  const looseLitter = buildStreetLitter(city, hard);
+  group.add(looseLitter.group);
+  const windLitter = new WindLitter(city, hard);
+  group.add(windLitter.mesh);
   far.finish();
   group.add(far.group);
 
@@ -1958,7 +1987,18 @@ export function buildStreetHD(city: City, registry: Map<number, PropInstance[]>,
     const k = THREE.MathUtils.smoothstep(uNight.value, 0.15, 0.6);
     lampLensMat.color.copy(dayLens).lerp(nightLens, k);
   };
-  return { group, trafficLens, slots, poolMat, updateFar: (camera) => far.update(camera) };
+  return {
+    group,
+    trafficLens,
+    slots,
+    poolMat,
+    updateFar: (camera) => {
+      far.update(camera);
+      looseLitter.update(camera);
+    },
+    updateWind: (dt, elapsed, input) => windLitter.update(dt, elapsed, input),
+    litter: { counts: looseLitter.counts, wind: windLitter },
+  };
 }
 
 

@@ -168,6 +168,16 @@ frame (`nearBuild.sliceMs`, `mergeBudgetUsed`, shared with the far templates; th
 60 ms a frame during the load's settle frames); shared copies no car uses are dropped past `nearBuild.cacheBytes`
 (128 MB, refcounted). Load compiles only `nearProbeMeshes` (other slots use the cars' own programs). Merged meshes are
 named `lod-part` (skipped by the lamp rig and hole targets). Dev: `game.view.mergeNear`.
+Litter and wind (Ultra and desktop High, renderer only; pure rules in `litterRules.ts`, `tests/litter.test.ts`):
+`streetLitter.ts` places leaf drifts in the gutters / against kerbs and walls (more under and downwind of trees,
+`PREVAILING`), leaf scatters (parks: leaves, no rubbish), rubbish (paper, receipts, a cup, a can, a packet, a glove)
+and cigarette ends by doors, bins, benches and bus stops, by district (`LITTER_DENSITY`), by hashes, only the gutter
+strip of a road (`gutterWeight`); 6 InstancedMeshes in streetHD's hard material (no new program, no shadow casting)
+refilled from 32 m cells when the camera changes cell. `windLitter.ts`: a pool of 40 leaves / paper / bags round the
+player (`stepLitter`: skitter, gust hops, pile up at walls and kerbs, a little vortex now and then, car slipstream,
+people scuff them; wet: stuck) in one more InstancedMesh; it drives `WIND_U` (the street trees' sway) and `HARD_WET`
+(the hard material's low parts darken and gloss on a wet street) from `windAt` (gusts by noise; rain / waterfront
+windier, fog calm). Dev: `game.view.cityView.litter`.
 Interiors (`interiorsHD.ts`) stream per 96 m chunk: `stream()` once a frame from the renderer, 3 ms a frame (8 when a chunk
 within 70 m is missing), ranked by distance to the camera's path over the next 3 s (`streamPlan.ts`, tested); a dropped
 chunk keeps its parts as typed arrays (24 kept) so coming back only re-creates the instanced meshes.
