@@ -21,7 +21,7 @@ import { danceYaw, poleOrbit } from './clubDance';
 import { tipsySway } from '../systems/club';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { easeLift, gridHeight, groundLiftNeeded } from '../core/cameraGround';
-import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
+import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius, withCameraExtras, type SolidQuery } from '../core/cameraClear';
 import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { doorShown, newDoor, stepDoor } from './carDoor';
 import type { DoorState } from './carDoor';
@@ -508,6 +508,7 @@ export class GameRenderer {
     // (safe mode: none, the counters, shelves and machines stay)
     const dress = opts.safe && !SAFE_MODE.dressing ? 'none' : this.low || budget.name === 'phone' ? 'block' : 'parts';
     this.cityView = buildCity(sim.city, cityHD, budget, !this.low && !cityHD, dress);
+    this.camWorld = withCameraExtras(sim.city.grid, this.cityView.camRelief);
     // Ultra sees past the outlands' far edge: a ring just inside the far plane carries their skyline.
     if (this.ultra && this.cityView.outlands) {
       this.outlandRing = this.cityView.outlands.ring();
@@ -1484,9 +1485,12 @@ export class GameRenderer {
    */
   private boom(px: number, py: number, pz: number, dx: number, dy: number, dz: number, len: number): number {
     const r = this.probeRadius();
-    const clear = cameraClearDistance(this.sim.city.grid, { x: px, y: py, z: pz }, { x: px + dx * len, y: py + dy * len, z: pz + dz * len }, r);
+    const clear = cameraClearDistance(this.camWorld, { x: px, y: py, z: pz }, { x: px + dx * len, y: py + dy * len, z: pz + dz * len }, r);
     return Math.max(0.2, clear);
   }
+
+  /** What the camera keeps clear of: the simulation's solids plus the modelled relief (cityView.camRelief). */
+  private camWorld!: SolidQuery;
 
   /** Camera collision probe radius: the near plane's corners at the widest the fov gets, plus a margin. */
   private probeRadius(): number {
@@ -1605,7 +1609,7 @@ export class GameRenderer {
       const pp = this.playerPose();
       // Over the shoulder, but not into the wall you're standing against.
       const head = { x: pp[0], y: pp[1] + 1.6, z: pp[2] };
-      shoulder = Math.min(shoulder, cameraClearDistance(this.sim.city.grid, head, { x: pp[0] + r.x * shoulder, y: head.y, z: pp[2] + r.z * shoulder }, this.probeRadius()));
+      shoulder = Math.min(shoulder, cameraClearDistance(this.camWorld, head, { x: pp[0] + r.x * shoulder, y: head.y, z: pp[2] + r.z * shoulder }, this.probeRadius()));
       pivot = this.pivotV.set(pp[0] + r.x * shoulder, pp[1] + 1.6, pp[2] + r.z * shoulder);
       dist = 4.4 - this.aimBlend * (this.zoom() > 2 ? 3.6 : 2.2);
       fov = fov0 / (1 + this.aimBlend * (this.zoom() - 1));

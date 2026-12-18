@@ -113,9 +113,9 @@ class Batch {
   get size(): number {
     return this.m.length;
   }
-  add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0): void {
+  add(x: number, y: number, z: number, sx: number, sy: number, sz: number, color: number, ry = 0, rx = 0, rz = 0): void {
     this.tmp.position.set(x, y, z);
-    this.tmp.rotation.set(rx, ry, 0, 'YXZ');
+    this.tmp.rotation.set(rx, ry, rz, 'YXZ');
     this.tmp.scale.set(sx, sy, sz);
     this.tmp.updateMatrix();
     this.m.push(this.tmp.matrix.clone());
@@ -275,6 +275,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   const cyls = new Batch();
   const balls = new Batch();
   const vaults = new Batch();
+  /** Night-only glow behind sign letters (a halo after dark; by day just the dark gap behind them). */
+  const halos = new Batch();
   for (const [bi, b] of city.buildings.entries()) {
     const bcol = fx ? wallColor(b, bi) : b.color;
     const d = b.door;
@@ -327,7 +329,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
           for (let k = -1; k <= 1; k++) (fx ? cyls : cones).add(cx + r.x * k * 0.25, top + 2.2, cz2 + r.z * k * 0.25, fx ? 0.1 : 0.18, 0.4, fx ? 0.1 : 0.18, 0xa0522d);
         }
         boxes.add(d.x + f.x * 0.8, b.base + 0.2, d.z + f.z * 0.8, 1.6, 0.4, 1.4, 0xd6cfc0, d.facing);
-        for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.2 + r.x * sgn * 1.8, b.base + 0.5, d.z + f.z * 1.2 + r.z * sgn * 1.8, 1.8, 1.0, 0.05, 0x111111, d.facing);
+        // Area railings (Ultra / High: real iron railings, buildingDetail.ts).
+        if (!fx) for (const sgn of [-1, 1]) boxes.add(d.x + f.x * 1.2 + r.x * sgn * 1.8, b.base + 0.5, d.z + f.z * 1.2 + r.z * sgn * 1.8, 1.8, 1.0, 0.05, 0x111111, d.facing);
         break;
       }
       case 'mansion': {
@@ -350,9 +353,13 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         // The Westgate clock tower: a tall stone shaft, four lit clock faces and a spire.
         const s = Math.min(fw, fd) * 0.7;
         boxes.add(bx, top + 9, bz, s, 18, s, 0xd8ccb0);
+        // (Ultra / High: quoins, courses, a cornice, louvred belfry openings and real dials on the faces)
+        if (fx) towerDress(boxes, bx, bz, 0, s, top, top + 18, 0xe6dcc4, top + 6.2, 3.2, [top + 13 - s * 0.35, top + 13 + s * 0.35]);
         for (let k = 0; k < 4; k++) {
           const a = (k * Math.PI) / 2;
-          (fx ? faces : glows).add(bx + Math.sin(a) * (s / 2 + 0.05), top + 13, bz + Math.cos(a) * (s / 2 + 0.05), s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
+          const c = { x: bx + Math.sin(a) * (s / 2 + 0.05), y: top + 13, z: bz + Math.cos(a) * (s / 2 + 0.05) };
+          (fx ? faces : glows).add(c.x, c.y, c.z, s * 0.7, s * 0.7, 0.08, 0xfff4d6, a);
+          if (fx) clockDial(boxes, c, a, s * 0.7);
         }
         if (!fx) cones.add(bx, top + 25, bz, s * 0.9, 14, s * 0.9, 0x3b4a5a, Math.PI / 4);
         break;
@@ -390,7 +397,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
         break;
       }
       case 'warehouse': {
-        boxes.add(d.x + f.x * 0.1 + r.x * fw * 0.25, b.base + 2.2, d.z + f.z * 0.1 + r.z * fw * 0.25, Math.min(5, fw * 0.35), 4.2, 0.15, 0x5a5f66, d.facing);
+        // The loading door. (Ultra / High: modelled in buildingDetail.ts: a roller door in its channels, housing, bollards.)
+        if (!fx) boxes.add(d.x + f.x * 0.1 + r.x * fw * 0.25, b.base + 2.2, d.z + f.z * 0.1 + r.z * fw * 0.25, Math.min(5, fw * 0.35), 4.2, 0.15, 0x5a5f66, d.facing);
         // Ridge-and-furrow factory roof: three gables side by side across the depth, ridges along the street
         // front, each with a strip of roof glazing on its back slope. (The prism's ridge runs along its local
         // z, which ry = facing + 90 deg turns along the facade, so z is the facade's width and x one bay's
@@ -430,7 +438,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
       case 'mall':
       case 'hospital':
         // (Ultra / High: the pediments are roofsHD.ts's; the civic prisms go to a batch that is dropped)
-        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top }, { roofs: fx ? new Batch() : roofs, boxes, glows, cones, cyls, balls, vaults, faces: fx ? faces : glows });
+        civic(b.style, { b, bcol, f, r, bx, bz, bw, bd, fw, fd, top, hd: !!fx }, { roofs: fx ? new Batch() : roofs, boxes, glows, cones, cyls, balls, vaults, faces: fx ? faces : glows, halos });
         break;
       default:
         break;
@@ -471,6 +479,8 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   if (vaults.size > 0) group.add(vaults.build(vaultGeometry(), std));
   group.add(cones.build(new THREE.ConeGeometry(0.72, 1, 4, 1).translate(0, 0, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 })));
   group.add(glows.build(BOX, fx ? nightGlow(fx.uNight, 0.05, 1) : new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), false));
+  // (same program as the glows: the day / night levels are uniforms)
+  if (fx && halos.size > 0) group.add(halos.build(BOX, nightGlow(fx.uNight, 0, 1.2), false));
   // Ultra: villa pools are real (rippled, reflective) water.
   if (fx) group.add(bays.build(BOX, bayWindowMaterial(fx.uNight), false));
   if (fx) group.add(faces.build(BOX, litFromInside(fx.uNight, 0.0, 1.5, 0.5), false));
@@ -478,7 +488,7 @@ export function dressBuildings(city: City, fx?: LandmarkFx): THREE.Group {
   return group;
 }
 
-type Batches = { roofs: Batch; boxes: Batch; glows: Batch; cones: Batch; cyls: Batch; balls: Batch; vaults: Batch; faces: Batch };
+type Batches = { roofs: Batch; boxes: Batch; glows: Batch; cones: Batch; cyls: Batch; balls: Batch; vaults: Batch; faces: Batch; halos: Batch };
 interface CivicSite {
   b: City['buildings'][number];
   bcol: number;
@@ -493,6 +503,187 @@ interface CivicSite {
   fw: number;
   fd: number;
   top: number;
+  /** Ultra / desktop High: name boards are built as signs (panel, frame, standing letters), not a flat glow. */
+  hd: boolean;
+}
+
+/**
+ * Ultra / High: a clock's dial over its lit face (centre `c`, facing `a`, `size` square): a gilt bezel, twelve
+ * hour marks (the quarters longer) and two hands at ten past ten. Boxes in the plain batch: no new program.
+ */
+function clockDial(boxes: Batch, c: { x: number; y: number; z: number }, a: number, size: number): void {
+  const ax = Math.cos(a);
+  const az = -Math.sin(a);
+  const nx = Math.sin(a);
+  const nz = Math.cos(a);
+  const at = (u: number, o: number) => ({ x: c.x + ax * u + nx * o, z: c.z + az * u + nz * o });
+  const R = size / 2;
+  const gilt = 0xb3924a;
+  const ink = 0x1d1f22;
+  for (const sg of [-1, 1]) {
+    const p = at(0, 0.05);
+    boxes.add(p.x, c.y + sg * (R + 0.07), p.z, size + 0.28, 0.14, 0.12, gilt, a);
+    const q = at(sg * (R + 0.07), 0.05);
+    boxes.add(q.x, c.y, q.z, 0.14, size + 0.28, 0.12, gilt, a);
+  }
+  for (let k = 0; k < 12; k++) {
+    const ang = (k * Math.PI) / 6;
+    const len = k % 3 === 0 ? R * 0.18 : R * 0.1;
+    const rr = R * 0.84 - len / 2;
+    const p = at(Math.sin(ang) * rr, 0.06);
+    boxes.add(p.x, c.y + Math.cos(ang) * rr, p.z, R * (k % 3 === 0 ? 0.06 : 0.035), len, 0.03, ink, a, 0, -ang);
+  }
+  const hands: [number, number, number][] = [[((10 + 10 / 60) / 12) * Math.PI * 2, R * 0.5, R * 0.075], [(10 / 60) * Math.PI * 2, R * 0.74, R * 0.045]];
+  hands.forEach(([ang, len, th], i) => {
+    const p = at(Math.sin(ang) * len * 0.4, 0.08 + i * 0.02);
+    boxes.add(p.x, c.y + Math.cos(ang) * len * 0.4, p.z, th, len * 1.2, 0.02, ink, a, 0, -ang);
+  });
+  const hub = at(0, 0.11);
+  boxes.add(hub.x, c.y, hub.z, R * 0.1, R * 0.1, 0.03, gilt, a);
+}
+
+/**
+ * Ultra / High: a plain square tower shaft (side `s`, from `y0` to `y1`, turned `h`) dressed in stone: quoins up the
+ * corners in alternating long and short blocks, string courses, a cornice, and a louvred belfry opening on each
+ * face from `ly` up `lh` m (none if lh is 0). The courses stop short of the clock faces (`clock`: their bottom and top).
+ */
+function towerDress(boxes: Batch, cx: number, cz: number, h: number, s: number, y0: number, y1: number, stone: number, ly: number, lh: number, clock: [number, number]): void {
+  const ax = Math.cos(h);
+  const az = -Math.sin(h);
+  const nx = Math.sin(h);
+  const nz = Math.cos(h);
+  const at = (u: number, o: number) => ({ x: cx + ax * u + nx * o, z: cz + az * u + nz * o });
+  const course = 0.62;
+  for (let k = 0; y0 + (k + 1) * course <= y1 - 0.6; k++) {
+    const y = y0 + (k + 0.5) * course;
+    const long = k % 2 === 0;
+    for (const su of [-1, 1]) {
+      for (const so of [-1, 1]) {
+        // The corner at (su, so): a block along u on the so face and one along o on the su face, swapped each course.
+        // (kept clear of the clock faces, 0.7 of the side, on a slim tower)
+        const big = Math.min(0.95, Math.max(0.45, s * 0.15 - 0.06));
+        const lu = long ? big : 0.55 * (big / 0.95);
+        const lo = long ? 0.55 * (big / 0.95) : big;
+        const p = at(su * (s / 2 - lu / 2 + 0.06), so * (s / 2 + 0.03));
+        boxes.add(p.x, y, p.z, lu, course - 0.07, 0.1, stone, h);
+        const q = at(su * (s / 2 + 0.03), so * (s / 2 - lo / 2 + 0.06));
+        boxes.add(q.x, y, q.z, 0.1, course - 0.07, lo, stone, h);
+      }
+    }
+  }
+  const c = at(0, 0);
+  for (let y = y0 + 4.5; y < y1 - 3; y += 5.2) {
+    if (y > clock[0] - 0.4 && y < clock[1] + 0.4) continue;
+    if (lh > 0 && y > ly - 0.4 && y < ly + lh + 0.6) continue;
+    boxes.add(c.x, y, c.z, s + 0.24, 0.26, s + 0.24, stone, h);
+  }
+  boxes.add(c.x, y0 + 0.4, c.z, s + 0.3, 0.8, s + 0.3, stone, h);
+  boxes.add(c.x, y1 - 0.35, c.z, s + 0.5, 0.45, s + 0.5, stone, h);
+  boxes.add(c.x, y1 - 0.7, c.z, s + 0.3, 0.25, s + 0.3, stone, h);
+  if (lh <= 0) return;
+  const lw = Math.min(1.6, s * 0.32);
+  for (let k = 0; k < 4; k++) {
+    const a = h + (k * Math.PI) / 2;
+    const fx = Math.sin(a);
+    const fz = Math.cos(a);
+    const ox = cx + fx * (s / 2);
+    const oz = cz + fz * (s / 2);
+    // A dark opening, timber louvres across it, a stone surround and a sill.
+    boxes.add(ox + fx * 0.01, ly + lh / 2, oz + fz * 0.01, lw, lh, 0.04, 0x17191b, a);
+    for (let y = ly + 0.25; y < ly + lh - 0.1; y += 0.3) boxes.add(ox + fx * 0.06, y, oz + fz * 0.06, lw - 0.04, 0.05, 0.22, 0x5b5246, a, -0.6);
+    const ex = Math.cos(a);
+    const ez = -Math.sin(a);
+    for (const sg of [-1, 1]) boxes.add(ox + fx * 0.07 + ex * sg * (lw / 2 + 0.12), ly + lh / 2, oz + fz * 0.07 + ez * sg * (lw / 2 + 0.12), 0.24, lh + 0.2, 0.14, stone, a);
+    boxes.add(ox + fx * 0.08, ly + lh + 0.16, oz + fz * 0.08, lw + 0.6, 0.3, 0.18, stone, a);
+    boxes.add(ox + fx * 0.1, ly - 0.08, oz + fz * 0.1, lw + 0.5, 0.14, 0.24, stone, a);
+  }
+}
+
+/**
+ * Block capitals as strokes on a 4 x 6 grid (x right, y up): [x0, y0, x1, y1] per stroke. An original, plain
+ * sign-maker's alphabet for the civic name boards; built from boxes, so it costs no texture and no program.
+ */
+const GLYPHS: Record<string, number[][]> = {
+  A: [[0, 0, 0, 4.5], [4, 0, 4, 4.5], [0, 4.5, 1.5, 6], [4, 4.5, 2.5, 6], [1.5, 6, 2.5, 6], [0, 2.8, 4, 2.8]],
+  B: [[0, 0, 0, 6], [0, 6, 3, 6], [0, 3, 3, 3], [0, 0, 3, 0], [3, 6, 4, 5], [4, 5, 4, 4], [4, 4, 3, 3], [3, 3, 4, 2], [4, 2, 4, 1], [4, 1, 3, 0]],
+  C: [[4, 6, 1, 6], [1, 6, 0, 5], [0, 5, 0, 1], [0, 1, 1, 0], [1, 0, 4, 0]],
+  D: [[0, 0, 0, 6], [0, 6, 2.5, 6], [2.5, 6, 4, 4.5], [4, 4.5, 4, 1.5], [4, 1.5, 2.5, 0], [2.5, 0, 0, 0]],
+  E: [[0, 0, 0, 6], [0, 6, 4, 6], [0, 3, 3, 3], [0, 0, 4, 0]],
+  F: [[0, 0, 0, 6], [0, 6, 4, 6], [0, 3, 3, 3]],
+  G: [[4, 6, 1, 6], [1, 6, 0, 5], [0, 5, 0, 1], [0, 1, 1, 0], [1, 0, 4, 0], [4, 0, 4, 3], [4, 3, 2, 3]],
+  H: [[0, 0, 0, 6], [4, 0, 4, 6], [0, 3, 4, 3]],
+  I: [[2, 0, 2, 6], [1, 6, 3, 6], [1, 0, 3, 0]],
+  J: [[4, 6, 4, 1], [4, 1, 3, 0], [3, 0, 1, 0], [1, 0, 0, 1]],
+  K: [[0, 0, 0, 6], [0, 2.5, 4, 6], [1.4, 3.7, 4, 0]],
+  L: [[0, 6, 0, 0], [0, 0, 4, 0]],
+  M: [[0, 0, 0, 6], [4, 0, 4, 6], [0, 6, 2, 3], [4, 6, 2, 3]],
+  N: [[0, 0, 0, 6], [4, 0, 4, 6], [0, 6, 4, 0]],
+  O: [[1, 0, 3, 0], [3, 0, 4, 1], [4, 1, 4, 5], [4, 5, 3, 6], [3, 6, 1, 6], [1, 6, 0, 5], [0, 5, 0, 1], [0, 1, 1, 0]],
+  P: [[0, 0, 0, 6], [0, 6, 3, 6], [3, 6, 4, 5], [4, 5, 4, 4], [4, 4, 3, 3], [3, 3, 0, 3]],
+  R: [[0, 0, 0, 6], [0, 6, 3, 6], [3, 6, 4, 5], [4, 5, 4, 4], [4, 4, 3, 3], [3, 3, 0, 3], [2, 3, 4, 0]],
+  S: [[4, 6, 1, 6], [1, 6, 0, 5], [0, 5, 0, 4], [0, 4, 1, 3], [1, 3, 3, 3], [3, 3, 4, 2], [4, 2, 4, 1], [4, 1, 3, 0], [3, 0, 0, 0]],
+  T: [[0, 6, 4, 6], [2, 6, 2, 0]],
+  U: [[0, 6, 0, 1], [0, 1, 1, 0], [1, 0, 3, 0], [3, 0, 4, 1], [4, 1, 4, 6]],
+  V: [[0, 6, 2, 0], [4, 6, 2, 0]],
+  W: [[0, 6, 1, 0], [1, 0, 2, 3.5], [2, 3.5, 3, 0], [3, 0, 4, 6]],
+  X: [[0, 6, 4, 0], [0, 0, 4, 6]],
+  Y: [[0, 6, 2, 3], [4, 6, 2, 3], [2, 3, 2, 0]],
+  Z: [[0, 6, 4, 6], [4, 6, 0, 0], [0, 0, 4, 0]],
+};
+
+/** Letter strokes laid out along a line, in letter units (cap height 6): [cx, cy, length, angle] per stroke, and the width. */
+export function letterStrokes(text: string): { strokes: [number, number, number, number][]; width: number } {
+  const strokes: [number, number, number, number][] = [];
+  let x = 0;
+  for (const ch of text.toUpperCase()) {
+    const g = GLYPHS[ch];
+    if (g) for (const [x0, y0, x1, y1] of g) strokes.push([x + (x0 + x1) / 2, (y0 + y1) / 2, Math.hypot(x1 - x0, y1 - y0), Math.atan2(y1 - y0, x1 - x0)]);
+    x += ch === ' ' ? 3.2 : 5.6;
+  }
+  return { strokes, width: Math.max(0, x - 1.6) };
+}
+
+/**
+ * A building's name board, the way a real one is put up: a dark powder-coated tray on stand-off brackets with an
+ * aluminium cap and sill, and the name in built-up letters standing proud of it, painted (lit by the sun by day).
+ * Behind each stroke a slightly bigger strip of the board colour glows at night, so the letters stand out as a halo
+ * (the old board was one flat glowing slab). `o` is the wall point under the board's centre, `h` the facing.
+ */
+function nameBoard(B: Batches, o: { x: number; z: number }, h: number, y: number, w: number, ht: number, text: string, glowCol: number, letterCol: number): void {
+  const f = forward(h);
+  // Local +x of a part turned by h: reads left to right for someone facing the wall.
+  const ax = Math.cos(h);
+  const az = -Math.sin(h);
+  const at = (u: number, out: number) => ({ x: o.x + ax * u + f.x * out, z: o.z + az * u + f.z * out });
+  const tray = at(0, 0.2);
+  B.boxes.add(tray.x, y, tray.z, w + 0.5, ht + 0.3, 0.22, 0x23262b, h);
+  for (const s of [-1, 1]) {
+    const c = at(0, 0.24);
+    B.boxes.add(c.x, y + s * (ht / 2 + 0.17), c.z, w + 0.62, 0.07, 0.32, 0xa9aeb3, h);
+    const e = at(s * (w / 2 + 0.28), 0.24);
+    B.boxes.add(e.x, y, e.z, 0.07, ht + 0.4, 0.32, 0xa9aeb3, h);
+  }
+  // Stand-off brackets to the wall, in pairs every few metres.
+  const nb = Math.max(2, Math.round(w / 4));
+  for (let k = 0; k < nb; k++) {
+    const u = -w / 2 + (w * (k + 0.5)) / nb;
+    for (const s of [-1, 1]) {
+      const p = at(u, 0.05);
+      B.boxes.add(p.x, y + s * ht * 0.32, p.z, 0.12, 0.12, 0.12, 0x3a3d42, h);
+    }
+  }
+  const { strokes, width } = letterStrokes(text);
+  const capH = ht * 0.62;
+  const unit = Math.min(capH / 6, (w * 0.9) / Math.max(1, width));
+  const th = unit * 0.9;
+  for (const [cx, cy, len, ang] of strokes) {
+    const u = (cx - width / 2) * unit;
+    const v = y + (cy - 3) * unit;
+    const l = at(u, 0.36);
+    B.boxes.add(l.x, v, l.z, len * unit + th, th, 0.12, letterCol, h, 0, ang);
+    const g = at(u, 0.315);
+    B.halos.add(g.x, v, g.z, len * unit + th * 1.6, th * 1.6, 0.02, glowCol, h, 0, ang);
+  }
 }
 
 /**
@@ -568,13 +759,44 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
       }
       const g = at(0.06, 0);
       B.faces.add(g.x, top - 3, g.z, vr * 1.2, 6, 0.1, 0xfff1cc, h);
+      if (s.hd) {
+        // The great window: a stone surround, iron glazing bars on a grid, a fan of bars over the middle.
+        const W = vr * 1.2;
+        const y0 = top - 6;
+        for (const sg of [-1, 1]) {
+          const e = at(0.2, sg * (W / 2 + 0.25));
+          B.boxes.add(e.x, top - 3, e.z, 0.5, 6.4, 0.4, 0xd6ccb8, h);
+          const t = at(0.2, 0);
+          B.boxes.add(t.x, top - 3 + sg * 3.15, t.z, W + 1, 0.4, 0.42, 0xd6ccb8, h);
+        }
+        const nV = Math.max(4, Math.round(W / 1.5));
+        for (let k = 1; k < nV; k++) {
+          const p = at(0.14, -W / 2 + (k * W) / nV);
+          B.boxes.add(p.x, top - 3, p.z, 0.1, 6, 0.1, 0x2c3135, h);
+        }
+        for (const yy of [y0 + 1.5, y0 + 3, y0 + 4.5]) {
+          const p = at(0.15, 0);
+          B.boxes.add(p.x, yy, p.z, W, 0.1, 0.1, 0x2c3135, h);
+        }
+        for (let k = 0; k < 7; k++) {
+          const ang = -Math.PI / 2 + ((k + 0.5) * Math.PI) / 7;
+          const len = 2.9;
+          const p = at(0.17, Math.sin(ang) * len * 0.5);
+          B.boxes.add(p.x, y0 + 3 + Math.cos(ang) * len * 0.5, p.z, 0.08, len, 0.08, 0x2c3135, h, 0, -ang);
+        }
+        const kc = at(0.35, 0);
+        B.boxes.add(kc.x, top - 0.1, kc.z, 1.1, 0.9, 0.5, 0xd6ccb8, h);
+      }
       // Clock tower at the right-hand end of the front.
       // (it starts at the hall's ceiling: below that it would be a box standing in the concourse you can walk through)
       const t = at(-3, fw / 2 - 4);
       B.boxes.add(t.x, b.base + CEILING + (b.height + 16 - CEILING) / 2, t.z, 6, b.height + 16 - CEILING, 6, bcol, h);
+      if (s.hd) towerDress(B.boxes, t.x, t.z, h, 6, top, top + 16, 0xdcd2bd, top + 5.2, 3, [top + 9.2, top + 12.8]);
       for (let k = 0; k < 4; k++) {
         const a = h + (k * Math.PI) / 2;
-        B.faces.add(t.x + Math.sin(a) * 3.05, top + 11, t.z + Math.cos(a) * 3.05, 3.6, 3.6, 0.08, 0xfff4d6, a);
+        const c = { x: t.x + Math.sin(a) * 3.05, y: top + 11, z: t.z + Math.cos(a) * 3.05 };
+        B.faces.add(c.x, c.y, c.z, 3.6, 3.6, 0.08, 0xfff4d6, a);
+        if (s.hd) clockDial(B.boxes, c, a, 3.6);
       }
       B.cones.add(t.x, top + 18.5, t.z, 6.2, 5, 6.2, 0x2f4f4f, h + Math.PI / 4);
       // A canopy over the forecourt, where the taxis pull in.
@@ -601,7 +823,8 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
       }
       // The name board over the entrance.
       const e = at(0.3, 0);
-      B.glows.add(e.x, b.base + 6, e.z, Math.min(30, fw * 0.4), 2.2, 0.12, 0xff6a3d, h);
+      if (s.hd) nameBoard(B, at(0, 0), h, b.base + 6, Math.min(30, fw * 0.4), 2.2, 'Dogpatch Arena', 0xff6a3d, 0xf1ece0);
+      else B.glows.add(e.x, b.base + 6, e.z, Math.min(30, fw * 0.4), 2.2, 0.12, 0xff6a3d, h);
       break;
     }
     case 'mall': {
@@ -617,7 +840,8 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
         const p = at(5.6, sd * Math.min(11, fw * 0.24));
         B.boxes.add(p.x, b.base + 2.3, p.z, 0.4, 4.6, 0.4, 0xbfc5ca);
       }
-      B.glows.add(c.x - f.x * 2.9, b.base + 7.2, c.z - f.z * 2.9, Math.min(20, fw * 0.4), 2, 0.12, 0x3fb7e6, h);
+      if (s.hd) nameBoard(B, at(0, 0), h, b.base + 7.2, Math.min(20, fw * 0.4), 2, 'Crest Galleria', 0x3fb7e6, 0xf4f6f6);
+      else B.glows.add(c.x - f.x * 2.9, b.base + 7.2, c.z - f.z * 2.9, Math.min(20, fw * 0.4), 2, 0.12, 0x3fb7e6, h);
       break;
     }
     case 'hospital': {
@@ -626,8 +850,27 @@ function civic(kind: string, s: CivicSite, B: Batches): void {
       for (const sd of [-1, 1]) B.boxes.add(bx + r.x * sd * 2, top + 0.34, bz + r.z * sd * 2, 0.8, 0.05, 6, 0xffffff, h);
       B.boxes.add(bx, top + 0.34, bz, 4, 0.05, 0.8, 0xffffff, h);
       const x = at(0.12, fw / 2 - 8);
-      B.glows.add(x.x, top - 4, x.z, 4.5, 1.4, 0.1, 0xe63946, h);
-      B.glows.add(x.x, top - 4, x.z, 1.4, 4.5, 0.1, 0xe63946, h);
+      if (s.hd) {
+        // A cross on a white enamel panel in an aluminium frame, on brackets off the wall; the cross is painted
+        // and a red strip behind its edges lights up at night.
+        const p = at(0.18, fw / 2 - 8);
+        B.boxes.add(p.x, top - 4, p.z, 5.4, 5.4, 0.16, 0xe9ebe8, h);
+        const fr = at(0.2, fw / 2 - 8);
+        for (const sg of [-1, 1]) {
+          B.boxes.add(fr.x, top - 4 + sg * 2.72, fr.z, 5.6, 0.1, 0.22, 0xa9aeb3, h);
+          const e = at(0.2, fw / 2 - 8 + sg * 2.72);
+          B.boxes.add(e.x, top - 4, e.z, 0.1, 5.6, 0.22, 0xa9aeb3, h);
+        }
+        const c = at(0.33, fw / 2 - 8);
+        B.boxes.add(c.x, top - 4, c.z, 4.2, 1.3, 0.1, 0xc8202c, h);
+        B.boxes.add(c.x, top - 4, c.z, 1.3, 4.2, 0.1, 0xc8202c, h);
+        const g = at(0.275, fw / 2 - 8);
+        B.halos.add(g.x, top - 4, g.z, 4.45, 1.55, 0.02, 0xe63946, h);
+        B.halos.add(g.x, top - 4, g.z, 1.55, 4.45, 0.02, 0xe63946, h);
+      } else {
+        B.glows.add(x.x, top - 4, x.z, 4.5, 1.4, 0.1, 0xe63946, h);
+        B.glows.add(x.x, top - 4, x.z, 1.4, 4.5, 0.1, 0xe63946, h);
+      }
       const c = at(4, -fw / 4);
       B.boxes.add(c.x, b.base + 4, c.z, 14, 0.4, 8, 0xeef0ee, h);
       for (const sd of [-1, 1]) {
