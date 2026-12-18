@@ -181,11 +181,11 @@ export interface StreetLitter {
 
 export function buildStreetLitter(city: City, hard: THREE.Material): StreetLitter {
   const kinds: Record<string, Kind> = {
-    drift: { geo: driftGeo(11), range: 80, mats: [], cols: [], cells: [] },
-    scatter: { geo: scatterGeo(23), range: 60, mats: [], cols: [], cells: [] },
-    rub0: { geo: rubbishGeo(0), range: 55, mats: [], cols: [], cells: [] },
-    rub1: { geo: rubbishGeo(1), range: 55, mats: [], cols: [], cells: [] },
-    rub2: { geo: rubbishGeo(2), range: 55, mats: [], cols: [], cells: [] },
+    drift: { geo: driftGeo(11), range: 65, mats: [], cols: [], cells: [] },
+    scatter: { geo: scatterGeo(23), range: 50, mats: [], cols: [], cells: [] },
+    rub0: { geo: rubbishGeo(0), range: 50, mats: [], cols: [], cells: [] },
+    rub1: { geo: rubbishGeo(1), range: 50, mats: [], cols: [], cells: [] },
+    rub2: { geo: rubbishGeo(2), range: 50, mats: [], cols: [], cells: [] },
     butts: { geo: buttsGeo(), range: 30, mats: [], cols: [], cells: [] },
   };
   const bd = city.bounds;
@@ -289,7 +289,7 @@ export function buildStreetLitter(city: City, hard: THREE.Material): StreetLitte
         const a3 = r();
         const drift = a1 < 0.36 * leaves * gw;
         const scat = !drift && a2 < 0.2 * leaves * gw;
-        const rub = !park && a3 < 0.12 * dens.rubbish * corner * gw;
+        const rub = !park && a3 < 0.15 * dens.rubbish * corner * gw;
         if ((drift || scat || rub) && free(gx, gz)) {
           // The drift's dense edge (-Z local) against the kerb: local Z = outward.
           if (drift) put(kinds.drift, bx + ox * 0.12, bz + oz * 0.12, Math.atan2(ox, oz), 0.8 + r() * 0.5, leafTint(r), TINT[1], TINT[2]);
@@ -300,7 +300,7 @@ export function buildStreetLitter(city: City, hard: THREE.Material): StreetLitte
         const px = bx - ox * (0.5 + r() * 0.8);
         const pz = bz - oz * (0.5 + r() * 0.8);
         const b1 = r() < 0.08 * dens.leaves * (0.4 + treeLeaves(px, pz));
-        const b2 = !park && r() < 0.05 * dens.rubbish;
+        const b2 = !park && r() < 0.09 * dens.rubbish;
         if ((b1 || b2) && free(px, pz)) {
           if (b1) put(kinds.scatter, px, pz, r() * 6.28, 0.6 + r() * 0.4, leafTint(r), TINT[1], TINT[2]);
           if (b2) putRubbish(px, pz, r);
@@ -341,7 +341,7 @@ export function buildStreetLitter(city: City, hard: THREE.Material): StreetLitte
         // Wind leaves it in the corners where walls meet.
         const corner = Math.min(t, len - t) < 2.5 ? 2 : 1;
         const drift = r() < 0.13 * dens.leaves * (0.5 + treeLeaves(x, z)) * corner;
-        const rub = !drift && r() < 0.08 * dens.rubbish * corner;
+        const rub = !drift && r() < 0.12 * dens.rubbish * corner;
         if (!(drift || rub) || !free(x, z) || city.isOnRoad(x, z)) continue;
         if (drift) put(kinds.drift, x - ox * 0.12, z - oz * 0.12, Math.atan2(ox, oz), 0.6 + r() * 0.4, leafTint(r), TINT[1], TINT[2]);
         else putRubbish(x + ox * 0.1, z + oz * 0.1, r);
