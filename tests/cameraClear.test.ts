@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cameraClearDistance, easePull, nearPlaneRadius, type CamSolid } from '../src/core/cameraClear';
+import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius, type CamSolid } from '../src/core/cameraClear';
 import { City } from '../src/world/city';
 
 const wall = (minX: number, maxX: number, minZ: number, maxZ: number, kind = 'wall', maxY = 12): CamSolid => ({
@@ -96,5 +96,22 @@ describe('camera collision (cameraClearDistance)', () => {
     expect(run(60)).toBeGreaterThan(0.3);
     expect(run(60)).toBeLessThan(1.5);
     expect(Math.abs(run(30) - run(144))).toBeLessThan(1e-6);
+  });
+});
+
+describe('player hidden with the camera at their head (bodyTooClose)', () => {
+  const foot = { x: 0, y: 0, z: 0 };
+  it('never at the normal arm lengths', () => {
+    // 4.4 m behind the shoulder, 2.2 m aiming, 0.8 m with a scope (shoulder 0.7 m right)
+    for (const back of [4.4, 2.2, 0.8]) expect(bodyTooClose({ x: 0.7, y: 1.75, z: -back }, foot, false)).toBe(false);
+  });
+  it('pulled in to the head it hides, and shows again only once clear (no flicker)', () => {
+    expect(bodyTooClose({ x: 0.2, y: 1.7, z: -0.1 }, foot, false)).toBe(true);
+    expect(bodyTooClose({ x: 0.3, y: 1.7, z: -0.5 }, foot, true)).toBe(true);
+    expect(bodyTooClose({ x: 0.3, y: 1.7, z: -0.5 }, foot, false)).toBe(false);
+    expect(bodyTooClose({ x: 0.3, y: 1.7, z: -0.8 }, foot, true)).toBe(false);
+  });
+  it('a camera right above the head counts as at the body', () => {
+    expect(bodyTooClose({ x: 0, y: 2.2, z: 0 }, foot, false)).toBe(true);
   });
 });

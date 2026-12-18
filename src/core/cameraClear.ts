@@ -102,3 +102,21 @@ export function easePull(pull: number, wantedPull: number, dt: number, outRate =
   if (wantedPull >= pull) return wantedPull;
   return pull + (wantedPull - pull) * (1 - Math.exp(-outRate * dt));
 }
+
+/** The player is hidden once the camera comes within this of their body's axis (m)... */
+export const BODY_HIDE_IN = 0.55;
+/** ...and shown again once it is this far out (a gap, so it never flickers at the edge). */
+export const BODY_SHOW_OUT = 0.7;
+
+/**
+ * Is the camera so close to the player that their body would fill the frame (a wall or a small room
+ * pulled the arm in to their head)? Like any third-person game, the model is then left out and you see
+ * past it from where their eyes are. Distance from the eye to the body's axis, a segment from the knees
+ * to the top of the head (`foot` = where they stand); `wasHidden` gives the hysteresis. At the normal arm
+ * length (4.4 m, 2.2 m aiming, 0.8 m behind the shoulder with a scope) it never comes near.
+ */
+export function bodyTooClose(eye: V3, foot: V3, wasHidden: boolean): boolean {
+  const y = Math.min(Math.max(eye.y, foot.y + 0.5), foot.y + 1.75);
+  const d = Math.hypot(eye.x - foot.x, eye.y - y, eye.z - foot.z);
+  return d < (wasHidden ? BODY_SHOW_OUT : BODY_HIDE_IN);
+}

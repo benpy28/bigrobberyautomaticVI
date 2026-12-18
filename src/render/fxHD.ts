@@ -21,6 +21,8 @@
  *    mist in heavy rain, low fog banks, spray behind cars on wet roads.
  */
 import { rainFloor } from './rainFloor';
+import { COVER_CELL, COVER_N, RainCover } from './rainCover';
+import { ROOF_DECK } from '../world/roofs';
 import * as THREE from 'three';
 import { sinkPose } from './boatSink';
 import type { SinkPose, SinkTracker } from './boatSink';
@@ -492,14 +494,28 @@ const RAIN_VERT = /* glsl */ `
 attribute vec4 aSeed;
 uniform vec3 uCam, uBox, uVel;
 uniform float uTime, uShutter, uPix;
+// Roof heights round the camera (rainCover.ts): no streak inside a building under its roof.
+uniform sampler2D uCover;
+uniform vec3 uCoverO;
 varying vec2 vUv;
 varying vec3 vWorld;
 varying float vA;
+float rainCover(vec3 q) {
+  vec2 uv = (q.xz - uCoverO.xy) * uCoverO.z;
+  if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return -1e4;
+  return texture2D(uCover, uv).r;
+}
 void main() {
   vec3 vel = uVel * (0.85 + 0.3 * aSeed.w);
   vec3 origin = uCam - uBox * 0.5;
   vec3 p = mod(aSeed.xyz * uBox + vel * uTime - origin, uBox) + origin;
   vec3 axis = normalize(vel);
+  float len = length(vel) * uShutter;
+  vec3 e = axis * (0.5 * len);
+  if (p.y + e.y < rainCover(p + e) || p.y - e.y < rainCover(p - e)) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
   vec3 toCam = cameraPosition - p;
   float dist = length(toCam);
   vec3 side = normalize(cross(axis, toCam));
@@ -507,7 +523,6 @@ void main() {
   float w0 = 0.0035 + 0.003 * aSeed.w;
   float w = max(w0, dist * uPix * 0.75);
   vA = w0 / w;
-  float len = length(vel) * uShutter;
   vec3 rel = (p - uCam) / (uBox * 0.5);
   float edge = 1.0 - smoothstep(0.65, 1.0, max(abs(rel.x), max(abs(rel.y), abs(rel.z))));
   vA *= edge * smoothstep(0.6, 2.5, dist);
@@ -674,7 +689,12 @@ export class EffectsHD {
     uVel: { value: new THREE.Vector3(0, -9.5, 0) },
     uShutter: { value: 0.045 },
     uAmount: { value: 0 },
+    uCover: { value: null as THREE.DataTexture | null },
+    uCoverO: { value: new THREE.Vector3(0, 0, 1 / (COVER_N * COVER_CELL)) },
   };
+  /** Roof heights over the rain box (rainCover.ts), built on the first update. */
+  private cover: RainCover | null = null;
+  private coverTex: THREE.DataTexture;
   private rainN = 24000;
   private rainShown = 0;
   private skids: THREE.InstancedMesh;
@@ -729,6 +749,12 @@ export class EffectsHD {
     for (let i = 0; i < seeds.length; i++) seeds[i] = Math.random();
     rg.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 4));
     rg.instanceCount = 0;
+    // Until the city is known: no cover anywhere.
+    this.coverTex = new THREE.DataTexture(new Float32Array(COVER_N * COVER_N).fill(-1e4), COVER_N, COVER_N, THREE.RedFormat, THREE.FloatType);
+    this.coverTex.minFilter = this.coverTex.magFilter = THREE.NearestFilter;
+    this.coverTex.generateMipmaps = false;
+    this.coverTex.needsUpdate = true;
+    this.rainU.uCover.value = this.coverTex;
     this.rain = new THREE.Mesh(
       rg,
       new THREE.ShaderMaterial({ uniforms: { ...U, ...this.rainU }, vertexShader: RAIN_VERT, fragmentShader: RAIN_FRAG, transparent: true, depthWrite: false, fog: false }),
@@ -898,6 +924,17 @@ export class EffectsHD {
     const b = city.buildingAt(camPos.x, camPos.z);
     const inside = b >= 0 && camPos.y < city.roofAt(camPos.x, camPos.z) - 0.3 ? 1 : 0;
     this.indoor += (inside - this.indoor) * Math.min(1, dt * 4);
+    // Rain is cut at the walls and roofs round the camera (not faded out indoors): none in any room at
+    // once, and the street still rains through the door.
+    if (!this.cover) {
+      this.cover = new RainCover(city.buildings, ROOF_DECK);
+      (this.coverTex.image as { data: Float32Array }).data = this.cover.data;
+    }
+    if (this.cover.update(camPos.x, camPos.z, inside ? b : -1)) {
+      this.coverTex.needsUpdate = true;
+      this.rainU.uCoverO.value.x = this.cover.originX;
+      this.rainU.uCoverO.value.y = this.cover.originZ;
+    }
 
     if (live) {
       this.explosions(sim);
@@ -1495,7 +1532,8 @@ export class EffectsHD {
   private weather(sim: Simulation, dt: number, cam: THREE.Vector3): void {
     const w = sim.weather;
     const city = sim.city;
-    const rain = w.kind === 'rain' ? w.intensity * (1 - this.indoor) : 0;
+    // (Splashes keep off roofs and so out of every building: rainFloor without roofs. Mist doesn't.)
+    const rain = w.kind === 'rain' ? w.intensity : 0;
     if (rain > 0.05) {
       // Splashes on the ground round the camera.
       const n = poisson(dt * 1100 * rain);
@@ -1506,7 +1544,7 @@ export class EffectsHD {
         const z = cam.z + Math.sin(a) * d;
         // On the ground, the water or a bridge deck as drawn (not the street-level terrain over a canal).
         const fy = rainFloor(city, x, z, false);
-        if (fy === -Infinity) continue;
+        if (fy === -Infinity || (this.cover && !this.cover.open(x, fy, z))) continue;
         this.splash(x, fy, z, 1);
       }
       // Drops bouncing off cars.
@@ -1526,7 +1564,7 @@ export class EffectsHD {
         }
       }
       // Mist hanging in heavy rain.
-      if (rain > 0.4 && Math.random() < dt * 5 * rain) {
+      if (rain * (1 - this.indoor) > 0.4 && Math.random() < dt * 5 * rain) {
         const a = Math.random() * Math.PI * 2;
         const d = rnd(10, 70);
         const x = cam.x + Math.cos(a) * d;
@@ -1558,7 +1596,8 @@ export class EffectsHD {
   }
 
   private drawRain(rain: number, cam: THREE.Vector3): void {
-    const amount = rain * (1 - this.indoor);
+    // (Indoors too: the streaks are cut at walls and roofs, rainCover.ts.)
+    const amount = rain;
     // Ease the streak count so it doesn't pop.
     this.rainShown += (amount - this.rainShown) * 0.05;
     const n = Math.floor(this.rainN * Math.min(1, this.rainShown * 1.2));

@@ -3,7 +3,9 @@
  * world space, that:
  * - stop at whatever is above the ground where they fall (roofs, bridge decks, the
  *   water), so there's no rain inside buildings or under bridges;
- * - are hidden altogether while the camera is indoors or in the metro;
+ * - are never drawn inside a building's footprint under its roof, nor over the building the camera
+ *   is in (rainCover.ts), so from a room you see it rain outside the door and nowhere else;
+ * - are hidden altogether while the camera is in the metro;
  * - slant with the wind and with the camera's own motion (rain streaks at you when
  *   you drive into it);
  * - splash where they land close to the camera.
@@ -11,6 +13,8 @@
 import * as THREE from 'three';
 import type { City } from '../world/city';
 import { rainFloor, upwind } from './rainFloor';
+import { RainCover } from './rainCover';
+import { ROOF_DECK } from '../world/roofs';
 
 const N = 2200;
 const HALF = 35;
@@ -35,8 +39,11 @@ export class RainFx {
   private camVel = new THREE.Vector3();
   private fade = 0;
   private tmpV = new THREE.Vector3();
+  /** Roof heights round the camera: no streak in a room. */
+  private cover: RainCover;
 
   constructor(private readonly city: City) {
+    this.cover = new RainCover(city.buildings, ROOF_DECK);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 6), 3));
     this.lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xaab4c4, transparent: true, opacity: 0, depthWrite: false }));
@@ -95,10 +102,10 @@ export class RainFx {
   }
 
   /**
-   * `amount` 0..1 (rain intensity), `indoor` whether the camera is inside (or underground),
-   * `wind` (m/s, x/z) pushes and slants the drops.
+   * `amount` 0..1 (rain intensity), `hidden` whether the camera is underground (the metro),
+   * `wind` (m/s, x/z) pushes and slants the drops, `inside` the building the camera is in (-1: none).
    */
-  update(dt: number, cam: THREE.Vector3, amount: number, indoor: boolean, windX: number, windZ: number): void {
+  update(dt: number, cam: THREE.Vector3, amount: number, hidden: boolean, windX: number, windZ: number, inside = -1): void {
     // Camera velocity (smoothed; a jump cut resets it).
     if (dt > 0) {
       const vx = (cam.x - this.camPrev.x) / dt;
@@ -110,7 +117,7 @@ export class RainFx {
     this.camPrev.copy(cam);
     this.windX = windX;
     this.windZ = windZ;
-    this.fade += ((indoor ? 0 : 1) - this.fade) * Math.min(1, dt * 8);
+    this.fade += ((hidden ? 0 : 1) - this.fade) * Math.min(1, dt * 8);
     const show = amount > 0.02 && this.fade > 0.02;
     this.group.visible = show;
     if (!show) {
@@ -118,6 +125,8 @@ export class RainFx {
       return;
     }
     (this.lines.material as THREE.LineBasicMaterial).opacity = 0.35 * amount * this.fade;
+    this.cover.update(cam.x, cam.z, inside);
+    const cover = this.cover;
     // Lead the box a little the way the camera moves, so there's rain ahead when driving.
     const leadX = this.camVel.x * 0.6;
     const leadZ = this.camVel.z * 0.6;
@@ -165,7 +174,7 @@ export class RainFx {
       }
       if (y < this.floor[i] || y < cam.y - 12) {
         // Landed: a splash if it's near the camera, then back up top.
-        if (y >= cam.y - 12 && splashes < maxSplash && (x - cam.x) ** 2 + (z - cam.z) ** 2 < close2) {
+        if (y >= cam.y - 12 && splashes < maxSplash && (x - cam.x) ** 2 + (z - cam.z) ** 2 < close2 && cover.open(x, this.floor[i], z)) {
           this.addSplash(x, this.floor[i], z);
           splashes++;
         }
@@ -178,8 +187,8 @@ export class RainFx {
       this.py[i] = y;
       this.pz[i] = z;
       const j = i * 6;
-      // Above its floor: draw it (hidden drops sit far below).
-      const vis = y > this.floor[i];
+      // Above its floor and not in a building: draw it (hidden drops sit far below).
+      const vis = y > this.floor[i] && cover.open(x, y, z) && cover.open(x + tx, y + ty, z + tz);
       arr[j] = x;
       arr[j + 1] = vis ? y : -1e4;
       arr[j + 2] = z;

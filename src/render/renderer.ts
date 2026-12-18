@@ -21,7 +21,7 @@ import { danceYaw, poleOrbit } from './clubDance';
 import { tipsySway } from '../systems/club';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
 import { easeLift, gridHeight, groundLiftNeeded } from '../core/cameraGround';
-import { cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
+import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius } from '../core/cameraClear';
 import { ENTER_DURATION, JACK_DURATION } from '../core/stateMachine';
 import { doorShown, newDoor, stepDoor } from './carDoor';
 import type { DoorState } from './carDoor';
@@ -1838,8 +1838,9 @@ export class GameRenderer {
       const gust = w.kind === 'rain' ? w.intensity : 0;
       const windX = (2.5 + Math.sin(this.elapsed * 0.05) * 2) * gust;
       const windZ = Math.cos(this.elapsed * 0.037) * 2.5 * gust;
-      // Ultra draws its own GPU rain (fxHD); these streaks are for Low/High.
-      this.rainFx.update(frameDt, cp, w.kind === 'rain' && !this.ultra ? w.intensity : 0, inside || !!sim.metro, windX, windZ);
+      // Ultra draws its own GPU rain (fxHD); these streaks are for Low/High. Indoors they stay on, cut at
+      // the walls and roofs (rainCover.ts): the street rains through the door, the room doesn't.
+      this.rainFx.update(frameDt, cp, w.kind === 'rain' && !this.ultra ? w.intensity : 0, !!sim.metro, windX, windZ, inside ? bi : -1);
     }
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
@@ -2163,6 +2164,9 @@ export class GameRenderer {
   /** Ultra: the rooms whose ceiling lights reach people (roomLight.ts). */
   private roomPicker: RoomPicker | null = null;
   private rainFx: RainFx;
+  /** The camera is inside / right by the player's body: the player isn't drawn (bodyTooClose). */
+  private playerTooClose = false;
+  private footV = new THREE.Vector3();
 
   /** Props currently drawn knocked over (index → the fall it's showing). */
   private shownFallen = new Map<number, FallenProp>();
@@ -3046,7 +3050,16 @@ export class GameRenderer {
     this.blood.beginPools();
     const p = sim.player;
     const w = WEAPONS[p.weapon];
-    if ((sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (sim.death && !sim.playerVehicle)) && !sim.metro) {
+    // The camera pulled in to the player's head (a wall, a small room): the model is left out so the view
+    // isn't the back of their neck (cameraClear.ts bodyTooClose; never at the normal arm length).
+    const onFoot = (sim.mode.mode === 'onFoot' || sim.mode.mode === 'entering' || (!!sim.death && !sim.playerVehicle)) && !sim.metro;
+    {
+      const pp = this.playerPose();
+      this.footV.set(pp[0], pp[1], pp[2]);
+      this.playerTooClose = onFoot && !sim.death && p.down <= 0 && bodyTooClose(this.camera.position, this.footV, this.playerTooClose);
+      if (this.playerTooClose && pr instanceof PeopleRendererHD) pr.notePlayerOnly(pp[0], pp[1], pp[2], w.id !== 'fists', p.muzzleFlash);
+    }
+    if (onFoot && !this.playerTooClose) {
       let pose: Pose = 'walk';
       const kn = sim.death ? null : this.knocks.update(-1, p.down > 0, p.heading, p.vx, p.vz, this.frameDt);
       if (sim.death?.kind === 'flatlined' || p.down > 0) pose = 'dead';

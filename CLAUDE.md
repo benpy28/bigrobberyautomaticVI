@@ -285,7 +285,11 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
     to `shoreContours` (bank / shelf lines at the terrain), sand / pebbles / mud band (`shoreBand`), reeds and rocks
     in the deck batch: no new draws or programs. A lake's park is one lawn (`city.lakeParkKind`, painted the same): gravel only
     on the shore path and the paths in from the corners (`city.lakeSpurs`), no block pavements or corner paths down the bank.
-    Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf). Canals and the
+    Rain lands on what is drawn (`render/rainFloor.ts`: roofs, the water, decks, the shore shelf) and is never drawn
+    in a room (`render/rainCover.ts`, `tests/rainCover.test.ts`: a 0.5 m grid of roof heights round the camera, rebuilt
+    every 8 m; a streak in a footprint under its roof, or over the building the camera is in, is dropped: Ultra's GPU
+    streaks read it as a small float texture in the same shader, Low / High test their CPU streaks and splashes), so
+    indoors the rain is cut at the walls, not faded out, and the street still rains through the door. Canals and the
     river bend and change width between bridges (`city.bandShape(bx, bz)`: centre line `zc(x)` and
     `half(x)`, straight under the bridges at both ends; the river swings 9-14 m in Westgate and flares
     out across the beach at its mouth); lakes and ponds are seeded blobs with bays. Boats moor at
@@ -425,7 +429,9 @@ Ultra ~1100 / 8.1M / 3.5M and 30 post passes; 170 programs (Ultra 202, old High 
   instanced people, sky + day/night cycle, effects (tracers, explosions, skids, smoke), camera rig
   with spring arm. Camera collision is `src/core/cameraClear.ts` (pure, tested): a sphere the size of the
   near plane's corners swept from the target, so the frame never shows through a wall; it pulls in at once
-  and eases back out (`easePull`), and the lagging chase cam is re-checked against walls each frame.
+  and eases back out (`easePull`), and the lagging chase cam is re-checked against walls each frame. Pulled in to the
+  player's head (a small room), the player model is left out (`bodyTooClose`: within 0.55 m of the body's axis, back
+  at 0.7 m; never at the normal arm lengths), so you see the room from their eyes, not the back of their neck.
   Ground: `src/core/cameraGround.ts` (pure, tested) keeps the near plane's corners, edges and centre 0.25 m above
   the DRAWN ground (the terrain mesh's own 4 m triangles, `TerrainView.grid`; skipped inside buildings): the
   renderer lifts the final camera (after the chase lag and shake) by `groundLiftNeeded`, eased by `easeLift`

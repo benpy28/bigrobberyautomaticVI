@@ -752,6 +752,11 @@ export class PeopleRendererHD {
     if (this.frame % 300 === 0) for (const [k, l] of this.live) if (this.time - l.seen > 10) this.live.delete(k);
   }
 
+  /** The player isn't drawn this frame (the camera is at their head): the crowd still knows where they are. */
+  notePlayerOnly(x: number, y: number, z: number, gun: boolean, fire: number): void {
+    this.anim.notePlayer(x, y, z, gun, fire);
+  }
+
   add(p: PersonDraw): void {
     const face = p.face ?? 7;
     let tr = this.traits.get(face);
