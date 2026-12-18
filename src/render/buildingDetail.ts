@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import { hdDetail } from './presetLook';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Building, City } from '../world/city';
+import type { CamSolid } from '../core/cameraClear';
 import { CEILING } from '../world/interiors';
 import { fireEscapes } from '../world/roofs';
 import { roofHash, roofLayouts } from '../world/roofProps';
@@ -157,6 +158,44 @@ function pilasterGeo(): THREE.BufferGeometry {
 /** Shop window base for a 1 m run (scale x): stall riser with a panel, a sill, the transom bar (y from the floor). */
 function shopSegGeo(): THREE.BufferGeometry {
   return merge([bx(1, 1.5, 0.16, 0, -0.15, 0.08, 1), bx(1, 0.3, 0.03, 0, 0.3, 0.17, 0.85), bx(1.01, 0.06, 0.26, 0, 0.63, 0.13, 1.5), bx(1, 0.07, 0.1, 0, 2.42, 0.1, 1)]);
+}
+/** Loading-bay roller door's curtain, 1 m wide (scale x), `ROLLER_H` tall: interlocking slats, a heavy bottom rail. */
+export const ROLLER_H = 4.2;
+function rollerGeo(): THREE.BufferGeometry {
+  const pts: [number, number][] = [[0, 0], [0.075, 0], [0.075, 0.14]];
+  const pitch = 0.08;
+  for (let y = 0.14; y + pitch <= ROLLER_H + 1e-6; y += pitch) pts.push([0.04, y + 0.004], [0.055, y + 0.018], [0.055, y + 0.062], [0.04, y + 0.076]);
+  pts.push([0.04, ROLLER_H], [0, ROLLER_H]);
+  const g = profileGeometry(pts, 1);
+  // Grime: the slats darken towards the pavement (splash-back, fork-lift scuffs), the bottom rail most.
+  const pos = g.getAttribute('position');
+  const col = g.getAttribute('color');
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    let k = y < 0.14 ? 0.42 : 0.62 + 0.38 * Math.min(1, Math.max(0, (y - 0.14) / 1.1)) ** 0.7;
+    if (y >= 0.14) {
+      // The joints between slats hold dirt (so the ribbing still reads when a slat is under a pixel), and the
+      // slats differ a little in tone: some replaced, some faded, a few dented darker ones.
+      const slat = Math.floor((y - 0.14) / pitch);
+      const h = Math.abs(Math.sin(slat * 12.9898 + 4.1) * 43758.5453) % 1;
+      if (pos.getZ(i) < 0.045) k *= 0.55;
+      k *= h < 0.06 ? 0.72 : h > 0.94 ? 1.08 : 0.9 + 0.1 * Math.abs(Math.sin(slat * 0.37));
+    }
+    col.setXYZ(i, k, k, k);
+  }
+  return g;
+}
+/** Steel bollard (1 m, scale 1) guarding a loading door: domed cap, two bands of black tape (instance colour = paint). */
+function bollardGeo(): THREE.BufferGeometry {
+  return merge([
+    cyl(0.11, 0.11, 0.55, 0, 0.275, 0, 1, 12),
+    cyl(0.112, 0.112, 0.1, 0, 0.6, 0, 0.1, 12),
+    cyl(0.11, 0.11, 0.1, 0, 0.7, 0, 1, 12),
+    cyl(0.112, 0.112, 0.1, 0, 0.8, 0, 0.1, 12),
+    cyl(0.11, 0.11, 0.1, 0, 0.9, 0, 1, 12),
+    prep(new THREE.SphereGeometry(0.11, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.95, 0), 1),
+    cyl(0.16, 0.16, 0.03, 0, 0.015, 0, 0.55, 12),
+  ]);
 }
 /** Quoin stones for one storey (3.4 m) at a corner: building at x<0, z<0. */
 function quoinGeo(): THREE.BufferGeometry {
@@ -1389,6 +1428,17 @@ interface Chunk {
 // ---------------------------------------------------------------------------
 // Building faces.
 
+/**
+ * A warehouse's loading bay on its street face (where landmarks.ts' Low box sits): `u` along the face from the
+ * street door, `w` the opening's width (height `ROLLER_H`).
+ */
+function loadingBay(b: Building, street: Face): { u: number; w: number } {
+  const h = b.door.facing;
+  // right(h) = (-cos h, sin h): a quarter of the facade to the door's right.
+  const ru = -Math.cos(h) * street.tx + Math.sin(h) * street.tz;
+  return { u: ru * street.w * 0.25, w: Math.min(5, street.w * 0.35) };
+}
+
 interface Face {
   /** Centre of the outer wall face at floor level. */
   cx: number;
@@ -1571,6 +1621,9 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const pipe = B(CYLG, metalMat, false, NEAR);
   const hopper = B(hopperGeo(), metalMat, false, NEAR);
   const louvre = B(louvreGeo(), metalMat, true, FAR);
+  const roller = B(rollerGeo(), metalMat, true, MID);
+  const rollerRust = B(rollerGeo(), ironMat, true, MID);
+  const bollard = B(bollardGeo(), paintMat, false, NEAR);
   const awnStriped = B(awningGeo(), awnS, true, MID);
   const awnPlain = B(awningGeo(), awnP, true, MID);
   const curtain = B(BOXG, curtainMat, true, FAR);
@@ -1614,6 +1667,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   }
 
   const faces = city.buildings.map(facesOf);
+  /** Relief standing well off a wall that the camera keeps clear of (renderer: cameraClear withCameraExtras). */
+  const camRelief: CamSolid[] = [];
+  const reliefBox = (f: Face, u0: number, u1: number, o: number, y0: number, y1: number): void => {
+    const xs = [f.cx + f.tx * u0, f.cx + f.tx * u1, f.cx + f.tx * u0 + f.nx * o, f.cx + f.tx * u1 + f.nx * o];
+    const zs = [f.cz + f.tz * u0, f.cz + f.tz * u1, f.cz + f.tz * u0 + f.nz * o, f.cz + f.tz * u1 + f.nz * o];
+    camRelief.push({ box: { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) }, minY: y0, maxY: y1, kind: 'relief', collide: true });
+  };
   /** What stands on each flat roof: the simulation's layout (roofProps.ts), so it is all solid. */
   const roofs = roofLayouts(city);
   /** Buildings with a shop sign hanging 0.35 m off the wall over the door. */
@@ -1659,6 +1719,8 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     const fs = faces[i];
     const street = fs.find((f) => f.street)!;
     const visible = (f: Face, y = b.base) => f.open <= y + 0.5;
+    /** A warehouse's loading bay on the street face (not where a shopfront has taken the ground floor). */
+    const bay = style === 'warehouse' && !isShop ? loadingBay(b, street) : null;
     // Which of a face's ends meet another face that's in view (cornices return round those corners).
     const endOpen = (f: Face, s: number): boolean => {
       const other = fs.find((g) => g.nx === f.tx * s && g.nz === f.tz * s)!;
@@ -1726,7 +1788,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
     for (const f of fs) {
       if (!visible(f)) continue;
       if (f.street && (isShop || style === 'tower')) continue; // the shopfront / lobby has its own base
-      const segsU: [number, number][] = f.street ? [[-f.w / 2, -1.12], [1.12, f.w / 2]] : [[-f.w / 2, f.w / 2]];
+      let segsU: [number, number][] = f.street ? [[-f.w / 2, -1.12], [1.12, f.w / 2]] : [[-f.w / 2, f.w / 2]];
+      if (f.street && bay) {
+        // Round the loading door too.
+        const a = bay.u - bay.w / 2 - 0.2;
+        const c = bay.u + bay.w / 2 + 0.2;
+        segsU = segsU.flatMap(([u0, u1]): [number, number][] => [[u0, Math.min(u1, a)], [Math.max(u0, c), u1]]).filter(([u0, u1]) => u1 > u0);
+      }
       for (const [u0, u1] of segsU) {
         if (u1 - u0 < 0.2) continue;
         const [x, z] = P(f, (u0 + u1) / 2, 0);
@@ -1870,12 +1938,45 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     }
     if (style === 'warehouse') {
+      // The loading bay beside the street door (landmarks.ts puts it there on Low): a roller door in guide
+      // channels under its barrel housing, a steel threshold, a control box and two taped bollards.
+      if (bay) {
+        const { u: uD, w: dW } = bay;
+        const rusty = grit >= 2 && H(80) < 0.6;
+        const dCol = pick([0x8a9096, 0x9aa0a4, 0x4a6684, 0x55705a, 0x74443a, 0xcfc6ae, 0x6b7177], H(81));
+        const [cx, cz] = P(street, uD, 0.06);
+        (rusty ? rollerRust : roller).add(cx, b.base, cz, dW, 1, 1, dCol, street.ry);
+        const chan = shade(dCol, 0.7);
+        for (const s of [-1, 1]) {
+          const [gx, gz] = P(street, uD + s * (dW / 2 + 0.07), 0.09);
+          metal.add(gx, b.base + (ROLLER_H + 0.3) / 2, gz, 0.15, ROLLER_H + 0.3, 0.18, chan, street.ry);
+          const [ex, ez] = P(street, uD + s * (dW / 2 + 0.25), 0.29);
+          metal.add(ex, b.base + ROLLER_H + 0.33, ez, 0.04, 0.62, 0.58, chan, street.ry);
+          const [qx, qz] = P(street, uD + s * (dW / 2 + 0.35), 0.55);
+          bollard.add(qx, b.base, qz, 1, 1, 1, H(82) < 0.7 ? 0xd9b21f : 0x9a9c9e, street.ry);
+        }
+        // Barrel housing, its drip flashing, and the steel threshold plate.
+        reliefBox(street, uD - dW / 2 - 0.3, uD + dW / 2 + 0.3, 0.6, b.base + ROLLER_H, b.base + ROLLER_H + 0.7);
+        const [hx, hz] = P(street, uD, 0.29);
+        metal.add(hx, b.base + ROLLER_H + 0.33, hz, dW + 0.46, 0.6, 0.56, shade(dCol, 0.9), street.ry);
+        const [fx2, fz2] = P(street, uD, 0.33);
+        metal.add(fx2, b.base + ROLLER_H + 0.66, fz2, dW + 0.6, 0.05, 0.66, 0x6f7376, street.ry);
+        const [tx2, tz2] = P(street, uD, 0.2);
+        metal.add(tx2, b.base + 0.015, tz2, dW + 0.3, 0.03, 0.4, 0x55585c, street.ry);
+        // Push-button station on the side away from the street door, with its conduit up to the housing.
+        const side = uD > 0 ? 1 : -1;
+        const [kx, kz] = P(street, uD + side * (dW / 2 + 0.45), 0.07);
+        metalNear.add(kx, b.base + 1.45, kz, 0.24, 0.34, 0.12, H(83) < 0.5 ? 0x9a9c9e : 0xd9b21f, street.ry);
+        const [cx3, cz3] = P(street, uD + side * (dW / 2 + 0.45), 0.03);
+        metalNear.add(cx3, b.base + 1.62 + (ROLLER_H - 1.62 + 0.3) / 2, cz3, 0.035, ROLLER_H - 1.62 + 0.3, 0.035, 0x7a7d80, street.ry);
+      }
       for (const f of fs) {
         if (!visible(f)) continue;
         const n = Math.max(2, Math.round(f.w / 4.6));
         for (let k = 0; k <= n; k++) {
           const uu = -f.w / 2 + 0.3 + (k * (f.w - 0.6)) / n;
           if (f.street && Math.abs(uu) < 1.5) continue;
+          if (f.street && bay && Math.abs(uu - bay.u) < bay.w / 2 + 0.55) continue;
           const [x, z] = P(f, uu, 0.12);
           stoneFar.add(x, (b.groundMin + top - 0.3) / 2, z, Math.abs(f.tx) * 0.6 + Math.abs(f.nx) * 0.24, top - 0.3 - b.groundMin, Math.abs(f.tz) * 0.6 + Math.abs(f.nz) * 0.24, shade(wc, 0.7));
         }
@@ -1899,6 +2000,9 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       // fascia board over them (shallower where a shop sign hangs), a cornice on top.
       // The glass sits well back in the reveal, so the whole front reads in shadow.
       const deep = signed.has(b) ? 0.26 : 0.5;
+      // The camera stays out of the frame (pilasters, fascia, cornice, a hanging sign), either side of the door.
+      reliefBox(f, -facadeW / 2, -1.07, 0.56, b.groundMin - 0.5, b.base + 4.1);
+      reliefBox(f, 1.07, facadeW / 2, 0.56, b.groundMin - 0.5, b.base + 4.1);
       for (const uu of [-(facadeW / 2 - 0.28), facadeW / 2 - 0.28, -1.17, 1.17]) {
         const end = Math.abs(uu) > 1.5;
         const pw = end ? 0.56 : 0.2;
@@ -2088,6 +2192,13 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
       }
     } else if (style !== 'mansion' && style !== 'warehouse' && style !== 'pagoda' && style !== 'clocktower') {
       // Door case: pilasters, consoles and a hood over the door.
+      // Terraces: area railings either side of the steps, returned to the wall (landmarks.ts' flat black panels on Low).
+      if (style === 'terrace') {
+        for (const s of [-1, 1]) {
+          const [rx, rz] = P(f, s * 1.8, 0);
+          rail.add(rx, b.base, rz, 1.8 / 2.6, 1, 1.2, 0x17181a, f.ry);
+        }
+      }
       const col = style === 'canalhouse' ? 0xf1ede3 : style === 'victorian' ? trimCol : brickish ? 0xece6d8 : shade(wc, 1.12);
       for (const s of [-1, 1]) {
         const [x, z] = P(f, s * 1.3, 0.08);
@@ -2598,5 +2709,6 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   for (const b of batches) total += b.count;
   group.userData.instances = total;
   group.userData.meshes = chunks.length;
+  group.userData.camRelief = camRelief;
   return group;
 }

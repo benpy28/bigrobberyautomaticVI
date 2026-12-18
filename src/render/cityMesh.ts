@@ -12,6 +12,7 @@ import { buildFireEscapes, buildRoofsLite } from './roofView';
 import { buildRoofsHD } from './roofsHD';
 import { busStops } from '../world/transit';
 import * as THREE from 'three';
+import type { CamSolid } from '../core/cameraClear';
 import { rangeItem, rangeItems, type RangeItem } from './rangeCull';
 import { mergeByCell, mergeStatic } from './staticMerge';
 import { Building, City, LIGHT_CYCLE, SIDEWALK, type TravelAxis } from '../world/city';
@@ -63,6 +64,8 @@ export interface CityView {
   interiorStandIns?: () => THREE.Object3D[];
   /** Small static detail hidden past a range from the camera (rangeCull.ts; the renderer culls it). */
   ranged: RangeItem[];
+  /** Ultra / High: modelled relief standing off the walls that the camera keeps clear of (buildingDetail.ts). */
+  camRelief: CamSolid[];
   /** Ultra: pick the street detail levels and refill the shared far chunks (once per frame, before rendering). */
   updateFar?: (camera: THREE.Camera) => void;
   /**
@@ -685,7 +688,8 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   section = 'roofsHD';
   if (hd) group.add(buildRoofsHD(city));
   section = 'buildingDetail';
-  if (hd) group.add(buildingDetail(city, uNight));
+  const detail = hd ? buildingDetail(city, uNight) : null;
+  if (detail) group.add(detail);
   section = 'streetDressing';
   if (hd) group.add(buildStreetDressing(city));
   section = 'floors';
@@ -1315,5 +1319,5 @@ export function buildCity(city: City, hd = false, budget: RenderBudget = DESKTOP
   };
   void LIGHT_CYCLE;
   group.add = addRaw;
-  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar, outlands };
+  return { group, update, terrain, facade: facadeMat, windowUniforms: { uNight }, propInstances, interiors: [...furnGroup.children, ...glowGroup.children, ...floorGroup.children, ...(interiorsHD?.chunks ?? []), ...ringItems], streamInteriors: interiorsHD?.stream, interiorsNearMissing: interiorsHD?.nearMissing, interiorStandIns: interiorsHD?.standIns, ranged, updateFar: street?.updateFar, outlands, camRelief: (detail?.userData.camRelief as CamSolid[] | undefined) ?? [] };
 }
