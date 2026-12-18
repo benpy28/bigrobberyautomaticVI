@@ -573,11 +573,23 @@ float bdN(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0
   return mix(mix(bdH(i), bdH(i + vec2(1.0, 0.0)), f.x), mix(bdH(i + vec2(0.0, 1.0)), bdH(i + vec2(1.0, 1.0)), f.x), f.y); }
 float bdFbm(vec2 p) { return bdN(p) * 0.5 + bdN(p * 2.03 + 11.0) * 0.3 + bdN(p * 4.1 + 5.0) * 0.2; }`;
 
-/** Shop window: dark glass that mirrors the street, with a shop behind it (interior mapping). */
+/**
+ * What is behind a shop window (`aShop`, per instance): the room drawn in the glass shader and the window dressing.
+ * 0 shelves (corner shop), 1 cafe / diner, 2 boutique, 3 bar (a club off the Strip), 4 office / bank, 5 gun shop,
+ * 6 car showroom, 7 an empty unit (whitewashed, "to let"), 8 a club on the Strip (blacked out, a neon sign). The
+ * fraction is the unit's own seed (curtain, blind, colours: both windows of a shop agree). The instance colour is
+ * the room's light colour.
+ */
+export const SHOP_GLASS_KIND: Record<string, number> = { store: 0, diner: 1, boutique: 2, club: 3, office: 4, bank: 4, gunstore: 5, dealership: 6, vacant: 7, stripclub: 8 };
+const shopGlassCode = (kind: string, seed: number): number => (SHOP_GLASS_KIND[kind] ?? 0) + Math.min(seed, 0.998);
+
+const GLASS_V = '\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;\nflat varying float vShop;';
+
+/** Shop window: real glass that mirrors the street, with a shop behind it (interior mapping) and its window dressing. */
 function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMaterial {
-  return standard(lobby ? 'lobbyglass' : 'shopglass', { roughness: 0.14, metalness: 0.0 }, u, 1, (s) => {
+  return standard(lobby ? 'lobbyglass' : 'shopglass', { roughness: 0.12, metalness: 0.0 }, u, 1, (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;')
+      .replace('#include <common>', '#include <common>' + GLASS_V + (lobby ? '' : '\nattribute float aShop;'))
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
@@ -593,37 +605,78 @@ function shopGlassMaterial(u: Uniforms, lobby = false): THREE.MeshStandardMateri
           vSc = sc;
           vON = normal;
           vSeed = fract(sin(dot(bdIm[3].xz, vec2(12.9898, 78.233))) * 43758.5453);
+          vShop = ${lobby ? '-1.0' : 'aShop'};
         }`,
       );
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vLP;\nvarying vec3 vLC;\nflat varying vec3 vSc;\nvarying vec3 vON;\nflat varying float vSeed;' + (lobby ? '' : SHELF_GLSL))
-      // Shop windows seen along the street mirror the buildings across it, not the bright sky.
-      .replace('radiance *= uEnvK;', 'radiance *= uEnvK;\n{ vec3 bdR = inverseTransformDirection(reflect(-geometryViewDir, geometryNormal), viewMatrix); radiance *= mix(0.3, 1.0, smoothstep(0.05, 0.5, bdR.y)); }')
-      // A pure-blue instance colour marks an empty unit (see buildingDetail): neutral light, whitewashed glass.
-      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\nbool bdVac = bdTint.r < 0.02 && bdTint.g < 0.02 && bdTint.b > 0.9;\nif (bdVac) bdTint = vec3(0.9);\ndiffuseColor.rgb = vec3(0.012, 0.014, 0.016);')
+      // After standard()'s uniforms: the functions read uNight.
+      .replace('uniform float uEnvK;', 'uniform float uEnvK;' + GLASS_V + GLASS_REFLECT_GLSL + (lobby ? '' : SHELF_GLSL + SHOP_ROOM_GLSL))
+      // The glass mirrors the street: the buildings across it, the pavement, the sky over their roofs.
+      .replace('radiance *= uEnvK;', 'radiance *= uEnvK;\nradiance = bdStreetReflect(radiance);')
+      // Clear float glass: near-black body with the faint green of its edge.
+      .replace('#include <color_fragment>', '#include <color_fragment>\nvec3 bdTint = diffuseColor.rgb;\ndiffuseColor.rgb = vec3(0.010, 0.013, 0.012);')
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         if (vON.z > 0.5) {
           vec3 bdE0 = totalEmissiveRadiance;
-          ${lobby ? LOBBY_GLSL : SHOP_GLSL}
+          vec4 bdDecal = vec4(0.0);
+          vec3 bdGlow = vec3(0.0);
+          ${lobby ? LOBBY_GLSL : 'totalEmissiveRadiance += bdShopRoom(vLP, normalize(vLP - vLC), floor(vShop), fract(vShop), bdTint, vSc, vSeed, bdDecal, bdGlow);'}
           // Fresnel: seen along the street the glass mostly reflects, so the lit room fades out.
           float bdCos = abs(normalize(vLP - vLC).z);
           float bdT = 1.0 - (0.04 + 0.96 * pow(1.0 - bdCos, 5.0));
           totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * bdT * mix(0.55, 1.0, smoothstep(0.08, 0.4, bdCos));
-          if (bdVac) {
-            // Empty unit: the glass whitewashed from inside in big swirling strokes, nothing lit behind.
-            vec2 wq = vLP.xy;
-            float sw = sin(length(wq - vec2(0.3, -0.4)) * 6.0 + sin(wq.x * 2.3) * 1.7) * 0.5 + 0.5;
-            float cover = smoothstep(0.2, 0.7, 0.55 + 0.55 * (sw - 0.5) + 0.22 * sin(wq.x * 9.0 + wq.y * 5.0));
-            diffuseColor.rgb = mix(vec3(0.02), vec3(0.7, 0.69, 0.64) * (0.9 + 0.1 * sw), cover);
-            roughnessFactor = mix(0.15, 0.85, cover);
-            totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * 0.15 * (1.0 - cover);
-          }
+          // Paper, vinyl, whitewash and curtains on the inside of the glass (or just behind it): lit from outside, they
+          // hide the room; the glass in front still mirrors the street.
+          diffuseColor.rgb = mix(diffuseColor.rgb, bdDecal.rgb * 0.9, bdDecal.a);
+          totalEmissiveRadiance = bdE0 + (totalEmissiveRadiance - bdE0) * (1.0 - bdDecal.a) + bdGlow;
         }`,
       );
   });
 }
+
+/**
+ * The street in the glass: a pane mirrors the buildings across the street (their facades and windows, lit at
+ * night), the pavement and road below and the sky over the roofline, so the reflection changes across the pane and
+ * as you walk past instead of one smear of the sky map. Each pane sits a hair out of true, so the image breaks at
+ * the mullions. All in the glass's own frame (z = out of the glass).
+ */
+const GLASS_REFLECT_GLSL = /* glsl */ `
+vec3 bdStreetReflect(vec3 rad) {
+  if (vON.z < 0.5) return rad;
+  vec3 rdl = normalize(vLP - vLC);
+  vec3 rr = vec3(rdl.x, rdl.y, -rdl.z);
+  float panes = max(1.0, floor(vSc.x / 1.5 + 0.5));
+  float pi = floor((vLP.x / vSc.x + 0.5) * panes);
+  rr.xy += (vec2(fract(sin(pi * 12.97 + vSeed * 71.0) * 437.5), fract(sin(pi * 7.31 + vSeed * 33.0) * 917.1)) - 0.5) * 0.03;
+  rr.z = max(rr.z, 0.03);
+  rr = normalize(rr);
+  float yG = -vSc.y * 0.5 - 0.62;
+  float dst = 16.0 + 10.0 * fract(vSeed * 5.3);
+  float tf = (dst - vLP.z) / rr.z;
+  float tg = rr.y < 0.0 ? (yG - vLP.y) / rr.y : 1e9;
+  if (tg < tf) {
+    // The pavement and road between: dull, a little brighter towards the kerb.
+    vec3 gp = vLP + rr * tg;
+    return rad * mix(0.36, 0.5, smoothstep(2.0, 8.0, gp.z));
+  }
+  vec3 hp = vLP + rr * tf;
+  float hx = hp.x + vSeed * 40.0;
+  float seg = floor(hx / 11.0);
+  float hs = fract(sin(seg * 91.7 + vSeed * 13.0) * 4375.5);
+  float hy = hp.y - yG;
+  float bh = 9.0 + 24.0 * hs;
+  float aa = fwidth(hx) + fwidth(hy);
+  if (hy > bh + aa) return rad;
+  vec2 cl = vec2(fract(hx / 2.9), fract(hy / 3.3));
+  float win = step(0.22, cl.x) * step(cl.x, 0.78) * step(0.28, cl.y) * step(cl.y, 0.84) * step(3.5, hy);
+  float fine = 1.0 - smoothstep(0.4, 1.2, aa);
+  win = mix(0.33 * step(3.5, hy), win, fine);
+  float lit = step(0.55, fract(sin(floor(hx / 2.9) * 17.3 + floor(hy / 3.3) * 5.1 + seg) * 1937.1));
+  vec3 facade = rad * mix(0.5 + 0.3 * hs, 0.26, win) + vec3(1.0, 0.8, 0.55) * win * lit * uNight * 0.35;
+  return mix(facade, rad, smoothstep(bh - aa, bh + aa, hy));
+}`;
 
 /** One shelf of stock in a shop window's room: `u` along the shelf (m), `sh` 0..1 up one 0.42 m shelf. */
 const SHELF_GLSL = /* glsl */ `
@@ -644,82 +697,341 @@ vec3 bdShelf(float u, float sh, float row, float seed, vec3 wall) {
   float fw = fwidth(q);
   return mix(c, mix(wall * 0.3, vec3(0.42, 0.4, 0.36), 0.55), smoothstep(0.25, 0.7, fw));
 }`;
-/** Behind a shop window: a 4.2 m deep shop (shelves, a bar or clothes rails, a counter). */
-const SHOP_GLSL = /* glsl */ `
-          vec3 ro = vLP;
-          vec3 rd = normalize(vLP - vLC);
-          rd.z = min(rd.z, -0.02);
-          float hx = vSc.x * 0.5 + 0.6;
-          float yb = -vSc.y * 0.5 - 0.62;
-          float yt = vSc.y * 0.5 + 0.9;
-          float D = 4.2;
-          float tx = ((rd.x > 0.0 ? hx : -hx) - ro.x) / (abs(rd.x) < 1e-4 ? 1e-4 : rd.x);
-          float ty = ((rd.y > 0.0 ? yt : yb) - ro.y) / (abs(rd.y) < 1e-4 ? 1e-4 : rd.y);
-          float tz = (-D - ro.z) / rd.z;
-          float t = min(min(tx, ty), tz);
-          // A counter / display table across the room at 1.5 m, 1 m tall.
-          float tc = (-1.5 - ro.z) / rd.z;
-          vec3 hc = ro + rd * tc;
-          float kind = floor(vSeed * 3.0);
-          float counter = step(tc, t) * step(hc.y - yb, 1.0) * step(abs(hc.x + (vSeed - 0.5) * vSc.x * 0.6), vSc.x * 0.3 + 0.4);
-          vec3 h = ro + rd * t;
-          // Walls in a shop are rarely white: painted, panelled or stacked with stock (varies by shop).
-          vec3 wall = mix(mix(vec3(0.42, 0.4, 0.37), vec3(0.62, 0.58, 0.52), fract(vSeed * 17.0)), bdTint * 0.5, 0.35);
-          vec3 col;
-          if (counter > 0.5) {
-            float top = smoothstep(0.9, 0.95, hc.y - yb);
-            col = mix(vec3(0.32, 0.24, 0.18) * (0.8 + 0.2 * step(0.5, fract(hc.x * 1.7))), vec3(0.85), top);
-            t = tc;
-            h = hc;
-          } else if (t == tz) {
-            float yy = h.y - yb;
-            if (kind == 0.0) {
-              // Shelves of goods: packs of one width per shelf with gaps between them, the shelf's back in
-              // shadow, a pale lip, labels; packs smaller than a pixel or two fade to the shelf's average
-              // (whole-cell blocks of random colour read as a mosaic, not stock).
-              float row = floor(yy / 0.42);
-              float sh = fract(yy / 0.42);
-              float shelf = step(0.25, yy) * step(yy, 2.35);
-              col = bdShelf(h.x, sh, row, vSeed, wall);
-              col = mix(wall * 0.8, col, shelf);
-            } else if (kind == 1.0) {
-              // Back bar with bottles and a lit menu board.
-              float bar = step(yy, 1.05);
-              float board = step(1.75, yy) * step(yy, 2.55) * step(abs(h.x), vSc.x * 0.35 + 0.4);
-              float bottles = step(1.15, yy) * step(yy, 1.15 + 0.32 * fract(h.x * 9.7)) * step(0.4, fract(h.x * 6.0));
-              col = mix(wall * 0.7, vec3(0.28, 0.2, 0.15), bar);
-              col = mix(col, mix(vec3(0.3, 0.5, 0.35), vec3(0.6, 0.35, 0.2), step(0.5, fract(h.x * 2.3))), bottles);
-              col = mix(col, vec3(1.6, 1.5, 1.3) * (0.7 + 0.3 * step(0.5, fract(yy * 9.0))), board);
-            } else {
-              // Boutique: clothes on a rail, framed pictures.
-              float rail = step(1.0, yy) * step(yy, 1.0 + 0.8 * (0.6 + 0.4 * fract(sin(floor(h.x / 0.12) * 4.1) * 97.3)));
-              float garm = step(0.18, fract(h.x / 0.12));
-              vec3 cloth = mix(bdTint, vec3(fract(sin(floor(h.x / 0.12) * 7.7) * 53.1), 0.3, 0.35), 0.5);
-              col = mix(wall, cloth * 0.8, rail * garm * step(abs(h.x), vSc.x * 0.5));
-            }
-          } else if (t == ty) {
-            if (rd.y > 0.0) {
-              // Ceiling with rows of downlights.
-              vec2 c = fract(vec2(h.x / 1.1 + vSeed, (h.z + 0.4) / 1.3)) - 0.5;
-              float spot = 1.0 - smoothstep(0.08, 0.13, length(c));
-              col = wall * 0.7 + spot * vec3(1.4, 1.26, 1.08) * (1.0 + uNight * 2.5);
-            } else {
-              vec2 c = floor(vec2(h.x, h.z) / 0.6);
-              col = mix(vec3(0.62, 0.6, 0.57), vec3(0.42, 0.4, 0.38), mod(c.x + c.y, 2.0)) * mix(vec3(1.0), bdTint, 0.3);
-            }
-          } else {
-            // Side walls: shelving or panelling seen at an angle, darker than the lit back wall.
-            float yy2 = h.y - yb;
-            float sr = floor(yy2 / 0.42);
-            float shelfOn = step(0.25, yy2) * step(yy2, 2.2) * step(kind, 0.5);
-            col = wall * 0.55 * (0.85 + 0.15 * step(0.5, fract(h.z * 0.8)));
-            col = mix(col, bdShelf(h.z, fract(yy2 / 0.42), sr + 7.0, vSeed + 0.31, wall) * 0.75, shelfOn);
-          }
-          // Light from the ceiling: brighter up high and near the window.
-          col *= exp(-t * 0.16) * (0.55 + 0.45 * smoothstep(yb, yt, h.y));
-          // Pools of light from the downlights on the back wall and floor.
-          col *= 0.75 + 0.45 * smoothstep(0.35, 0.0, abs(fract(h.x / 1.1 + vSeed) - 0.5));
-          totalEmissiveRadiance += col * mix(vec3(1.0), bdTint, 0.6) * (0.07 + uNight * 0.42);`;
+
+/**
+ * Behind a shop window (glass frame: x along, y up, z out; the floor 0.62 m under the glass): a room by kind
+ * (stocked shelves, a bar with stools and cafe tables, clothes rails and mannequins in the window, desks and
+ * screens, a gun wall behind bars, a showroom with a car), lit from a ceiling of downlights, darker in the reveal by
+ * the frame; then what hangs on the glass (posters, signwriting, a cafe curtain, a blind, a club's blacked-out vinyl
+ * with a neon sign, an empty unit's whitewash and letting bill) into decal (diffuse on the glass) and glow.
+ */
+const SHOP_ROOM_GLSL = /* glsl */ `
+float bdH1(float n) { return fract(sin(n) * 43758.5453); }
+float bdBoxT(vec3 ro, vec3 ird, vec3 lo, vec3 hi) {
+  vec3 t0 = (lo - ro) * ird;
+  vec3 t1 = (hi - ro) * ird;
+  vec3 tn = min(t0, t1);
+  vec3 tq = max(t0, t1);
+  float a = max(max(tn.x, tn.y), tn.z);
+  float b = min(min(tq.x, tq.y), tq.z);
+  return b > max(a, 0.0) ? a : 1e9;
+}
+float bdRect(vec2 p, vec2 c, vec2 hs) { vec2 d = abs(p - c) - hs; return step(max(d.x, d.y), 0.0); }
+vec3 bdShopRoom(vec3 ro, vec3 rd, float kind, float unit, vec3 tint, vec3 sc, float seed, inout vec4 decal, inout vec3 glow) {
+  rd.z = min(rd.z, -0.02);
+  vec3 ird = 1.0 / vec3(abs(rd.x) < 1e-4 ? 1e-4 : rd.x, abs(rd.y) < 1e-4 ? 1e-4 : rd.y, rd.z);
+  // The unit's own choices (both windows agree); \`seed\` (this pane's) only places things.
+  float s2 = fract(unit * 17.0 + 0.13);
+  float s3 = fract(unit * 31.0 + 0.41);
+  float s4 = fract(unit * 57.0 + 0.77);
+  // A club on the Strip is blacked out; a bar has a cafe curtain (a diner sometimes too).
+  bool blackout = kind == 8.0;
+  if (blackout) kind = 3.0;
+  bool barRoom = kind == 1.0 || kind == 3.0;
+  float yb = -sc.y * 0.5 - 0.62;
+  float yt = sc.y * 0.5 + 0.9;
+  float D = kind == 6.0 ? 7.5 : kind == 4.0 ? 5.5 : 4.2;
+  float hx = sc.x * 0.5 + (kind == 6.0 ? 2.0 : 0.6);
+  float tx = ((rd.x > 0.0 ? hx : -hx) - ro.x) * ird.x;
+  float ty = ((rd.y > 0.0 ? yt : yb) - ro.y) * ird.y;
+  float tz = (-D - ro.z) * ird.z;
+  float t = min(min(tx, ty), tz);
+  vec3 h = ro + rd * t;
+  vec3 wall = mix(mix(vec3(0.44, 0.41, 0.38), vec3(0.68, 0.64, 0.57), s2), tint * 0.6, 0.3);
+  if (barRoom) wall = mix(vec3(0.3, 0.2, 0.13), vec3(0.45, 0.33, 0.22), s2);
+  if (kind == 6.0) wall = vec3(0.82, 0.82, 0.8);
+  vec3 col;
+  float yy = h.y - yb;
+  if (t == tz) {
+    if (kind == 0.0) {
+      float row = floor(yy / 0.42);
+      col = mix(wall * 0.8, bdShelf(h.x, fract(yy / 0.42), row, seed, wall), step(0.25, yy) * step(yy, 2.35));
+    } else if (barRoom) {
+      // Back bar: a mirror strip, bottles on two shelves, a lit board over it.
+      float bottles = step(1.2, yy) * step(yy, 1.2 + 0.3 * fract(h.x * 9.7)) * step(0.4, fract(h.x * 6.0));
+      float bottles2 = step(1.75, yy) * step(yy, 1.75 + 0.28 * fract(h.x * 7.3)) * step(0.45, fract(h.x * 5.0 + 0.3));
+      float mirror = step(1.15, yy) * step(yy, 2.1);
+      col = mix(wall * 0.7, vec3(0.22, 0.24, 0.26), mirror);
+      col = mix(col, mix(vec3(0.3, 0.5, 0.32), vec3(0.62, 0.36, 0.18), step(0.5, fract(h.x * 2.3))), max(bottles, bottles2));
+      float board = step(2.25, yy) * step(yy, 2.8) * step(abs(h.x), sc.x * 0.3 + 0.4);
+      col = mix(col, vec3(1.2, 1.1, 0.9) * (0.75 + 0.25 * step(0.5, fract(yy * 9.0))), board * step(kind, 1.5));
+    } else if (kind == 2.0) {
+      float rail = step(1.0, yy) * step(yy, 1.0 + 0.8 * (0.6 + 0.4 * fract(sin(floor(h.x / 0.12) * 4.1) * 97.3)));
+      float garm = step(0.18, fract(h.x / 0.12));
+      vec3 cloth = mix(tint, vec3(fract(sin(floor(h.x / 0.12) * 7.7) * 53.1), 0.3, 0.35), 0.5);
+      col = mix(wall, cloth * 0.8, rail * garm * step(abs(h.x), sc.x * 0.5));
+    } else if (kind == 4.0) {
+      // Office / bank hall: a pale wall, a row of framed prints, a door to the back.
+      col = wall * 1.1;
+      col = mix(col, vec3(0.25, 0.3, 0.34), bdRect(vec2(fract(h.x / 2.6 + s2), yy), vec2(0.5, 1.75), vec2(0.15, 0.25)));
+      col = mix(col, vec3(0.35, 0.27, 0.2), bdRect(vec2(h.x, yy), vec2((s4 - 0.5) * sc.x, 1.05), vec2(0.45, 1.05)));
+    } else if (kind == 5.0) {
+      // Gun wall: pegboard with long guns racked in rows.
+      col = vec3(0.55, 0.46, 0.34) * (0.85 + 0.15 * step(0.3, length(fract(vec2(h.x, yy) / 0.05) - 0.5)));
+      float gr = fract(yy / 0.36);
+      float gx = fract(h.x / 1.25 + floor(yy / 0.36) * 0.37);
+      float gun = step(0.9, yy) * step(yy, 2.4) * step(gx, 0.82) * (step(abs(gr - 0.5), 0.035) + step(gx, 0.24) * step(abs(gr - 0.45), 0.09));
+      col = mix(col, vec3(0.06, 0.06, 0.07), min(gun, 1.0));
+    } else {
+      // Showroom: a bright wall with the maker's panel.
+      col = mix(wall, tint * 0.35, bdRect(vec2(h.x, yy), vec2(0.0, 2.2), vec2(1.6, 0.4)));
+    }
+  } else if (t == ty) {
+    if (rd.y > 0.0) {
+      vec2 c = fract(vec2(h.x / 1.1 + seed, (h.z + 0.4) / 1.3)) - 0.5;
+      float spot = 1.0 - smoothstep(0.08, 0.13, length(c));
+      vec3 lamp = blackout ? mix(vec3(1.2, 0.25, 0.8), vec3(0.3, 0.4, 1.3), step(0.5, fract(h.x / 2.2))) : vec3(1.4, 1.26, 1.08);
+      col = wall * (blackout ? 0.25 : 0.7) + spot * lamp * (1.0 + uNight * 2.5);
+    } else {
+      vec2 c = floor(vec2(h.x, h.z) / (kind == 6.0 ? 1.0 : 0.6));
+      vec3 fa = barRoom ? vec3(0.36, 0.24, 0.15) : kind == 6.0 ? vec3(0.78, 0.78, 0.76) : vec3(0.62, 0.6, 0.57);
+      col = mix(fa, fa * 0.75, mod(c.x + c.y, 2.0) * (barRoom ? 0.3 : 1.0));
+      if (barRoom) col *= 0.85 + 0.15 * step(0.5, fract(h.x / 0.18));
+    }
+  } else {
+    float sr = floor(yy / 0.42);
+    col = wall * 0.6 * (0.85 + 0.15 * step(0.5, fract(h.z * 0.8)));
+    col = mix(col, bdShelf(h.z, fract(yy / 0.42), sr + 7.0, seed + 0.31, wall) * 0.75, step(0.25, yy) * step(yy, 2.2) * step(kind, 0.5));
+  }
+
+  // Things standing in the room, nearest wins.
+  float to;
+  vec3 ho;
+  if (kind == 0.0 || kind == 2.0 || kind == 5.0) {
+    // The counter, with the till.
+    to = (-1.6 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    float cx = (seed - 0.5) * sc.x * 0.6;
+    if (to < t && ho.y - yb < 1.0 && abs(ho.x + cx) < sc.x * 0.3 + 0.4) {
+      t = to; h = ho;
+      float top = smoothstep(0.9, 0.95, ho.y - yb);
+      col = mix(vec3(0.32, 0.24, 0.18) * (0.8 + 0.2 * step(0.5, fract(ho.x * 1.7))), vec3(0.85), top);
+      if (kind == 5.0) col = mix(col, vec3(0.55, 0.6, 0.62), step(0.55, ho.y - yb) * (1.0 - top));
+    }
+  }
+  if (barRoom) {
+    // The bar across the room, stools in front of it.
+    to = (-2.5 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    if (to < t && ho.y - yb < 1.1 && abs(ho.x) < sc.x * 0.5) {
+      t = to; h = ho;
+      col = mix(vec3(0.24, 0.15, 0.09), vec3(0.5, 0.36, 0.2), smoothstep(1.0, 1.06, ho.y - yb));
+    }
+    to = (-2.0 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    float sx = fract(ho.x / 0.8) - 0.5;
+    if (to < t && ((ho.y - yb < 0.75 && abs(sx) < 0.025) || (abs(ho.y - yb - 0.75) < 0.04 && abs(sx) < 0.19))) {
+      t = to; h = ho; col = vec3(0.1, 0.09, 0.08);
+    }
+    if (kind == 1.0) {
+      // Cafe tables by the window, chairs behind them.
+      to = (-0.95 - ro.z) * ird.z;
+      ho = ro + rd * to;
+      float tq = fract(ho.x / 1.7 + s2) - 0.5;
+      float ty2 = ho.y - yb;
+      if (to < t && ((abs(ty2 - 0.74) < 0.025 && abs(tq) < 0.36) || (ty2 < 0.74 && abs(tq) < 0.03))) {
+        t = to; h = ho; col = mix(vec3(0.85, 0.83, 0.8), vec3(0.2, 0.2, 0.2), step(ty2, 0.72));
+      }
+      to = (-1.3 - ro.z) * ird.z;
+      ho = ro + rd * to;
+      tq = fract(ho.x / 1.7 + s2 + 0.27) - 0.5;
+      ty2 = ho.y - yb;
+      if (to < t && ty2 < 0.95 && abs(tq) < 0.2 && (ty2 > 0.45 || abs(abs(tq) - 0.18) < 0.02)) {
+        t = to; h = ho; col = vec3(0.3, 0.2, 0.12);
+      }
+    }
+  }
+  if (kind == 4.0) {
+    // Two rows of desks with screens on them.
+    for (int r = 0; r < 2; r++) {
+      float zd = r == 0 ? -1.9 : -3.7;
+      to = (zd - ro.z) * ird.z;
+      ho = ro + rd * to;
+      float dq = fract(ho.x / 2.6 + s2 + float(r) * 0.4);
+      float dy = ho.y - yb;
+      if (to < t && dq < 0.78 && dy < 0.76) {
+        t = to; h = ho; col = mix(vec3(0.3, 0.31, 0.32), vec3(0.78, 0.76, 0.72), step(0.72, dy));
+      }
+      to = (zd - 0.25 - ro.z) * ird.z;
+      ho = ro + rd * to;
+      dq = fract(ho.x / 1.3 + s2 * 2.0 + float(r) * 0.8);
+      dy = ho.y - yb;
+      if (to < t && dq > 0.3 && dq < 0.72 && dy > 0.8 && dy < 1.22) {
+        t = to; h = ho;
+        col = mix(vec3(0.04), vec3(0.35, 0.5, 0.62) * (1.0 + uNight), step(0.33, dq) * step(dq, 0.69) * step(0.84, dy) * step(dy, 1.18));
+      }
+    }
+  }
+  if (kind == 6.0) {
+    // A car on the showroom floor.
+    float cx = (seed - 0.5) * sc.x * 0.4;
+    float tb = bdBoxT(ro, ird, vec3(cx - 2.25, yb + 0.25, -4.8), vec3(cx + 2.25, yb + 1.02, -3.0));
+    float tcb = bdBoxT(ro, ird, vec3(cx - 1.2, yb + 1.02, -4.6), vec3(cx + 0.95, yb + 1.45, -3.2));
+    vec3 paintC = s3 < 0.25 ? vec3(0.55, 0.05, 0.04) : s3 < 0.5 ? vec3(0.7, 0.72, 0.74) : s3 < 0.75 ? vec3(0.05, 0.06, 0.07) : vec3(0.08, 0.18, 0.45);
+    if (tcb < t && tcb < tb) {
+      t = tcb; h = ro + rd * tcb; col = mix(vec3(0.05, 0.06, 0.07), paintC, step(h.y - yb, 1.07));
+    } else if (tb < t) {
+      t = tb; h = ro + rd * tb;
+      float wy = h.y - yb;
+      float wheel = step(wy, 0.62) * (step(abs(h.x - cx - 1.45), 0.36) + step(abs(h.x - cx + 1.45), 0.36));
+      col = paintC * (0.7 + 0.5 * smoothstep(0.85, 1.0, wy));
+      col = mix(col, vec3(0.03), min(wheel, 1.0));
+    } else if (t == ty && rd.y < 0.0 && abs(h.x - cx) < 2.4 && h.z < -2.9 && h.z > -4.9) {
+      col *= 0.45;
+    }
+  }
+  if (kind == 2.0) {
+    // Mannequins on the window bed.
+    to = (-0.55 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    float mi = floor((ho.x + s2 * 3.0) / 1.6);
+    float m = fract((ho.x + s2 * 3.0) / 1.6) * 1.6 - 0.8;
+    float my = ho.y - yb;
+    float on = step(bdH1(mi * 7.1 + seed * 9.0), 0.75);
+    float body = bdRect(vec2(m, my), vec2(0.0, 1.8), vec2(0.17, 0.27)) + bdRect(vec2(abs(m), my), vec2(0.075, 1.1), vec2(0.05, 0.48))
+      + step(length(vec2(m, my - 2.27) * vec2(1.0, 0.85)), 0.11) + bdRect(vec2(abs(m), my), vec2(0.21, 1.72), vec2(0.035, 0.28));
+    if (to < t && on * min(body, 1.0) > 0.5) {
+      t = to; h = ho;
+      vec3 cloth = vec3(bdH1(mi * 3.3 + seed), bdH1(mi * 5.7 + seed), bdH1(mi * 9.1 + seed)) * 0.6 + 0.1;
+      col = (my > 2.15 || (my < 0.7)) ? vec3(0.85, 0.84, 0.82) : cloth;
+    }
+  }
+  if (kind == 0.0) {
+    // A window display: stacked stock on the window bed.
+    to = (-0.45 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    float ci = floor(ho.x / 0.3);
+    float cq = fract(ho.x / 0.3);
+    float r = bdH1(ci * 12.9 + seed * 77.0);
+    float sy = ho.y - yb - 0.62;
+    if (to < t && sy > 0.0 && sy < 0.12 + 0.5 * r && cq > 0.06 && cq < 0.94 && r < 0.7) {
+      t = to; h = ho;
+      col = vec3(r, fract(r * 7.13), fract(r * 3.71)) * 0.55 + 0.2;
+      col *= 0.75 + 0.25 * smoothstep(0.0, 0.3, sy);
+    }
+  }
+  if (kind == 5.0 && s3 < 0.6) {
+    // Security bars just behind the glass.
+    to = (-0.09 - ro.z) * ird.z;
+    ho = ro + rd * to;
+    float bq = fract(ho.x / 0.13);
+    if (bq < 0.12 * (1.0 + smoothstep(0.3, 1.0, fwidth(ho.x / 0.13)))) { t = to; h = ho; col = vec3(0.07, 0.07, 0.08); }
+  }
+
+  // Light: downlights from the ceiling, falling off into the room and in the reveal by the frame.
+  col *= exp(-t * 0.12) * (0.62 + 0.38 * smoothstep(yb, yt, h.y));
+  col *= 0.78 + 0.4 * smoothstep(0.35, 0.0, abs(fract(h.x / 1.1 + seed) - 0.5));
+  float panes = max(1.0, floor(sc.x / 1.5 + 0.5));
+  float pw = sc.x / panes;
+  float ex = abs(fract((ro.x + sc.x * 0.5) / pw + 0.5) - 0.5) * pw;
+  float ey = min(ro.y + sc.y * 0.5, sc.y * 0.5 - ro.y);
+  col *= 0.62 + 0.38 * smoothstep(0.0, 0.3, min(ex, ey));
+  vec3 lightC = mix(vec3(1.0), tint, 0.5);
+  if (blackout) lightC = vec3(1.0, 0.55, 0.85);
+  vec3 room = col * lightC * mix(0.2, 0.55, uNight) * vec3(0.9, 1.0, 0.95);
+
+  // ---- On the glass.
+  vec2 g = ro.xy;
+  float gx0 = -sc.x * 0.5;
+  float gyTop = sc.y * 0.5;
+  float gyBot = -sc.y * 0.5;
+  if (kind == 7.0) {
+    // Empty unit: whitewashed from inside in swirling brush strokes (thinner in places, missing the corners by the
+    // frame), a letting bill in the middle.
+    float sw = sin(length(g - vec2(0.3, -0.4)) * 11.0 + sin(g.x * 2.3) * 1.7 + sin(g.y * 3.1 + g.x) * 0.8) * 0.5 + 0.5;
+    float hair = 0.5 + 0.5 * sin(g.x * 37.0 + g.y * 23.0 + sw * 4.0);
+    hair = mix(hair, 0.5, smoothstep(0.3, 0.9, fwidth(g.x * 6.0)));
+    float edge = min(sc.x * 0.5 - abs(g.x), sc.y * 0.5 - abs(g.y));
+    float cover = (0.66 + 0.24 * sw + 0.08 * hair) * smoothstep(0.0, 0.18, edge);
+    decal = vec4(vec3(0.74, 0.73, 0.68) * (0.86 + 0.1 * sw + 0.04 * hair), cover);
+    vec2 pc = vec2((s2 - 0.5) * max(sc.x - 1.2, 0.0) * 0.6, 0.15);
+    if (bdRect(g, pc, vec2(0.33, 0.24)) > 0.5) {
+      vec2 q = g - pc;
+      float band = step(0.13, q.y);
+      float text = step(abs(fract(q.y / 0.07) - 0.5), 0.18) * step(abs(q.x), 0.25) * step(q.y, 0.07) * step(-0.18, q.y);
+      decal = vec4(mix(mix(vec3(0.92, 0.91, 0.88), vec3(0.75, 0.1, 0.08), band), vec3(0.12), text * 0.8), 1.0);
+      decal.rgb = mix(decal.rgb, vec3(0.92), step(abs(q.y - 0.18), 0.025) * step(abs(q.x), 0.2) * step(0.4, fract(q.x * 14.0)) * band);
+    }
+    return room * 0.15;
+  }
+  if (blackout) {
+    // Blacked-out vinyl to above head height, a gold rule round it, a neon sign in the window.
+    float vy = gyTop - 0.45;
+    float vin = step(g.y, vy);
+    float rule = vin * (1.0 - step(0.04, abs(g.y - (vy - 0.1)))) * step(abs(g.x), sc.x * 0.5 - 0.15);
+    rule = max(rule, vin * step(abs(abs(g.x) - (sc.x * 0.5 - 0.15)), 0.012) * step(gyBot + 0.15, g.y) * step(g.y, vy - 0.1));
+    decal = vec4(mix(vec3(0.03, 0.028, 0.035), vec3(0.6, 0.48, 0.2), rule), vin);
+    // A cocktail glass in pink neon tube.
+    vec2 nc = g - vec2((s2 - 0.5) * max(sc.x - 1.4, 0.0) * 0.7, gyBot + sc.y * 0.55);
+    float tube = 0.018;
+    float vee = step(0.0, nc.y) * step(nc.y, 0.32) * step(abs(abs(nc.x) - nc.y * 0.8), tube * 1.4);
+    float rim = step(abs(nc.y - 0.32), tube) * step(abs(nc.x), 0.26);
+    float stem = step(abs(nc.x), tube) * step(-0.28, nc.y) * step(nc.y, 0.0);
+    float foot = step(abs(nc.y + 0.28), tube) * step(abs(nc.x), 0.14);
+    float neon = min(vee + rim + stem + foot, 1.0);
+    float halo = exp(-length(nc - vec2(0.0, 0.05)) * 5.0);
+    glow = vec3(1.0, 0.22, 0.62) * (neon * (0.9 + 2.2 * uNight) + halo * (0.05 + 0.25 * uNight));
+    return room;
+  }
+  bool curtain = kind == 3.0 || (kind == 1.0 && s3 < 0.4);
+  if (curtain) {
+    // A cafe curtain on a brass rod across the lower panes.
+    float rod = gyBot + 0.8;
+    float pleat = 0.82 + 0.18 * sin(g.x * 40.0);
+    pleat = mix(pleat, 0.9, smoothstep(0.3, 1.0, fwidth(g.x * 40.0 / 6.283)));
+    vec3 cloth = s4 < 0.65 ? vec3(0.84, 0.8, 0.68) : s4 < 0.85 ? vec3(0.22, 0.32, 0.2) : vec3(0.5, 0.2, 0.1);
+    float cov = step(g.y, rod) * step(gyBot + 0.02, g.y);
+    decal = vec4(cloth * pleat, cov * 0.92);
+    float brass = step(abs(g.y - rod), 0.012);
+    decal = mix(decal, vec4(0.62, 0.48, 0.22, 1.0), brass);
+    // The light inside comes through the cloth a little at night.
+    glow = cloth * cov * uNight * 0.06 * lightC;
+  }
+  if (kind == 4.0 || (kind <= 2.0 && s4 > 0.72 && !curtain)) {
+    // A roller blind part way down from the head.
+    float drop = sc.y * (0.12 + 0.3 * s2);
+    vec3 fab = s3 < 0.33 ? vec3(0.78, 0.75, 0.68) : s3 < 0.66 ? vec3(0.5, 0.52, 0.53) : vec3(0.22, 0.3, 0.26);
+    float bl = step(gyTop - drop, g.y);
+    float bar = step(abs(g.y - (gyTop - drop)), 0.015);
+    decal = mix(decal, vec4(mix(fab * (0.92 + 0.08 * step(0.5, fract(g.y / 0.4))), vec3(0.3), bar), 0.95), max(bl, bar));
+    glow += fab * bl * uNight * 0.05;
+  }
+  if (kind == 4.0) {
+    // Frosted band at eye level with a dotted edge (manifestation).
+    float fy = g.y - (gyBot - 0.62);
+    float band = step(1.05, fy) * step(fy, 1.45);
+    float dots = step(length(fract(vec2(g.x, fy) / 0.06) - 0.5), 0.3) * (step(abs(fy - 1.0), 0.03) + step(abs(fy - 1.5), 0.03));
+    decal = mix(decal, vec4(0.85, 0.87, 0.86, 0.55), max(band, min(dots, 1.0) * 0.8));
+  }
+  if (kind == 0.0 || kind == 5.0) {
+    // Offer posters stuck to the glass.
+    for (int k = 0; k < 2; k++) {
+      float fk = float(k);
+      float ph = bdH1(seed * 31.0 + fk * 7.0);
+      vec2 pc = vec2(gx0 + 0.5 + ph * max(sc.x - 1.0, 0.0), gyTop - 0.75 - 0.5 * bdH1(seed * 13.0 + fk));
+      if (bdRect(g, pc, vec2(0.28, 0.38)) > 0.5 && bdH1(seed * 5.0 + fk * 3.0) < 0.8) {
+        vec2 q = g - pc;
+        vec3 pcol = ph < 0.33 ? vec3(0.8, 0.12, 0.08) : ph < 0.66 ? vec3(0.95, 0.78, 0.12) : vec3(0.1, 0.3, 0.6);
+        float big = step(0.05, q.y) * step(q.y, 0.26) * step(abs(q.x), 0.22);
+        float lines = step(abs(fract(q.y / 0.06) - 0.5), 0.2) * step(q.y, -0.05) * step(-0.3, q.y) * step(abs(q.x), 0.2);
+        decal = vec4(mix(mix(pcol, vec3(0.95), big * 0.85), vec3(0.1), lines * 0.6), 1.0);
+      }
+    }
+  }
+  if (kind == 0.0 || kind == 1.0 || kind == 2.0) {
+    // Signwriting across the top of the glass: the name in gold or white letters, a line of smaller ones under it.
+    vec2 q = g - vec2((s4 - 0.5) * max(sc.x - 2.4, 0.0) * 0.5, gyTop - 0.3);
+    float w = min(sc.x * 0.4, 1.8);
+    float ch = floor(q.x / 0.13);
+    float letters = step(abs(q.y), 0.08) * step(abs(q.x), w * 0.5) * step(0.22, fract(q.x / 0.13)) * step(fract(q.x / 0.13), 0.8)
+      * step(0.12, bdH1(ch * 3.1 + seed)) * (step(abs(q.y), 0.02) + step(0.06, abs(q.y)) + step(0.5, bdH1(ch * 9.7 + seed)));
+    float small = step(abs(q.y + 0.17), 0.025) * step(abs(q.x), w * 0.35) * step(0.35, fract(q.x / 0.06));
+    float aaf = 1.0 - smoothstep(0.3, 0.9, fwidth(q.x / 0.13));
+    vec3 ink = s2 < 0.5 ? vec3(0.78, 0.6, 0.25) : vec3(0.92, 0.92, 0.9);
+    decal = mix(decal, vec4(ink, 1.0), min(min(letters, 1.0) + small, 1.0) * aaf * step(s3, 0.8));
+  }
+  return room;
+}`;
 
 /**
  * Behind a tower's lobby glass: a deep, double-height lobby. Polished stone floor, dark stone walls
@@ -1155,7 +1467,7 @@ function computeExposure(city: City, faces: Face[][]): void {
 
 const SHOP_KINDS = new Set(['store', 'diner', 'boutique', 'club', 'gunstore', 'bank', 'dealership']);
 const SHOP_TINT: Record<string, number> = {
-  store: 0xfff0d8, diner: 0xffc489, boutique: 0xffe2c4, club: 0xb46cff, gunstore: 0xffcf98, bank: 0xfff0cc,
+  store: 0xfff0d8, diner: 0xffc489, boutique: 0xffe2c4, club: 0xffc08a, gunstore: 0xffcf98, bank: 0xfff0cc,
   dealership: 0xe4efff, office: 0xe6efff, hospital: 0xe8fbff, police: 0xdfe8ff, apartment: 0xffd6a0, warehouse: 0xffe0b0,
 };
 const SHOP_PAINT = [0x1d3a2c, 0x1b2740, 0x121315, 0x4a2426, 0x2e4a4c, 0xd9d3c3, 0x5c4126, 0x3a3f46, 0x552a2e];
@@ -1220,6 +1532,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
   const metalFar = B(BOXG, metalMat, true, FAR);
   const metalNear = B(BOXG, metalMat, false, NEAR);
   const glass = B(BOXG, glassMat, false, MID);
+  glass.exName = 'aShop';
   const lobbyGlass = B(BOXG, shopGlassMaterial(u, true), false, MID);
   const rail = B(balconyRailGeo(), ironMat, false, NEAR);
   const iron = B(ironRunGeo(), ironMat, false, NEAR);
@@ -1637,7 +1950,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
         shopSeg.add(rx, b.base, rz, wseg, 1, 1, paintCol, f.ry);
         const gTop = b.base + 3.04;
         const [gx, gz] = P(f, um, 0.05);
-        glass.add(gx, (riserTop + gTop) / 2 + 0.03, gz, wseg, gTop - riserTop - 0.06, 0.04, tint, f.ry);
+        glass.add(gx, (riserTop + gTop) / 2 + 0.03, gz, wseg, gTop - riserTop - 0.06, 0.04, tint, f.ry, 0, shopGlassCode(b.interior === 'club' && dist === 'strip' ? 'stripclub' : b.interior, H(90)));
         const panes = Math.max(1, Math.round(wseg / 1.5));
         for (let k = 0; k <= panes; k++) {
           const uu = s * (u0 + (k * wseg) / panes);
@@ -1721,7 +2034,7 @@ export function buildingDetail(city: City, uNight: { value: number }): THREE.Gro
           const gh = gTop - 0.95;
           // Some units stand empty (whitewashed glass, a letting board), some pull a shutter down at night.
           const vacant = hash(i * 31 + k, 73) < 0.13;
-          glass.add(gx, b.base + riser + gh / 2, gz, uw - 0.7, gh, 0.04, vacant ? 0x0000ff : SHOP_TINT[kind] ?? 0xfff0d8, ff.ry);
+          glass.add(gx, b.base + riser + gh / 2, gz, uw - 0.7, gh, 0.04, vacant ? 0xe8e8e8 : SHOP_TINT[kind] ?? 0xfff0d8, ff.ry, 0, shopGlassCode(vacant ? 'vacant' : kind, hash(i * 31 + k, 76)));
           if (!vacant && hash(i * 31 + k, 74) < 0.3) {
             const [shx, shz] = P(ff, um, 0.17);
             shutter.add(shx, b.base + riser + gh / 2, shz, uw - 0.68, gh, 0.03, 0x7d8184, ff.ry);
