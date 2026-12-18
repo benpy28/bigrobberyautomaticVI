@@ -532,6 +532,37 @@ const LightShader = {
         // A ray that found nothing (or one not trusted) sees the sky, not the darkened guess: the
         // reflection map's colour for that direction.
         vec3 refl = mix(rW.y > 0.0 ? skyW : skyR, Lr, conf);
+        // Past the march (~800 m, trusted to ~360): the far skyline, its lit towers a kilometre off, on
+        // calm water. A long secant instead of steps: aim at a guess 1.2 km out, read what is there, aim
+        // at its distance, twice more; kept only if that point really lies on the ray (within a few
+        // pixels' angle) and is far, so the march's near bank keeps its own hits. Smeared a little
+        // down the water (the ripples still stretch a far reflection into streaks).
+        if (rW.y > 0.0 && conf < 0.99) {
+          float D = 1200.0;
+          float fk = 0.0;
+          vec2 fuv = vec2(-1.0);
+          for (int it = 0; it < 3; it++) {
+            vec4 cf = uProj * vec4(P + R * D, 1.0);
+            if (cf.w <= 0.0) { fk = 0.0; break; }
+            fuv = cf.xy / cf.w * 0.5 + 0.5;
+            if (any(lessThan(fuv, vec2(0.0))) || any(greaterThan(fuv, vec2(1.0)))) { fk = 0.0; break; }
+            float fd = texture2D(tDepth, fuv).x;
+            if (fd >= 0.99999) { fk = 0.0; break; }
+            vec3 S = viewPos(fuv, fd);
+            vec3 PS = S - P;
+            float dS = length(PS);
+            D = max(dot(PS, R), 1.0);
+            float off = length(cross(PS / max(dS, 1e-3), R));
+            vec2 fe = smoothstep(0.0, 0.08, fuv) * smoothstep(1.0, 0.92, fuv);
+            fk = fe.x * fe.y * (1.0 - smoothstep(0.003, 0.01, off)) * smoothstep(300.0, 500.0, dS);
+          }
+          if (fk > 0.0) {
+            float fs = 0.006;
+            vec3 Lf = texture2D(tDiffuse, fuv).rgb * 0.4
+              + (texture2D(tDiffuse, fuv - vec2(0.0, fs)).rgb + texture2D(tDiffuse, fuv + vec2(0.0, fs * 0.5)).rgb) * 0.3;
+            refl = mix(refl, Lf, fk * (1.0 - conf));
+          }
+        }
         float k = min(1.0, F * 1.15) * water;
         col = max(col + k * (refl - skyR), col * 0.3);
       }

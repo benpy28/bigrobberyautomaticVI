@@ -94,7 +94,9 @@ darkening) swapped for the hit by a confidence (screen edge, end of the ~100 m m
 test, hits nearer the camera than the reflecting point or not above it, e.g. the player or the ground, are rejected),
 luma-limited (never per channel: hue shifts left red blotches); 8 depth-aware taps over the lobe's footprint,
 stretched vertically at grazing angles, stratified per pixel + frame (IGN) for the TAA; puddles get rain rings
-(`uRain` = rain now, `uWet` = street wetness, which outlasts it). Puddles (groundShader, end of `gGround`): hard
+(`uRain` = rain now, `uWet` = street wetness, which outlasts it). Water (alpha 0.5-0.7) has its own SSR: a 32-step march (~800 m),
+then a 3-step secant past it for the far skyline (kept only if the point lies on the ray and is over 300 m off), so
+lit towers a kilometre away mirror in a calm lake at night. Puddles (groundShader, end of `gGround`): hard
 ground only, broad + fine fbm plus the gutter, wheel ruts, potholes, sunk slabs (~3% of open road, more in ruts and
 gutters), with a darker damp margin. Debug in the console: `game.view.cine.set({ gi, taa, ssr, ao, debug: 1 gi | 2 albedo | 3 ao })`. The sky's
 reflection-map bake adds a "city ring" (sunlit / shaded facades round the horizon) so shade gets directional warm
@@ -119,7 +121,9 @@ spoked wheels; `roundBox` replaces box() for the other body styles; lorries get 
 grille panel, low lamps, a deep bumper, entry steps, grab handles and mirrors on arms (`lorryCabHD`), heavies twin
 rear tyres (`wheelHD(..., dual)`, in the wheel's own group), the fire engine a crew cab and its pumper body
 (`fireEngineHD`), the ambulance a box module behind the van cab (`ambulanceModuleHD`); all into the kit's material
-buckets, existing materials only), facade relief (frames, mullions, sills, bricks). Warehouse windows are steel factory
+buckets, existing materials only), facade relief (frames, mullions, sills, bricks). Tower crowns' curtain walls (`buildingDetail.ts` `curtainMaterial`) are box-filtered by pixel footprint: 3.1 m lit offices
+(occupancy per floor and 23 m zone) fade to the floor's and then the whole average, at the facade's lit-window level
+(full-brightness 6.2 m blocks clumped into white patches far off under TAA). Warehouse windows are steel factory
 sashes (`facade.ts` class `industrial`: 4 cm bars, panes nearly coplanar so the reflection doesn't jump pane to pane,
 whitewashed lower rows / odd milky panes / pivot vents per window); their roofs are ridge-and-furrow gables inside the
 walls (`landmarks.ts`). Shop windows' stock (`bdShelf`) is packs with gaps, fading to an average under ~2 px.

@@ -792,28 +792,50 @@ const LOBBY_GLSL = /* glsl */ `
           vec3 warm = vec3(1.0, 0.9, 0.76);
           totalEmissiveRadiance += (col * k * (0.04 + uNight * 0.33) + lit * warm * (0.1 + uNight * 0.65)) * mix(vec3(1.0), bdTint, 0.25);`;
 
-/** Curtain wall for tower crowns: mullion grid, spandrels, lit offices at night. */
+/**
+ * Curtain wall for tower crowns: mullion grid, spandrels, lit offices at night. Everything is box-filtered
+ * by the pixel footprint: from far off a crown is a fine scatter of lit offices averaging to the glow of
+ * the facade below it (each office 3.1 m, the facade's bay; a floor busy, half lit or dark), never the
+ * old 6.2 m blocks at full brightness that clumped into white patches under TAA and bloom.
+ */
 function curtainMaterial(u: Uniforms): THREE.MeshStandardMaterial {
   return standard('curtain', { roughness: 0.2, metalness: 0.6 }, u, 1, (s) => {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V).replace('#include <worldpos_vertex>', WORLD_POS_V);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>' + WORLD_VARYINGS_V)
+      .replace(
+        '#include <common>',
+        `#include <common>${WORLD_VARYINGS_V}
+        // Periodic pulse: the share of [x - w/2, x + w/2] inside [a, b] of each unit cell.
+        float cwInt(float x, float a, float b) { return floor(x) * (b - a) + clamp(fract(x), a, b) - a; }
+        float cwPulse(float x, float a, float b, float w) { return (cwInt(x + 0.5 * w, a, b) - cwInt(x - 0.5 * w, a, b)) / w; }
+        float cwH(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`,
+      )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         if (abs(vBdN.y) < 0.5) {
           float uu = abs(vBdN.x) > 0.5 ? vBdW.z : vBdW.x;
           vec2 cell = vec2(uu / 1.55, vBdW.y / 3.4);
-          vec2 f = fract(cell);
-          float mull = 1.0 - step(0.04, f.x) * step(f.x, 0.96);
-          float spand = 1.0 - step(0.22, f.y);
-          float glass = (1.0 - mull) * (1.0 - spand);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.55, 0.57, 0.6), mull);
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.6, spand);
+          vec2 fw = clamp(fwidth(cell), vec2(1e-4), vec2(8.0));
+          float gx = cwPulse(cell.x, 0.04, 0.96, fw.x);
+          float gy = cwPulse(cell.y, 0.22, 1.0, fw.y);
+          float glass = gx * gy;
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.55, 0.57, 0.6), 1.0 - gx);
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.6, (1.0 - gy) * gx);
           roughnessFactor = mix(0.45, 0.15, glass);
-          float hh = fract(sin(dot(floor(vec2(uu / 6.2, cell.y)), vec2(12.9898, 78.233))) * 43758.5453);
-          float on = step(0.45 - uNight * 0.2, hh);
-          totalEmissiveRadiance += glass * on * mix(vec3(1.0, 0.85, 0.62), vec3(0.75, 0.9, 1.0), step(0.6, fract(hh * 7.0))) * uNight * 0.6;
+          // Offices: two bays each; a floor's occupancy by 23 m zone (busy, half, a few, dark).
+          float fl = floor(cell.y);
+          float of = floor(uu / 3.1);
+          float zh = cwH(vec2(fl * 1.7, floor(uu / 23.0)) + 3.1);
+          float pLit = (zh < 0.22 ? 0.04 : zh < 0.55 ? 0.3 : zh < 0.82 ? 0.55 : 0.85) * mix(0.7, 1.0, uNight);
+          float hh = cwH(vec2(of, fl));
+          float on = step(hh, pLit) * (0.55 + 0.9 * cwH(vec2(of * 3.7, fl + 11.0)));
+          vec3 tone = mix(vec3(1.0, 0.82, 0.58), vec3(0.78, 0.9, 1.0), step(0.6, cwH(vec2(of, fl * 5.3))));
+          // Averages: across a floor once the offices are under ~2 px, then over the floors too.
+          vec3 toneAvg = vec3(0.91, 0.85, 0.75);
+          vec3 cellL = mix(tone * on, toneAvg * pLit, smoothstep(0.25, 0.7, fw.x * 1.55 / 3.1));
+          vec3 lvl = mix(cellL, toneAvg * 0.44 * mix(0.7, 1.0, uNight), smoothstep(0.35, 0.9, fw.y));
+          totalEmissiveRadiance += glass * lvl * uNight * 0.24;
         }`,
       );
   });
