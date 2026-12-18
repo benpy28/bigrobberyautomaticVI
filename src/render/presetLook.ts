@@ -51,6 +51,23 @@ export function presetLook(quality: Quality, touch: boolean): PresetLook {
 export const HIGH_ENV = 0.45;
 /** High: the hemisphere light's scale with the reflection map in (so the sum stays about the same). */
 export const HIGH_HEMI = 0.65;
+/**
+ * Desktop High on a clear day (blended in by dayLook.ts `dayFactor`: none from dusk to dawn or under
+ * cloud, fog or rain): sun, hemisphere fill and reflection-map fill scales, the dome's top / horizon and the fill's colour (sRGB hex) (a sunny day has ~3 stops between sun and shade;
+ * the old balance had under 2), the distance fog's start / end scale and an exposure offset (stops).
+ * Editable live: `game.view.highDay`.
+ */
+export const HIGH_DAY = {
+  // (old: 1, 1, 1, 1, 0; the dome 0x4aa3ff / 0xbfe6ff and the fill 0xcfe8ff of skyKeys' DAY key)
+  sun: 1.25,
+  hemi: 1,
+  env: 0.6,
+  fog: 1.4,
+  ev: -0.1,
+  top: 0x3f80cc,
+  horizon: 0xc8d6e4,
+  hemiColor: 0xe2e4e8,
+};
 /** High: the sun map's PCF filter radius in texels (soft shadow edges; three's default is 1). */
 export const HIGH_SHADOW_RADIUS = 2.5;
 

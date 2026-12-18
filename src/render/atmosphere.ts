@@ -204,13 +204,14 @@ export class SkyLUT {
   }
 
   /** Re-render when the light or the haze changed noticeably. */
-  update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, moon: THREE.Vector3, mie: number): void {
-    const key = new THREE.Vector4(sun.y, moon.y, mie, 0);
-    if (Math.abs(key.x - this.last.x) + Math.abs(key.y - this.last.y) + Math.abs(key.z - this.last.z) < 0.0015) return;
+  update(renderer: THREE.WebGLRenderer, sun: THREE.Vector3, moon: THREE.Vector3, mie: number, ms = 2.2): void {
+    const key = new THREE.Vector4(sun.y, moon.y, mie, ms);
+    if (Math.abs(key.x - this.last.x) + Math.abs(key.y - this.last.y) + Math.abs(key.z - this.last.z) + Math.abs(key.w - this.last.w) < 0.0015) return;
     this.last.copy(key);
     this.mat.uniforms.uSun.value.copy(sun);
     this.mat.uniforms.uMoon.value.copy(moon);
     this.mat.uniforms.uMie.value = mie;
+    this.mat.uniforms.uMS.value = ms;
     const prevTarget = renderer.getRenderTarget();
     const prevAuto = renderer.autoClear;
     const prevXR = renderer.xr.enabled;
