@@ -1224,7 +1224,7 @@ between the thumbs, speedometer bottom centre, no weapon block (the WEAPON butto
   until out of sight or past `sim.drawDistance` (set by main.ts from the graphics setting; people 250 m).
   `tests/popin.test.ts` checks a long drive.
 - Street life (`src/world/streetLife.ts`, `tests/streetLife.test.ts`): the ambient targets are `PED_BASE` people
-  (spawned 30-85 m out, gone past 105 m unseen) and `TRAFFIC_BASE` cars (70-210 m, gone past 250 m) x the hour /
+  (spawned 30-100 m out, gone past 120 m unseen) and `TRAFFIC_BASE` cars (70-210 m, gone past 250 m) x the hour /
   weather (`crowdFactor`) x the district you're in (`DISTRICT_LIFE`: Financial District, the Wharf, Lantern Row busy;
   Palm Crest, Dogpatch quiet); shop customers don't count against the street crowd (`sim.streetCrowd()`). Drawn
   from their own stream (`popRng`): the crowd never shifts the main one. A jump of over `JUMP_DIST` in a step

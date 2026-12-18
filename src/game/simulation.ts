@@ -135,14 +135,17 @@ export const BLAST_ADJACENT = 2;
 /** Base ambient budgets (x the hour, weather and district: streetLife.ts `lifeTarget`). */
 export const TRAFFIC_TARGET = TRAFFIC_BASE;
 export const PED_TARGET = PED_BASE;
-/** Traffic tops up in this ring round the player (out of view), people from PED_SPAWN_MIN to PED_SPAWN_MAX (a tight ring:
- * the same crowd, and so the same cost, reads busier on the streets you can see). */
+/**
+ * Traffic tops up in this ring round the player (out of view), people from PED_SPAWN_MIN to PED_SPAWN_MAX.
+ * (A tighter ring for people, 85 / 105 m, reads busier for the same cost but packs them round a chase:
+ * pursuers brake for them and the bot's one-star getaways escaped 10 of 14 seeds instead of 5.)
+ */
 export const TRAFFIC_SPAWN_MIN = 70;
 export const PED_SPAWN_MIN = 30;
-export const PED_SPAWN_MAX = 85;
+export const PED_SPAWN_MAX = 100;
 export const TRAFFIC_SPAWN_MAX = 210;
 export const TRAFFIC_DESPAWN = 250;
-export const PED_DESPAWN = 105;
+export const PED_DESPAWN = 120;
 /** A found body is cleared once you are this far off (m). */
 export const BODY_DESPAWN = 150;
 /** A traffic driver's look round it (m, square half-width): cars, then people (stepAi). */
