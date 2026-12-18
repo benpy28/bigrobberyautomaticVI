@@ -120,3 +120,43 @@ export function bodyTooClose(eye: V3, foot: V3, wasHidden: boolean): boolean {
   const d = Math.hypot(eye.x - foot.x, eye.y - y, eye.z - foot.z);
   return d < (wasHidden ? BODY_SHOW_OUT : BODY_HIDE_IN);
 }
+
+/**
+ * The camera's world: the simulation's solids plus `extra` boxes only the camera keeps clear of (Ultra / High:
+ * the modelled relief that stands off a wall, e.g. a shopfront's pilasters and fascia 0.5 m proud of the
+ * building's box; pressed against the wall, the near plane sat inside them and a 6 cm shutter channel filled
+ * the frame). The extras go in their own 16 m buckets; nothing changes for the simulation.
+ */
+export function withCameraExtras(base: SolidQuery, extra: readonly CamSolid[]): SolidQuery {
+  if (extra.length === 0) return base;
+  const C = 16;
+  const cells = new Map<number, number[]>();
+  const key = (cx: number, cz: number) => (cx + 4096) * 8192 + (cz + 4096);
+  extra.forEach((s, i) => {
+    for (let cx = Math.floor(s.box.minX / C); cx <= Math.floor(s.box.maxX / C); cx++)
+      for (let cz = Math.floor(s.box.minZ / C); cz <= Math.floor(s.box.maxZ / C); cz++) {
+        const k = key(cx, cz);
+        const l = cells.get(k);
+        if (l) l.push(i);
+        else cells.set(k, [i]);
+      }
+  });
+  const stamp = new Uint32Array(extra.length);
+  let q = 0;
+  return {
+    forEachIn(minX, minZ, maxX, maxZ, fn) {
+      base.forEachIn(minX, minZ, maxX, maxZ, fn);
+      q++;
+      for (let cx = Math.floor(minX / C); cx <= Math.floor(maxX / C); cx++)
+        for (let cz = Math.floor(minZ / C); cz <= Math.floor(maxZ / C); cz++) {
+          const l = cells.get(key(cx, cz));
+          if (!l) continue;
+          for (const i of l) {
+            if (stamp[i] === q) continue;
+            stamp[i] = q;
+            fn(extra[i]);
+          }
+        }
+    },
+  };
+}

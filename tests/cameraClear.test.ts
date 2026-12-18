@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius, type CamSolid } from '../src/core/cameraClear';
+import { bodyTooClose, cameraClearDistance, easePull, nearPlaneRadius, withCameraExtras, type CamSolid, type SolidQuery } from '../src/core/cameraClear';
 import { City } from '../src/world/city';
 
 const wall = (minX: number, maxX: number, minZ: number, maxZ: number, kind = 'wall', maxY = 12): CamSolid => ({
@@ -113,5 +113,35 @@ describe('player hidden with the camera at their head (bodyTooClose)', () => {
   });
   it('a camera right above the head counts as at the body', () => {
     expect(bodyTooClose({ x: 0, y: 2.2, z: 0 }, foot, false)).toBe(true);
+  });
+});
+
+describe('camera extras (withCameraExtras: relief only the camera keeps clear of)', () => {
+  const list = (items: CamSolid[]): SolidQuery => ({ forEachIn: (_a, _b, _c, _d, fn) => items.forEach(fn) });
+  it('a shopfront standing 0.55 m off the wall keeps the camera that much further out', () => {
+    // The building's wall face at x = 0 (the box behind it), its shopfront 0.55 m proud of it.
+    const building = [wall(-10, 0, -20, 20)];
+    const front = wall(0, 0.55, -8, 8, 'relief', 4.1);
+    const from = { x: 2.5, y: 1.6, z: 0 };
+    const to = { x: -1.5, y: 2.2, z: -0.6 }; // the arm swings back into the wall
+    const r = 0.35;
+    const plain = cameraClearDistance(list(building), from, to, r);
+    const withFront = cameraClearDistance(withCameraExtras(list(building), [front]), from, to, r);
+    const len = Math.hypot(4, 0.6, 0.6);
+    const xAt = (d: number) => from.x + ((to.x - from.x) / len) * d;
+    expect(xAt(plain)).toBeLessThan(0.55 + r - 0.05); // without it the near plane reaches into the pilasters
+    expect(xAt(withFront)).toBeGreaterThan(0.55 + r - 0.03);
+  });
+  it('visits each extra once, only near the query, and none when there are none', () => {
+    const base = list([]);
+    expect(withCameraExtras(base, [])).toBe(base);
+    const extras = [wall(0, 40, 0, 1, 'relief'), wall(100, 101, 100, 101, 'relief')];
+    const q = withCameraExtras(base, extras);
+    const seen: CamSolid[] = [];
+    q.forEachIn(-5, -5, 50, 5, (s) => seen.push(s));
+    expect(seen).toEqual([extras[0]]);
+    seen.length = 0;
+    q.forEachIn(95, 95, 105, 105, (s) => seen.push(s));
+    expect(seen).toEqual([extras[1]]);
   });
 });
