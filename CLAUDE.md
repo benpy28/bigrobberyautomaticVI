@@ -106,7 +106,12 @@ car or crosshair distance; scatter-as-gather so sharp foreground never halos), s
 reaches bloom). Lens: chromatic fringing, sharpening, lens-flare ghosts + halo, anamorphic streaks, sun shafts,
 teal/orange grade, film curve, vignette, grain, letterbox. **C toggles cinematic mode** (Ultra only, view-only:
 2.39:1 bars, HUD hidden, longer lens from further back, softer camera, shallower focus). Keep window glass and
-clear-coat roughness >= ~0.12: smoother sun glints overflow the half-float buffer and white out the frame via bloom. The sky shader has `LINEAR_OUT` on Ultra (an exact inverse of the
+clear-coat roughness >= ~0.12: smoother sun glints overflow the half-float buffer and white out the frame via bloom. Clear-day look (`dayLook.ts`, pure, `tests/dayLook.test.ts`; `game.view.dayLook` live): blended in by `dayFactor` (sun
+well up, no cloud / fog / rain / morning haze; 0 from dusk to dawn, so night, dusk, fog and rain keep their tuning
+exactly): less multiple-scattering lift and aerosol in the sky table (`uMS` 2.2 -> 0.55, mie 3 -> 1.3: a deep blue
+sky), sun x1.25 (warmed a touch: `sunWarmDay`) and sky fill x0.7 (~3 stops sun to shade, cool shade), haze x0.45 starting at 120 m, AgX look
+1.22 / 1.24 -> 1.32 / 1.45 (`uLook`), meter view adaptation 0.7 -> 0.5 (`uAdaptView`) and +0.95 EV, bloom 0.16 ->
+0.08, AO on the indirect light x1.4. The sky shader has `LINEAR_OUT` on Ultra (an exact inverse of the
 ACES fit + sRGB) because the composer tone-maps everything once more. Glow materials are boosted x3 (`boostGlows`) so
 bloom catches them. The sky is baked into a PMREM reflection map (`updateEnvironment`) for car paint (clear-coat,
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
@@ -201,7 +206,8 @@ avenue 955 / 542 -> 817 / 459, Wharf at night 1234 / 886 -> 1061 / 674, at a sho
 materials: `vehicleHD` cars (near / far merges and the instanced far batch as on Ultra), the `peopleHD` rig, the
 detailed city (facade relief, `buildingDetail`, `streetHD`, `interiorsHD`, HD ground / water / quay shaders, lamp-lit
 ground at night from the lamp texture, no point lights), the detailed helicopter, and the plain sky baked into a
-PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). The plain sky's day cycle (Low / Phone / High: dome, sun / moon, hemisphere) is
+PMREM reflection map (`scene.environmentIntensity` `HIGH_ENV`, hemisphere light x `HIGH_HEMI`). On a clear day (`dayFactor`) `HIGH_DAY` scales
+the sun, the hemisphere fill, the distance fog and the exposure (`game.view.highDay`). The plain sky's day cycle (Low / Phone / High: dome, sun / moon, hemisphere) is
 `skyKeys.ts` (pure, `tests/skyKeys.test.ts`: keyed to the real sun elevation, no magenta cast, dim at the sun / moon swap). Shadows: the small
 casters Ultra keeps for its near cascade cast into High's single map, PCF radius `HIGH_SHADOW_RADIUS`. Small detail
 is drawn over a shorter range (`hdDetail.range` = `HIGH_DETAIL_RANGE`: buildingDetail ranges, streetHD LOD switches)

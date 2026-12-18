@@ -49,12 +49,14 @@ import { PART_INDEX, partState } from '../vehicle/parts';
 import { rollPose } from '../vehicle/rollover';
 import { DebrisView, lampBroken, updateDangling } from './carDamage';
 import { dentPaint, releaseKindHD, updateDents } from './vehicleHD';
-import { HIGH_CAR_LOD, HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS, hdDetail } from './presetLook';
+import { HIGH_CAR_LOD, HIGH_DAY, HIGH_DETAIL_RANGE, HIGH_ENV, HIGH_HEMI, HIGH_SHADOW_RADIUS, hdDetail } from './presetLook';
 import { DESKTOP_ULTRA, KindRefs, ultraShadowSize, uploadStages, type RenderBudget } from './budget';
 import { SAFE_MODE } from './mobilePreset';
 import { canvasFreeing, freeCanvasesOnUpload, freeUploadedCanvases } from './canvasFree';
 import { Sky } from './sky';
+import { sunElevation } from './skyKeys';
 import { PhysicalSky } from './skyPhysical';
+import { DAY_LOOK, dayFactor, dayMix } from './dayLook';
 import { CityShadow, NEAR_SHADOW_LAYER, nearShadowOnly } from './cityShadow';
 import { ROOM_SLOTS, UltraPipeline } from './ultra';
 import { CEILING, DOOR_HEIGHT, DOOR_WIDTH, WALL } from '../world/interiors';
@@ -204,6 +206,11 @@ export class GameRenderer {
    */
   readonly highHD: boolean;
   private cine: UltraPipeline | null = null;
+  /** Ultra's clear-day look (dayLook.ts), editable live from the console: `game.view.dayLook`. */
+  readonly dayLook = DAY_LOOK;
+  /** Desktop High's clear-day scales (presetLook.ts), editable live: `game.view.highDay`. */
+  readonly highDay = HIGH_DAY;
+  private highTint = new THREE.Color();
   /** Ultra: the sun's cascaded shadow (the far cascade is redrawn every few frames). */
   readonly cityShadow: CityShadow | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
@@ -1810,16 +1817,35 @@ export class GameRenderer {
     // Weather: fog banks and rain thicken the air and grey the light.
     const w = sim.weather;
     const thick = Math.max(morning, evening, w.kind === 'fog' ? w.intensity * 0.95 : 0, w.kind === 'rain' ? w.intensity * 0.55 : 0);
+    const haze = Math.max(morning * 0.35, evening * 0.5, w.kind === 'fog' ? w.intensity : 0, w.kind === 'rain' ? w.intensity * 0.35 : 0);
+    // Desktop High's clear-day look (dayLook.ts): 0 from dusk to dawn and under cloud, fog or rain.
+    let highDay = 0;
     if (this.psky) {
-      const haze = Math.max(morning * 0.35, evening * 0.5, w.kind === 'fog' ? w.intensity : 0, w.kind === 'rain' ? w.intensity * 0.35 : 0);
       this.psky.update(t, focus, overcast, haze, w.kind === 'rain' ? w.intensity : 0, this.elapsed);
     } else {
       (this.sky as Sky).update(t, focus, this.scene, overcast);
-      // Desktop High: the reflection map carries part of the sky light (see the constructor).
-      if (this.pmrem) this.sky.hemi.intensity *= HIGH_HEMI;
+      if (this.pmrem) {
+        // Desktop High: the reflection map carries part of the sky light (see the constructor); on a
+        // clear day the sun is stronger against a weaker fill, and the haze starts further out.
+        highDay = dayFactor(sunElevation(t), Math.max(overcast, haze));
+        this.sky.hemi.intensity *= HIGH_HEMI * dayMix(1, HIGH_DAY.hemi, highDay);
+        this.sky.sun.intensity *= dayMix(1, HIGH_DAY.sun, highDay);
+        if (highDay > 0) {
+          // A photo's sky: a deeper, less electric blue overhead, a paler horizon, a less blue fill (the
+          // reflection map is baked from this dome, so paint and glass follow).
+          const su = (this.sky as Sky).uniforms;
+          const c = this.highTint;
+          su.uTop.value.lerp(c.setHex(HIGH_DAY.top), highDay);
+          su.uHorizon.value.lerp(c.setHex(HIGH_DAY.horizon), highDay);
+          this.sky.hemi.color.lerp(c.setHex(HIGH_DAY.hemiColor), highDay);
+          (this.scene.fog as THREE.Fog).color.copy(su.uHorizon.value).lerp(su.uTop.value, 0.25);
+        }
+        // The reflection map's share of the fill (its sky is all blue: a strong share tinted the shade).
+        if (this.envRT) this.scene.environmentIntensity = HIGH_ENV * dayMix(1, HIGH_DAY.env, highDay);
+      }
     }
-    fog.near = 150 - thick * 125;
-    fog.far = 760 - thick * 520;
+    fog.near = (150 - thick * 125) * dayMix(1, HIGH_DAY.fog, highDay);
+    fog.far = (760 - thick * 520) * dayMix(1, HIGH_DAY.fog, highDay);
     if (this.low) {
       fog.near = Math.min(fog.near, 110);
       fog.far = Math.min(fog.far, 430);
@@ -1852,7 +1878,7 @@ export class GameRenderer {
     this.cityView.update(this.elapsed, sim.time, this.sky.night);
     this.cityView.terrain.update(sim.weather.wetness, this.elapsed, this.sky.night, sim.streetProps.fallen);
     this.outlandRing?.update(this.camera.position.x, this.camera.position.y, this.camera.position.z, this.camera.near, this.camera.far);
-    this.renderer.toneMappingExposure = 1.05 + this.sky.night * 0.35;
+    this.renderer.toneMappingExposure = (1.05 + this.sky.night * 0.35) * Math.pow(2, HIGH_DAY.ev * highDay);
 
     // Ultra: interiors stream in a few ms a frame, ahead of the camera (once per frame, not per pass).
     this.cityView.streamInteriors?.(this.camera, frameDt, catching ? CATCH_UP_STREAM_MS : undefined);

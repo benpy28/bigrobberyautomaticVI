@@ -28,6 +28,7 @@ import { newOwnCar, OWN_CAR_GLSL, ownCarUniforms, setOwnCar, TAAPass, type OwnCa
 import { prof } from './frameProfiler';
 import type { AtmosState } from './skyPhysical';
 import { POST_PASSES, type PassId } from './bootTrail';
+import { DAY_LOOK, dayMix, NIGHT_LOOK } from './dayLook';
 
 /** Mid-grey the exposure aims for at L_REF, a daylight scene luminance. */
 const KEY = 0.2;
@@ -76,12 +77,13 @@ const AdaptShader = {
     uReset: { value: 1 },
     uAnchor: { value: 1 },
     uKeyLum: { value: 0.3 },
+    uAdaptView: { value: ADAPT_VIEW },
   },
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
     uniform sampler2D tMeter;
     uniform sampler2D tPrev;
-    uniform float uDt, uReset, uAnchor, uKeyLum;
+    uniform float uDt, uReset, uAnchor, uKeyLum, uAdaptView;
     varying vec2 vUv;
     void main() {
       float s = 0.0;
@@ -97,7 +99,7 @@ const AdaptShader = {
       // The anchor is right for an average view at this light level; the meter opens up or stops down
       // from it for what is actually on screen (partially, and at most about a stop).
       float anchor = log2(uAnchor);
-      float target = anchor - ${ADAPT_VIEW.toFixed(2)} * (avgLog - log2(uKeyLum));
+      float target = anchor - uAdaptView * (avgLog - log2(uKeyLum));
       target = clamp(target, anchor - 1.0, anchor + 1.3);
       float prev = texture2D(tPrev, vec2(0.5)).r;
       // Eyes open up slowly and stop down quickly.
@@ -121,6 +123,7 @@ class MeterPass extends Pass {
   dt = 0.016;
   anchor = 1;
   keyLum = 0.3;
+  adaptView = ADAPT_VIEW;
   reset = true;
 
   constructor(half = false) {
@@ -146,6 +149,7 @@ class MeterPass extends Pass {
     u.uReset.value = this.reset ? 1 : 0;
     u.uAnchor.value = this.anchor;
     u.uKeyLum.value = this.keyLum;
+    u.uAdaptView.value = this.adaptView;
     renderer.setRenderTarget(this.adapt[this.cur]);
     this.adaptQuad.render(renderer);
     this.reset = false;
@@ -467,7 +471,7 @@ const LightShader = {
 
       // Ambient occlusion on the indirect light only, with the multi-bounce tint (Jimenez 2016).
       float ao = texture2D(tAO, uv).r;
-      ao = mix(1.0, ao * ao * (3.0 - 2.0 * ao), uAO);
+      ao = clamp(mix(1.0, ao * ao * (3.0 - 2.0 * ao), uAO), 0.0, 1.0);
       vec3 ma = 2.0404 * alb - 0.3324;
       vec3 mb = -4.7951 * alb + 0.6417;
       vec3 mc = 2.7552 * alb + 0.6903;
@@ -815,6 +819,8 @@ const CameraShader = {
     /** Settings: film grain and lens fringing on (1) / off (0). */
     uGrain: { value: 1 },
     uLens: { value: 1 },
+    /** The AgX look's contrast power and saturation (dayLook.ts). */
+    uLook: { value: new THREE.Vector2(1.22, 1.24) },
   },
   vertexShader: VERT,
   fragmentShader: /* glsl */ `
@@ -822,6 +828,7 @@ const CameraShader = {
     uniform vec2 uRes;
     uniform float uTime, uNight, uBars, uSpeed, uSharp, uGrain, uLens;
     uniform vec3 uWB;
+    uniform vec2 uLook;
     varying vec2 vUv;
 
     float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
@@ -844,9 +851,9 @@ const CameraShader = {
       color = clamp((log2(max(color, 1e-10)) - minEv) / (maxEv - minEv), 0.0, 1.0);
       color = agxCurve(color);
       // Look: a touch more contrast and colour than base AgX (which is deliberately flat).
-      color = pow(max(color, 0.0), vec3(1.22));
+      color = pow(max(color, 0.0), vec3(uLook.x));
       float l = luma(color);
-      color = l + (color - l) * 1.24;
+      color = l + (color - l) * uLook.y;
       color = outset * color;
       color = pow(max(color, 0.0), vec3(2.2));
       return clamp(fromRec2020 * color, 0.0, 1.0);
@@ -1125,6 +1132,12 @@ export class UltraPipeline {
     const twilight = THREE.MathUtils.smoothstep(-lr, 0, 2.5) * (1 - THREE.MathUtils.smoothstep(-lr, 3.6, 4.8));
     this.meter.anchor = (KEY / L_REF) * Math.pow(a.keyLum / L_REF, -ADAPT_TIME) * Math.pow(2, 0.75 * twilight);
     this.meter.keyLum = a.keyLum;
+    // The clear-day look (dayLook.ts): 0 from dusk to dawn and under cloud, so those keep the old values.
+    const dk = a.day;
+    const L = DAY_LOOK;
+    const N = NIGHT_LOOK;
+    this.meter.anchor *= Math.pow(2, dayMix(N.evDay, L.evDay, dk));
+    this.meter.adaptView = dayMix(N.adaptViewDay, L.adaptViewDay, dk);
 
     const u = this.cam.uniforms;
     u.uTime.value = this.time % 1000;
@@ -1132,6 +1145,7 @@ export class UltraPipeline {
     u.uBars.value = f.bars;
     u.uSpeed.value = f.speed;
     u.uSharp.value = this.taa.enabled ? 0.4 : 0;
+    (u.uLook.value as THREE.Vector2).set(dayMix(N.lookPowDay, L.lookPowDay, dk), dayMix(N.lookSatDay, L.lookSatDay, dk));
     // White balance: daylight-neutral by day; at night partly balanced for the warm street lamps, so
     // sodium still reads orange and moonlight reads cool.
     (u.uWB.value as THREE.Vector3).set(1 - f.night * 0.03, 1 - f.night * 0.01, 1 + f.night * 0.05);
@@ -1140,7 +1154,7 @@ export class UltraPipeline {
     // Indoors (the eye has opened up for the dim room) bright ceiling panels would bloom into big
     // glows: higher threshold, tighter and fainter.
     const ind = f.indoor ?? 0;
-    this.bloom.strength = (0.16 + f.night * 0.16 + f.wet * 0.08) * (1 - 0.45 * ind);
+    this.bloom.strength = (dayMix(N.bloomDay, L.bloomDay, dk) + f.night * 0.16 + f.wet * 0.08) * (1 - 0.45 * ind);
     this.bloom.threshold = 1.0 + 0.9 * ind;
     this.bloom.radius = (0.55 + f.night * 0.15) * (1 - 0.45 * ind);
 
@@ -1186,8 +1200,8 @@ export class UltraPipeline {
     // No haze indoors at all; outdoors the first ~70 m stay clear (less in a fog bank).
     lu.uDensity.value = a.density * (1 - ind);
     lu.uHeight.value = a.height;
-    lu.uClear.value = 70 * (1 - a.haze * 0.7);
-    lu.uAO.value = this.ao ? 1 : 0;
+    lu.uClear.value = dayMix(N.clearDay, L.clearDay, dk) * (1 - a.haze * 0.7);
+    lu.uAO.value = this.ao ? dayMix(N.aoDay, L.aoDay, dk) : 0;
     lu.uGI.value = g.enabled ? 1 : 0;
     lu.uWet.value = this.ssr ? f.wet : 0;
     lu.uRain.value = f.rain ?? 0;

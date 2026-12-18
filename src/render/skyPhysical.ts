@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { SunLight } from 'three/examples/jsm/lights/SunLight.js';
 import { MOON_E, SKY_SAMPLE_GLSL, SkyLUT, SUN_E, sunTransmittance } from './atmosphere';
+import { DAY_LOOK, dayFactor, dayMix, NIGHT_LOOK } from './dayLook';
 
 const DOME_FRAG = /* glsl */ `
   ${SKY_SAMPLE_GLSL}
@@ -190,6 +191,8 @@ export interface AtmosState {
   haze: number;
   /** Radiance of the lit ground below the horizon in the reflection map (bounce from below). */
   ground: THREE.Color;
+  /** 0..1 how much of the clear-day look applies (dayLook.ts). */
+  day: number;
 }
 
 export class PhysicalSky {
@@ -221,6 +224,7 @@ export class PhysicalSky {
   night = 0;
   readonly atmos: AtmosState;
   private mie = 2.5;
+  private ms = 2.2;
   private tmpC = new THREE.Color();
   private cloudC = new THREE.Color();
   private moonC = new THREE.Color();
@@ -254,12 +258,13 @@ export class PhysicalSky {
       keyLum: 0.3,
       haze: 0,
       ground: this.uniforms.uGround.value,
+      day: 0,
     };
   }
 
   /** Re-render the sky table if the light moved (call before drawing the frame). */
   prepare(renderer: THREE.WebGLRenderer): void {
-    this.lut.update(renderer, this.uniforms.uSunDirW.value, this.uniforms.uMoonDirW.value, this.mie);
+    this.lut.update(renderer, this.uniforms.uSunDirW.value, this.uniforms.uMoonDirW.value, this.mie, this.ms);
   }
 
   /**
@@ -276,8 +281,12 @@ export class PhysicalSky {
     u.uSunDirW.value.copy(dir);
     u.uSunDir.value.copy(dir);
     u.uMoonDirW.value.copy(moon);
+    // The clear-day look (dayLook.ts): 0 from dusk to dawn and under cloud, fog or rain.
+    const day = dayFactor(dir.y, Math.max(overcast, haze));
+    const L = DAY_LOOK;
     // Hazier air in the morning, in fog and in the rain.
-    this.mie = 3.0 + haze * 4;
+    this.mie = dayMix(NIGHT_LOOK.mieDay, L.mieDay, day) + haze * 4;
+    this.ms = dayMix(L.msNight, L.msDay, day);
     const night = this.night;
     const moonE = MOON_E * THREE.MathUtils.smoothstep(night, 0.3, 0.9);
     u.uMoonE.value = moonE;
@@ -296,7 +305,10 @@ export class PhysicalSky {
     u.uCityGlow.value.setRGB(1.0, 0.58, 0.3).multiplyScalar(0.0011 * night * (1 + overcast * 2.2 + haze));
 
     const cloudDim = 1 - overcast * 0.88;
-    const sunCol = sunT.clone().multiplyScalar(SUN_E * cloudDim);
+    const sunCol = sunT.clone().multiplyScalar(SUN_E * cloudDim * dayMix(1, L.sunDay, day));
+    const warm = dayMix(0, L.sunWarmDay, day);
+    sunCol.r *= 1 + warm;
+    sunCol.b *= 1 - warm;
     // Moonlight reads cool to the eye.
     const moonCol = moonT.clone().multiply(new THREE.Color(0.62, 0.76, 1.0)).multiplyScalar(moonE * 1.3 * (1 - overcast * 0.8));
     const sunUp = dir.y > -0.03;
@@ -307,7 +319,8 @@ export class PhysicalSky {
     // Rough sky irradiance (how the table behaves) for the fill light and the exposure anchor.
     const s = Math.max(0, dir.y);
     const skyIrr =
-      SUN_E * (0.2 * Math.pow(s, 0.85) + 0.022 * THREE.MathUtils.smoothstep(dir.y, -0.18, 0.06)) * (1 - overcast * 0.55) + moonE * 0.25;
+      SUN_E * (0.2 * Math.pow(s, 0.85) + 0.022 * THREE.MathUtils.smoothstep(dir.y, -0.18, 0.06)) * (1 - overcast * 0.55) * dayMix(1, L.skyDay, day) +
+      moonE * 0.25;
     const direct = sunUp ? Math.max(0, dir.y) * (sunCol.r + sunCol.g * 2 + sunCol.b) / 4 : moonCol.g * moon.y;
     // A small, neutral fill only: the sky reflection map does the real sky light.
     this.hemi.color.setRGB(0.55, 0.68, 1.0);
@@ -325,7 +338,8 @@ export class PhysicalSky {
     a.moonE = moonE;
     a.overcast = overcast;
     a.haze = haze;
-    a.density = (1 / 2600) * (1 + haze * 10 + rain * 4);
+    a.day = day;
+    a.density = (1 / 2600) * (dayMix(1, L.hazeDay, day) + haze * 10 + rain * 4);
     a.height = 140 + haze * 80;
     a.keyLum = Math.max(0.004, (0.2 / Math.PI) * (direct * 0.75 + skyIrr));
     this.dome.position.copy(focus);
