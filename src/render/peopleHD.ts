@@ -40,7 +40,7 @@ import { stainRadius, WOUND_SLOTS, woundSpot } from './woundFx';
 import type { WoundSet } from './woundFx';
 import { uploadPrefix } from './instanceUpload';
 import { Hand, hurtPose, hurtStance, limpDip, newHurtOut, ownSide } from './hurtPose';
-import { DANCE_SWAY, danceBones } from './clubDance';
+import { DANCE_SWAY, clearArms, danceBones } from './clubDance';
 import type { HurtIn, HurtOut } from './hurtPose';
 
 /** sqrt(a² + b²) (Math.hypot is slow and boxes its arguments). */
@@ -156,8 +156,8 @@ const HAIR_COLS = [0x0d0a08, 0x1e140d, 0x2f1e12, 0x4a2f1c, 0x6e4a2c, 0x6e2e17, 0
 const ACCENTS = [0xf2f2ef, 0x111111, 0x8a8f96, 0x9b2335, 0x1f3a6a, 0xd9b26f, 0x2e5e3a, 0xc85a2a];
 const LIPSTICK = [0x8a1c2c, 0xb03a5a, 0x7a3a3a, 0xa8484f];
 
-const enum Top { Tee, Long, Shirt, Polo, Hoodie, Jacket, Tank, Police, Swat, Army, Dress, Blouse, Sweater, Puffer, Suit, HiVis }
-const enum Bot { Jeans, Chinos, Shorts, Skirt, Joggers, Uniform, Cargo, DressBot, Leggings, Suit }
+const enum Top { Tee, Long, Shirt, Polo, Hoodie, Jacket, Tank, Police, Swat, Army, Dress, Blouse, Sweater, Puffer, Suit, HiVis, Swim = 18 }
+const enum Bot { Jeans, Chinos, Shorts, Skirt, Joggers, Uniform, Cargo, DressBot, Leggings, Suit, Swim = 11 }
 const enum Shoe { Sneaker, Leather, Boot, Flats, Runner }
 
 interface Traits {
@@ -182,6 +182,8 @@ interface Traits {
   key: string;
   /** shirt, pants, hat (-1 none), skin: what the traits were made from. */
   cols: [number, number, number, number];
+  /** The costume it was made for (PersonDraw.wear: the club's dancers). */
+  wear?: PersonDraw['wear'];
   /** Proportions, walk, gear... (peopleLook). */
   look?: Look;
   /** Measured body and face (peopleLook / anthropometry). */
@@ -271,7 +273,17 @@ function makeTraits(p: PersonDraw): Traits {
     shoe = Shoe.Boot;
     shoeHex = 0x6b5236;
     sleeve = r(7, 2) < 0.5 ? 0.62 : 1;
-  } else if (p.wear === 'club') {
+  } else if (p.wear === 'bikini' && sex === 1) {
+    // The private dance: a plain two-piece swimsuit in her clubwear colour (peopleShader paints it: cups
+    // and halter straps, briefs; nothing more than beachwear), flat sandals.
+    top = Top.Swim;
+    bot = Bot.Swim;
+    shoe = Shoe.Flats;
+    shoeHex = [0x111111, 0xd4af37, 0xc8c8d4][(b3 >>> 5) % 3];
+    sleeve = -0.06;
+    leg = -0.06;
+    botHex = topHex;
+  } else if (p.wear === 'club' || p.wear === 'bikini') {
     // Clubwear (the club's dancers): a sleeveless (sequinned) top, shorts or a short skirt, heeled boots.
     top = r(0, 100) < 0.7 ? Top.Tank : Top.Dress;
     bot = top === Top.Dress ? Bot.DressBot : r(13, 100) < 0.6 ? Bot.Shorts : Bot.Skirt;
@@ -424,6 +436,7 @@ function makeTraits(p: PersonDraw): Traits {
     watch: (b3 >>> 29) & 1,
     outfit: Float32Array.from(o),
     key: `${p.shirt}|${p.pants}|${p.hat}|${p.skin}`,
+    wear: p.wear,
     cols: [p.shirt, p.pants, p.hat ?? -1, p.skin],
   };
 }
@@ -804,7 +817,7 @@ export class PeopleRendererHD {
     let tr = this.traits.get(face);
     // the colours this person was built with (compared as numbers: no string per person per frame)
     const hat = p.hat ?? -1;
-    if (!tr || tr.cols[0] !== p.shirt || tr.cols[1] !== p.pants || tr.cols[2] !== hat || tr.cols[3] !== p.skin) {
+    if (!tr || tr.cols[0] !== p.shirt || tr.cols[1] !== p.pants || tr.cols[2] !== hat || tr.cols[3] !== p.skin || tr.wear !== p.wear) {
       tr = makeTraits(p);
       refineLook(tr, face);
       tr.gpu = Float32Array.from(tr.outfit);
@@ -1956,6 +1969,8 @@ export class PeopleRendererHD {
     const h = tr.height;
     const t = p.danceT ?? this.time;
     danceBones(p.dance ?? DANCE_SWAY, t, tr.seed, this.rot);
+    // (an arm the sway or a twist brings into the body is opened out from the shoulder just enough)
+    clearArms(this.rot, off, tr.sex, Math.max(1, tr.build) * (tr.look ? Math.max(1, 1 + (tr.look.hipW - 1) * 0.8) : 1));
     // (heels: up on the toes a little, the body with them)
     const heel = tr.sex === 1 && p.wear === 'club' ? 0.05 : 0;
     if (heel) {

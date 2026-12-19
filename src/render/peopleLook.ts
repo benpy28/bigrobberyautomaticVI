@@ -14,8 +14,8 @@ import { coilyChance, faceShape, hairColourFor, samplePerson, skinFromSim, years
 import type { FaceShape, Person } from './anthropometry';
 
 /** Outfit codes shared with peopleShader (`top` / `bot` in the outfit block). */
-export const TOP = { tee: 0, long: 1, shirt: 2, polo: 3, hoodie: 4, jacket: 5, tank: 6, police: 7, swat: 8, army: 9, dress: 10, blouse: 11, sweater: 12, puffer: 13, suit: 14, hivis: 15, scrubs: 16, apron: 17 } as const;
-export const BOT = { jeans: 0, chinos: 1, shorts: 2, skirt: 3, joggers: 4, uniform: 5, cargo: 6, dressBot: 7, leggings: 8, suit: 9, scrubs: 10 } as const;
+export const TOP = { tee: 0, long: 1, shirt: 2, polo: 3, hoodie: 4, jacket: 5, tank: 6, police: 7, swat: 8, army: 9, dress: 10, blouse: 11, sweater: 12, puffer: 13, suit: 14, hivis: 15, scrubs: 16, apron: 17, swim: 18 } as const;
+export const BOT = { jeans: 0, chinos: 1, shorts: 2, skirt: 3, joggers: 4, uniform: 5, cargo: 6, dressBot: 7, leggings: 8, suit: 9, scrubs: 10, swim: 11 } as const;
 
 /** Things worn on top of the body (PeopleGear draws them). */
 export const GEAR = { backpack: 1, shoulderBag: 2, phones: 4, shades: 8, hood: 16, hardhat: 32 } as const;
@@ -260,7 +260,7 @@ export function refineLook(tr: LookHost, face: number): Look {
 
   // ---- jobs and garments you can read
   const roll = r();
-  if (civ) {
+  if (civ && top !== TOP.swim) { // (a costume stays as it is: the club's private dance)
     if (roll < 0.05) {
       top = TOP.hivis;
       bot = r() < 0.6 ? BOT.cargo : BOT.jeans;
@@ -292,6 +292,12 @@ export function refineLook(tr: LookHost, face: number): Look {
   if (civ) {
     dye(o, 0, r);
     dye(o, 4, r, true);
+  }
+  if (top === TOP.swim) {
+    // a swimsuit's two pieces are one colour
+    o[4] = o[0];
+    o[5] = o[1];
+    o[6] = o[2];
   }
   if (top === TOP.suit && !player) {
     // suit cloth: charcoal, navy, grey, black, a brown or a beige; the shirt shows at the front
@@ -372,7 +378,7 @@ export function refineLook(tr: LookHost, face: number): Look {
     o[19] = 3;
   }
   const young = age < 0.55;
-  if (civ) {
+  if (civ && top !== TOP.swim) {
     const a = r();
     if (young && a < 0.16) gear |= GEAR.backpack;
     else if (a < (fem ? 0.36 : 0.2)) gear |= GEAR.shoulderBag;
