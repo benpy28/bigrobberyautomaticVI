@@ -68,6 +68,8 @@ export interface LookHost {
   glasses: boolean;
   seed: number;
   outfit: Float32Array;
+  /** A costume (the club's dancers): no job outfit or bag rolled over it. */
+  wear?: string;
   look?: Look;
   /** Wears the skirt shell (skirt or dress); kept in step with the bottom chosen here. */
   skirt?: boolean;
@@ -260,7 +262,7 @@ export function refineLook(tr: LookHost, face: number): Look {
 
   // ---- jobs and garments you can read
   const roll = r();
-  if (civ && top !== TOP.swim) { // (a costume stays as it is: the club's private dance)
+  if (civ && top !== TOP.swim && !tr.wear) { // (a costume stays as it is: the club's private dance)
     if (roll < 0.05) {
       top = TOP.hivis;
       bot = r() < 0.6 ? BOT.cargo : BOT.jeans;
@@ -378,7 +380,7 @@ export function refineLook(tr: LookHost, face: number): Look {
     o[19] = 3;
   }
   const young = age < 0.55;
-  if (civ && top !== TOP.swim) {
+  if (civ && top !== TOP.swim && !tr.wear) {
     const a = r();
     if (young && a < 0.16) gear |= GEAR.backpack;
     else if (a < (fem ? 0.36 : 0.2)) gear |= GEAR.shoulderBag;
