@@ -275,6 +275,9 @@ interface Prim {
   carve?: boolean;
   /** Only in detail regions: the bit of forearm/neck the hand/head mesh overlaps. */
   stub?: boolean;
+  /** 0: only in the detailed head (lids, nostrils, ear folds: millimetre detail a coarse grid tears
+   *  into holes); 1: only in the coarse levels (their simpler stand-in). */
+  lod?: 0 | 1;
   /** Bounding sphere (filled in by finishSpec). */
   b: number[];
 }
@@ -300,6 +303,19 @@ export interface BodySpec {
   bt: BodyType;
   torso: Chain;
   chains: Chain[];
+}
+
+/**
+ * The eyelids' opening on an eyeball (signed, in eyeball radii; < 0 open): u across (+ = outer corner),
+ * v up, both / EYE_R from the eyeball's centre. The sculpted lids are cut along it and the shader paints
+ * the lid margin and lash line along the same curve (EYE_GLSL).
+ */
+export function lidOpening(u: number, v: number, fem: number): number {
+  const k = (u - 0.03) / 0.97;
+  const w = Math.max(0, 1 - k * k);
+  const up = (0.37 + 0.03 * fem) * Math.pow(w, 0.55) - 0.02 - 0.05 * k;
+  const lo = -0.43 * Math.pow(w, 0.7) - 0.04;
+  return Math.max(v - up, lo - v, Math.abs(k) - 1) * 0.7;
 }
 
 /** Sculpt a body (I-pose coordinates). f = 0 male, 1 female. */
@@ -362,7 +378,8 @@ export function bodySpec(bt: BodyType): BodySpec {
   // adult proportions (pupil to chin ~0.48 of the head's height, nose, philtrum and chin in the
   // measured ratios), while the volumes below keep the numbers they were modelled with.
   const pivot = 1.585 + (EYE_Y - 1.585) * lerp(1, 0.955, f);
-  const H = (d: SDF, part: number = P.head, k = 0.02, carve = false, warp = part === P.head) => T(warp ? faceBend(faceWarp(d, pivot)) : d, B.head, part, k, R.head, { carve });
+  const H = (d: SDF, part: number = P.head, k = 0.02, carve = false, warp = part === P.head, lod?: 0 | 1) => T(warp ? faceBend(faceWarp(d, pivot)) : d, B.head, part, k, R.head, { carve, lod });
+  const N = 0 as const; // (near detail only)
   T(sameB((x, y, z) => neckBody(x, y, z) - 0.001, neckBody), B.neck, P.neck, 0, R.head, { bone2: B.head, y0: 1.52, y1: 1.6 });
   if (!f) H(ellipsoid(0, 1.522, 0.038, 0.008, 0.013, 0.009), P.neck, 0.02); // Adam's apple
   const hs = lerp(1, 0.955, f); // head size
@@ -377,40 +394,99 @@ export function bodySpec(bt: BodyType): BodySpec {
   H(E(0, 1.662, -0.058, 0.058, 0.048, 0.054), P.head, 0.03, false, false); // occiput: the back of the skull stands out behind the neck
   H(E(0, 1.638, 0.026, 0.057, 0.064, 0.064), P.head, 0.03); // midface
   H(E(0, 1.735, 0.018, 0.066, 0.05, 0.064), P.head, 0.03); // forehead: upright, not sloping back from the brow
+  // frontal eminences: the forehead is two soft domes, not one cylinder
+  for (const s of [1, -1]) H(E(s * 0.026, 1.742, 0.046, 0.028, 0.026, 0.03), P.head, 0.03);
   H(E(0, 1.594, 0.022, lerp(0.042, 0.039, f), 0.043, 0.058), P.head, 0.032); // jaw
   for (const s of [1, -1]) {
     const a = s > 0 ? 1 : 0;
     // mandible: angle and the line down to the chin (men square, women fine)
-    H(E(s * lerp(0.033, 0.03, f), 1.588, -0.008, lerp(0.012, 0.011, f), 0.03, 0.024), P.head, lerp(0.022, 0.03, f));
-    H(capsule(S(s * lerp(0.041, 0.036, f)), Y(1.572), Z(-0.004), S(s * lerp(0.02, 0.013, f)), Y(1.556), Z(0.062), S(lerp(0.012, 0.009, f))), P.head, lerp(0.016, 0.022, f));
-    H(E(s * 0.042, 1.651 + a * 0.0008, 0.042, 0.021, 0.016, 0.024), P.head, 0.026); // cheekbone
-    H(E(s * 0.032, 1.622, 0.055, 0.021, 0.022, 0.02), P.head, 0.03); // cheek (the apple sits just behind the cornea)
+    H(E(s * lerp(0.034, 0.03, f), 1.586, -0.01, lerp(0.013, 0.011, f), 0.03, 0.024), P.head, lerp(0.018, 0.028, f));
+    H(capsule(S(s * lerp(0.043, 0.037, f)), Y(1.566), Z(-0.012), S(s * lerp(0.02, 0.013, f)), Y(1.553), Z(0.064), S(lerp(0.011, 0.0085, f))), P.head, lerp(0.013, 0.02, f));
+    // cheekbone, and the zygomatic arch running back from it towards the ear (the widest part of the face)
+    H(E(s * 0.045, 1.654 + a * 0.0008, 0.044, 0.02, lerp(0.0135, 0.015, f), 0.022), P.head, 0.02);
+    H(capsule(S(s * 0.05), Y(1.651), Z(0.036), S(s * 0.061), Y(1.649), Z(0.004), S(0.0075)), P.head, 0.018);
+    H(E(s * 0.03, 1.623, 0.058, 0.019, 0.02, 0.019), P.head, 0.026); // cheek (the apple sits just behind the cornea)
     H(E(s * (0.034 + a * 0.0006), 1.604, 0.036, 0.021, 0.028, 0.026), P.head, 0.03); // buccal: lean, not hollow
+    // the fold from the wing of the nose round the mouth: the cheek's fat stops along it
+    H(E(s * 0.026, 1.6, 0.077, 0.012, 0.018, 0.012), P.head, 0.018);
   }
   H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
-  H(E(0.0006, lerp(1.561, 1.565, f), 0.08, lerp(0.025, 0.018, f), 0.02, 0.021), P.head, lerp(0.022, 0.03, f)); // chin (a few mm behind the lower lip)
+  // chin: a rounded boss in front of the jaw line, a groove above it under the lower lip
+  H(E(0.0006, lerp(1.56, 1.564, f), 0.084, lerp(0.024, 0.017, f), lerp(0.019, 0.017, f), 0.019), P.head, lerp(0.018, 0.026, f));
+  H(capsule(S(-0.012), Y(1.5715), Z(0.1015), S(0.012), Y(1.5715), Z(0.1015), S(0.0042)), P.head, 0.012, true);
   const browZ = Z(lerp(0.085, 0.082, f));
-  H(capsule(S(-0.037), Y(1.693), browZ, S(0.037), Y(1.693), browZ, S(lerp(0.0135, 0.0082, f))), P.head, 0.022); // brow ridge: heavier on men
-  // eye sockets (carved), eyeballs sit in them
-  for (const s of [1, -1]) H(E(s * 0.032, 1.6665, 0.0895, 0.0195, 0.0128, 0.0132), P.head, 0.013, true);
-  // nose: a bridge that stands out between the eyes, tip, wings, nostrils
-  H(cone(0, Y(1.684), Z(0.088), S(lerp(0.0105, 0.009, f)), 0, Y(1.624 + NOSE_UP), Z(0.117), S(0.0112)), P.head, 0.014);
-  H(E(0.0007, 1.621 + NOSE_UP, 0.113, 0.013, 0.012, 0.012), P.head, 0.01);
+  // brow ridge: heavier on men, highest over the inner half of each eye, with the glabella between
+  for (const s of [1, -1]) H(capsule(S(s * 0.004), Y(1.692), browZ, S(s * 0.047), Y(1.6935), Z(lerp(0.067, 0.066, f)), S(lerp(0.0125, 0.0082, f))), P.head, 0.02);
+  H(E(0, 1.69, lerp(0.091, 0.088, f), 0.012, 0.011, 0.009), P.head, 0.016); // glabella
+  // eye sockets: the hollow between the brow, the nose and the cheek; the lids are built round the
+  // eyeballs below (a socket carved right through them left a dark slot round a marble)
+  const ec = eyeCentres(bt);
+  const lid = (c: number[]) => ellipsoid(c[0], c[1], c[2] + 0.0005, EYE_R + 0.0024, EYE_R + 0.0024, EYE_R + 0.0022);
   for (const s of [1, -1]) {
-    H(E(s * 0.0098, 1.618 + NOSE_UP, 0.103, 0.0072, 0.0085, 0.011), P.head, 0.008);
-    H(E(s * 0.0062, 1.6115 + NOSE_UP, 0.1105, 0.0038, 0.0028, 0.0055), P.head, 0.003, true);
+    const c = ec[s > 0 ? 0 : 1];
+    const sock = faceBend(faceWarp(E(s * 0.032, 1.669, 0.0895, 0.021, 0.0145, 0.0132), pivot));
+    const l = lid(c);
+    T(bound((x, y, z) => smax(sock(x, y, z), 0.0018 - l(x, y, z), 0.003), c[0], c[1], c[2] + 0.02, 0.04), B.head, P.head, 0.011, R.head, { carve: true, lod: 0 });
+    H(E(s * 0.032, 1.6665, 0.0895, 0.0195, 0.0128, 0.0132), P.head, 0.013, true, true, 1);
   }
-  // muzzle, lips, mouth line
+  for (const s of [1, -1]) {
+    // the lids: a skin shell over the front of the eyeball, opened in an almond (EYE_GLSL paints the
+    // same opening on the eyeball: lash line, lid margin)
+    const c = ec[s > 0 ? 0 : 1];
+    const l = lid(c);
+    T(bound((x, y, z) => Math.max(l(x, y, z), c[2] - 0.003 - z), c[0], c[1], c[2], EYE_R + 0.004), B.head, P.head, 0.0035, R.head, { lod: 0 });
+    T(bound((x, y, z) => {
+      const u = ((x - c[0]) * s) / EYE_R, v = (y - c[1]) / EYE_R;
+      return Math.max(lidOpening(u, v, bt.sex) * EYE_R, c[2] - z + 0.002, z - c[2] - 0.03);
+    }, c[0], c[1], c[2] + 0.012, 0.03), B.head, P.head, 0.0026, R.head, { carve: true, lod: 0 });
+  }
+  // nose: a narrow bony bridge between the eyes, widening to the cartilage; a tip of two domes; wings
+  // with a crease round them; nostrils underneath (not holes in the front of the tip)
+  H(cone(0, Y(1.686), Z(0.087), S(lerp(0.0085, 0.0078, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0098, 0.009, f))), P.head, 0.014);
+  for (const s of [1, -1]) H(E(s * 0.0042, 1.622 + NOSE_UP, 0.1155, lerp(0.0088, 0.0082, f), 0.0098, 0.0095), P.head, 0.007);
+  for (const s of [1, -1]) {
+    H(E(s * 0.0118, 1.616 + NOSE_UP, 0.1015, 0.0074, 0.0084, 0.0105), P.head, 0.006);
+    H(capsule(S(s * 0.0185), Y(1.627 + NOSE_UP), Z(0.0985), S(s * 0.0172), Y(1.609 + NOSE_UP), Z(0.0985), S(0.0022)), P.head, 0.005, true, true, N);
+    H(E(s * 0.0058, 1.6068 + NOSE_UP, 0.1045, 0.003, 0.0026, 0.0045), P.head, 0.004, true, true, N);
+  }
+  // muzzle (the curve of the teeth under the lips), lips, mouth line
   H(E(0, 1.597, 0.075, 0.033, 0.035, 0.03), P.head, 0.022);
-  H(E(0, 1.5905, 0.0985, 0.025, lerp(0.0075, 0.0085, f), 0.011), P.head, 0.008);
-  H(E(0, 1.58, 0.096, 0.022, lerp(0.0078, 0.0092, f), 0.0115), P.head, 0.008);
-  H(E(0, 1.5855, 0.1065, 0.024, 0.0014, 0.012), P.head, 0.002, true);
-  // ears: shell, then the bowl carved out
+  // upper lip: a body that protrudes past the philtrum, the cupid's bow's two peaks, the philtrum's
+  // two ridges down from the nose
+  H(E(0, 1.5905, 0.0995, 0.0245, lerp(0.0078, 0.0088, f), 0.0115), P.head, 0.007);
+  for (const s of [1, -1]) {
+    H(capsule(S(s * 0.0042), Y(1.607), Z(0.1015), S(s * 0.0058), Y(1.5935), Z(0.1075), S(0.0022)), P.head, 0.004, false, true, N);
+  }
+  H(E(0, 1.5795, 0.0965, 0.0215, lerp(0.0082, 0.0095, f), 0.0118), P.head, 0.007); // lower lip
+  // ears: the shell set at an angle to the head, a rolled rim (helix) from above the tragus over the top
+  // and down the back to the lobe, the bowl (concha) carved in front of the antihelix, a tragus
   for (const s of [1, -1]) {
     const ey = s > 0 ? 0.0015 : 0;
     // (not compressed with the face: an ear keeps its length, it only rides up with the cheek)
-    H(ellipsoidR(S(s * 0.0735), Y(1.6545 + ey), Z(-0.006), S(0.01), S(0.0315), S(0.019), s * 0.14, s * 0.12), P.head, 0.014, false, false);
-    H(ellipsoidR(S(s * 0.0795), Y(1.6585 + ey), Z(-0.004), S(0.0055), S(0.022), S(0.0115), s * 0.14, s * 0.12), P.head, 0.004, true, false);
+    const X = (lx: number, lz: number) => S(s * (0.0735 + lx + Math.max(0, -lz) * 0.22));
+    H(ellipsoidR(S(s * 0.0738), Y(1.6545 + ey), Z(-0.007), S(0.0085), S(0.031), S(0.0185), s * 0.14, s * 0.2), P.head, 0.012, false, false);
+    // the helix: one rolled rim along a curve (a hard union of segments: no beads at the joints)
+    const pts: number[][] = [];
+    for (let i = 0; i <= 24; i++) {
+      const th = lerp(1.05, 4.6, i / 24);
+      const lz = Math.cos(th) * 0.0165 - 0.007, ly = Math.sin(th) * (th > 3.6 ? 0.0305 : 0.0285);
+      pts.push([X(0.0062, lz + 0.007), Y(1.6545 + ey + ly), Z(lz), S(lerp(0.0031, 0.0026, Math.abs(Math.sin(th))) + (i > 20 ? (i - 20) * 0.0007 : 0))]);
+    }
+    H(bound((x, y, z) => {
+      let d = 1;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+        const t = clamp01(((x - a[0]) * bx + (y - a[1]) * by + (z - a[2]) * bz) / (bx * bx + by * by + bz * bz));
+        const dx = x - a[0] - bx * t, dy = y - a[1] - by * t, dz = z - a[2] - bz * t;
+        d = Math.min(d, Math.sqrt(dx * dx + dy * dy + dz * dz) - lerp(a[3], b[3], t));
+      }
+      return d;
+    }, X(0.006, 0), Y(1.6545 + ey), Z(-0.007), S(0.04)), P.head, 0.004, false, false, N);
+    H(ellipsoidR(S(s * 0.0805), Y(1.6505 + ey), Z(-0.0035), S(0.0055), S(0.0125), S(0.0085), s * 0.14, s * 0.12), P.head, 0.004, true, false, N); // concha
+    H(ellipsoidR(S(s * 0.0812), Y(1.6655 + ey), Z(-0.0105), S(0.0045), S(0.0085), S(0.0055), s * 0.14, s * 0.12), P.head, 0.003, true, false, N); // upper hollows
+    H(ellipsoidR(S(s * 0.0795), Y(1.6585 + ey), Z(-0.004), S(0.0055), S(0.022), S(0.0115), s * 0.14, s * 0.12), P.head, 0.004, true, false, 1);
+    H(ellipsoid(S(s * 0.0772), Y(1.6495 + ey), Z(0.0085), S(0.0042), S(0.0055), S(0.0038)), P.head, 0.004, false, false, N); // tragus
   }
 
   // --- arms
@@ -516,7 +592,7 @@ function lowB(b: number[], x: number, y: number, z: number): number {
   return Math.sqrt(dx * dx + dy * dy + dz * dz) - b[3];
 }
 
-const use = (p: Prim, flt: Filter) => (flt.regions & (1 << p.region)) !== 0 && !(p.stub && !flt.stubs);
+const use = (p: Prim, flt: Filter) => (flt.regions & (1 << p.region)) !== 0 && !(p.stub && !flt.stubs) && (p.lod === undefined || (p.lod === 0) === flt.stubs);
 
 function chainField(c: Chain, x: number, y: number, z: number, flt: Filter, cap: number): number {
   chainLocal(c, x, y, z, tmp3);
@@ -823,6 +899,34 @@ function appendRaw(spec: BodySpec, raw: RawMesh, flt: Filter, out: Baked): void 
   for (const i of raw.idx) out.idx.push(base + i);
 }
 
+/** Head grid (m), and the face / ears' finer grid inside the boxes below (bind space: min xyz, max xyz). */
+export const HEAD_GRID = 0.0045;
+export const HEAD_FINE_GRID = 0.0023;
+export const HEAD_FINE: number[][] = [
+  [-0.058, 1.535, 0.04, 0.058, 1.722, 0.15],
+  [0.058, 1.612, -0.036, 0.1, 1.7, 0.022],
+  [-0.1, 1.612, -0.036, -0.058, 1.7, 0.022],
+];
+/** Keep the triangles whose centre passes `keep` (and only the vertices they use). */
+function cropRaw(raw: RawMesh, keep: (x: number, y: number, z: number) => boolean): RawMesh {
+  const map = new Int32Array(raw.pos.length / 3).fill(-1);
+  const pos: number[] = [], nrm: number[] = [], idx: number[] = [];
+  const P = raw.pos;
+  for (let t = 0; t < raw.idx.length; t += 3) {
+    const a = raw.idx[t], b = raw.idx[t + 1], c = raw.idx[t + 2];
+    if (!keep((P[a * 3] + P[b * 3] + P[c * 3]) / 3, (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3)) continue;
+    for (const v of [a, b, c]) {
+      if (map[v] < 0) {
+        map[v] = pos.length / 3;
+        pos.push(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]);
+        nrm.push(raw.nrm[v * 3], raw.nrm[v * 3 + 1], raw.nrm[v * 3 + 2]);
+      }
+      idx.push(map[v]);
+    }
+  }
+  return { pos, nrm, idx };
+}
+
 /** Eyeball centres (bind space) for a body. */
 export function eyeCentres(bt: BodyType): number[][] {
   const hs = lerp(1, 0.955, bt.sex);
@@ -890,7 +994,17 @@ export function buildBody(spec: BodySpec, lod: Lod): THREE.BufferGeometry {
     appendRaw(spec, surfaceNets((x, y, z) => Math.max(field(spec, x, y, z, fb), y - 1.62), lo, hi, 0.012, (x, y, z) => field(spec, x, y, z, fb)), fb, out);
     const fh: Filter = { regions: 1 << R.head, stubs: true };
     const clipY = 1.478;
-    appendRaw(spec, surfaceNets((x, y, z) => Math.max(field(spec, x, y, z, fh), clipY - y), [-0.11, 1.46, -0.13], [0.11, 1.82, 0.15], 0.004, (x, y, z) => field(spec, x, y, z, fh)), fh, out);
+    const fHead: SDF = (x, y, z) => field(spec, x, y, z, fh);
+    const fClip: SDF = (x, y, z) => Math.max(fHead(x, y, z), clipY - y);
+    // The face and the ears on a finer grid than the rest of the head (lids, lips, nostrils and the
+    // ear's rim are a few millimetres across): two open meshes cut by triangle, overlapping by a few
+    // millimetres where they meet (both lie on the same surface, painted the same: no seam, no cap).
+    const inFine = (x: number, y: number, z: number, m: number) => HEAD_FINE.some((b) => x > b[0] - m && x < b[3] + m && y > b[1] - m && y < b[4] + m && z > b[2] - m && z < b[5] + m);
+    appendRaw(spec, cropRaw(surfaceNets(fClip, [-0.11, 1.46, -0.13], [0.11, 1.82, 0.15], HEAD_GRID, fHead), (x, y, z) => !inFine(x, y, z, -0.003)), fh, out);
+    for (const b of HEAD_FINE) {
+      const m = 0.004;
+      appendRaw(spec, cropRaw(surfaceNets(fClip, [b[0] - m, b[1] - m, b[2] - m], [b[3] + m, b[4] + m, b[5] + m], HEAD_FINE_GRID, fHead), (x, y, z) => inFine(x, y, z, 0.003)), fh, out);
+    }
     const fd: Filter = { regions: 1 << R.hand, stubs: true };
     for (const c of spec.chains.slice(0, 2)) {
       // clip the hand mesh a little above the wrist, across the forearm
@@ -1071,8 +1185,19 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
     const hl = hairline(x, z, fem) + (vnoise(x * 70, z * 70, 3.1) - 0.5) * 0.007 + (1 - fem) * 0.006 * Math.exp(-((Math.abs(x) - 0.045) ** 2) / 0.0002) * smooth01(z / 0.04);
     // taper to nothing at the hair line
     const above = y - hl;
-    const t = thick * smooth01((above + 0.004) / 0.03);
+    let t = thick * smooth01((above + 0.004) / 0.03);
+    // short back and sides: a crop (and the top-heavy cuts) fade to a few millimetres over the ears and
+    // the nape, so the head isn't a helmet of even thickness
+    if (style === 'crop' || style === 'side' || style === 'slick' || style === 'curly') {
+      const top = smooth01((y - 1.715 + Math.max(0, -z - 0.04) * 0.25) / 0.035);
+      t *= lerp(style === 'curly' ? 0.45 : 0.3, 1, top);
+    }
     let d = head(x, y, z) - t - 0.0015;
+    if (style === 'side') {
+      // the parting: a shallow groove on one side of the top, from the hair line back to the crown
+      const px = x - 0.028 - Math.max(0, -z) * 0.05;
+      d += 0.0022 * Math.exp(-(px * px) / 0.000012) * smooth01((y - 1.74) / 0.02) * smooth01((z + 0.07) / 0.04);
+    }
     if (style === 'side') {
       // volume on top, swept to one side
       d = smin(d, ellipsoid(0.012, 1.765, 0.02, 0.07, 0.03, 0.075)(x, y, z), 0.04);
@@ -1087,8 +1212,13 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
       const a = Math.atan2(x, y - 1.62);
       d -= (Math.pow(Math.abs(Math.cos(a * 13)), 3) - 0.5) * 0.004;
     }
-    if (style === 'curly' || style === 'afro' || style === 'waves') d += (vnoise(x * 160, y * 160, z * 160) - 0.5) * (style === 'afro' ? 0.012 : 0.006);
-    if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 120, y * 120, z * 120) - 0.5) * 0.014, 0.03);
+    // curls as lumps the size of a curl (~1-1.5 cm), with only a little finer break-up: a fine noise
+    // read as a sponge
+    if (style === 'curly' || style === 'afro' || style === 'waves') {
+      const a = style === 'afro' ? 0.011 : style === 'curly' ? 0.008 : 0.005;
+      d += (vnoise(x * 85, y * 85, z * 85) - 0.5) * a + (vnoise(x * 210 + 7, y * 210, z * 210) - 0.5) * a * 0.25;
+    }
+    if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 70, y * 70, z * 70) - 0.5) * 0.014, 0.03);
     // cut away below the hairline (the face, ears and neck)
     let cut = hl - y;
     if (style === 'fringe') {

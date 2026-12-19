@@ -14,6 +14,7 @@
 import { EYE_Y, NBONES, STRIDE } from './peopleMesh';
 import { FACE_GLSL } from './anthropometry';
 import { UNWARP_GLSL } from './peopleMesh';
+import { HEAD_GLSL } from './peopleHead';
 
 /**
  * The neckline of a top (bind space, shared by the vertex and fragment shaders): a signed distance in
@@ -55,6 +56,7 @@ float pplG(vec3 d, float r) { return exp(-dot(d, d) / (r * r)); }
 ${NECK_GLSL}
 ${FACE_GLSL}
 ${UNWARP_GLSL}
+${HEAD_GLSL}
 
 /** Thickness of the top over the torso (m). */
 float pplTopT(int top) {
@@ -144,6 +146,11 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
     float sag = smoothstep(0.55, 1.0, age);
     dh.y -= sag * smoothstep(0.05, -0.02, hp.y) * smoothstep(0.02, 0.05, ax) * smoothstep(0.0, 0.05, hp.z) * 0.004;
     dh -= n * sag * pplG(hp - vec3(sx * 0.06, 0.1, 0.03), 0.02) * 0.002;
+    // facial hair stands off the skin (peopleHead: the same mask the fragment shader paints)
+    if (fem < 0.5) {
+      int bst = pplBeardStyle(o6.z, seed);
+      if (bst >= 2) dh += n * pplBeardMask(hp, ax, bst) * pplBeardThick(bst, o6.z) * (0.85 + 0.3 * pplH1(seed, 3.7));
+    }
     d += dh;
     return d;
   }
