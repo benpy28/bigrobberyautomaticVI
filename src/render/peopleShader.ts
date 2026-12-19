@@ -368,13 +368,15 @@ void pplSurface(inout vec3 col) {
       float fair = smoothstep(0.08, 0.4, skin.r);
       vec2 cq = vec2(ax - 0.044, hp.y - 0.048);
       float cheek = exp(-dot(cq, cq) / 0.0006) * step(0.03, hp.z);
-      vec2 nq = vec2(hp.x, (hp.y - 0.05) * 0.6);
+      vec2 nq = vec2(hp.x, (hp.y - 0.0525) * 0.6);
       float nose = exp(-dot(nq, nq) / 0.00028) * smoothstep(0.085, 0.1, hp.z);
       float ear = smoothstep(0.066, 0.076, ax) * step(0.03, hr.y) * step(hr.y, 0.105) * step(hr.z, 0.025);
       float chinR = exp(-(hp.x * hp.x + (hp.y + 0.036) * (hp.y + 0.036)) / 0.0005) * step(0.04, hp.z);
       float red = cheek * 0.6 + nose * 0.5 + ear * 0.22 + chinR * 0.2;
       // (the mottling breaks the flush up into the capillary blotches real cheeks have)
       red *= 0.75 + 0.5 * pplNoise(p * 140.0 + seed * 11.0);
+      // and how much a face flushes at all differs person to person (ruddy to even)
+      red *= 0.65 + 0.7 * fract(sin(seed * 13.7 + 4.1) * 43758.5453);
       c *= mix(vec3(1.0), vec3(1.07, 0.9, 0.88), red * mix(0.5, 1.0, fair));
       c *= mix(vec3(1.0), vec3(1.03, 1.01, 0.95), smoothstep(0.1, 0.15, hp.y) * step(0.02, hp.z) * 0.7);
       // thin ears glow red when the light is behind them
@@ -411,7 +413,7 @@ void pplSurface(inout vec3 col) {
       if (makeup == 3) c = mix(c, (hB > 0.5 ? vec3(0.16, 0.08, 0.07) : vec3(0.14, 0.07, 0.12)) * mix(1.0, 2.0, skin.r), lidSkin * 0.55);
       // ---- age: crow's feet, the folds from nose to mouth, bags under the eyes, age spots
       {
-        vec2 a0 = vec2(0.019, 0.043), a1 = vec2(0.034, -0.004);
+        vec2 a0 = vec2(0.0195, 0.046), a1 = vec2(0.034, -0.004);
         vec2 q = vec2(ax, hp.y) - a0, ab = a1 - a0;
         float tq = clamp(dot(q, ab) / dot(ab, ab), 0.0, 1.0);
         float dl = length(q - ab * tq);
@@ -449,17 +451,18 @@ void pplSurface(inout vec3 col) {
       // ---- cavities: light that can't reach into the folds (indirect light and, a little, the colour)
       {
         float inner = exp(-(pow(ax - 0.017, 2.0) + pow(hp.y - 0.077, 2.0)) / 0.00005) * step(0.05, hp.z);
-        vec2 alq = vec2(ax - 0.0195, (hp.y - 0.04) * 0.7);
-        float alar = exp(-pow((length(alq) - 0.0045) / 0.0022, 2.0)) * step(0.08, hp.z) * step(hp.y, 0.05);
-        float nostril = exp(-(pow((ax - 0.0062) / 0.0045, 2.0) + pow((hp.y - 0.033) / 0.003, 2.0))) * step(0.095, hp.z);
-        float under = smoothstep(-0.2, -0.7, n.y) * step(0.085, hp.z) * exp(-pow((hp.y - 0.034) / 0.006, 2.0)) * (1.0 - smoothstep(0.012, 0.022, ax));
+        vec2 alq = vec2(ax - 0.0195, (hp.y - 0.043) * 0.7);
+        float alar = exp(-pow((length(alq) - 0.0045) / 0.0022, 2.0)) * step(0.08, hp.z) * step(hp.y, 0.053);
+        float nostril = exp(-(pow((ax - 0.0062) / 0.0045, 2.0) + pow((hp.y - 0.0415) / 0.003, 2.0))) * step(0.095, hp.z);
+        float under = smoothstep(-0.2, -0.7, n.y) * step(0.085, hp.z) * exp(-pow((hp.y - 0.037) / 0.006, 2.0)) * (1.0 - smoothstep(0.012, 0.022, ax));
         float corner = exp(-(pow(ax - 0.027, 2.0) + pow(hp.y + 0.001, 2.0)) / 0.000018) * step(0.07, hp.z);
         float mento = exp(-pow((hp.y + 0.0145) / 0.004, 2.0)) * (1.0 - smoothstep(0.012, 0.02, ax)) * step(0.08, hp.z);
         float jawU = smoothstep(-0.3, -0.8, n.y) * step(hp.y, -0.03);
         float earB = smoothstep(0.075, 0.082, ax) * exp(-pow((hr.y - 0.067) / 0.012, 2.0)) * step(-0.012, hr.z) * step(hr.z, 0.01);
         float cav = inner * 0.5 + alar * 0.45 + nostril * 0.9 + under * 0.35 + corner * 0.5 + mento * 0.3 + jawU * 0.25 + earB * 0.45;
         pCav *= 1.0 - min(cav, 0.9);
-        c *= 1.0 - min(nostril * 0.45 * smoothstep(0.0, -0.5, n.y) + alar * 0.1 + corner * 0.12, 0.8);
+        c *= 1.0 - min(nostril * mix(0.45, 0.75, smoothstep(0.0, -0.5, n.y)) + alar * 0.1 + corner * 0.12, 0.85);
+        pSpec *= 1.0 - min(nostril, 1.0) * 0.8;
       }
       // ---- oily T-zone: forehead, the nose's ridge and tip; drier cheeks
       float tz = (exp(-hp.x * hp.x / 0.0014) * smoothstep(0.09, 0.14, hp.y) + exp(-hp.x * hp.x / 0.00015) * smoothstep(0.035, 0.06, hp.y) * (1.0 - smoothstep(0.08, 0.1, hp.y)) + nose * 0.8) * step(0.05, hp.z);
@@ -470,13 +473,16 @@ void pplSurface(inout vec3 col) {
       // forehead lines with age
       h += sin(hp.y * 900.0 + pplNoise(hp * 80.0) * 4.0) * 0.00006 * age * step(0.115, hp.y) * step(hp.y, 0.15) * step(0.04, hp.z) * fine;
       // ---- lips
-      float mx = ax / 0.0255;
-      // vermilion heights from the person's measurements (sculpt units: compressed by FACE_K below the eyes)
-      float upper = 0.0135 + FM_lipU / (${FACE_K} * hs) - 0.003 * smoothstep(0.0, 0.25, mx) * (1.0 - smoothstep(0.25, 0.6, mx)) - 0.006 * mx * mx;
-      float lower = -0.0095 - FM_lipL / (${FACE_K} * hs) + 0.0055 * mx * mx;
+      float mx = ax / 0.0265;
+      // vermilion heights from the person's measurements (sculpt units: compressed by FACE_K below the
+      // eyes). The upper border is a cupid's bow: two peaks either side of a dip over the philtrum, then
+      // falling away to the corners; the lower one a fuller curve. Both meet the mouth line at the corners.
+      float bow = 0.0008 * exp(-pow((mx - 0.21) / 0.12, 2.0)) - 0.0006 * exp(-pow(mx / 0.08, 2.0));
+      float upper = 0.0139 + FM_lipU / (${FACE_K} * hs) + bow - 0.0095 * pow(smoothstep(0.22, 1.0, mx), 1.3);
+      float lower = -0.0079 - FM_lipL / (${FACE_K} * hs) + 0.0102 * pow(smoothstep(0.08, 1.0, mx), 1.6);
       float ly = hp.y + 0.003; // the mouth sits 3 mm below the face's centre line
       float lip = pplBand(ly, lower, upper, max(px, 0.0016)) * step(0.08, hp.z);
-      lip *= 1.0 - smoothstep(0.75, 1.02, mx);
+      lip *= 1.0 - smoothstep(0.85, 1.03, mx);
       // (the edge of the vermilion is a soft border, not a drawn line; a faint pale rim above the upper lip)
       float rim = exp(-pow((ly - upper - 0.0012) / 0.0011, 2.0)) * step(0.08, hp.z) * (1.0 - smoothstep(0.6, 0.95, mx));
       c *= 1.0 + rim * 0.06 * fair;
@@ -485,18 +491,21 @@ void pplSurface(inout vec3 col) {
       lipC *= mix(1.0, 0.82, (1.0 - fair) * smoothstep(0.0, 0.004, abs(ly - mix(lower, upper, 0.5)) - 0.002));
       // fine vertical lines on the lips
       lipC *= 0.92 + 0.08 * sin(hp.x * 2600.0 + pplNoise(hp * 300.0) * 3.0) * fine;
+      // the upper lip a little darker (it faces down), the lower one fuller in colour
+      lipC *= ly > 0.0035 ? 0.9 : 1.03;
       if (makeup > 0) lipC = mix(lipC, lipC * vec3(1.15, 0.78, 0.82), 0.5);
       // lipstick on a few (most lips are natural)
       // (only a red / rose / berry accent is a lipstick: a green or blue accent was painted on the lips)
       vec3 lsC = (accC.r > accC.g * 1.4 && accC.r > accC.b) ? accC : vec3(0.55, 0.16, 0.2);
       if (lipT > 0.9 || makeup == 3) lipC = mix(lipC, lsC * 0.6 + vec3(0.12, 0.0, 0.01), 0.55);
       c = mix(c, lipC, lip);
-      rough = mix(rough, 0.36, lip);
+      rough = mix(rough, ly > 0.0035 ? 0.4 : 0.32, lip);
       pSpec = mix(pSpec, 1.0, lip);
       // the mouth: where the lips meet, a soft dark line, darkest at the corners
-      float mline = ly - 0.0035 - 0.002 * mx * mx;
-      float mouth = (1.0 - smoothstep(0.0004, max(0.0016, px * 1.2), abs(mline))) * step(mx, 1.02) * step(0.08, hp.z);
-      c = mix(c, vec3(0.05, 0.02, 0.02) * mix(1.0, 0.5, smoothstep(0.6, 1.0, mx)), mouth * 0.75);
+      // (level or a touch down at the corners: a neutral mouth, not a painted smile)
+      float mline = ly - 0.0035 + 0.0007 * mx * mx;
+      float mouth = (1.0 - smoothstep(0.0003, max(0.0014, px * 1.2), abs(mline))) * (1.0 - smoothstep(0.95, 1.05, mx)) * step(0.08, hp.z);
+      c = mix(c, vec3(0.06, 0.025, 0.022) * mix(1.0, 0.6, smoothstep(0.6, 1.0, mx)), mouth * mix(0.5, 0.75, smoothstep(0.5, 1.0, mx)));
       pCav *= 1.0 - mouth * 0.5;
       // ---- the soft edge of the hair line: fine, shorter hairs thinning out over the last centimetre
       // below it, lying along the hair's direction (up and back on the forehead, down at the temples)
@@ -634,7 +643,9 @@ void pplSurface(inout vec3 col) {
   }
   // ---------------------------------------------------- eyes (lids painted on the eyeball)
   if (cls == 5) {
-    float u = vAux.x, v = vAux.y;
+    // (the lids turn with the eye's tilt, pplEyeTilt; the iris stays put)
+    float u0 = vAux.x, v0 = vAux.y, eth = pplEyeTilt(seed);
+    float u = u0 * cos(eth) + v0 * sin(eth), v = v0 * cos(eth) - u0 * sin(eth);
     // the eye's opening: the sculpted lids' edges (pplLidUp / pplLidLo), with the measured fissure width
     // and height (relative to the mean for the sex); the paint never shows more than the lids do
     float k = clamp(u / (${LID.half.toFixed(3)} * (1.0 + FM_fissW)), -1.0, 1.0);
@@ -645,9 +656,9 @@ void pplSurface(inout vec3 col) {
     float vl = max(m0 + (pplLidLo(uk) - m0) * open, pplLidLo(u) + 0.012);
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
     // the iris sits a little low and in (the eyes converge slightly); radius ~5.8 mm
-    float r = length(vec2(u + 0.02, v + 0.015));
+    float r = length(vec2(u0 + 0.02, v0 + 0.015));
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
-    float ang = atan(v + 0.015, u + 0.02);
+    float ang = atan(v0 + 0.015, u0 + 0.02);
     // radial fibres (crypts and furrows) with a lighter ring round the pupil (the collarette), darker
     // towards the rim: depth, not a flat disc of colour
     float fib = pplNoise(vec3(ang * 16.0, r * 26.0, seed * 9.0)) * 0.7 + pplNoise(vec3(ang * 40.0, r * 60.0, seed * 3.0)) * 0.3;
@@ -1181,8 +1192,10 @@ function skinLighting(chunk: string): string {
     `if ( pSkin > 0.0 ) {
 		// skin: two specular lobes (a tight oily one and a broad one), no single plastic highlight
 		PhysicalMaterial m2 = material;
-		m2.roughness = min( 1.0, material.roughness * 1.9 );
-		specularBRDF = mix( specularBRDF, 0.45 * specularBRDF + 0.75 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, m2 ), pSkin );
+		// (the broad lobe kept well short of rough 1: a near-diffuse specular film is what made skin read
+		// as plastic, a pale sheet over every lit surface)
+		m2.roughness = min( 0.85, material.roughness * 1.4 );
+		specularBRDF = mix( specularBRDF, 0.45 * specularBRDF + 0.6 * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, m2 ), pSkin );
 	}
 	${spec}
 	if ( pThin > 0.0 ) {

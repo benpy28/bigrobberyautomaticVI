@@ -32,6 +32,10 @@ vec3 pplEyeC(float hs) {
   return vec3(0.032 * hs, 1.585 + (${EYE_Y} - 1.585) * hs, -0.01 + ${(0.0775 + EYE_FWD).toFixed(4)} * hs - ${FACE_BEND.toFixed(3)} * (0.032 * hs) * (0.032 * hs));
 }
 const float PPL_EYE_R = ${EYE_R};
+// The eyes' tilt (radians, outer corner up): most people's outer corners sit a little higher
+float pplEyeTilt(float seed) {
+  return 0.03 + (fract(sin(seed * 21.13 + 2.75) * 43758.5453) - 0.5) * 0.16;
+}
 // Beard style from the beard amount and the face seed: 0 none, 1 stubble, 2 full, 3 short boxed,
 // 4 goatee with a moustache, 5 moustache
 int pplBeardStyle(float beard, float seed) {
@@ -54,12 +58,13 @@ float pplBeardMask(vec3 hp, float ax, int st) {
   if (st == 1 || st == 2 || st == 3) {
     // the cheek line: from the sideburn down to the corner of the mouth (higher on a full beard)
     float top = st == 3 ? mix(0.012, 0.055, smoothstep(0.03, 0.066, ax)) : mix(0.02, 0.07, smoothstep(0.03, 0.062, ax));
-    float cheek = 1.0 - smoothstep(-0.008, 0.006, hp.y - top);
+    // (every edge is a soft falloff a centimetre or two wide: a beard thins out, it isn't cut out of felt)
+    float cheek = 1.0 - smoothstep(-0.013, 0.009, hp.y - top);
     // the neck line under the jaw (a full beard comes lower)
-    float neck = smoothstep(st == 2 ? -0.078 : -0.07, st == 2 ? -0.062 : -0.056, hp.y - hp.z * 0.25);
-    // the sideburns run up in front of the ears
-    float side = smoothstep(0.058, 0.064, ax) * (1.0 - smoothstep(0.072, 0.079, ax)) * step(-0.012, hp.z) * (1.0 - smoothstep(0.085, 0.095, hp.y));
-    float behind = 1.0 - smoothstep(-0.012, -0.004, -hp.z - (ax - 0.06) * 0.6) * step(0.06, ax);
+    float neck = smoothstep(st == 2 ? -0.084 : -0.076, st == 2 ? -0.06 : -0.054, hp.y - hp.z * 0.25);
+    // the sideburns run up in front of the ears, thinning out towards the hair above
+    float side = smoothstep(0.05, 0.062, ax) * (1.0 - smoothstep(0.07, 0.08, ax)) * smoothstep(-0.02, -0.006, hp.z) * (1.0 - smoothstep(0.05, 0.098, hp.y));
+    float behind = 1.0 - smoothstep(-0.016, -0.002, -hp.z - (ax - 0.06) * 0.6) * smoothstep(0.05, 0.066, ax);
     m = max(cheek * neck * behind, side);
     m = max(m, tache);
   } else if (st == 4) {

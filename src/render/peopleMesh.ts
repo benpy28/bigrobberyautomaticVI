@@ -203,7 +203,7 @@ export const EYE_Y = 1.6665;
 /** How much the face below the eye line is compressed (sculpt -> mesh). */
 export const FACE_K = 0.85;
 /** The nose is sculpted this much higher (sculpt metres) than it first was: n-sn and sn-sto in adult ratio. */
-export const NOSE_UP = 0.011;
+export const NOSE_UP = 0.0138;
 const FACE_E = 0.012;
 /** Mesh height -> sculpt height below the eye line (C1-smooth at the pivot). */
 export function faceUnwarp(y: number, pivot: number): number {
@@ -406,47 +406,61 @@ export function bodySpec(bt: BodyType): BodySpec {
   const Y = (y: number) => hy + (y - hy) * hs;
   const Z = (z: number) => hz + (z - hz) * hs;
   // (a = 1 on the left side: faces are never quite symmetric)
+  const FH = { y: 1.733, z: 0.022 }, CK = { x: 0.034, y: 1.632, z: 0.059 };
+  // ---- the skull
   H(E(0, 1.696, -0.013, 0.077, 0.087, 0.096), P.head, 0); // cranium (eyes near half the head's height)
   H(E(0, 1.662, -0.058, 0.058, 0.048, 0.054), P.head, 0.03, false, false); // occiput: the back of the skull stands out behind the neck
   H(E(0, 1.638, 0.026, 0.057, 0.064, 0.064), P.head, 0.03); // midface
-  H(E(0, 1.735, 0.018, 0.066, 0.05, 0.064), P.head, 0.03); // forehead: upright, not sloping back from the brow
+  // forehead: upright and full, rising from the brow with only a soft step (a forehead falling back
+  // behind a ridge left the eyes under a ledge, in shadow)
+  H(E(0, FH.y, FH.z, 0.067, 0.052, 0.066), P.head, 0.035);
   // frontal eminences: the forehead is two soft domes, not one cylinder
-  for (const s of [1, -1]) H(E(s * 0.026, 1.742, 0.046, 0.028, 0.026, 0.03), P.head, 0.03);
+  for (const s of [1, -1]) H(E(s * 0.027, 1.739, FH.z + 0.028, 0.029, 0.028, 0.031), P.head, 0.035);
+  // temples: filled out behind the end of the brow (a hollow there reads as a skull)
+  for (const s of [1, -1]) H(E(s * 0.052, 1.703, 0.034, 0.017, 0.03, 0.026), P.head, 0.028);
   H(E(0, 1.594, 0.022, lerp(0.042, 0.039, f), 0.043, 0.058), P.head, 0.032); // jaw
   for (const s of [1, -1]) {
     const a = s > 0 ? 1 : 0;
     // mandible: angle and the line down to the chin (men square, women fine)
     H(E(s * lerp(0.034, 0.03, f), 1.586, -0.01, lerp(0.013, 0.011, f), 0.03, 0.024), P.head, lerp(0.018, 0.028, f));
-    H(capsule(S(s * lerp(0.043, 0.037, f)), Y(1.566), Z(-0.012), S(s * lerp(0.02, 0.013, f)), Y(1.553), Z(0.064), S(lerp(0.011, 0.0085, f))), P.head, lerp(0.013, 0.02, f));
+    H(capsule(S(s * lerp(0.043, 0.037, f)), Y(1.566), Z(-0.012), S(s * lerp(0.019, 0.013, f)), Y(1.552), Z(0.066), S(lerp(0.011, 0.0085, f))), P.head, lerp(0.016, 0.022, f));
     // cheekbone, and the zygomatic arch running back from it towards the ear (the widest part of the face)
-    H(E(s * 0.045, 1.654 + a * 0.0008, 0.044, 0.02, lerp(0.0135, 0.015, f), 0.022), P.head, 0.02);
+    H(E(s * 0.045, 1.654 + a * 0.0008, 0.044, 0.02, lerp(0.0135, 0.015, f), 0.022), P.head, 0.024);
     H(capsule(S(s * 0.05), Y(1.651), Z(0.036), S(s * 0.061), Y(1.649), Z(0.004), S(0.0075)), P.head, 0.018);
-    H(E(s * 0.03, 1.623, 0.058, 0.019, 0.02, 0.019), P.head, 0.026); // cheek (the apple sits just behind the cornea)
-    H(E(s * (0.034 + a * 0.0006), 1.604, 0.036, 0.021, 0.028, 0.026), P.head, 0.03); // buccal: lean, not hollow
-    // the fold from the wing of the nose round the mouth: the cheek's fat stops along it
-    H(E(s * 0.026, 1.6, 0.077, 0.012, 0.018, 0.012), P.head, 0.018);
+    // the malar mound: the cheek's fat over the bone, just under the eye and out from the nose (the
+    // apple of the cheek, level with the cornea: the eye sits on it, not down a well)
+    H(E(s * CK.x, CK.y, CK.z, 0.023, 0.021, 0.02), P.head, 0.032);
+    // the cheek's fat pad, full from the cheekbone down to the jaw: lean faces are lean, not hollow
+    H(E(s * (0.035 + a * 0.0006), 1.602, 0.046, 0.022, 0.029, 0.026), P.head, 0.03);
+    // where the cheek meets the upper lip: a soft roll from the wing of the nose round the mouth (the
+    // nasolabial fold is a change of slope, not a crease)
+    H(E(s * 0.028, 1.603, 0.073, 0.013, 0.021, 0.013), P.head, 0.024);
   }
   H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
-  // chin: a rounded boss in front of the jaw line, a groove above it under the lower lip
-  H(E(0.0006, lerp(1.5555, 1.5605, f), 0.084, lerp(0.024, 0.017, f), lerp(0.019, 0.017, f), 0.019), P.head, lerp(0.018, 0.026, f));
-  H(capsule(S(-0.012), Y(1.5715), Z(0.1005), S(0.012), Y(1.5715), Z(0.1005), S(0.0034)), P.head, 0.012, true);
-  const browZ = Z(lerp(0.088, 0.085, f));
-  // brow ridge: heavier on men, highest over the inner half of each eye, with the glabella between
-  for (const s of [1, -1]) H(capsule(S(s * 0.004), Y(1.692), browZ, S(s * 0.047), Y(1.6935), Z(lerp(0.071, 0.07, f)), S(lerp(0.0125, 0.0082, f))), P.head, 0.02);
-  H(E(0, 1.69, lerp(0.091, 0.088, f), 0.012, 0.011, 0.009), P.head, 0.016); // glabella
+  // chin: a rounded boss in front of the jaw line (squarer on men: two mental tubercles), a soft groove
+  // above it under the lower lip
+  H(E(0.0006, lerp(1.5515, 1.5555, f), 0.086, lerp(0.022, 0.017, f), lerp(0.0175, 0.016, f), 0.0195), P.head, lerp(0.02, 0.026, f));
+  if (!f) for (const s of [1, -1]) H(E(s * 0.011, 1.548, 0.0855, 0.011, 0.0105, 0.014), P.head, 0.016);
+  H(E(0, 1.5655, 0.0895, 0.019, 0.011, 0.011), P.head, 0.012); // the skin under the lower lip, down to the groove
+  H(capsule(S(-0.011), Y(1.5635), Z(0.1035), S(0.011), Y(1.5635), Z(0.1035), S(0.003)), P.head, 0.01, true);
+  const browZ = Z(lerp(0.086, 0.084, f));
+  // brow ridge: a soft roll on men, barely there on women, highest over the inner half of each eye,
+  // with the glabella between
+  for (const s of [1, -1]) H(capsule(S(s * 0.004), Y(1.692), browZ, S(s * 0.047), Y(1.6935), Z(lerp(0.07, 0.069, f)), S(lerp(0.0095, 0.0068, f))), P.head, 0.022);
+  H(E(0, 1.69, lerp(0.088, 0.086, f), 0.012, 0.01, 0.008), P.head, 0.018); // glabella
   // the nasion: the dip between the brow and the bridge of the nose (the brows' blends filled it in: a
   // straight Greek-statue line from forehead to tip)
-  H(E(0, 1.6775, lerp(0.1105, 0.1075, f), 0.011, 0.0075, 0.0085), P.head, 0.01, true);
-  // eye sockets: the hollow between the brow, the nose and the cheek; the lids are built round the
+  H(E(0, 1.6775, lerp(0.1095, 0.1065, f), 0.011, 0.0075, 0.0085), P.head, 0.01, true);
+  // eye sockets: a shallow hollow between the brow, the nose and the cheek; the lids are built round the
   // eyeballs below (a socket carved right through them left a dark slot round a marble)
   const ec = eyeCentres(bt);
   const lid = (c: number[]) => ellipsoid(c[0], c[1], c[2] + 0.0005, EYE_R * EYE_SX + 0.0024, EYE_R + 0.0024, EYE_R + 0.0022);
   for (const s of [1, -1]) {
     const c = ec[s > 0 ? 0 : 1];
-    const sock = faceBend(faceWarp(E(s * 0.032, 1.669, 0.0895 + EYE_FWD, 0.022, 0.0145, 0.0125), pivot));
+    const sock = faceBend(faceWarp(E(s * 0.032, 1.6685, 0.0905 + EYE_FWD, 0.021, 0.0135, 0.0105), pivot));
     const l = lid(c);
-    T(bound((x, y, z) => smax(sock(x, y, z), 0.0018 - l(x, y, z), 0.003), c[0], c[1], c[2] + 0.02, 0.04), B.head, P.head, 0.011, R.head, { carve: true, lod: 0 });
-    H(E(s * 0.032, 1.6665, 0.0895 + EYE_FWD, 0.0195, 0.0128, 0.0132), P.head, 0.013, true, true, 1);
+    T(bound((x, y, z) => smax(sock(x, y, z), 0.0018 - l(x, y, z), 0.003), c[0], c[1], c[2] + 0.02, 0.04), B.head, P.head, 0.013, R.head, { carve: true, lod: 0 });
+    H(E(s * 0.032, 1.6665, 0.0905 + EYE_FWD, 0.0185, 0.0122, 0.0112), P.head, 0.015, true, true, 1);
   }
   for (const s of [1, -1]) {
     // the lids: a skin shell over the front of the eyeball, opened in an almond (EYE_GLSL paints the
@@ -461,22 +475,25 @@ export function bodySpec(bt: BodyType): BodySpec {
   }
   // nose: a narrow bony bridge between the eyes, widening to the cartilage; a tip of two domes; wings
   // with a crease round them; nostrils underneath (not holes in the front of the tip)
-  H(cone(0, Y(1.686), Z(0.082), S(lerp(0.0085, 0.0078, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0098, 0.009, f))), P.head, 0.014);
+  H(cone(0, Y(1.686), Z(0.082), S(lerp(0.0076, 0.007, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0094, 0.0086, f))), P.head, 0.014);
   for (const s of [1, -1]) H(E(s * 0.0042, 1.622 + NOSE_UP, 0.1155, lerp(0.0088, 0.0082, f), 0.0098, 0.0095), P.head, 0.007);
   for (const s of [1, -1]) {
     H(E(s * 0.0104, 1.6165 + NOSE_UP, 0.1012, 0.0062, 0.0074, 0.0092), P.head, 0.009);
     H(capsule(S(s * 0.0186), Y(1.627 + NOSE_UP), Z(0.0965), S(s * 0.0176), Y(1.611 + NOSE_UP), Z(0.0965), S(0.0011)), P.head, 0.007, true, true, N);
-    H(E(s * 0.0056, 1.6048 + NOSE_UP, 0.1018, 0.0026, 0.002, 0.0042), P.head, 0.003, true, true, N);
+    H(E(s * 0.0058, 1.6118 + NOSE_UP, 0.1068, 0.0026, 0.0019, 0.004), P.head, 0.003, true, true, N); // (in the nose's underside)
   }
-  // muzzle (the curve of the teeth under the lips), lips, mouth line
-  H(E(0, 1.597, 0.075, 0.033, 0.035, 0.03), P.head, 0.022);
-  // upper lip: a body that protrudes past the philtrum, the cupid's bow's two peaks, the philtrum's
-  // two ridges down from the nose
-  H(E(0, 1.5905, 0.0995, 0.0245, lerp(0.0078, 0.0088, f), 0.0115), P.head, 0.007);
+  // muzzle (the curve of the teeth under the lips)
+  H(E(0, 1.597, 0.075, 0.034, 0.035, 0.03), P.head, 0.022);
+  // upper lip: the white lip down from the nose (the philtrum between two ridges), then the vermilion:
+  // a body thinning out to the corners, a tubercle in the middle under the cupid's bow
+  H(E(0, 1.5915, 0.0995, 0.0255, lerp(0.0074, 0.0084, f), 0.0112), P.head, 0.008);
+  H(E(0, 1.589, 0.1045, 0.0078, lerp(0.005, 0.0055, f), 0.0068), P.head, 0.006);
   for (const s of [1, -1]) {
-    H(capsule(S(s * 0.0042), Y(1.607), Z(0.1015), S(s * 0.0056), Y(1.5965), Z(0.1065), S(0.002)), P.head, 0.004, false, true, N);
+    H(capsule(S(s * 0.0042), Y(1.609), Z(0.1015), S(s * 0.0058), Y(1.5965), Z(0.1062), S(0.002)), P.head, 0.004, false, true, N);
   }
-  H(E(0, 1.5805, 0.0962, 0.0215, lerp(0.0096, 0.0104, f), 0.0126), P.head, 0.008); // lower lip (meets the upper one near the front: a line, not a slot)
+  // lower lip: two full lobes, rounder than the upper lip and a touch behind it
+  // (its top tucked in under the upper lip: no lit ledge along the mouth)
+  for (const s of [1, -1]) H(E(s * 0.0075, 1.5785, 0.0962, 0.0138, lerp(0.0082, 0.009, f), 0.0122), P.head, 0.009);
   // ears: the shell set at an angle to the head, a rolled rim (helix) from above the tragus over the top
   // and down the back to the lobe, the bowl (concha) carved in front of the antihelix, a tragus
   for (const s of [1, -1]) {
@@ -968,7 +985,7 @@ export const EYE_R = 0.0122;
 /** The globe is drawn this much wider than tall (the white the lids show reaches round to the corners). */
 export const EYE_SX = 1.2;
 /** How far the eyes (and their sockets) sit in front of where they were first sculpted (sculpt m). */
-export const EYE_FWD = 0.0055;
+export const EYE_FWD = 0.007;
 
 function appendEyes(bt: BodyType, segs: number, out: Baked): void {
   for (const [cx, cy, cz] of eyeCentres(bt)) {

@@ -122,7 +122,7 @@ underneath, a helix polyline on the ear; `peopleHead.ts`: beard styles by seed (
 moustache: `pplBeardStyle`, pushed out in the vertex shader, painted in strands), a cavity term `pCav` on the
 indirect light; hair strands in crown space (no pixel noise), locks, salt-and-pepper greying, roots on the scalp
 under the soft hair line (`hairline` jagged + male temple recession, the same curve in `pplHairline`; fine short hairs painted
-below it, fly-away strand tips cut at grazing angles), short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures; cloth in the
+below it, fly-away strand tips cut at grazing angles), short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures (the test re-measures it: nasion / subnasale / gnathion on the midline profile, nose length / lower face 0.7-0.97, the cornea only a few mm behind brow, cheek and nasion); face soft tissue: malar mound, cheek fat pad, a nasolabial roll, a chin with a mentolabial groove, lips with a cupid's bow (painted to match), per-person nose / lips / cheekbones / jaw / brow / eye tilt (`pplEyeTilt`) and youth fullness vs age sag in `peopleCloth.ts` `pplShape`'s head block; cloth in the
 shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
 and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; garments stand off the body in the vertex shader (`peopleCloth.ts` `pplGarment`: sleeves and trouser legs are tubes
 round the bone line, read from the mesh's `aAux` = offset from the limb axis, with ends, cuffs, a trouser break; loose

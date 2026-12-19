@@ -7,7 +7,7 @@ import {
 import type { Key, Sex } from '../src/render/anthropometry';
 import { refineLook, TOP } from '../src/render/peopleLook';
 import type { LookHost } from '../src/render/peopleLook';
-import { bodySpec, eyeCentres, field, makeBodyType } from '../src/render/peopleMesh';
+import { bodySpec, EYE_R, eyeCentres, field, makeBodyType } from '../src/render/peopleMesh';
 
 // Ultra people (render-only): bodies and faces from population statistics (anthropometry.ts).
 
@@ -136,7 +136,7 @@ describe('anthropometric people', () => {
       const sex = (i & 1) as Sex;
       const f = faceShape(samplePerson(i, sex, adultAge(stream(i, 1)())));
       // head-local (about the head joint at 1.585): vertex, pupils, chin (moved by the lower-face morph)
-      const top = sex ? 0.1893 : 0.198, eye = sex ? 0.0778 : 0.0815, chin = (sex ? -0.0331 : -0.0326) - (f.morph.lowF * FACE_RANGE.lowF) / 1000;
+      const top = sex ? 0.1988 : 0.2077, eye = sex ? 0.0778 : 0.0815, chin = (sex ? -0.0331 : -0.036) - (f.morph.lowF * FACE_RANGE.lowF) / 1000;
       const frac = (top - eye) / (top - chin);
       expect(frac).toBeGreaterThan(0.45);
       expect(frac).toBeLessThan(0.55);
@@ -203,13 +203,35 @@ describe('anthropometric people', () => {
       expect(Math.abs(maxX(1.565, 1.59, -0.03, 0.0) - MESH.gon[sex])).toBeLessThan(5);
       const ipd = eyeCentres(makeBodyType(sex))[0][0] * 2000;
       expect(Math.abs(ipd - MESH.ipd[sex])).toBeLessThan(1);
-      // chin (gnathion) about 112 mm below the pupils on the base male, as the eye-line test assumes
+      // chin (gnathion) and the vertex where the eye-line test assumes them
       let gy = 9;
       for (let z = 0.06; z < 0.1; z += 0.004) {
         const t = hit([0, 1.45, z], [0, 1, 0]);
         if (t === t) gy = Math.min(gy, 1.45 + t);
       }
-      expect(Math.abs(gy - 1.585 - (sex ? -0.0331 : -0.0326))).toBeLessThan(0.003);
+      expect(Math.abs(gy - 1.585 - (sex ? -0.0331 : -0.036))).toBeLessThan(0.003);
+      const top = 2.1 - hit([0, 2.1, 0], [0, -1, 0]);
+      expect(Math.abs(top - 1.585 - (sex ? 0.1988 : 0.2077))).toBeLessThan(0.003);
+      // midline profile: nasion (deepest point between the eyes), subnasale (deepest point under the nose)
+      const front = (x: number, y: number) => 0.3 - hit([x, y, 0.3], [0, 0, -1]);
+      const prof: [number, number][] = [];
+      for (let y = 1.54; y < 1.76; y += 0.001) prof.push([y, front(0, y)]);
+      const ext = (a: number, b: number, sign: number) =>
+        prof.filter(([y]) => y >= a && y <= b).reduce((m, p) => (sign * p[1] > sign * m[1] ? p : m));
+      const prn = ext(1.62, 1.66, 1), n = ext(1.665, 1.695, -1), sn = ext(1.605, prn[0], -1);
+      const noseL = (n[0] - sn[0]) * 1000, lowF = (sn[0] - gy) * 1000;
+      expect(Math.abs(noseL - MESH.noseL[sex])).toBeLessThan(3);
+      expect(Math.abs(lowF - MESH.lowF[sex])).toBeLessThan(3);
+      expect(Math.abs((n[0] - gy) * 1000 - MESH.faceH[sex])).toBeLessThan(4);
+      // no long mid-face over a short jaw (the old sculpt: nose 63 mm over a 59 mm lower face)
+      expect(noseL / lowF).toBeGreaterThan(0.7);
+      expect(noseL / lowF).toBeLessThan(0.97);
+      // eyes not sunk under a heavy brow: cornea a few mm behind the brow, the cheek and the nasion
+      const ec = eyeCentres(makeBodyType(sex))[0], cornea = ec[2] + EYE_R, mm = (v: number) => (v - cornea) * 1000;
+      expect(mm(front(0.032, 1.693))).toBeGreaterThan(2);
+      expect(mm(front(0.032, 1.693))).toBeLessThan(9);
+      expect(mm(front(0.032, 1.64))).toBeLessThan(8);
+      expect(mm(n[1])).toBeLessThan(19);
     }
   }, 120000);
 });

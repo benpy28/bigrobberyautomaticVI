@@ -267,13 +267,13 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 til
     // lower face: the chin and jaw line lower or higher (subnasale to chin)
     dh.y -= FM_lowF * smoothstep(0.046, -0.053, hp.y) * smoothstep(-0.07, -0.01, hp.z);
     // nose: width at the wings, length (the base drops), protrusion of the tip
-    float nm = pplG(vec3(hp.x * 0.7, hp.y - 0.051, (hp.z - 0.11) * 0.6), 0.024) * step(0.07, hp.z);
+    float nm = pplG(vec3(hp.x * 0.7, hp.y - 0.0538, (hp.z - 0.11) * 0.6), 0.024) * step(0.07, hp.z);
     dh.x += clamp(hp.x / 0.012, -1.4, 1.4) * nm * FM_noseW * 0.5;
-    dh.y -= pplG(vec3(hp.x * 0.6, (hp.y - 0.047) * 0.8, hp.z - 0.112), 0.02) * FM_noseL * smoothstep(0.035, 0.06, hp.z + 0.0);
-    dh.z += pplG(hp - vec3(0.0, 0.047, 0.122), 0.016) * FM_noseP;
+    dh.y -= pplG(vec3(hp.x * 0.6, (hp.y - 0.0498) * 0.8, hp.z - 0.112), 0.02) * FM_noseL * smoothstep(0.035, 0.06, hp.z + 0.0);
+    dh.z += pplG(hp - vec3(0.0, 0.0498, 0.122), 0.016) * FM_noseP;
     // mouth width; fuller or thinner lips stand out more or less
     float lw = pplG(vec3(hp.x * 0.45, hp.y - 0.0005, (hp.z - 0.1) * 0.6), 0.02);
-    dh.x += clamp(hp.x / 0.0255, -1.3, 1.3) * lw * FM_mouthW * 0.5;
+    dh.x += clamp(hp.x / 0.0265, -1.3, 1.3) * lw * FM_mouthW * 0.5;
     dh += n * pplG(vec3(hp.x * 0.75, hp.y - 0.001, hp.z - 0.1), 0.016) * (FM_lipU + FM_lipL) * 0.35;
     // ears: length (about their middle) and height
     float em = smoothstep(0.062, 0.072, abs(hr.x)) * smoothstep(0.03, 0.0, hr.z) * pplG(vec3(0.0, (hr.y - 0.072) * 0.5, 0.0), 0.04);
@@ -284,14 +284,66 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 til
                    + pplG(vec3(hp.x * 0.5, hp.y + 0.05, hp.z - 0.02), 0.03) * 0.007 * smoothstep(-0.03, -0.065, hp.y + 0.0)
                    + pplG(vec3(ax - 0.035, hp.y + 0.02, hp.z), 0.03) * 0.004);
     dh += n * min(FM_fat, 0.0) * pplG(vec3(ax - 0.045, hp.y - 0.02, (hp.z - 0.03) * 0.7), 0.025) * 0.004;
-    // age: jowls and cheeks sag, the face thins at the temples
+    // age: young faces are fuller in the cheeks; later the jowls and cheeks sag, the cheek folds over
+    // the line from the nose to the mouth, the face thins at the temples and the lips thin
     float sag = smoothstep(0.55, 1.0, age);
+    float youth = 1.0 - smoothstep(0.08, 0.4, age);
+    dh += n * youth * (pplG(vec3(ax - 0.036, hp.y - 0.03, (hp.z - 0.05) * 0.8), 0.026) * 0.0016 + pplG(vec3(ax - 0.03, hp.y - 0.056, hp.z - 0.07), 0.014) * 0.0008);
     dh.y -= sag * smoothstep(0.05, -0.02, hp.y) * smoothstep(0.02, 0.05, ax) * smoothstep(0.0, 0.05, hp.z) * 0.004;
     dh -= n * sag * pplG(hp - vec3(sx * 0.06, 0.1, 0.03), 0.02) * 0.002;
+    {
+      // (the fold's line: from beside the wing of the nose down past the corner of the mouth; the cheek
+      // stands proud on its outer side)
+      vec2 a0 = vec2(0.021, 0.046), ab = vec2(0.015, -0.052);
+      vec2 q = vec2(ax, hp.y) - a0;
+      float tq = clamp(dot(q, ab) / dot(ab, ab), 0.0, 1.0);
+      vec2 dq = q - ab * tq;
+      float out_ = step(0.0, dq.x * ab.y - dq.y * ab.x) > 0.5 ? 0.0 : 1.0;
+      float roll = exp(-pow((length(dq) - 0.005) / 0.0045, 2.0)) * out_ * smoothstep(0.06, 0.075, hp.z) * (1.0 - smoothstep(0.8, 1.0, tq));
+      float ageF = smoothstep(0.3, 0.95, age);
+      dh += n * roll * (0.0004 + 0.0018 * ageF + 0.0008 * max(FM_fat, 0.0));
+      dh -= n * ageF * pplG(vec3(hp.x * 0.5, hp.y - 0.0005, hp.z - 0.105), 0.008) * 0.0008;
+    }
+    // ---- the person's own face: shapes the measurements don't cover, from the face seed (hashes;
+    // each only a few millimetres, so no one of them breaks the others)
+    if (part == 0) {
+      float hBr = pplH1(seed, 11.31), hTip = pplH1(seed, 12.77), hBulb = pplH1(seed, 13.91), hLip = pplH1(seed, 14.53);
+      float hCkY = pplH1(seed, 15.17), hCkP = pplH1(seed, 16.43), hChin = pplH1(seed, 17.89), hJaw = pplH1(seed, 18.61);
+      float hBrow = pplH1(seed, 19.37);
+      // nose bridge: a hump or a scooped line (more humps on men)
+      float bridge = hBr * 2.0 + (0.25 - 0.3 * fem);
+      dh.z += pplG(vec3(hp.x * 1.6, hp.y - 0.071, hp.z - 0.12), 0.011) * clamp(bridge, -1.0, 1.0) * 0.0016;
+      // the tip turned up or down, a finer or rounder tip
+      float tip = pplG(vec3(hp.x * 0.8, hp.y - 0.049, hp.z - 0.128), 0.011);
+      dh.y += tip * (hTip * 2.0 + 0.25 * fem) * 0.0022;
+      dh += n * tip * hBulb * 2.0 * 0.0011;
+      // fuller or thinner lips (the vermilion stands out more or less)
+      dh += n * pplG(vec3(hp.x * 0.7, hp.y - 0.0005, hp.z - 0.1), 0.013) * (hLip * 2.0 + 0.3 * fem) * 0.0012;
+      // cheekbones higher or lower, flatter or more prominent
+      float ck = pplG(vec3(ax - 0.044, hp.y - 0.062, (hp.z - 0.05) * 0.7), 0.019);
+      dh.y += ck * hCkY * 2.0 * 0.0035;
+      dh += n * ck * hCkP * 2.0 * 0.0018;
+      // the chin forward or back, the jaw's angle squarer or softer
+      dh.z += pplG(vec3(hp.x * 0.6, hp.y + 0.04, hp.z - 0.095), 0.016) * hChin * 2.0 * 0.0028;
+      dh.x += sx * pplG(vec3(ax - 0.05, hp.y + 0.017, hp.z * 0.6), 0.022) * hJaw * 2.0 * 0.0025;
+      // a heavier or finer brow
+      dh += n * pplG(vec3((ax - 0.028) * 0.6, hp.y - 0.105, hp.z - 0.085), 0.011) * (hBrow * 2.0 + 0.4 - 0.6 * fem) * 0.0009;
+    }
+    // the eyes' tilt (canthal): the lids turn about the eyeball's axis (the eyeball's paint turns with
+    // them, peopleShader), outer corners up for most
+    {
+      vec3 ecb = pplEyeC(hs);
+      vec2 el = vec2(abs(p.x) - ecb.x, p.y - ecb.y);
+      float tw = (1.0 - smoothstep(1.4 * PPL_EYE_R, 2.4 * PPL_EYE_R, length(el))) * smoothstep(ecb.z - 0.012, ecb.z - 0.004, p.z);
+      float th = pplEyeTilt(seed) * tw;
+      vec2 er = vec2(el.x * cos(th) - el.y * sin(th), el.x * sin(th) + el.y * cos(th));
+      dh.x += sx * (er.x - el.x);
+      dh.y += er.y - el.y;
+    }
     // facial hair stands off the skin (peopleHead: the same mask the fragment shader paints)
     if (fem < 0.5) {
       int bst = pplBeardStyle(o6.z, seed);
-      if (bst >= 2) dh += n * pplBeardMask(hp, ax, bst) * pplBeardThick(bst, o6.z) * (0.85 + 0.3 * pplH1(seed, 3.7));
+      if (bst >= 2) dh += n * pow(pplBeardMask(hp, ax, bst), 1.6) * pplBeardThick(bst, o6.z) * (0.85 + 0.3 * pplH1(seed, 3.7)); // (thinning out at the edges)
     }
     d += dh;
     return d;
