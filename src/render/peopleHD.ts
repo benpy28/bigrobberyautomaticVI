@@ -23,6 +23,7 @@ import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } f
 import type { HeldId, WeaponModel } from './weaponsHD';
 import { refineLook } from './peopleLook';
 import { packFace } from './anthropometry';
+import { OUTFITS } from '../systems/outfits';
 import { ageCodeOfFace, sexOfFace } from '../core/personTraits';
 import type { FaceShape, Person } from './anthropometry';
 import type { Look } from './peopleLook';
@@ -153,8 +154,8 @@ const HAIR_COLS = [0x0d0a08, 0x1e140d, 0x2f1e12, 0x4a2f1c, 0x6e4a2c, 0x6e2e17, 0
 const ACCENTS = [0xf2f2ef, 0x111111, 0x8a8f96, 0x9b2335, 0x1f3a6a, 0xd9b26f, 0x2e5e3a, 0xc85a2a];
 const LIPSTICK = [0x8a1c2c, 0xb03a5a, 0x7a3a3a, 0xa8484f];
 
-const enum Top { Tee, Long, Shirt, Polo, Hoodie, Jacket, Tank, Police, Swat, Army, Dress, Blouse, Sweater }
-const enum Bot { Jeans, Chinos, Shorts, Skirt, Joggers, Uniform, Cargo, DressBot, Leggings }
+const enum Top { Tee, Long, Shirt, Polo, Hoodie, Jacket, Tank, Police, Swat, Army, Dress, Blouse, Sweater, Puffer, Suit, HiVis }
+const enum Bot { Jeans, Chinos, Shorts, Skirt, Joggers, Uniform, Cargo, DressBot, Leggings, Suit }
 const enum Shoe { Sneaker, Leather, Boot, Flats, Runner }
 
 interface Traits {
@@ -203,6 +204,29 @@ function fabric(hex: number, out: number[], o: number, maxA = 0.62): void {
   out[o + 2] = lerp(col.b, l, 0.18) * s;
 }
 
+/** The player's outfit (systems/outfits.ts: by its colours) as garments. */
+function playerWear(shirt: number, pants: number): { top: Top; bot: Bot; shoe: Shoe; shoeHex: number; sleeve: number; under: number; topHex: number; botHex: number; cloth: number } {
+  const id = OUTFITS.find((o) => o.shirt === shirt && o.pants === pants)?.id ?? 'signature';
+  switch (id) {
+    // a suit: charcoal jacket and trousers, a pale shirt, black shoes
+    case 'charcoal': return { top: Top.Suit, bot: Bot.Suit, shoe: Shoe.Leather, shoeHex: 0x141210, sleeve: 1, under: 0xd8d8d4, topHex: shirt, botHex: pants, cloth: 0.3 };
+    // a hi-vis vest over a dark tee, work trousers, boots
+    case 'workwear': return { top: Top.HiVis, bot: Bot.Chinos, shoe: Shoe.Boot, shoeHex: 0x3a2616, sleeve: 0.28, under: shirt, topHex: 0x33363b, botHex: pants, cloth: 0.3 };
+    // a denim jacket over a white tee, jeans
+    case 'denim': return { top: Top.Jacket, bot: Bot.Jeans, shoe: Shoe.Sneaker, shoeHex: 0xe8e6e0, sleeve: 1, under: 0xe8e6e0, topHex: shirt, botHex: pants, cloth: 0.2 };
+    // a track top (hood down) and track trousers, runners
+    case 'tracksuit': return { top: Top.Hoodie, bot: Bot.Joggers, shoe: Shoe.Runner, shoeHex: 0xe0e0e0, sleeve: 1, under: 0xe8e6e0, topHex: shirt, botHex: pants, cloth: 0.3 };
+    // a linen shirt, sleeves rolled, pale chinos, loafers
+    case 'linen': return { top: Top.Shirt, bot: Bot.Chinos, shoe: Shoe.Leather, shoeHex: 0x5a3a22, sleeve: 0.62, under: 0xe8e6e0, topHex: shirt, botHex: pants, cloth: 0.3 };
+    // a black leather jacket over a black tee, dark jeans, boots
+    case 'leather': return { top: Top.Jacket, bot: Bot.Jeans, shoe: Shoe.Boot, shoeHex: 0x141210, sleeve: 1, under: 0x1c1c1e, topHex: shirt, botHex: pants, cloth: 0.85 };
+    // a camel wool coat over a dark jumper, dark trousers
+    case 'camel': return { top: Top.Jacket, bot: Bot.Chinos, shoe: Shoe.Leather, shoeHex: 0x2a1a10, sleeve: 1, under: 0x2a2a2e, topHex: shirt, botHex: pants, cloth: 0.3 };
+    // the one you came in: a magenta nylon bomber over a charcoal tee, dark jeans, white trainers
+    default: return { top: Top.Jacket, bot: Bot.Jeans, shoe: Shoe.Sneaker, shoeHex: 0xe8e6e0, sleeve: 1, under: 0x2c2d31, topHex: 0x9a2763, botHex: 0x1f2a3c, cloth: 0.55 };
+  }
+}
+
 function makeTraits(p: PersonDraw): Traits {
   const face = p.face ?? 7;
   const b2 = bits(face ^ 0x5bd1e995);
@@ -215,7 +239,7 @@ function makeTraits(p: PersonDraw): Traits {
   const sex: 0 | 1 = sexOfFace(face, law);
   // adults out in public (AGE_BANDS: median ~38), as the 0..1 age code
   const age = ageCodeOfFace(face);
-  const seed = ((b3 >>> 11) % 1000) / 1000;
+  let seed = ((b3 >>> 11) % 1000) / 1000;
   const o = new Array<number>(32).fill(0);
   let top: Top;
   let bot: Bot;
@@ -301,6 +325,20 @@ function makeTraits(p: PersonDraw): Traits {
     if (bot === Bot.Joggers) { leg = 0.95; pat = pat || (seed > 0.7 ? 1 : 0); }
     if (top === Top.Jacket) accent = [0xf2f2ef, 0x111111, 0x8a8f96, 0xd9d4c8][(b2 >>> 9) % 4];
     if (top === Top.Dress) botHex = topHex;
+    if (player) {
+      // the player wears the outfit they bought (systems/outfits.ts), as the garments it names
+      const w = playerWear(p.shirt, p.pants);
+      top = w.top;
+      bot = w.bot;
+      shoe = w.shoe;
+      shoeHex = w.shoeHex;
+      sleeve = w.sleeve;
+      leg = 0.97;
+      pat = 0;
+      accent = w.under;
+      topHex = w.topHex;
+      botHex = w.botHex;
+    }
   }
   fabric(topHex, o, 0, uni ? 0.5 : 0.62);
   o[3] = top;
@@ -361,6 +399,8 @@ function makeTraits(p: PersonDraw): Traits {
   o[27] = dark ? ((b3 >>> 4) & 1 ? 0 : 3) : (b3 >>> 4) % 5;
   o[28] = sex === 1 && r(27, 100) < 0.4 ? 1 : 0.3;
   o[29] = age;
+  // (a jacket's cloth goes by the seed, peopleShader: wool / cotton, nylon, leather)
+  if (player && top === Top.Jacket) seed = playerWear(p.shirt, p.pants).cloth;
   o[30] = seed;
   o[31] = pat;
   return {
@@ -1657,6 +1697,59 @@ export class PeopleRendererHD {
       this.setR(mir ? B.elL : B.elR, -0.35 - run * 0.8, 0, 0);
       this.setR(mir ? B.wrL : B.wrR, 0.25, mir ? -0.3 : 0.3, 0);
       fist(mir ? 1 : -1, 0.8);
+    } else if (pose === 'walk' && !hm && !hands && !act && !guard && !talking && !player && mode !== 'flee' && mode !== 'call' && mode !== 'fight' && !ho.on && rl < 0) {
+      // rest habits (a hash per person, kept): what the hands do standing about or strolling: hang,
+      // both in the pockets (a hoodie's pouch), one in a pocket, clasped in front, behind the back
+      // (older men), or on the phone (looking down at it, the other hand cupping it)
+      const hh = ((Math.imul(face, 2654435761) >>> 0) % 10007) / 10007;
+      const topC = Math.round(tr.outfit[3]);
+      const botC = Math.round(tr.outfit[7]);
+      const pockets = !tr.skirt && botC !== 8;
+      let habit = 0;
+      if (look?.texting && hh > 0.45) habit = 5;
+      else if (hh < 0.2) habit = topC === 4 || pockets ? 1 : 3;
+      else if (hh < 0.32) habit = pockets ? 2 : 0;
+      else if (hh < 0.32 + (fem ? 0.07 : 0.03) + age * 0.06) habit = 3;
+      else if (!fem && age > 0.5 && hh > 0.86) habit = 4;
+      if (fid === Fidget.Pockets) habit = topC === 4 || pockets ? 1 : 3;
+      else if (fid === Fidget.Phone) habit = 5;
+      const walkK = smooth(0.15, 0.55, go.amt);
+      const w = (1 - smooth(0.1, 0.5, run)) * (habit === 3 ? 1 - walkK : 1);
+      if (habit > 0 && w > 0.01) {
+        const one = habit === 2 ? (hh * 7) % 1 < 0.5 ? 1 : -1 : 0;
+        const b = tr.build;
+        for (const s of SIDES) {
+          if (habit === 2 && s !== one) continue;
+          if (habit === 1 && topC === 4) {
+            // the hoodie's front pouch
+            this.blendArm(s, w, armIK, chestLocal(s * 0.075 * b, -0.235, 0.115 * b + 0.02), chestLocal(s, -1, -0.35), chestLocal(-s, -0.3, 0.05), chestLocal(0, 1, 0.1));
+            fist(s, 0.3);
+          } else if (habit === 1 || habit === 2) {
+            // front trouser pockets: the hand in to the knuckles, the elbow out and back
+            this.blendArm(s, w, armIK, chestLocal(s * 0.148 * b, -0.335, 0.07 * b), chestLocal(s, -0.35, -0.7), chestLocal(-s * 0.25, -1, 0.12), chestLocal(0, 0.1, 1));
+            fist(s, 0.35);
+          } else if (habit === 3) {
+            // clasped in front, low
+            this.blendArm(s, w, armIK, chestLocal(s * 0.035, -0.37, 0.125 * b + 0.01), chestLocal(s, -1, -0.15), chestLocal(-s, -0.55, 0.3), chestLocal(0, 0.4, 1));
+            fist(s, 0.35);
+          } else if (habit === 4) {
+            // behind the back, one hand holding the other wrist
+            this.blendArm(s, w, armIK, chestLocal(s * 0.045, -0.33, -0.16 * b), chestLocal(s, -0.6, -0.4), chestLocal(-s, -0.3, -0.2), chestLocal(0, 0.3, -1));
+            fist(s, 0.4);
+          } else if (habit === 5) {
+            // the phone in the right hand at the chest, the left cupping it (or hanging, half the people)
+            if (s > 0 && hh > 0.6) continue;
+            if (s < 0) this.blendArm(s, w, armIK, chestLocal(-0.035, -0.12, 0.27), chestLocal(-1, -1, -0.2), chestLocal(0.35, 0.45, 1), chestLocal(0.2, 1, -0.4));
+            else this.blendArm(s, w, armIK, chestLocal(0.03, -0.15, 0.25), chestLocal(1, -1, -0.2), chestLocal(-0.6, 0.35, 1), chestLocal(0, 1, -0.2));
+            fist(s, s < 0 ? 0.45 : 0.3);
+          }
+        }
+        if (habit === 5) {
+          this.anim.texting = w > 0.5;
+          this.addR(B.neck, 0.22 * w, 0, 0);
+          this.addR(B.head, 0.2 * w * (1 - walkK * 0.4), 0, 0);
+        } else if (habit === 4) this.addR(B.chest, -0.04 * w, 0, 0);
+      }
     }
     if (hm && pose !== 'aim') fist(this.lv.mir ? 1 : -1, 0.8);
     if (ho.on && !hin.armsBusy) this.woundHands(ho, armIK, fist, pelX, upLen + foLen, go.ph, run, J[B.pelvis * 3 + 1]);

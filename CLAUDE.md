@@ -117,7 +117,15 @@ bloom catches them. The sky is baked into a PMREM reflection map (`updateEnviron
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
 Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...; cloth in the
 shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
-and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; people in vehicles are
+and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; garments stand off the body in the vertex shader (`peopleCloth.ts` `pplGarment`: sleeves and trouser legs are tubes
+round the bone line, read from the mesh's `aAux` = offset from the limb axis, with ends, cuffs, a trouser break; loose
+tops fall from the chest, hems lip, open jackets over an inner shirt with lapels, collars, a hoodie's hood bump,
+waistband / belt; the normal tilts with the offset; one sample at far LOD), fit (slim..oversized, `fitOf`) and
+hood-up packed in the shoe code `o[15]` (code % 8, fit x8, hood x32); muted dye (`dye`: tops desaturated, trousers
+dark); the player's shop outfit is a real garment set (`playerWear`: bomber, suit, hi-vis vest, hoodie...) on an
+average build; standing people take their weight on one leg (contrapposto, `peopleGait` `restOf`) and keep a rest
+habit for their hands (a hash: in the pockets / hoodie pouch, one pocket, clasped, behind the back, texting with
+the phone in hand from `look.texting`, also the Pockets / Phone fidgets); people in vehicles are
 the same rig, `poseSeat` (`PersonDraw.seat`: seated, pole, lever, at the wheel, car passenger): the cable car's crew
 and riders from `seatedPeople.ts` (pure, tested; the car's baked figures are left out via `setHdRiders`), car and bus
 drivers / front passengers in place of the `seatedHD` figures, which are only hidden), `vehicleHD.ts`

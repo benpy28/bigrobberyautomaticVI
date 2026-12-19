@@ -244,7 +244,7 @@ void pplSurface(inout vec3 col) {
   vec3 topC = o0.rgb; int top = int(o0.a + 0.5);
   vec3 botC = o1.rgb; int bot = int(o1.a + 0.5);
   vec3 skin = o2.rgb; float fem = o2.a;
-  vec3 shoeC = o3.rgb; int shoe = int(o3.a + 0.5);
+  vec3 shoeC = o3.rgb; int shoe = int(o3.a + 0.5) % 8; // (above it: the garments' fit and the hood, peopleCloth)
   vec3 hairC = o4.rgb; int hairP = int(o4.a + 0.5);
   vec3 accC = o5.rgb; int uni = int(o5.a + 0.5);
   float sleeve = o6.x, legLen = o6.y, beard = o6.z; int eyeW = int(o6.w + 0.5);
@@ -493,7 +493,9 @@ void pplSurface(inout vec3 col) {
     if (armP && sleeve > -0.05) cs = 1.0 - smoothstep(0.0, 0.035, vLimb - sleeve);
     if (legP && !skirtWearer && legLen < 0.9) cs = max(cs, 1.0 - smoothstep(0.0, 0.035, vLimb - legLen));
     if (part == 1 || part == 2) cs = max(cs, smoothstep(-0.018, 0.0, nsd) * 0.7);
-    c *= 1.0 - cs * 0.3;
+    // right under a sleeve's hem: the inside of the sleeve (its opening stands off the arm, peopleCloth)
+    float cs2 = armP && sleeve > 0.1 && sleeve < 0.9 ? 1.0 - smoothstep(0.0, 0.022, vLimb - sleeve) : 0.0;
+    c *= 1.0 - cs * 0.3 - cs2 * 0.3;
   }
   // ---------------------------------------------------- scalp hair (buzz cut / under a hair mesh)
   if (cls == 4) {
@@ -768,6 +770,12 @@ void pplSurface(inout vec3 col) {
           rough = 0.42 + pplFbm(p * 150.0) * 0.15;
           sheen = vec3(0.0);
           h += (pplFbm(p * 220.0) - 0.4) * 0.0007;
+        } else if (seed > 0.45) {
+          // nylon (a bomber, a windbreaker): a soft satin sheen, puckered seams
+          rough = 0.46 + pplNoise(p * 60.0) * 0.08;
+          pSpec = 0.75;
+          sheen = c * 0.2;
+          h += (pplNoise(p * 45.0) - 0.5) * 0.0012;
         }
       }
       if (st == 7 && (part == 2 || armP)) {
@@ -988,7 +996,7 @@ void pplSurface(inout vec3 col) {
       // pilling / fuzz on worn cotton
       sheen *= 1.0 + dirt * 0.6;
     }
-    if (uni == 3 || (cls == 2 && bot == 6)) {
+    if (uni == 3) { // (soldiers only: a builder's cargo trousers were camouflage)
       // woodland camouflage
       vec3 q = p * 9.0;
       float n1 = pplFbm(q), n2 = pplFbm(q * 1.3 + 7.1), n3 = pplFbm(q * 1.7 + 3.3);
@@ -1077,7 +1085,7 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
   m.side = double ? THREE.DoubleSide : THREE.FrontSide;
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', `#include <common>\n${BODY_VERT_PARS}`)
+      .replace('#include <common>', `#include <common>\n${far ? '#define PPL_FAR\n' : ''}${BODY_VERT_PARS}`)
       .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${CLOTH_VERT_FUNCS}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BODY_VERT_MAIN}\n${CLOTH_VERT_MAIN}`);
     s.fragmentShader = s.fragmentShader

@@ -173,17 +173,18 @@ function towardCloth(o: Float32Array, at: number): void {
   o[at + 2] = c0.b;
 }
 
-function dye(o: Float32Array, at: number, rnd: () => number, strength = 1): void {
+function dye(o: Float32Array, at: number, rnd: () => number, bottom = false): void {
   c0.setRGB(o[at], o[at + 1], o[at + 2]);
   c0.getHSL(hsl);
   const grey = hsl.s < 0.12;
   // Each person their own shade of the sim's colour (only nine shirt hues: neighbours often share one):
-  // deep to mid, dusty to rich, the hue drifting a little; the colour's name (what witnesses report)
-  // stays the same.
-  const s = grey ? hsl.s : hsl.s * lerp(0.28, 0.85, rnd()) * strength + hsl.s * (1 - strength);
+  // deep to mid, dusty to fairly rich, the hue drifting a little; the colour's name (what witnesses
+  // report) stays the same. Real clothes are dyed cloth, washed and worn: never the sim's pure colours.
+  // Trousers are mostly the dark, dull end (denim, charcoal, navy, olive, brown, stone).
+  const s = grey ? hsl.s : hsl.s * (bottom ? lerp(0.1, 0.42, rnd()) : lerp(0.22, 0.62, rnd()));
   let l = hsl.l * lerp(0.62, 1.0, rnd());
-  if (!grey) l = lerp(lerp(0.1, 0.46, Math.pow(rnd(), 0.8)), Math.min(l, 0.42), 1 - strength);
-  else if (l > 0.5) l = lerp(0.46, 0.64, rnd()); // whites are off-white
+  if (!grey) l = bottom ? lerp(0.03, 0.2, Math.pow(rnd(), 1.1)) : lerp(0.07, 0.4, Math.pow(rnd(), 0.85));
+  else if (l > 0.5) l = lerp(bottom ? 0.3 : 0.46, bottom ? 0.5 : 0.64, rnd()); // whites are off-white
   c0.setHSL((hsl.h + (rnd() - 0.5) * 0.08 + 1) % 1, s, l);
   o[at] = c0.r;
   o[at + 1] = c0.g;
@@ -197,6 +198,23 @@ function setHex(o: Float32Array, at: number, hex: number): void {
 }
 
 const PLAYER = 424242;
+
+/**
+ * How loose a person's clothes are cut: 0 slim, 1 regular, 2 loose, 3 oversized. Uniforms and suits are
+ * tailored; hoodies and older men's clothes run loose; on a heavy body the same clothes sit closer.
+ */
+export function fitOf(face: number, top: number, bot: number, sex: 0 | 1, age: number, bmi: number, uni: number, player: boolean): number {
+  if (player) return 1;
+  if (uni > 0 || top === TOP.suit) return 1;
+  const h = mix32(face * 13 + 5) / 4294967296;
+  let f = h < 0.22 ? 0 : h < 0.68 ? 1 : h < 0.92 ? 2 : 3;
+  if (sex === 1 && (top === TOP.blouse || top === TOP.tank || top === TOP.dress) && f > 1) f = 1;
+  if (top === TOP.hoodie || top === TOP.puffer) f++;
+  if (sex === 0 && age > 0.6) f++;
+  if (bmi > 29) f--;
+  if (bot === BOT.leggings) f = Math.min(f, 1);
+  return f < 0 ? 0 : f > 3 ? 3 : f;
+}
 
 /**
  * Refine a person's traits in place (called once per person, when their traits are made).
@@ -271,9 +289,9 @@ export function refineLook(tr: LookHost, face: number): Look {
   }
   if (civ) {
     dye(o, 0, r);
-    dye(o, 4, r, 0.7);
+    dye(o, 4, r, true);
   }
-  if (top === TOP.suit) {
+  if (top === TOP.suit && !player) {
     // suit cloth: charcoal, navy, grey, black, a brown or a beige; the shirt shows at the front
     const suits = [0x26282d, 0x1f2638, 0x4a4d52, 0x141416, 0x5b4636, 0x8a7d68, 0x2e3440];
     const shirt = [o[0], o[1], o[2]];
@@ -286,7 +304,7 @@ export function refineLook(tr: LookHost, face: number): Look {
     o[21] = lerp(shirt[1], 0.62, 0.55);
     o[22] = lerp(shirt[2], 0.62, 0.55);
   }
-  if (top === TOP.hivis) {
+  if (top === TOP.hivis && !player) {
     // vest colour lives in the accent: fluorescent yellow or orange
     setHex(o, 20, r() < 0.65 ? 0xd8f020 : 0xff6a10);
   }
@@ -378,6 +396,15 @@ export function refineLook(tr: LookHost, face: number): Look {
   // length; body fat (BMI) as girth, a belly on men, hips and thighs on women (and a belly with age)
   const years = yearsOf(age);
   const per = samplePerson(face, tr.sex, years);
+  if (player) {
+    // the player: an ordinary build (the sample came out at BMI 33 with very broad shoulders and a
+    // thick neck: a bulky mannequin in every shot of the game)
+    per.bmi = 24.5;
+    per.muscular = false;
+    per.meas.biacromial = 402;
+    per.meas.neck = 388;
+    per.meas.hip = 372;
+  }
   const M = per.meas;
   const sx = tr.sex;
   const bmi = per.bmi;
@@ -427,6 +454,9 @@ export function refineLook(tr: LookHost, face: number): Look {
     bagCol: bagC,
   };
   if (gear & GEAR.hardhat) look.gearCol.setHex(r() < 0.5 ? 0xe8e4d8 : r() < 0.5 ? 0xf2c020 : 0xe85a10);
+  // ---- the cut of the clothes (peopleCloth): how loose they hang, and whether a hoodie's hood is down;
+  // packed above the shoe code (from a hash of its own, so nothing above shifts)
+  o[15] = (Math.round(o[15]) % 8) + 8 * fitOf(face, top, bot, tr.sex, age, bmi, uni, player) + 32 * (gear & GEAR.hood ? 1 : 0);
   tr.look = look;
   return look;
 }
