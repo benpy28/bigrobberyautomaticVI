@@ -373,7 +373,7 @@ export const coilyChance = (u: number) => 0.7 * Math.min(1, Math.max(0, (u - 0.5
  * tests/anthropometry.test.ts, which measures the sculpt again.
  */
 export const MESH = {
-  headB: [160, 152.5], headL: [212, 197], zyg: [150, 143], gon: [124, 116],
+  headB: [160, 152.5], headL: [212, 197], zyg: [150, 143], gon: [117, 111],
   faceH: [123, 119.5], lowF: [71.5, 69], noseW: [38, 36], noseL: [51.5, 50.5], noseP: [21, 19.5],
   mouthW: [51, 48.7], lipU: [8.5, 8.1], lipL: [11, 10.5], ipd: [64, 61.1], browEye: [24, 23],
   earL: [62, 59], earY: [21, 20], forehead: [62, 70], neck: [380, 320],
