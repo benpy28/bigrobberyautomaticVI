@@ -18,6 +18,8 @@
  * Pure geometry (no rendering state); three is only used for BufferGeometry.
  */
 import * as THREE from 'three';
+import { growLocks, newStrandMesh, shellFlow, LOCKS } from './peopleHair';
+import type { HairVolume } from './peopleHair';
 
 // ---------------------------------------------------------------- skeleton
 
@@ -1230,14 +1232,20 @@ function vnoise(x: number, y: number, z: number): number {
   return r;
 }
 
-/** Hair as a solid shell over the scalp; shaped per style. */
-export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THREE.BufferGeometry {
+/**
+ * Hair: a thin shell over the scalp shaped per style (the volume, the dark depth of the hair) with locks
+ * grown over it (peopleHair.growLocks; `locks` 0 = near, 1 = mid, -1 = none).
+ */
+export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004, locks: -1 | 0 | 1 = -1): THREE.BufferGeometry {
   const fem = spec.bt.sex;
   const fh: Filter = { regions: 1 << R.head, stubs: false };
   const head = (x: number, y: number, z: number) => field(spec, x, y, z, fh);
-  const thick = { crop: 0.007, side: 0.011, curly: 0.02, afro: 0.05, long: 0.012, bob: 0.014, bun: 0.009, pony: 0.009, waves: 0.016, slick: 0.01, fringe: 0.006, braids: 0.01, rows: 0.0055 }[style];
+  // (thinner than the hair: the locks lie over it)
+  const thick0 = { crop: 0.007, side: 0.011, curly: 0.02, afro: 0.05, long: 0.012, bob: 0.014, bun: 0.009, pony: 0.009, waves: 0.016, slick: 0.01, fringe: 0.006, braids: 0.01, rows: 0.0055 }[style];
+  const thick = LOCKS[style] && locks >= 0 ? Math.max(0.0035, thick0 - (style === 'afro' ? 0.006 : style === 'curly' ? 0.006 : 0.0025)) : thick0;
   // the hair volume and the cut (below the hair line, the face...); f = both together
   let lastCut = 0;
+  let lastD = 0;
   const f = (x: number, y: number, z: number): number => {
     const hl = hairline(x, z, fem);
     // taper to nothing at the hair line
@@ -1251,6 +1259,7 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
       t *= lerp(style === 'curly' ? 0.45 : 0.3, 1, top);
     }
     let d = head(x, y, z) - t - 0.0015;
+    const rise = locks >= 0 ? 0.025 * (1 - smooth01((above - 0.002) / 0.03)) : 0;
     if (style === 'side') {
       // the parting: a shallow groove on one side of the top, from the hair line back to the crown
       const px = x - 0.028 - Math.max(0, -z) * 0.05;
@@ -1258,11 +1267,12 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
     }
     if (style === 'side') {
       // volume on top, swept to one side
-      d = smin(d, ellipsoid(0.012, 1.765, 0.02, 0.07, 0.03, 0.075)(x, y, z), 0.04);
+      // (it rises from the hair line instead of overhanging it: the overhang was a dark wall over the forehead)
+      d = smin(d, ellipsoid(0.012, 1.765, 0.02, 0.07, 0.03, 0.075)(x, y, z) + rise, 0.04);
     }
     if (style === 'slick') {
       // combed straight back: volume over the top, flat at the sides
-      d = smin(d, ellipsoid(0, 1.77, -0.01, 0.068, 0.028, 0.09)(x, y, z), 0.035);
+      d = smin(d, ellipsoid(0, 1.77, -0.01, 0.068, 0.028, 0.09)(x, y, z) + rise, 0.035);
       d += Math.abs(Math.sin(x * 260)) * 0.0012;
     }
     if (style === 'rows') {
@@ -1272,11 +1282,13 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
     }
     // curls as lumps the size of a curl (~1-1.5 cm), with only a little finer break-up: a fine noise
     // read as a sponge
+    // (with locks: the coils and tufts break the surface up; the shell keeps a clean overall shape)
+    const lk = locks >= 0 ? 0.35 : 1;
     if (style === 'curly' || style === 'afro' || style === 'waves') {
-      const a = style === 'afro' ? 0.011 : style === 'curly' ? 0.008 : 0.005;
-      d += (vnoise(x * 85, y * 85, z * 85) - 0.5) * a + (vnoise(x * 210 + 7, y * 210, z * 210) - 0.5) * a * 0.25;
+      const a = (style === 'afro' ? 0.011 : style === 'curly' ? 0.008 : 0.005) * lk;
+      d += (vnoise(x * 85, y * 85, z * 85) - 0.5) * a + (vnoise(x * 210 + 7, y * 210, z * 210) - 0.5) * a * 0.25 * lk;
     }
-    if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 70, y * 70, z * 70) - 0.5) * 0.014, 0.03);
+    if (style === 'afro') d = smin(d, ellipsoid(0, 1.72, -0.02, 0.12, 0.11, 0.125)(x, y, z) + (vnoise(x * 70, y * 70, z * 70) - 0.5) * 0.014 * (locks >= 0 ? 0.45 : 1), 0.03);
     // cut away below the hairline (the face, ears and neck)
     let cut = hl - y;
     if (style === 'fringe') {
@@ -1307,30 +1319,70 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
       cut = Math.min(cut, cone(0, 1.73, -0.11, 0.03, 0, 1.53, -0.13, 0.02)(x, y, z));
     }
     lastCut = cut;
+    lastD = d;
     return smax(d, cut, 0.0025);
   };
-  const raw = surfaceNets(f, [-0.18, 1.38, -0.2], [0.18, 1.9, 0.16], detail);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(raw.pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(raw.nrm, 3));
-  const ao: number[] = [];
-  // how far inside the cut each vertex is: the shader thins the hair out over the last ~1.5 cm, strand
-  // by strand, so the hair line is soft instead of the hard edge of a cap
-  const edge: number[] = [];
-  for (let v = 0; v < raw.pos.length / 3; v++) {
+  // (a long curtain's shell is under its locks: a coarser grid will do)
+  const h = locks === 0 && (style === 'long' || style === 'waves' || style === 'braids') ? Math.max(detail, 0.006) : detail;
+  const raw = surfaceNets(f, [-0.18, 1.38, -0.2], [0.18, 1.9, 0.16], h);
+  const out = newStrandMesh();
+  const curtain = style === 'long' || style === 'bob' || style === 'waves' || style === 'braids';
+  const nv = raw.pos.length / 3;
+  const scalpD = new Float32Array(nv);
+  const p3 = [0, 0, 0], n3 = [0, 0, 0], t3 = [0, 0, 0];
+  for (let v = 0; v < nv; v++) {
     const x = raw.pos[v * 3], y = raw.pos[v * 3 + 1], z = raw.pos[v * 3 + 2];
     f(x, y, z);
+    const hd = head(x, y, z);
+    scalpD[v] = hd;
+    // how far inside the cut each vertex is: the shader thins the hair out over the last ~1.5 cm, strand
+    // by strand, so the hair line is soft instead of the hard edge of a cap
     // (only the hair line on the scalp: the inside of a curtain of hair along the face stays whole)
     // (a curtain of hair meets the scalp along the temples: only the forehead edge thins out there)
-    const curtain = style === 'long' || style === 'bob' || style === 'waves' || style === 'braids';
-    edge.push(head(x, y, z) < thick + 0.006 && y > hairline(x, z, fem) - 0.02 && (!curtain || z > 0.03) ? -lastCut : 1);
-    // darker near the scalp and underneath
-    const depth = clamp01(head(x, y, z) / Math.max(0.004, thick));
-    ao.push(lerp(0.55, 1, depth) * (raw.nrm[v * 3 + 1] < -0.3 ? 0.8 : 1));
+    out.edge.push(hd < thick + 0.006 && y > hairline(x, z, fem) - 0.02 && (!curtain || z > 0.03) ? -lastCut : 1);
+    // darker near the scalp and underneath (not at the hair line: that left a dark rim along the edge)
+    const depth = clamp01(Math.max(hd / Math.max(0.004, thick), 1 - smooth01(-lastCut / 0.01)));
+    p3[0] = x; p3[1] = y; p3[2] = z;
+    n3[0] = raw.nrm[v * 3]; n3[1] = raw.nrm[v * 3 + 1]; n3[2] = raw.nrm[v * 3 + 2];
+    if (locks >= 0 && lastCut - lastD > 0.001 && hd > -0.002 && hd < thick + 0.004) {
+      // the edge of the hair at the hair line (the cut, facing down): lit as the hair rising off the
+      // scalp under it, not as a dark ledge
+      const e = 0.0006;
+      const gx = head(x + e, y, z) - head(x - e, y, z), gy = head(x, y + e, z) - head(x, y - e, z), gz = head(x, y, z + e) - head(x, y, z - e);
+      const gl = Math.hypot(gx, gy, gz) || 1;
+      const k = 1 - smooth01((hd - 0.0005) / (thick + 0.003));
+      n3[0] = lerp(n3[0], gx / gl, k); n3[1] = lerp(n3[1], gy / gl, k); n3[2] = lerp(n3[2], gz / gl, k);
+      const nl = Math.hypot(n3[0], n3[1], n3[2]) || 1;
+      n3[0] /= nl; n3[1] /= nl; n3[2] /= nl;
+    }
+    out.ao.push(lerp(0.55, 1, depth) * (n3[1] < -0.3 ? 0.8 : 1));
+    shellFlow(style, p3, n3, t3);
+    out.pos.push(x, y, z);
+    out.nrm.push(n3[0], n3[1], n3[2]);
+    out.tan.push(t3[0], t3[1], t3[2]);
+    out.lock.push(LOCKS[style]?.gloss ?? 0.6, -1, 0, 0);
   }
-  g.setAttribute('aAO', new THREE.Float32BufferAttribute(ao, 1));
-  g.setAttribute('aEdge', new THREE.Float32BufferAttribute(edge, 1));
-  g.setIndex(raw.idx);
+  // the cut through the head is never seen: leave it out
+  for (let i = 0; i < raw.idx.length; i += 3) {
+    const a = raw.idx[i], b = raw.idx[i + 1], c = raw.idx[i + 2];
+    if (scalpD[a] < -0.003 && scalpD[b] < -0.003 && scalpD[c] < -0.003) continue;
+    out.idx.push(a, b, c);
+  }
+  if (locks >= 0) {
+    // (on a cut face the cut is the surface and the hair volume lies well inside it)
+    const vol: HairVolume = { env: f, cut: () => lastCut - lastD - 0.001, scalp: head };
+    growLocks(style, vol, raw.pos, raw.nrm, locks as 0 | 1, out);
+  }
+  const g = new THREE.BufferGeometry();
+  // (directions in bytes: the locks multiplied the vertices ~4x)
+  const i8 = (a: number[]) => Int8Array.from(a, (v) => Math.round(Math.max(-1, Math.min(1, v)) * 127));
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out.pos, 3));
+  g.setAttribute('normal', new THREE.Int8BufferAttribute(i8(out.nrm), 3, true));
+  g.setAttribute('aHairT', new THREE.Int8BufferAttribute(i8(out.tan), 3, true));
+  g.setAttribute('aLock', new THREE.Float32BufferAttribute(out.lock, 4));
+  g.setAttribute('aAO', new THREE.Float32BufferAttribute(out.ao, 1));
+  g.setAttribute('aEdge', new THREE.Float32BufferAttribute(out.edge, 1));
+  g.setIndex(out.idx);
   return g;
 }
 
@@ -1418,12 +1470,12 @@ export function buildHat(kind: HeadGear): THREE.BufferGeometry {
 
 export type PeopleJob = { kind: 'body'; sex: 0 | 1; lod: Lod } | { kind: 'hair'; sex: 0 | 1; style: HairStyle; detail: number; slot: 0 | 1 };
 export interface PackedGeometry {
-  attrs: Record<string, { array: Float32Array | Uint16Array; itemSize: number }>;
+  attrs: Record<string, { array: Float32Array | Uint16Array | Int8Array; itemSize: number; normalized?: boolean }>;
   index: Uint16Array | Uint32Array;
 }
 export function unpack(p: PackedGeometry): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
-  for (const [name, a] of Object.entries(p.attrs)) g.setAttribute(name, new THREE.BufferAttribute(a.array, a.itemSize));
+  for (const [name, a] of Object.entries(p.attrs)) g.setAttribute(name, new THREE.BufferAttribute(a.array, a.itemSize, a.normalized ?? false));
   g.setIndex(new THREE.BufferAttribute(p.index, 1));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.2);
   return g;

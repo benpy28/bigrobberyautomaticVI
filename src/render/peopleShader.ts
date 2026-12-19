@@ -21,6 +21,7 @@ import { EYE_Y, FACE_K, LID, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL }
 import { FACE_GLSL } from './anthropometry';
 import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN, NECK_GLSL } from './peopleCloth';
 import { HEAD_GLSL } from './peopleHead';
+import { COVER_LINE } from './peopleHair';
 
 let patched = false;
 
@@ -1260,16 +1261,59 @@ varying vec3 vHP;
 varying float vHairAO;
 varying vec3 vHairT;
 varying float vEdge;
+// the lock: u across (-1..1), t along (0 root .. 1 tip; < 0 = the shell), its seed
+varying vec3 vLock;
+// across the lock, facing the camera (view space)
+varying vec3 vStrandB;
 ${NOISE}
 float hH = 0.0;
 float hRough = 0.5;
 float hShift = 0.0;
 float hGlint = 1.0;
-float hFuzz = 0.0;
+float hThin = 0.0;
+float hStrand = 0.0;
+float hGloss = 0.6;
 void hairSurface(inout vec3 col) {
+  if (vLock.y >= 0.0) {
+    // a lock (peopleHair.ts): strands along it, painted in the lock's own space
+    hStrand = 1.0;
+    // (the seed's whole part is the style's shine, 0..7)
+    float u = vLock.x, t = vLock.y, sd = fract(vLock.z);
+    hGloss = floor(vLock.z + 1e-3) / 7.0;
+    // sub-strands across the lock: shown only while each is over ~2 px, else their average (no shimmer)
+    float pu = fwidth(u);
+    float k = 6.0;
+    float fs = 1.0 - smoothstep(0.12, 0.4, pu * k);
+    float fs2 = 1.0 - smoothstep(0.12, 0.4, pu * k * 2.6);
+    float s1 = pplNoise(vec3(u * k + sd * 91.0, t * 2.5, sd * 13.0));
+    float s2 = pplNoise(vec3(u * k * 2.6 + sd * 37.0, t * 4.0 + 5.0, sd * 7.0));
+    float str = mix(0.5, s1, fs) * 0.65 + mix(0.5, s2, fs2) * 0.35;
+    // each lock its own tone; the edges of a lock (the gaps between clumps) and the roots darker
+    float tone = 0.8 + 0.4 * fract(sd * 7.31);
+    float edge = 1.0 - u * u;
+    col *= tone * (0.72 + 0.56 * str) * mix(0.72, 1.0, edge) * vHairAO;
+    // ends lighter and drier
+    col *= 1.0 + 0.18 * smoothstep(0.55, 1.0, t);
+    // greying hair is salt and pepper: some strands stay dark
+    float lum = dot(col, vec3(0.33));
+    float sat = (max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b))) / max(1e-3, max(col.r, max(col.g, col.b)));
+    float greyish = (1.0 - smoothstep(0.06, 0.2, sat)) * smoothstep(0.06, 0.18, lum);
+    float dark = step(0.62, fract(sd * 3.17 + floor((u * 0.5 + 0.5) * 3.0) * 0.37));
+    col = mix(col, col * 0.45, greyish * mix(0.33, dark, fs) * 0.6);
+    hH = str * 0.00025 * fs;
+    hRough = 0.36 + 0.14 * str;
+    // Kajiya-Kay: each lock's highlight sits a little differently (the broken, clumped highlight of hair)
+    hShift = (fract(sd * 3.71) - 0.5) * 0.4 - 0.06;
+    hGlint = (0.3 + 0.7 * fract(sd * 5.13)) * (0.6 + 0.4 * mix(0.5, s1, fs)) * mix(0.6, 1.0, edge);
+    // thin towards the tip and the edges: light comes through
+    hThin = smoothstep(0.45, 1.0, t) * 0.7 + (1.0 - edge) * 0.3;
+    return;
+  }
+  hGloss = vLock.x;
   vec3 crown = vec3(0.0, 1.78, -0.03);
-  // strand space: round the crown (across the strands) and away from it (along them); below the
-  // ears the hair hangs, so "along" becomes the height. q is stretched ~12x along the strand.
+  // the shell under the locks: strand space round the crown (across the strands) and away from it
+  // (along them); below the ears the hair hangs, so "along" becomes the height. q is stretched ~12x
+  // along the strand.
   vec3 rel = vHP - crown;
   float az = atan(rel.x, rel.z);
   float pol = acos(clamp(rel.y / max(length(rel), 1e-4), -1.0, 1.0));
@@ -1278,34 +1322,25 @@ void hairSurface(inout vec3 col) {
   float px = max(length(fwidth(vHP)), 1e-5);
   float fine = 1.0 - smoothstep(0.0006, 0.002, px);
   // a soft hair line: strands thin out towards the edge (only up close; far away the edge is sub-pixel)
-  // (strand-shaped gaps: long and thin along the hair, finer ones up close; the scalp under them is
-  // painted as roots, so a gap reads as hair thinning out, not as a hole)
+  // (strand-shaped gaps: long and thin along the hair; the scalp under them is painted as roots, so a
+  // gap reads as hair thinning out, not as a hole)
   float wisp = pplNoise(q * 1400.0) * 0.55 + pplNoise(q * 330.0) * 0.45;
   if (wisp > smoothstep(0.0, 0.012, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
-  hFuzz = pplNoise(q * 1700.0 + vec3(3.0)) * fine;
-  col *= mix(0.8, 1.0, smoothstep(0.0, 0.012, vEdge));
   // detail fades with the pixel's size: strands finer than a pixel turned into pixel noise
   float fine1 = 1.0 - smoothstep(0.0015, 0.005, px);
   float s1 = mix(0.5, pplNoise(q * 420.0), fine1);
-  float s2 = pplNoise(q * 1500.0);
   float clump = pplNoise(q * 90.0);
-  // locks: broad bands of hair lying together, the relief that keeps it from reading as a shell
   float lock = pplNoise(q * 32.0 + vec3(5.0));
-  // strands vary in colour (a few lighter, a few darker); roots darker; ends lighter and drier
-  float tone = 0.88 + 0.24 * pplNoise(q * 260.0 + 3.0) * fine1 + 0.12 * (1.0 - fine1);
-  col *= (0.74 + 0.36 * clump) * (0.84 + 0.3 * lock) * (0.85 + 0.3 * mix(0.5, s2, fine)) * mix(0.5, 1.0, vHairAO) * tone;
-  // greying hair is salt and pepper: some strands stay dark
+  // the depth of the hair between the locks: a little darker than they are
+  col *= (0.78 + 0.3 * clump) * (0.86 + 0.24 * lock) * (0.9 + 0.2 * s1) * mix(0.5, 1.0, vHairAO) * 0.82;
   float lum = dot(col, vec3(0.33));
   float sat = (max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b))) / max(1e-3, max(col.r, max(col.g, col.b)));
-  float greyish = (1.0 - smoothstep(0.06, 0.2, sat)) * smoothstep(0.08, 0.2, lum);
-  col = mix(col, col * 0.3, greyish * smoothstep(0.5, 0.75, pplNoise(q * 700.0 + 9.0)) * mix(0.35, 0.7, fine1));
-  col = mix(col, col * 1.25 + 0.01, smoothstep(1.58, 1.4, vHP.y) * 0.5);
-  // relief: strands and clumps (the lock-sized bumps were what turned the highlight into plastic patches)
-  hH = (s1 * 0.0007 + s2 * 0.0003 * fine) + clump * 0.0009 + lock * 0.0011;
-  hRough = 0.38 + 0.2 * s1;
-  // Kajiya-Kay: highlights shifted along the strand, broken up by clumps
-  hShift = (s1 - 0.5) * 0.3 - 0.08 + (lock - 0.5) * 0.25;
-  hGlint = 0.35 + 0.8 * clump * mix(0.7, s2, fine) * (0.6 + 0.4 * lock);
+  float greyish = (1.0 - smoothstep(0.06, 0.2, sat)) * smoothstep(0.06, 0.18, lum);
+  col = mix(col, col * 0.4, greyish * 0.3);
+  hH = (s1 * 0.0006) + clump * 0.0008 + lock * 0.001;
+  hRough = 0.42 + 0.15 * s1;
+  hShift = (s1 - 0.5) * 0.25 - 0.08 + (lock - 0.5) * 0.2;
+  hGlint = (0.3 + 0.5 * clump * (0.6 + 0.4 * lock)) * 0.6;
 }
 vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 sx = dFdx(surfPos);
@@ -1334,35 +1369,77 @@ function hairLighting(chunk: string): string {
 		vec3 T1 = normalize( T + geometryNormal * ( hShift + 0.1 ) );
 		vec3 T2 = normalize( T + geometryNormal * ( hShift - 0.12 ) );
 		float c1 = dot( T1, Hh ), c2 = dot( T2, Hh );
-		float k1 = pow( sqrt( max( 0.0, 1.0 - c1 * c1 ) ), 90.0 );
-		float k2 = pow( sqrt( max( 0.0, 1.0 - c2 * c2 ) ), 22.0 );
+		float k1 = pow( sqrt( max( 0.0, 1.0 - c1 * c1 ) ), 110.0 );
+		float k2 = pow( sqrt( max( 0.0, 1.0 - c2 * c2 ) ), 24.0 );
 		float wrapNL = saturate( dot( geometryNormal, directLight.direction ) * 0.7 + 0.3 );
-		reflectedLight.directSpecular += directLight.color * wrapNL * ( vec3( 0.07 ) * k1 + material.diffuseColor * 0.75 * k2 * hGlint );
+		// primary: white-ish and sharp; secondary: tinted by the hair, broader, shifted towards the tip
+		reflectedLight.directSpecular += directLight.color * wrapNL * ( vec3( 0.1 ) * k1 * mix( 0.5, 1.0, hGlint ) * hGloss + material.diffuseColor * 0.9 * k2 * hGlint * ( 0.3 + 0.7 * hGloss ) );
+		// light through the thin ends and edges of a lock when it is behind the hair
+		float back = pow( saturate( -dot( directLight.direction, geometryViewDir ) ), 3.0 );
+		reflectedLight.directDiffuse += directLight.color * material.diffuseColor * hThin * hStrand * back * 0.8;
 	}`,
   );
 }
 
+/**
+ * Hair (peopleHair.ts): the shell and the locks over it in one mesh, one program. Locks turn to face the
+ * camera round their centre line in the vertex shader; strands, tone and greying are painted in each
+ * lock's own space; a two-lobe strand highlight and light through the thin ends.
+ */
 export function makeHairMaterial(): THREE.MeshPhysicalMaterial {
   const m = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0, sheen: 1, sheenRoughness: 0.35, sheenColor: 0x1a1714, specularIntensity: 0.45 });
   m.onBeforeCompile = (s) => {
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAO;\nattribute float aEdge;\nvarying float vEdge;\nvarying vec3 vHP;\nvarying float vHairAO;\nvarying vec3 vHairT;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aAO;\nattribute float aEdge;\nattribute vec3 aHairT;\nattribute vec4 aLock;\nvarying float vEdge;\nvarying vec3 vHP;\nvarying float vHairAO;\nvarying vec3 vHairT;\nvarying vec3 vLock;\nvarying vec3 vStrandB;',
+      )
+      .replace(
+        '#include <color_vertex>',
+        `#include <color_vertex>
+// a hat: the instance colour's red carries what covers the hair (peopleHair.hairCover)
+float hCover = 0.0;
+#ifdef USE_INSTANCING_COLOR
+hCover = floor(instanceColor.r * 0.5);
+vColor.r -= 2.0 * hCover;
+#endif`,
+      )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
 vHP = position;
 vHairAO = aAO;
 vEdge = aEdge;
-{
-  // strands run from the crown outwards and, below the ears, straight down
-  vec3 fl = normalize(position - vec3(0.0, 1.79, -0.02));
-  fl = normalize(mix(fl, vec3(0.0, -1.0, 0.0), smoothstep(1.66, 1.56, position.y)));
-  vec3 t = fl - normal * dot(fl, normal);
-  mat3 im = mat3(1.0);
-  #ifdef USE_INSTANCING
-  im = mat3(instanceMatrix);
-  #endif
-  vHairT = normalize(mat3(modelViewMatrix) * (im * t) + 1e-6);
+vLock = aLock.xyz;
+mat3 hIM = mat3(1.0);
+#ifdef USE_INSTANCING
+hIM = mat3(instanceMatrix);
+#endif
+// the strand direction (peopleHair: along the lock, or the flow over the shell)
+vHairT = normalize(mat3(modelViewMatrix) * (hIM * aHairT) + 1e-6);`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+vStrandB = vec3(0.0);
+if (aLock.y >= 0.0) {
+  // a lock: turn its width to face the camera round its centre line (baked across it: cross(T, N) x the
+  // half-width aLock.w)
+  vec3 offV = mat3(modelViewMatrix) * (hIM * (normalize(cross(aHairT, normal) + 1e-6) * aLock.w * aLock.x));
+  float w = length(offV);
+  vec3 c = mvPosition.xyz - offV;
+  vec3 bb = offV / max(w, 1e-7) * aLock.x;
+  vec3 b = cross(vHairT, normalize(-c));
+  float bl = length(b);
+  b = bl > 0.05 ? b / bl : bb;
+  // never much thinner than a pixel: MSAA / TAA average the rest
+  w = max(w, -c.z * 0.0006 * step(1e-7, w));
+  // under a hat: the locks it covers are left out (zero width)
+  float line = hCover > 2.5 ? -9.0 : hCover > 1.5 ? ${COVER_LINE[2].toFixed(3)} : hCover > 0.5 ? ${COVER_LINE[1].toFixed(3)} : 9.0;
+  if (position.y > line) w = 0.0;
+  mvPosition.xyz = c + b * aLock.x * w;
+  vStrandB = b;
+  gl_Position = projectionMatrix * mvPosition;
 }`,
       );
     s.fragmentShader = s.fragmentShader
@@ -1370,9 +1447,12 @@ vEdge = aEdge;
       .replace('#include <lights_physical_pars_fragment>', hairLighting(THREE.ShaderChunk.lights_physical_pars_fragment))
       .replace('#include <color_fragment>', '#include <color_fragment>\nhairSurface(diffuseColor.rgb);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = hRough;')
-      // (fly-aways: up close the outline breaks into strands instead of the hard edge of a shell)
-      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);\nif (hFuzz > 0.0) { float ndv = abs(dot(normal, normalize(vViewPosition))); if (ndv < 0.3 && hFuzz > 0.25 + ndv * 2.4) discard; }')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vHairAO;\nreflectedLight.indirectSpecular *= vHairAO;');
+      // a lock is round across: it faces the camera, so its normal turns with u like a cylinder's
+      .replace(
+        '#include <normal_fragment_maps>',
+        '#include <normal_fragment_maps>\nif (hStrand > 0.5) normal = normalize(normal * sqrt(max(0.0, 1.0 - vLock.x * vLock.x * 0.6)) + vStrandB * vLock.x * 0.55);\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);',
+      )
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vHairAO;\n// (the sky in a smooth surface made the hair plastic: hair scatters it)\nreflectedLight.indirectSpecular *= vHairAO * mix(0.06, 0.4, hGloss) * mix(0.6, 1.0, hStrand);');
     addRoomLight(s);
   };
   m.customProgramCacheKey = () => 'peopleHairHD';

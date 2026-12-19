@@ -120,9 +120,18 @@ ears are polygonised on a 2.3 mm grid (`HEAD_FINE` boxes, the rest of the head 4
 there), sculpted lids cut along `lidOpening` (an almond `LID` shape, upper / lower lid curves `lidUp` / `lidLo`, shared with the eye paint via `peopleHead.ts` `pplLidOpen`; a ~29 mm fissure on a globe drawn `EYE_SX` wider, sitting `EYE_FWD` forward so the cornea is ~1-2 cm behind the nasion, not sunk), a nasion dip under the glabella, nostrils
 underneath, a helix polyline on the ear; `peopleHead.ts`: beard styles by seed (stubble, full, boxed, goatee,
 moustache: `pplBeardStyle`, pushed out in the vertex shader, painted in strands), a cavity term `pCav` on the
-indirect light; hair strands in crown space (no pixel noise), locks, salt-and-pepper greying, roots on the scalp
-under the soft hair line (`hairline` jagged + male temple recession, the same curve in `pplHairline`; fine short hairs painted
-below it, fly-away strand tips cut at grazing angles), short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures (the test re-measures it: nasion / subnasale / gnathion on the midline profile, nose length / lower face 0.7-0.97, the cornea only a few mm behind brow, cheek and nasion); face soft tissue: malar mound, cheek fat pad, a nasolabial roll, a chin with a mentolabial groove, lips with a cupid's bow (painted to match), per-person nose / lips / cheekbones / jaw / brow / eye tilt (`pplEyeTilt`) and youth fullness vs age sag in `peopleCloth.ts` `pplShape`'s head block; cloth in the
+indirect light; hair (`peopleHair.ts`, pure, `tests/peopleHair.test.ts`) is a thin shell (`buildHair`: the volume, painted as the
+dark depth of the hair) with locks grown over it in the worker: tapered ribbons seeded on the shell and traced along a
+flow per style (`LOCKS`: from the crown whorl, off a parting, combed back, to a bun / ponytail, hanging under gravity
+below `hang` with tips past the shell, coils for curls, short coils standing out of an afro, twists along cornrows),
+roots under the shell so they layer, ends lifting and separating; opaque, no alpha (MSAA / TAA soften the tips); the
+vertex shader turns each lock to face the camera round its centre line (half-width `aLock.w`; the shadow pass sees it flat), at
+least ~1 px wide; strands / tone / salt-and-pepper greying painted in lock space (`aLock` = u, t, seed + shine x7),
+two-lobe Kajiya-Kay along `aHairT`, light through thin ends, little sky reflection; the mid level is the same with
+fewer wider locks (`buildHair(..., 1)`); under a hat / hood the covered locks get zero width (`hairCover`, coded in
+the instance colour's red); one program, same draws; ~20-70k tris a near head (was 11-43k shell); roots on the scalp
+under the soft hair line (`hairline` jagged + male temple recession, the same curve in `pplHairline`; fine short hairs
+painted below it), short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures (the test re-measures it: nasion / subnasale / gnathion on the midline profile, nose length / lower face 0.7-0.97, the cornea only a few mm behind brow, cheek and nasion); face soft tissue: malar mound, cheek fat pad, a nasolabial roll, a chin with a mentolabial groove, lips with a cupid's bow (painted to match), per-person nose / lips / cheekbones / jaw / brow / eye tilt (`pplEyeTilt`) and youth fullness vs age sag in `peopleCloth.ts` `pplShape`'s head block; cloth in the
 shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
 and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; garments stand off the body in the vertex shader (`peopleCloth.ts` `pplGarment`: sleeves and trouser legs are tubes
 round the bone line, read from the mesh's `aAux` = offset from the limb axis, with ends, cuffs, a trouser break; loose

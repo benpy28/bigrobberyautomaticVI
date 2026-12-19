@@ -21,7 +21,8 @@ import type { BodySpec, BodyType, HairStyle, HatKind, Lod, PackedGeometry, Peopl
 import { makeBodyMaterial, makeGearMaterial, makeHairMaterial } from './peopleShader';
 import { FIST_L, gunToHand, heldGuns, phoneGeo, weaponMaterial, weaponModels } from './weaponsHD';
 import type { HeldId, WeaponModel } from './weaponsHD';
-import { refineLook } from './peopleLook';
+import { GEAR, refineLook } from './peopleLook';
+import { hairCover } from './peopleHair';
 import { packFace } from './anthropometry';
 import { OUTFITS } from '../systems/outfits';
 import { ageCodeOfFace, sexOfFace } from '../core/personTraits';
@@ -150,6 +151,7 @@ class Rigid {
 
 // ---------------------------------------------------------------- looks
 
+const hairEnc = new THREE.Color();
 const HAIR_COLS = [0x0d0a08, 0x1e140d, 0x2f1e12, 0x4a2f1c, 0x6e4a2c, 0x6e2e17, 0xa98352, 0xc9b48a, 0x8a8580];
 const ACCENTS = [0xf2f2ef, 0x111111, 0x8a8f96, 0x9b2335, 0x1f3a6a, 0xd9b26f, 0x2e5e3a, 0xc85a2a];
 const LIPSTICK = [0x8a1c2c, 0xb03a5a, 0x7a3a3a, 0xa8484f];
@@ -757,7 +759,7 @@ export class PeopleRendererHD {
     const next = () => {
       const job = jobs.shift();
       if (!job) return;
-      this.receive(job, job.kind === 'body' ? buildBody(specs[job.sex], job.lod) : buildHair(specs[job.sex], job.style, job.detail));
+      this.receive(job, job.kind === 'body' ? buildBody(specs[job.sex], job.lod) : buildHair(specs[job.sex], job.style, job.detail, job.slot));
       finish();
       setTimeout(next, 0);
     };
@@ -922,7 +924,12 @@ export class PeopleRendererHD {
       if (set) {
         const near = lod === 0 && set[0].count < 32 && this.hairReady.has(set[0]);
         const r = near ? set[0] : set[1];
-        if (this.hairReady.has(r)) r.push(head, tr.hairCol);
+        // (what covers the hair rides in the colour: the locks under a hat are left out)
+        const g = tr.look ? tr.look.gear : 0;
+        const cover = hairCover(tr.hat, (g & GEAR.hood) !== 0, (g & GEAR.hardhat) !== 0);
+        hairEnc.copy(tr.hairCol);
+        hairEnc.r += 2 * cover;
+        if (this.hairReady.has(r)) r.push(head, hairEnc);
       }
     }
     if (tr.hat) this.hats.get(tr.hat)!.push(head, tr.hatCol);

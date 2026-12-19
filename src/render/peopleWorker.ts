@@ -12,8 +12,8 @@ function pack(g: THREE.BufferGeometry): { geo: PackedGeometry; transfer: Transfe
   const attrs: PackedGeometry['attrs'] = {};
   const transfer: Transferable[] = [];
   for (const [name, a] of Object.entries(g.attributes)) {
-    const arr = (a as THREE.BufferAttribute).array as Float32Array | Uint16Array;
-    attrs[name] = { array: arr, itemSize: (a as THREE.BufferAttribute).itemSize };
+    const arr = (a as THREE.BufferAttribute).array as Float32Array | Uint16Array | Int8Array;
+    attrs[name] = { array: arr, itemSize: (a as THREE.BufferAttribute).itemSize, normalized: (a as THREE.BufferAttribute).normalized };
     transfer.push(arr.buffer);
   }
   const index = g.index!.array as Uint16Array | Uint32Array;
@@ -25,7 +25,7 @@ ctx.onmessage = (e: MessageEvent) => {
   const jobs = e.data as PeopleJob[];
   const specs = [bodySpec(makeBodyType(0)), bodySpec(makeBodyType(1))];
   for (const job of jobs) {
-    const g = job.kind === 'body' ? buildBody(specs[job.sex], job.lod) : buildHair(specs[job.sex], job.style, job.detail);
+    const g = job.kind === 'body' ? buildBody(specs[job.sex], job.lod) : buildHair(specs[job.sex], job.style, job.detail, job.slot);
     const { geo, transfer } = pack(g);
     ctx.postMessage({ job, geo }, transfer);
   }
