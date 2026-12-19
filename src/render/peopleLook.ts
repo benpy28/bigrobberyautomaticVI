@@ -448,7 +448,7 @@ export function refineLook(tr: LookHost, face: number): Look {
     neckK: 1,
     curl: lerp(0.38, 0.62, r()),
     curious: civ ? lerp(0.2, 1, r()) : 0.6,
-    texting: civ && young && r() < 0.22,
+    texting: civ && young && r() < 0.14,
     gear,
     gearCol: new THREE.Color(o[0], o[1], o[2]),
     bagCol: bagC,

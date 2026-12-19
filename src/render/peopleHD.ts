@@ -1180,7 +1180,7 @@ export class PeopleRendererHD {
     const ho = hurtPose(hin, this.ho);
     this.lv.mir = hin.gun && ho.gunSide > 0;
     const idleNow = pose === 'walk' && !p.gun && !hands && !act && st0.go.amt < 0.25 && !player && mode !== 'flee' && mode !== 'call' && this.anim.time - st0.hitT > 8 && !ho.on;
-    stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5));
+    stepFidget(st0.fidget, dt, idleNow, !!look && (look.gear & 0x6) !== 0, 1 - (look?.curious ?? 0.5), tr.outfit[23] === 0);
     const fk = st0.fidget.kind;
     const talking = this.anim.time - st0.speechT < 3.6;
     const key = pose + (p.gun ? 'g' : '') + (guard ? 'G' : '') + (hands ? 'H' : '') + act + (idleNow ? 'f' + fk : '') + (talking ? 'T' : '') + ((p.reload ?? -1) >= 0 ? 'R' : '') + (ho.sig ? 'W' + ho.sig : '');

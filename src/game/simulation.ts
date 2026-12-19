@@ -516,6 +516,9 @@ export const HOT_GOODS_TIME = 600;
 const EXTRA_CLERK_NEAR = 200;
 const EXTRA_CLERK_FAR = 260;
 
+/** Seconds an officer who just got out of a car is kept at 0 stars before the out-of-sight despawn. */
+const COP_OUT_GRACE = 20;
+
 export class Simulation {
   readonly bus = new EventBus();
   readonly city: City;
@@ -5054,6 +5057,8 @@ export class Simulation {
 
   /** Officers who got back into each police car since its crew got out. */
   private boarded = new Map<number, number>();
+  /** When each officer got out of a car (sim time): a crew just out stays a while at 0 stars. */
+  private copOutAt = new Map<number, number>();
 
   /** The crew gets out (two officers, dressed for the unit they came in). */
   private dismountCrew(u: PoliceUnit, v: VehicleState): void {
@@ -5062,11 +5067,13 @@ export class Simulation {
     this.boarded.delete(v.id);
     u.recall = false;
     for (const id of [...this.copCar.keys()]) if (!this.peds.some((p) => p.id === id)) this.copCar.delete(id);
+    for (const id of [...this.copOutAt.keys()]) if (!this.peds.some((p) => p.id === id)) this.copOutAt.delete(id);
     const l = right(v.heading);
     for (const side of [-1, 1]) {
       const cop = this.spawnPed(v.x + l.x * side * 1.8, v.z + l.z * side * 1.8, 'cop');
       cop.heading = v.heading;
       this.copCar.set(cop.id, v.id);
+      this.copOutAt.set(cop.id, this.time);
       // SWAT in black, soldiers in olive; both better protected.
       if (v.spec.kind === 'swat') {
         cop.shirt = 0x1f2937;
@@ -9751,7 +9758,15 @@ export class Simulation {
       // wire, past the 250 m people are drawn to), and goes once you are well away (450 m from the
       // wire): nobody simulated city-wide.
       if (p.soldier && p.soldier.slot >= 0) return fortDistance(this.city.base!, this.px, this.pz) < 450 && (p.alive || p.deadTime < 400);
-      if (p.role === 'cop' && p.alive && stars === 0) return d < 60 && this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz) ? true : false;
+      // An officer on foot at 0 stars goes once out of sight, but a crew just out of its car stays a
+      // while (a burning cruiser between them and you used to make them vanish the moment they got out).
+      if (p.role === 'cop' && p.alive && stars === 0) {
+        const out = this.copOutAt.get(p.id);
+        if (out !== undefined && this.time - out < COP_OUT_GRACE && d < 60) return true;
+        const keep = d < 60 && (this.inView(p.x, p.z, p.y + 1) || this.clearShot(p.x, p.y + 1.5, p.z, this.px, this.player.y + 1.5, this.pz));
+        if (!keep) this.copOutAt.delete(p.id);
+        return keep;
+      }
       if (!p.alive) {
         const body = this.bodies.get(p.id);
         if (body && !body.found) return p.deadTime < 400; // lies there until someone finds it

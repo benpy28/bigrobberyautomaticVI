@@ -140,9 +140,10 @@ export function newFidget(seed: number): FidgetState {
 
 /**
  * Advance the fidget schedule while idle (`idle` false resets the wait). `hasBag` allows bag
- * adjusting; `calm` (0..1) makes long holds (crossed arms, pockets) likelier.
+ * adjusting; `calm` (0..1) makes long holds (crossed arms, pockets) likelier; `phone` false (anyone on
+ * duty: officers, soldiers, clerks) never takes a phone out.
  */
-export function stepFidget(f: FidgetState, dt: number, idle: boolean, hasBag: boolean, calm: number): void {
+export function stepFidget(f: FidgetState, dt: number, idle: boolean, hasBag: boolean, calm: number, phone = true): void {
   if (!idle) {
     f.kind = Fidget.None;
     f.wait = Math.max(f.wait, 2.5);
@@ -161,7 +162,7 @@ export function stepFidget(f: FidgetState, dt: number, idle: boolean, hasBag: bo
   const r = rnd(f);
   const kinds: [Fidget, number, number, number][] = [
     // kind, weight, min, max seconds
-    [Fidget.Phone, 1.2, 4, 9],
+    [Fidget.Phone, phone ? 0.6 : 0, 4, 9],
     [Fidget.Scratch, 0.8, 1.2, 2.2],
     [Fidget.LookAround, 1.3, 2, 4],
     [Fidget.Bag, hasBag ? 0.9 : 0, 1.4, 2.2],
