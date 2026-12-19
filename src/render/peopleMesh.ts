@@ -314,14 +314,24 @@ export interface BodySpec {
 /**
  * The eyelids' opening on an eyeball (signed, in eyeball radii; < 0 open): u across (+ = outer corner),
  * v up, both / EYE_R from the eyeball's centre. The sculpted lids are cut along it and the shader paints
- * the lid margin and lash line along the same curve (EYE_GLSL).
+ * the lid margin and lash line along the same curve (peopleHead.ts HEAD_GLSL, generated from LID).
+ * The opening is ~29 mm wide (the globe is drawn wider than tall, EYE_SX, so the corners wrap round it
+ * as the real fissure does), ~10.5 mm high, the outer corner a little higher than the inner one, the
+ * upper lid's peak inside the pupil line and the lower lid's lowest point outside it.
  */
-export function lidOpening(u: number, v: number, fem: number): number {
-  const k = (u - 0.03) / 0.97;
+export const LID = { half: 1.17, up: 0.405, upF: 0.03, lo: 0.44, tilt: 0.055, mid: -0.03 } as const;
+export function lidUp(u: number, fem: number): number {
+  const k = u / LID.half;
   const w = Math.max(0, 1 - k * k);
-  const up = (0.37 + 0.03 * fem) * Math.pow(w, 0.55) - 0.02 - 0.05 * k;
-  const lo = -0.43 * Math.pow(w, 0.7) - 0.04;
-  return Math.max(v - up, lo - v, Math.abs(k) - 1) * 0.7;
+  return (LID.up + LID.upF * fem) * Math.pow(w, 0.55) * (1 - 0.12 * k) + LID.mid + LID.tilt * k;
+}
+export function lidLo(u: number): number {
+  const k = u / LID.half;
+  const w = Math.max(0, 1 - k * k);
+  return -LID.lo * Math.pow(w, 0.75) * (1 + 0.1 * k) + LID.mid + LID.tilt * k;
+}
+export function lidOpening(u: number, v: number, fem: number): number {
+  return Math.max(v - lidUp(u, fem), lidLo(u) - v, Math.abs(u / LID.half) - 1) * 0.7;
 }
 
 /** Sculpt a body (I-pose coordinates). f = 0 male, 1 female. */
@@ -419,40 +429,43 @@ export function bodySpec(bt: BodyType): BodySpec {
   H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
   // chin: a rounded boss in front of the jaw line, a groove above it under the lower lip
   H(E(0.0006, lerp(1.5555, 1.5605, f), 0.084, lerp(0.024, 0.017, f), lerp(0.019, 0.017, f), 0.019), P.head, lerp(0.018, 0.026, f));
-  H(capsule(S(-0.012), Y(1.5715), Z(0.1015), S(0.012), Y(1.5715), Z(0.1015), S(0.0042)), P.head, 0.012, true);
-  const browZ = Z(lerp(0.085, 0.082, f));
+  H(capsule(S(-0.012), Y(1.5715), Z(0.1005), S(0.012), Y(1.5715), Z(0.1005), S(0.0034)), P.head, 0.012, true);
+  const browZ = Z(lerp(0.088, 0.085, f));
   // brow ridge: heavier on men, highest over the inner half of each eye, with the glabella between
-  for (const s of [1, -1]) H(capsule(S(s * 0.004), Y(1.692), browZ, S(s * 0.047), Y(1.6935), Z(lerp(0.067, 0.066, f)), S(lerp(0.0125, 0.0082, f))), P.head, 0.02);
+  for (const s of [1, -1]) H(capsule(S(s * 0.004), Y(1.692), browZ, S(s * 0.047), Y(1.6935), Z(lerp(0.071, 0.07, f)), S(lerp(0.0125, 0.0082, f))), P.head, 0.02);
   H(E(0, 1.69, lerp(0.091, 0.088, f), 0.012, 0.011, 0.009), P.head, 0.016); // glabella
+  // the nasion: the dip between the brow and the bridge of the nose (the brows' blends filled it in: a
+  // straight Greek-statue line from forehead to tip)
+  H(E(0, 1.6775, lerp(0.1105, 0.1075, f), 0.011, 0.0075, 0.0085), P.head, 0.01, true);
   // eye sockets: the hollow between the brow, the nose and the cheek; the lids are built round the
   // eyeballs below (a socket carved right through them left a dark slot round a marble)
   const ec = eyeCentres(bt);
-  const lid = (c: number[]) => ellipsoid(c[0], c[1], c[2] + 0.0005, EYE_R + 0.0024, EYE_R + 0.0024, EYE_R + 0.0022);
+  const lid = (c: number[]) => ellipsoid(c[0], c[1], c[2] + 0.0005, EYE_R * EYE_SX + 0.0024, EYE_R + 0.0024, EYE_R + 0.0022);
   for (const s of [1, -1]) {
     const c = ec[s > 0 ? 0 : 1];
-    const sock = faceBend(faceWarp(E(s * 0.032, 1.669, 0.0895, 0.021, 0.0145, 0.0132), pivot));
+    const sock = faceBend(faceWarp(E(s * 0.032, 1.669, 0.0895 + EYE_FWD, 0.022, 0.0145, 0.0125), pivot));
     const l = lid(c);
     T(bound((x, y, z) => smax(sock(x, y, z), 0.0018 - l(x, y, z), 0.003), c[0], c[1], c[2] + 0.02, 0.04), B.head, P.head, 0.011, R.head, { carve: true, lod: 0 });
-    H(E(s * 0.032, 1.6665, 0.0895, 0.0195, 0.0128, 0.0132), P.head, 0.013, true, true, 1);
+    H(E(s * 0.032, 1.6665, 0.0895 + EYE_FWD, 0.0195, 0.0128, 0.0132), P.head, 0.013, true, true, 1);
   }
   for (const s of [1, -1]) {
     // the lids: a skin shell over the front of the eyeball, opened in an almond (EYE_GLSL paints the
     // same opening on the eyeball: lash line, lid margin)
     const c = ec[s > 0 ? 0 : 1];
     const l = lid(c);
-    T(bound((x, y, z) => smax(l(x, y, z), c[2] - 0.004 - z, 0.003), c[0], c[1], c[2], EYE_R + 0.004), B.head, P.head, 0.0035, R.head, { lod: 0 });
+    T(bound((x, y, z) => smax(l(x, y, z), c[2] - 0.004 - z, 0.003), c[0], c[1], c[2], EYE_R * EYE_SX + 0.004), B.head, P.head, 0.0035, R.head, { lod: 0 });
     T(bound((x, y, z) => {
       const u = ((x - c[0]) * s) / EYE_R, v = (y - c[1]) / EYE_R;
       return Math.max(lidOpening(u, v, bt.sex) * EYE_R, c[2] - z + 0.002, z - c[2] - 0.03);
-    }, c[0], c[1], c[2] + 0.012, 0.03), B.head, P.head, 0.0026, R.head, { carve: true, lod: 0 });
+    }, c[0], c[1], c[2] + 0.012, 0.034), B.head, P.head, 0.0026, R.head, { carve: true, lod: 0 });
   }
   // nose: a narrow bony bridge between the eyes, widening to the cartilage; a tip of two domes; wings
   // with a crease round them; nostrils underneath (not holes in the front of the tip)
-  H(cone(0, Y(1.686), Z(0.087), S(lerp(0.0085, 0.0078, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0098, 0.009, f))), P.head, 0.014);
+  H(cone(0, Y(1.686), Z(0.082), S(lerp(0.0085, 0.0078, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0098, 0.009, f))), P.head, 0.014);
   for (const s of [1, -1]) H(E(s * 0.0042, 1.622 + NOSE_UP, 0.1155, lerp(0.0088, 0.0082, f), 0.0098, 0.0095), P.head, 0.007);
   for (const s of [1, -1]) {
     H(E(s * 0.0104, 1.6165 + NOSE_UP, 0.1012, 0.0062, 0.0074, 0.0092), P.head, 0.009);
-    H(capsule(S(s * 0.0178), Y(1.626 + NOSE_UP), Z(0.0985), S(s * 0.0168), Y(1.61 + NOSE_UP), Z(0.0985), S(0.0016)), P.head, 0.004, true, true, N);
+    H(capsule(S(s * 0.0186), Y(1.627 + NOSE_UP), Z(0.0965), S(s * 0.0176), Y(1.611 + NOSE_UP), Z(0.0965), S(0.0011)), P.head, 0.007, true, true, N);
     H(E(s * 0.0056, 1.6048 + NOSE_UP, 0.1018, 0.0026, 0.002, 0.0042), P.head, 0.003, true, true, N);
   }
   // muzzle (the curve of the teeth under the lips), lips, mouth line
@@ -461,16 +474,16 @@ export function bodySpec(bt: BodyType): BodySpec {
   // two ridges down from the nose
   H(E(0, 1.5905, 0.0995, 0.0245, lerp(0.0078, 0.0088, f), 0.0115), P.head, 0.007);
   for (const s of [1, -1]) {
-    H(capsule(S(s * 0.0042), Y(1.607), Z(0.1015), S(s * 0.0058), Y(1.5935), Z(0.1075), S(0.0022)), P.head, 0.004, false, true, N);
+    H(capsule(S(s * 0.0042), Y(1.607), Z(0.1015), S(s * 0.0056), Y(1.5965), Z(0.1065), S(0.002)), P.head, 0.004, false, true, N);
   }
-  H(E(0, 1.5795, 0.0965, 0.0215, lerp(0.0082, 0.0095, f), 0.0118), P.head, 0.007); // lower lip
+  H(E(0, 1.5805, 0.0962, 0.0215, lerp(0.0096, 0.0104, f), 0.0126), P.head, 0.008); // lower lip (meets the upper one near the front: a line, not a slot)
   // ears: the shell set at an angle to the head, a rolled rim (helix) from above the tragus over the top
   // and down the back to the lobe, the bowl (concha) carved in front of the antihelix, a tragus
   for (const s of [1, -1]) {
     const ey = s > 0 ? 0.0015 : 0;
     // (not compressed with the face: an ear keeps its length, it only rides up with the cheek)
-    const X = (lx: number, lz: number) => S(s * (0.0735 + lx + Math.max(0, -lz) * 0.22));
-    H(ellipsoidR(S(s * 0.0738), Y(1.6545 + ey), Z(-0.007), S(0.0085), S(0.031), S(0.0185), s * 0.14, s * 0.2), P.head, 0.012, false, false);
+    const X = (lx: number, lz: number) => S(s * (0.0735 + lx + Math.max(0, -lz) * 0.14));
+    H(ellipsoidR(S(s * 0.0738), Y(1.6545 + ey), Z(-0.007), S(0.0085), S(0.031), S(0.0172), s * 0.14, s * 0.13), P.head, 0.012, false, false);
     // the helix: one rolled rim along a curve (a hard union of segments: no beads at the joints)
     const pts: number[][] = [];
     for (let i = 0; i <= 24; i++) {
@@ -946,11 +959,16 @@ function cropRaw(raw: RawMesh, keep: (x: number, y: number, z: number) => boolea
 export function eyeCentres(bt: BodyType): number[][] {
   const hs = lerp(1, 0.955, bt.sex);
   const y = 1.585 + (1.6665 - 1.585) * hs;
-  // (back with the face's bend at the eye)
-  const z = -0.01 + 0.0775 * hs - FACE_BEND * (0.032 * hs) ** 2;
+  // (back with the face's bend at the eye; EYE_FWD: the cornea ~2 cm behind the nasion, level with the
+  // cheek below it, not down a well)
+  const z = -0.01 + (0.0775 + EYE_FWD) * hs - FACE_BEND * (0.032 * hs) ** 2;
   return [[0.032 * hs, y, z], [-0.032 * hs, y, z]];
 }
 export const EYE_R = 0.0122;
+/** The globe is drawn this much wider than tall (the white the lids show reaches round to the corners). */
+export const EYE_SX = 1.2;
+/** How far the eyes (and their sockets) sit in front of where they were first sculpted (sculpt m). */
+export const EYE_FWD = 0.0055;
 
 function appendEyes(bt: BodyType, segs: number, out: Baked): void {
   for (const [cx, cy, cz] of eyeCentres(bt)) {
@@ -961,15 +979,16 @@ function appendEyes(bt: BodyType, segs: number, out: Baked): void {
     const base = out.pos.length / 3;
     const side = cx > 0 ? 1 : -1;
     for (let v = 0; v < p.count; v++) {
-      out.pos.push(p.getX(v) + cx, p.getY(v) + cy, p.getZ(v) + cz);
-      out.nrm.push(n.getX(v), n.getY(v), n.getZ(v));
+      out.pos.push(p.getX(v) * EYE_SX + cx, p.getY(v) + cy, p.getZ(v) + cz);
+      const nx = n.getX(v) / EYE_SX, ny = n.getY(v), nz = n.getZ(v), nl = Math.hypot(nx, ny, nz);
+      out.nrm.push(nx / nl, ny / nl, nz / nl);
       out.skinI.push(B.head, 0, 0, 0);
       out.skinW.push(1, 0, 0, 0);
       out.part.push(P.eye);
       out.limb.push(0);
       out.ao.push(1);
       // eyeball-local direction; x mirrored so +x is always towards the outer corner
-      out.aux.push((p.getX(v) / EYE_R) * side, p.getY(v) / EYE_R, p.getZ(v) / EYE_R);
+      out.aux.push(((p.getX(v) * EYE_SX) / EYE_R) * side, p.getY(v) / EYE_R, p.getZ(v) / EYE_R);
     }
     const ix = g.getIndex()!;
     for (let i = 0; i < ix.count; i++) out.idx.push(base + ix.getX(i));
@@ -1154,14 +1173,21 @@ export function buildSkirt(bt: BodyType, lod: Lod, length = SKIRT_LEN): THREE.Bu
 
 // ---------------------------------------------------------------- hair, hats (rigid, head space)
 
-/** Hair line height (bind space) around the head: low at the nape, a little lower on the sides. */
+/**
+ * Hair line height (bind space) around the head: low at the nape, a little lower on the sides; never a
+ * clean curve (a few uneven waves along it) and, on men, a touch of recession at the temples. The body
+ * shader paints the same line (peopleShader HAIRLINE: the scalp under the hair, the fine hairs below it).
+ */
 export function hairline(x: number, z: number, female: number): number {
   const a = Math.abs(Math.atan2(x, z + 0.01)); // 0 front .. PI back
   const front = lerp(1.737, 1.742, female);
   const side = lerp(1.69, 1.675, female);
   const back = 1.605;
-  if (a < 1.3) return lerp(front, side, smooth01((a - 0.55) / 0.75));
-  return lerp(side, back, smooth01((a - 1.75) / 0.9));
+  const base = a < 1.3 ? lerp(front, side, smooth01((a - 0.55) / 0.75)) : lerp(side, back, smooth01((a - 1.75) / 0.9));
+  const s = Math.atan2(x, z + 0.01);
+  const jag = 0.0021 * Math.sin(s * 9 + 1.3) + 0.0013 * Math.sin(s * 23 + 0.4) + 0.0007 * Math.sin(s * 53 + 2.0);
+  const temples = (1 - female) * 0.006 * Math.exp(-((Math.abs(x) - 0.045) ** 2) / 0.0002) * smooth01(z / 0.04);
+  return base + jag + temples;
 }
 function smooth01(t: number): number {
   const s = clamp01(t);
@@ -1196,8 +1222,7 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
   // the hair volume and the cut (below the hair line, the face...); f = both together
   let lastCut = 0;
   const f = (x: number, y: number, z: number): number => {
-    // (the hair line is never a clean curve: a little irregular, a touch of recession at the temples on men)
-    const hl = hairline(x, z, fem) + (vnoise(x * 70, z * 70, 3.1) - 0.5) * 0.007 + (1 - fem) * 0.006 * Math.exp(-((Math.abs(x) - 0.045) ** 2) / 0.0002) * smooth01(z / 0.04);
+    const hl = hairline(x, z, fem);
     // taper to nothing at the hair line
     const above = y - hl;
     // (a long taper: a short one left a ledge over the forehead, the bowl-cut look)

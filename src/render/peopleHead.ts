@@ -10,25 +10,26 @@
  *   skin out by the thickness (a full beard has a silhouette), the fragment shader paints the hair.
  * - Eyeball centres in bind space (peopleMesh.eyeCentres).
  */
-import { EYE_R, EYE_Y, FACE_BEND } from './peopleMesh';
+import { EYE_FWD, EYE_R, EYE_Y, FACE_BEND, LID } from './peopleMesh';
 
 export const HEAD_GLSL = /* glsl */ `
-// < 0 inside the opening; u across (+ = outer corner), v up, both in eyeball radii (scaled by 0.7)
-float pplLidOpen(float u, float v, float fem) {
-  float k = (u - 0.03) / 0.97;
-  float w = max(0.0, 1.0 - k * k);
-  float up = (0.37 + 0.03 * fem) * pow(w, 0.55) - 0.02 - 0.05 * k;
-  float lo = -0.43 * pow(w, 0.7) - 0.04;
-  return max(max(v - up, lo - v), abs(k) - 1.0) * 0.7;
-}
-// the upper lid's edge height at u (eyeball radii)
+// The lid edges (peopleMesh.lidUp / lidLo / lidOpening, from LID): u across (+ = outer corner), v up,
+// both in eyeball radii
 float pplLidUp(float u, float fem) {
-  float k = (u - 0.03) / 0.97;
-  return (0.37 + 0.03 * fem) * pow(max(0.0, 1.0 - k * k), 0.55) - 0.02 - 0.05 * k;
+  float k = u / ${LID.half.toFixed(3)};
+  return (${LID.up.toFixed(3)} + ${LID.upF.toFixed(3)} * fem) * pow(max(0.0, 1.0 - k * k), 0.55) * (1.0 - 0.12 * k) + ${LID.mid.toFixed(3)} + ${LID.tilt.toFixed(3)} * k;
+}
+float pplLidLo(float u) {
+  float k = u / ${LID.half.toFixed(3)};
+  return -${LID.lo.toFixed(3)} * pow(max(0.0, 1.0 - k * k), 0.75) * (1.0 + 0.1 * k) + ${LID.mid.toFixed(3)} + ${LID.tilt.toFixed(3)} * k;
+}
+// < 0 inside the opening (scaled by 0.7, as the sculpt's)
+float pplLidOpen(float u, float v, float fem) {
+  return max(max(v - pplLidUp(u, fem), pplLidLo(u) - v), abs(u / ${LID.half.toFixed(3)}) - 1.0) * 0.7;
 }
 // bind-space eyeball centre for a head of size hs (x of the left eye; mirror for the right)
 vec3 pplEyeC(float hs) {
-  return vec3(0.032 * hs, 1.585 + (${EYE_Y} - 1.585) * hs, -0.01 + 0.0775 * hs - ${FACE_BEND.toFixed(3)} * (0.032 * hs) * (0.032 * hs));
+  return vec3(0.032 * hs, 1.585 + (${EYE_Y} - 1.585) * hs, -0.01 + ${(0.0775 + EYE_FWD).toFixed(4)} * hs - ${FACE_BEND.toFixed(3)} * (0.032 * hs) * (0.032 * hs));
 }
 const float PPL_EYE_R = ${EYE_R};
 // Beard style from the beard amount and the face seed: 0 none, 1 stubble, 2 full, 3 short boxed,

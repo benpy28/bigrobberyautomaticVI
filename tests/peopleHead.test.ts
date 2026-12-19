@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lidOpening, HEAD_FINE, HEAD_FINE_GRID, HEAD_GRID } from '../src/render/peopleMesh';
+import { lidOpening, HEAD_FINE, HEAD_FINE_GRID, HEAD_GRID, LID } from '../src/render/peopleMesh';
 import { HEAD_GLSL } from '../src/render/peopleHead';
 
 describe('people heads', () => {
@@ -24,6 +24,6 @@ describe('people heads', () => {
   });
   it('the GLSL lid opening matches the sculpt', () => {
     expect(HEAD_GLSL).toContain('float pplLidOpen(float u, float v, float fem)');
-    expect(HEAD_GLSL).toContain('(0.37 + 0.03 * fem)');
+    expect(HEAD_GLSL).toContain(`(${LID.up.toFixed(3)} + ${LID.upF.toFixed(3)} * fem)`);
   });
 });

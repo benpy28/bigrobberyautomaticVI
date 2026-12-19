@@ -99,14 +99,16 @@ const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
  * blue at every depth; the sim's six tones pick a place on it and each person moves along it.
  */
 const SKIN_RAMP: [number, number, number][] = [
-  [0.62, 0.43, 0.35],
-  [0.55, 0.37, 0.28],
-  [0.47, 0.3, 0.2],
-  [0.38, 0.235, 0.15],
-  [0.29, 0.17, 0.1],
-  [0.19, 0.105, 0.064],
-  [0.115, 0.064, 0.041],
-  [0.068, 0.039, 0.028],
+  // (measured skin: green ~0.55-0.62 of red, blue ~0.33-0.47; greyer than that reads as wax or a
+  // mannequin, the old ramp's 0.69 / 0.56)
+  [0.63, 0.395, 0.295],
+  [0.565, 0.34, 0.245],
+  [0.485, 0.28, 0.19],
+  [0.395, 0.222, 0.143],
+  [0.3, 0.164, 0.1],
+  [0.198, 0.104, 0.064],
+  [0.118, 0.061, 0.039],
+  [0.07, 0.037, 0.026],
 ];
 
 function skinAt(u: number, out: number[]): void {

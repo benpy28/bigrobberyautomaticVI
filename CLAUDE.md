@@ -117,18 +117,19 @@ bloom catches them. The sky is baked into a PMREM reflection map (`updateEnviron
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
 Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...; heads: the LOD0 face and
 ears are polygonised on a 2.3 mm grid (`HEAD_FINE` boxes, the rest of the head 4.5 mm; prims marked `lod: 0` only
-there), sculpted lids cut along `lidOpening` (shared with the eye paint via `peopleHead.ts` `pplLidOpen`), nostrils
+there), sculpted lids cut along `lidOpening` (an almond `LID` shape, upper / lower lid curves `lidUp` / `lidLo`, shared with the eye paint via `peopleHead.ts` `pplLidOpen`; a ~29 mm fissure on a globe drawn `EYE_SX` wider, sitting `EYE_FWD` forward so the cornea is ~1-2 cm behind the nasion, not sunk), a nasion dip under the glabella, nostrils
 underneath, a helix polyline on the ear; `peopleHead.ts`: beard styles by seed (stubble, full, boxed, goatee,
 moustache: `pplBeardStyle`, pushed out in the vertex shader, painted in strands), a cavity term `pCav` on the
 indirect light; hair strands in crown space (no pixel noise), locks, salt-and-pepper greying, roots on the scalp
-under the soft hair line, short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures; cloth in the
+under the soft hair line (`hairline` jagged + male temple recession, the same curve in `pplHairline`; fine short hairs painted
+below it, fly-away strand tips cut at grazing angles), short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures; cloth in the
 shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
 and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; garments stand off the body in the vertex shader (`peopleCloth.ts` `pplGarment`: sleeves and trouser legs are tubes
 round the bone line, read from the mesh's `aAux` = offset from the limb axis, with ends, cuffs, a trouser break; loose
 tops fall from the chest, hems lip, open jackets over an inner shirt with lapels, collars, a hoodie's hood bump,
 waistband / belt; the normal tilts with the offset; one sample at far LOD), fit (slim..oversized, `fitOf`) and
 hood-up packed in the shoe code `o[15]` (code % 8, fit x8, hood x32); muted dye (`dye`: tops desaturated, trousers
-dark); the player's shop outfit is a real garment set (`playerWear`: bomber, suit, hi-vis vest, hoodie...) on an
+dark); skin tones are `peopleLook.ts` `SKIN_RAMP` (linear, G/R and B/R near measured skin: no waxy pale pink); the player's shop outfit is a real garment set (`playerWear`: bomber, suit, hi-vis vest, hoodie...) on an
 average build; standing people take their weight on one leg (contrapposto, `peopleGait` `restOf`) and keep a rest
 habit for their hands (a hash: in the pockets / hoodie pouch, one pocket, clasped, behind the back, texting with
 the phone in hand from `look.texting`, also the Pockets / Phone fidgets); people in vehicles are

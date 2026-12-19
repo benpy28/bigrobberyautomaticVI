@@ -17,7 +17,7 @@
  */
 import * as THREE from 'three';
 import { addRoomLight } from './roomLight';
-import { EYE_Y, FACE_K, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
+import { EYE_Y, FACE_K, LID, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
 import { FACE_GLSL } from './anthropometry';
 import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN, NECK_GLSL } from './peopleCloth';
 import { HEAD_GLSL } from './peopleHead';
@@ -57,11 +57,15 @@ float pplBand(float x, float a, float b, float px) { float e = max(px, 0.0008); 
 /** Shared by the body material (GLSL): the hair line around the head (bind space). */
 const HAIRLINE = /* glsl */ `
 float pplHairline(vec3 p, float fem) {
-  float a = abs(atan(p.x, p.z + 0.01));
+  float sa = atan(p.x, p.z + 0.01);
+  float a = abs(sa);
   float front = mix(1.737, 1.742, fem);
   float side = mix(1.69, 1.675, fem);
-  if (a < 1.3) return mix(front, side, smoothstep(0.55, 1.3, a));
-  return mix(side, 1.605, smoothstep(1.75, 2.65, a));
+  float base = a < 1.3 ? mix(front, side, smoothstep(0.55, 1.3, a)) : mix(side, 1.605, smoothstep(1.75, 2.65, a));
+  // (peopleMesh.hairline: the same uneven waves and the temples)
+  float jag = 0.0021 * sin(sa * 9.0 + 1.3) + 0.0013 * sin(sa * 23.0 + 0.4) + 0.0007 * sin(sa * 53.0 + 2.0);
+  float dx = abs(p.x) - 0.045;
+  return base + jag + (1.0 - fem) * 0.006 * exp(-dx * dx / 0.0002) * smoothstep(0.0, 1.0, p.z / 0.04);
 }
 `;
 
@@ -279,12 +283,15 @@ void pplSurface(inout vec3 col) {
   bool hood = top == 4;
   float shoeTop = shoe == 2 ? 0.2 : shoe == 3 ? 0.055 : 0.105;
 
+  float hlY = 9.0;
   if (part == 10) cls = 5;
   else if (part == 11) cls = 2;
   else if (part == 0) {
     cls = 0;
-    // (the measured forehead height moves the front of the hair line)
-    if (hairP > 0 && p.y > pplHairline(p, fem) + FM_forehead * (1.0 - smoothstep(0.5, 1.3, abs(atan(p.x, p.z + 0.01)))) - 0.002 && p.z < 0.12) cls = 4;
+    // (the measured forehead height moves the front of a painted (buzz cut) hair line; a hair mesh is
+    // shared by everyone, so under one the paint follows the mesh's line)
+    hlY = pplHairline(p, fem) + (hairP == 1 ? FM_forehead * (1.0 - smoothstep(0.5, 1.3, abs(atan(p.x, p.z + 0.01)))) : 0.0) - 0.002;
+    if (hairP > 0 && p.y > hlY && p.z < 0.12) cls = 4;
   } else if (part == 1) {
     cls = neckOpen ? 0 : 1;
   } else if (part == 2 || part == 3) {
@@ -330,7 +337,7 @@ void pplSurface(inout vec3 col) {
     sss = 1.0;
     float mott = pplFbm(p * 55.0 + seed * 17.0);
     float mott2 = pplNoise(p * 190.0 + seed * 5.0);
-    c *= 0.9 + 0.17 * mott + 0.08 * (mott2 - 0.5);
+    c *= 0.93 + 0.12 * mott + 0.035 * (mott2 - 0.5);
     // broad patches a little redder or yellower (skin is never one flat colour, least of all in shade)
     c *= mix(vec3(1.0), vec3(1.05, 0.96, 0.94), smoothstep(0.3, 0.75, pplFbm(p * 17.0 + seed * 5.0)) * 0.8);
     rough = 0.5 + (mott2 - 0.5) * 0.1;
@@ -339,7 +346,7 @@ void pplSurface(inout vec3 col) {
     // the specular sits on the skin between the pores, so the sheen breaks up instead of a plastic sheet
     float near = 1.0 - smoothstep(0.0015, 0.006, px);
     float pore = pplNoise(p * 950.0);
-    h += (pore - 0.5) * 0.00007 * near + (pplNoise(p * 2200.0) - 0.5) * 0.00006 * fine;
+    h += (pore - 0.5) * 0.00006 * near + (pplNoise(p * 2200.0) - 0.5) * 0.00003 * fine;
     pSpec *= 0.75 + 0.45 * smoothstep(0.2, 0.8, pore) * near + 0.25 * (1.0 - near);
     // the micro-roughness varies pore by pore (and patch by patch), so the sheen is broken, never a sheet
     rough += (pore - 0.5) * 0.12 * near + (mott - 0.5) * 0.08;
@@ -365,13 +372,13 @@ void pplSurface(inout vec3 col) {
       float nose = exp(-dot(nq, nq) / 0.00028) * smoothstep(0.085, 0.1, hp.z);
       float ear = smoothstep(0.066, 0.076, ax) * step(0.03, hr.y) * step(hr.y, 0.105) * step(hr.z, 0.025);
       float chinR = exp(-(hp.x * hp.x + (hp.y + 0.036) * (hp.y + 0.036)) / 0.0005) * step(0.04, hp.z);
-      float red = cheek * 0.6 + nose * 0.5 + ear * 0.3 + chinR * 0.2;
+      float red = cheek * 0.6 + nose * 0.5 + ear * 0.22 + chinR * 0.2;
       // (the mottling breaks the flush up into the capillary blotches real cheeks have)
       red *= 0.75 + 0.5 * pplNoise(p * 140.0 + seed * 11.0);
       c *= mix(vec3(1.0), vec3(1.07, 0.9, 0.88), red * mix(0.5, 1.0, fair));
       c *= mix(vec3(1.0), vec3(1.03, 1.01, 0.95), smoothstep(0.1, 0.15, hp.y) * step(0.02, hp.z) * 0.7);
       // thin ears glow red when the light is behind them
-      pThin = ear * 0.6 + nose * 0.2;
+      pThin = ear * 0.35 + nose * 0.12;
       if (makeup > 0) c = mix(c, c * vec3(1.12, 0.86, 0.88), cheek * 0.5 * fair);
       float ageF = smoothstep(0.35, 0.95, age);
       // ---- the eyes' surroundings: lid margins, the upper lash line, the lid crease (the lids are
@@ -390,7 +397,7 @@ void pplSurface(inout vec3 col) {
       float lidSkin = (1.0 - smoothstep(0.35, 0.55, lidD)) * upSide * lidF;
       // (only over the eye: past the corners the opening's distance turns a corner and the crease drew
       // an L down beside the nose)
-      float overEye = 1.0 - smoothstep(0.75, 1.0, abs((eu - 0.03) / 0.97));
+      float overEye = 1.0 - smoothstep(0.75, 1.0, abs(eu / ${LID.half.toFixed(3)}));
       float crease = exp(-pow((lidD - mix(0.5, 0.62, fem) - ageF * 0.1) / 0.09, 2.0)) * upSide * lidF * overEye;
       c *= mix(vec3(1.0), vec3(0.93, 0.86, 0.86), lidSkin * 0.6);
       c *= 1.0 - crease * 0.18;
@@ -480,7 +487,9 @@ void pplSurface(inout vec3 col) {
       lipC *= 0.92 + 0.08 * sin(hp.x * 2600.0 + pplNoise(hp * 300.0) * 3.0) * fine;
       if (makeup > 0) lipC = mix(lipC, lipC * vec3(1.15, 0.78, 0.82), 0.5);
       // lipstick on a few (most lips are natural)
-      if (lipT > 0.9 || makeup == 3) lipC = mix(lipC, accC * 0.6 + vec3(0.12, 0.0, 0.01), 0.55);
+      // (only a red / rose / berry accent is a lipstick: a green or blue accent was painted on the lips)
+      vec3 lsC = (accC.r > accC.g * 1.4 && accC.r > accC.b) ? accC : vec3(0.55, 0.16, 0.2);
+      if (lipT > 0.9 || makeup == 3) lipC = mix(lipC, lsC * 0.6 + vec3(0.12, 0.0, 0.01), 0.55);
       c = mix(c, lipC, lip);
       rough = mix(rough, 0.36, lip);
       pSpec = mix(pSpec, 1.0, lip);
@@ -489,6 +498,22 @@ void pplSurface(inout vec3 col) {
       float mouth = (1.0 - smoothstep(0.0004, max(0.0016, px * 1.2), abs(mline))) * step(mx, 1.02) * step(0.08, hp.z);
       c = mix(c, vec3(0.05, 0.02, 0.02) * mix(1.0, 0.5, smoothstep(0.6, 1.0, mx)), mouth * 0.75);
       pCav *= 1.0 - mouth * 0.5;
+      // ---- the soft edge of the hair line: fine, shorter hairs thinning out over the last centimetre
+      // below it, lying along the hair's direction (up and back on the forehead, down at the temples)
+      if (hairP == 2 || hairP == 1) {
+        float below = hlY - p.y;
+        float fr = (1.0 - smoothstep(0.0, mix(0.011, 0.008, fem), below)) * step(-0.001, below) * step(p.z, 0.12);
+        if (fr > 0.0) {
+          float az = atan(p.x, p.z + 0.01);
+          float fs = pplNoise(vec3(az * 0.09 * 2400.0, p.y * 260.0, seed * 7.0));
+          float fc = pplNoise(vec3(az * 0.09 * 300.0, p.y * 60.0, seed * 3.0));
+          float dens = fr * fr * (0.55 + 0.45 * fc);
+          float hairs = mix(dens * 0.75, smoothstep(1.0 - dens, 1.0 - dens + 0.2, fs), fine);
+          c = mix(c, mix(hairC, c, 0.35) * 0.9, hairs * 0.85);
+          rough = mix(rough, 0.55, hairs);
+          sss *= 1.0 - hairs * 0.5;
+        }
+      }
       // ---- eyebrows: hairs drawn along the brow's direction (inner ones up, outer ones out and down)
       float bs = fract(seed * 7.31), ba = fract(seed * 3.17);
       vec2 q = vec2(ax - 0.033, hp.y - 0.1065 - (ba - 0.5) * 0.003 - side * (bs - 0.5) * 0.0012);
@@ -591,54 +616,63 @@ void pplSurface(inout vec3 col) {
   // ---------------------------------------------------- scalp hair (buzz cut / under a hair mesh)
   if (cls == 4) {
     float strand = pplNoise(vec3(p.x * 1500.0, p.y * 400.0, p.z * 1500.0));
+    float above = p.y - hlY;
     if (hairP == 1) {
+      // a buzz cut: short hairs over the scalp, thinning out over the last centimetre
       c = mix(skin, hairC, 0.55 + 0.3 * strand);
       sss = 0.5;
       rough = 0.55;
+      float edge = smoothstep(-0.002, 0.01, above + (pplNoise(p * 260.0) - 0.5) * 0.004);
+      float dots = mix(0.6, smoothstep(0.35, 0.75, pplNoise(p * 2200.0)), fine);
+      c = mix(skin, mix(skin * 0.8, c * 0.85, mix(dots, 1.0, smoothstep(0.004, 0.014, above))), 0.15 + 0.85 * edge);
     } else {
-      c = hairC * (0.55 + 0.25 * strand);
+      // under a hair mesh: the roots, so a gap between its wisps shows dark hair, never bare scalp
+      c = mix(skin * 0.75, hairC * (0.5 + 0.3 * strand), mix(0.55, 0.85, smoothstep(0.0, 0.01, above)));
       rough = 0.6;
+      sss = 0.3;
     }
-    // the scalp shows between the wisps of the hair's soft edge: paint it as roots, so the hair line
-    // fades into the skin over a centimetre instead of a bare band under the hair
-    float above = p.y - pplHairline(p, fem) + (pplNoise(p * 260.0) - 0.5) * 0.004;
-    float edge = smoothstep(-0.002, 0.01, above);
-    float dots = mix(0.6, smoothstep(0.35, 0.75, pplNoise(p * 2200.0)), fine);
-    c = mix(skin, mix(skin * 0.8, c * 0.85, mix(dots, 1.0, smoothstep(0.004, 0.014, above))), 0.15 + 0.85 * edge);
   }
   // ---------------------------------------------------- eyes (lids painted on the eyeball)
   if (cls == 5) {
     float u = vAux.x, v = vAux.y;
-    // the eye's opening: measured fissure width and height (relative to the mean for the sex)
-    float k = clamp((u - 0.03) / (0.97 * (1.0 + FM_fissW)), -1.0, 1.0);
-    float open = mix(1.0, 1.05, fem) * (1.0 + FM_fissH);
-    // the sculpted lids cut the opening along pplLidOpen; the paint never shows more than they do
-    // (the measured fissure may close it a little more), so the lash line sits on the lid's edge
-    float kg = (u - 0.03) / 0.97;
-    float vu = min(0.34 * open * pow(max(0.0, 1.0 - k * k), 0.55) - 0.025, pplLidUp(u, fem) - 0.01);
-    float vl = max(-0.42 * open * pow(max(0.0, 1.0 - k * k), 0.7) - 0.03, -0.43 * pow(max(0.0, 1.0 - kg * kg), 0.7) - 0.03);
+    // the eye's opening: the sculpted lids' edges (pplLidUp / pplLidLo), with the measured fissure width
+    // and height (relative to the mean for the sex); the paint never shows more than the lids do
+    float k = clamp(u / (${LID.half.toFixed(3)} * (1.0 + FM_fissW)), -1.0, 1.0);
+    float open = mix(1.0, 1.04, fem) * (1.0 + FM_fissH);
+    float m0 = ${LID.mid.toFixed(3)} + ${LID.tilt.toFixed(3)} * k;
+    float uk = u / (1.0 + FM_fissW);
+    float vu = min(m0 + (pplLidUp(uk, fem) - m0) * open, pplLidUp(u, fem) - 0.012);
+    float vl = max(m0 + (pplLidLo(uk) - m0) * open, pplLidLo(u) + 0.012);
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
-    float r = length(vec2(u - 0.02, v + 0.02));
+    // the iris sits a little low and in (the eyes converge slightly); radius ~5.8 mm
+    float r = length(vec2(u + 0.02, v + 0.015));
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
-    float ang = atan(v + 0.02, u - 0.02);
-    float fib = pplNoise(vec3(ang * 14.0, r * 30.0, seed * 9.0));
-    vec3 iris = irisC * (0.6 + 0.8 * fib) * mix(1.25, 0.5, smoothstep(0.32, 0.47, r));
-    vec3 sclera = vec3(0.6, 0.57, 0.53) * mix(1.0, 0.85, smoothstep(0.4, 0.85, abs(u))) + vec3(0.04, 0.0, 0.0) * smoothstep(0.5, 0.9, abs(u));
+    float ang = atan(v + 0.015, u + 0.02);
+    // radial fibres (crypts and furrows) with a lighter ring round the pupil (the collarette), darker
+    // towards the rim: depth, not a flat disc of colour
+    float fib = pplNoise(vec3(ang * 16.0, r * 26.0, seed * 9.0)) * 0.7 + pplNoise(vec3(ang * 40.0, r * 60.0, seed * 3.0)) * 0.3;
+    float collar = exp(-pow((r - 0.235) / 0.05, 2.0));
+    vec3 iris = irisC * (0.55 + 0.9 * fib) * mix(1.3, 0.55, smoothstep(0.28, 0.46, r)) * (1.0 + collar * 0.45);
     // the limbal ring: a dark rim round the iris (stronger in young eyes)
-    iris = mix(iris, irisC * 0.22, smoothstep(0.37, 0.45, r) * (0.55 + 0.35 * (1.0 - age)));
-    vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.47, r));
+    iris = mix(iris, irisC * 0.2, smoothstep(0.38, 0.46, r) * (0.6 + 0.35 * (1.0 - age)));
+    // the white: never paper white; warmer and a little bloodshot towards the corners, pinker inside
+    float au = abs(u);
+    vec3 sclera = vec3(0.74, 0.7, 0.65) * mix(1.0, 0.9, smoothstep(0.5, 1.1, au));
+    sclera = mix(sclera, vec3(0.78, 0.52, 0.47), smoothstep(0.55, 1.15, au) * (0.25 + 0.2 * pplNoise(vec3(u * 40.0, v * 40.0, seed))) * (u < 0.0 ? 1.3 : 0.8));
+    sclera *= mix(1.0, 0.94, smoothstep(0.3, 0.8, age));
+    vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.475, r));
     // the caruncle: the small pink mound in the inner corner
-    eye = mix(eye, skin * vec3(1.05, 0.68, 0.66) + vec3(0.04, 0.0, 0.0), (1.0 - smoothstep(-0.86, -0.66, k)) * 0.75);
-    eye = mix(eye, vec3(0.008), 1.0 - smoothstep(0.15, 0.165, r));
-    // the upper lid shadows the eyeball; lash lines
-    eye *= mix(1.0, 0.58, smoothstep(vu - 0.3, vu, v));
-    // the lashes and the brow shade the whole eye a little: whites never read as paper white
-    eye *= mix(0.9, 0.78, smoothstep(-0.2, 0.2, v));
+    eye = mix(eye, skin * vec3(1.1, 0.66, 0.64) + vec3(0.06, 0.01, 0.01), (1.0 - smoothstep(-0.88, -0.7, k)));
+    eye = mix(eye, vec3(0.006), 1.0 - smoothstep(0.145, 0.165, r));
+    // the upper lid and lashes shade the top of the eyeball; the lower part a touch too
+    eye *= mix(1.0, 0.5, smoothstep(vu - 0.26, vu - 0.02, v));
+    eye *= mix(0.92, 1.0, smoothstep(vl, vl + 0.15, v));
     float liner = makeup >= 2 ? 0.05 : 0.0;
-    float lash = smoothstep(vu - 0.09 - fem * 0.03 - liner, vu - 0.02, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.035 + liner * 0.5, v)) * 0.6;
+    float lash = smoothstep(vu - 0.07 - fem * 0.03 - liner, vu - 0.01, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.03 + liner * 0.5, v)) * 0.45;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
-    // a moist line along the lower lid
-    eye = mix(eye, skin * vec3(1.0, 0.7, 0.68), (1.0 - smoothstep(vl + 0.01, vl + 0.05, v)) * smoothstep(vl - 0.02, vl + 0.01, v) * 0.5);
+    // the wet line along the lower lid (the tear meniscus): pink, glossy
+    float tear = (1.0 - smoothstep(vl + 0.02, vl + 0.06, v)) * smoothstep(vl - 0.01, vl + 0.015, v);
+    eye = mix(eye, skin * vec3(1.05, 0.72, 0.7) + vec3(0.03, 0.01, 0.01), tear * 0.6);
     // the lids themselves: skin, with a crease above; liner and shadow for some
     vec3 lid = skin * mix(1.0, 0.82, pplBand(v, vu + 0.16, vu + 0.26, 0.03));
     // the upper lash line: the darkest line in a face, what makes the eyes read from a distance
@@ -1218,6 +1252,7 @@ float hH = 0.0;
 float hRough = 0.5;
 float hShift = 0.0;
 float hGlint = 1.0;
+float hFuzz = 0.0;
 void hairSurface(inout vec3 col) {
   vec3 crown = vec3(0.0, 1.78, -0.03);
   // strand space: round the crown (across the strands) and away from it (along them); below the
@@ -1230,8 +1265,11 @@ void hairSurface(inout vec3 col) {
   float px = max(length(fwidth(vHP)), 1e-5);
   float fine = 1.0 - smoothstep(0.0006, 0.002, px);
   // a soft hair line: strands thin out towards the edge (only up close; far away the edge is sub-pixel)
-  float wisp = pplNoise(vec3(vHP.x * 900.0, vHP.y * 140.0, vHP.z * 900.0)) * 0.75 + pplNoise(q * 300.0) * 0.25;
-  if (wisp > smoothstep(0.0, 0.011, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
+  // (strand-shaped gaps: long and thin along the hair, finer ones up close; the scalp under them is
+  // painted as roots, so a gap reads as hair thinning out, not as a hole)
+  float wisp = pplNoise(q * 1400.0) * 0.55 + pplNoise(q * 330.0) * 0.45;
+  if (wisp > smoothstep(0.0, 0.012, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
+  hFuzz = pplNoise(q * 1700.0 + vec3(3.0)) * fine;
   col *= mix(0.8, 1.0, smoothstep(0.0, 0.012, vEdge));
   // detail fades with the pixel's size: strands finer than a pixel turned into pixel noise
   float fine1 = 1.0 - smoothstep(0.0015, 0.005, px);
@@ -1249,11 +1287,12 @@ void hairSurface(inout vec3 col) {
   float greyish = (1.0 - smoothstep(0.06, 0.2, sat)) * smoothstep(0.08, 0.2, lum);
   col = mix(col, col * 0.3, greyish * smoothstep(0.5, 0.75, pplNoise(q * 700.0 + 9.0)) * mix(0.35, 0.7, fine1));
   col = mix(col, col * 1.25 + 0.01, smoothstep(1.58, 1.4, vHP.y) * 0.5);
-  hH = (s1 * 0.0006 + s2 * 0.00025 * fine) + clump * 0.0012 + lock * 0.0028;
+  // relief: strands and clumps (the lock-sized bumps were what turned the highlight into plastic patches)
+  hH = (s1 * 0.0007 + s2 * 0.0003 * fine) + clump * 0.0009 + lock * 0.0011;
   hRough = 0.38 + 0.2 * s1;
   // Kajiya-Kay: highlights shifted along the strand, broken up by clumps
   hShift = (s1 - 0.5) * 0.3 - 0.08 + (lock - 0.5) * 0.25;
-  hGlint = 0.45 + 0.9 * clump * mix(0.7, s2, fine);
+  hGlint = 0.35 + 0.8 * clump * mix(0.7, s2, fine) * (0.6 + 0.4 * lock);
 }
 vec3 pplBump(vec3 surfPos, vec3 n, float h, float faceDir) {
   vec3 sx = dFdx(surfPos);
@@ -1318,7 +1357,8 @@ vEdge = aEdge;
       .replace('#include <lights_physical_pars_fragment>', hairLighting(THREE.ShaderChunk.lights_physical_pars_fragment))
       .replace('#include <color_fragment>', '#include <color_fragment>\nhairSurface(diffuseColor.rgb);')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = hRough;')
-      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);')
+      // (fly-aways: up close the outline breaks into strands instead of the hard edge of a shell)
+      .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, hH, faceDirection);\nif (hFuzz > 0.0) { float ndv = abs(dot(normal, normalize(vViewPosition))); if (ndv < 0.3 && hFuzz > 0.25 + ndv * 2.4) discard; }')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= vHairAO;\nreflectedLight.indirectSpecular *= vHairAO;');
     addRoomLight(s);
   };
