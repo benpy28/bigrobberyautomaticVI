@@ -10,12 +10,12 @@ import { MAP_ICON } from '../ui/tokens';
 
 export type MapIconKind =
   | 'store' | 'bank' | 'gunstore' | 'dealership' | 'hospital' | 'police' | 'home' | 'metro' | 'military'
-  | 'tackle' | 'pawn' | 'fishmarket' | 'boutique' | 'den' | 'chop' | 'race' | 'heist';
+  | 'tackle' | 'pawn' | 'fishmarket' | 'boutique' | 'den' | 'chop' | 'race' | 'heist' | 'club';
 
 /** Every kind, in legend order. */
 export const ICON_KINDS: readonly MapIconKind[] = [
   'store', 'bank', 'gunstore', 'dealership', 'boutique', 'tackle', 'pawn', 'fishmarket', 'hospital', 'police', 'home', 'metro',
-  'den', 'chop', 'race', 'heist', 'military',
+  'club', 'den', 'chop', 'race', 'heist', 'military',
 ];
 
 /** The map symbol for a location kind (every location kind has its own). */
@@ -65,6 +65,7 @@ export const ICON_LABEL: Record<MapIconKind, string> = {
   chop: 'Chop shop',
   race: 'Race meet (night)',
   heist: 'Heist target',
+  club: 'Gentlemen\'s club',
 };
 
 /** Screen-space hit test for the full map: the place nearest (sx, sy) within `r` pixels, or null. */

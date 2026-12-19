@@ -121,6 +121,7 @@ export const MAP_ICON = {
   chop: '#8d99ae',
   race: '#e9ecef',
   heist: '#06d6a0',
+  club: '#ff3d8b',
 } as const;
 
 /** A packed 0xRRGGBB colour (district / gang data) as CSS. */

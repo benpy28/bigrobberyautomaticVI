@@ -40,6 +40,8 @@ export function mapPlaces(sim: Simulation): MapPlace[] {
   for (const st of metroStations(sim.city)) out.push({ kind: 'metro', x: st.x, z: st.z, name: `${st.name} station` });
   const fort = sim.city.base;
   if (fort) out.push({ kind: 'military', x: (fort.yard.minX + fort.yard.maxX) / 2, z: (fort.yard.minZ + fort.yard.maxZ) / 2, name: 'Fort Bayview' });
+  const club = sim.city.club;
+  if (club) out.push({ kind: 'club', x: club.doorX, z: club.doorZ, name: club.name });
   sim.contracts.dens.forEach((d, i) => out.push({ kind: 'den', x: d.x, z: d.z, name: d.name, ref: `den:${i}` }));
   sim.chop.shops.forEach((c, i) => out.push({ kind: 'chop', x: c.x, z: c.z, name: c.name, ref: `chop:${i}` }));
   sim.races.meets.forEach((m, i) => out.push({ kind: 'race', x: m.x, z: m.z, name: m.name, ref: `race:${i}` }));

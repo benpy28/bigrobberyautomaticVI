@@ -297,6 +297,23 @@ export function drawMapIcon(g: CanvasRenderingContext2D, kind: MapIconKind, x: n
       g.stroke();
       break;
     }
+    case 'club': {
+      // A cocktail glass: the club's own neon sign.
+      g.beginPath();
+      g.moveTo(-5, -4.6);
+      g.lineTo(5, -4.6);
+      g.lineTo(0, 0.8);
+      g.closePath();
+      g.fill();
+      g.lineWidth = 1.3;
+      g.beginPath();
+      g.moveTo(0, 0.8);
+      g.lineTo(0, 4.4);
+      g.moveTo(-3, 4.8);
+      g.lineTo(3, 4.8);
+      g.stroke();
+      break;
+    }
   }
   g.restore();
 }
