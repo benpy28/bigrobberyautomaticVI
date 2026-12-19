@@ -53,7 +53,7 @@ float pplBeardMask(vec3 hp, float ax, int st) {
   if (st == 1 || st == 2 || st == 3) {
     // the cheek line: from the sideburn down to the corner of the mouth (higher on a full beard)
     float top = st == 3 ? mix(0.012, 0.055, smoothstep(0.03, 0.066, ax)) : mix(0.02, 0.07, smoothstep(0.03, 0.062, ax));
-    float cheek = 1.0 - smoothstep(-0.004, 0.004, hp.y - top);
+    float cheek = 1.0 - smoothstep(-0.008, 0.006, hp.y - top);
     // the neck line under the jaw (a full beard comes lower)
     float neck = smoothstep(st == 2 ? -0.078 : -0.07, st == 2 ? -0.062 : -0.056, hp.y - hp.z * 0.25);
     // the sideburns run up in front of the ears

@@ -115,7 +115,13 @@ sky), sun x1.25 (warmed a touch: `sunWarmDay`) and sky fill x0.7 (~3 stops sun t
 ACES fit + sRGB) because the composer tone-maps everything once more. Glow materials are boosted x3 (`boostGlows`) so
 bloom catches them. The sky is baked into a PMREM reflection map (`updateEnvironment`) for car paint (clear-coat,
 `paintHD`), chrome, rims, glass and window glass (the facade shader scales the env light: walls barely, glass fully).
-Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...; cloth in the
+Detailed models: `peopleHD.ts` (jointed instanced rig: knees, elbows, hands, shoes, ears, eyes...; heads: the LOD0 face and
+ears are polygonised on a 2.3 mm grid (`HEAD_FINE` boxes, the rest of the head 4.5 mm; prims marked `lod: 0` only
+there), sculpted lids cut along `lidOpening` (shared with the eye paint via `peopleHead.ts` `pplLidOpen`), nostrils
+underneath, a helix polyline on the ear; `peopleHead.ts`: beard styles by seed (stubble, full, boxed, goatee,
+moustache: `pplBeardStyle`, pushed out in the vertex shader, painted in strands), a cavity term `pCav` on the
+indirect light; hair strands in crown space (no pixel noise), locks, salt-and-pepper greying, roots on the scalp
+under the soft hair line, short back and sides; `anthropometry.ts` `MESH` = what the base sculpt measures; cloth in the
 shader: `pplFolds` (fold / crease relief by garment and limb, faded out with pixel size), skin contact shadows at hems
 and necklines, softer fabric sheen and capped saturation, sneaker soles / toe caps, ties; garments stand off the body in the vertex shader (`peopleCloth.ts` `pplGarment`: sleeves and trouser legs are tubes
 round the bone line, read from the mesh's `aAux` = offset from the limb axis, with ends, cuffs, a trouser break; loose

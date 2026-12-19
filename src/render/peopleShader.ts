@@ -388,7 +388,10 @@ void pplSurface(inout vec3 col) {
       float lowM = (1.0 - smoothstep(0.02, 0.09, lidD)) * (1.0 - upSide) * lidF;
       // the upper lid skin up to the crease, a little darker; the crease itself a shadowed line
       float lidSkin = (1.0 - smoothstep(0.35, 0.55, lidD)) * upSide * lidF;
-      float crease = exp(-pow((lidD - mix(0.5, 0.62, fem) - ageF * 0.1) / 0.09, 2.0)) * upSide * lidF;
+      // (only over the eye: past the corners the opening's distance turns a corner and the crease drew
+      // an L down beside the nose)
+      float overEye = 1.0 - smoothstep(0.75, 1.0, abs((eu - 0.03) / 0.97));
+      float crease = exp(-pow((lidD - mix(0.5, 0.62, fem) - ageF * 0.1) / 0.09, 2.0)) * upSide * lidF * overEye;
       c *= mix(vec3(1.0), vec3(0.93, 0.86, 0.86), lidSkin * 0.6);
       c *= 1.0 - crease * 0.18;
       c = mix(c, c * vec3(1.05, 0.72, 0.7), lowM * 0.55);
@@ -414,14 +417,15 @@ void pplSurface(inout vec3 col) {
         vec2 ecq = vec2(ax - 0.056, hp.y - 0.08);
         float er = length(ecq);
         float crow = sin(atan(ecq.y, ecq.x) * 26.0) * smoothstep(0.004, 0.008, er) * (1.0 - smoothstep(0.012, 0.022, er)) * step(0.0, ecq.x + 0.004);
-        h += crow * 0.00014 * ageF * fine;
+        h += crow * 0.00008 * ageF * fine * smoothstep(0.3, 0.7, pplNoise(vec3(ecq * 900.0, seed)));
         vec2 bq = vec2(ax - 0.033, (hp.y - 0.06) * 1.5);
         float bag = exp(-dot(bq, bq) / 0.00014) * step(0.06, hp.z);
         h += bag * (0.0002 + 0.0006 * ageF);
         c *= mix(vec3(1.0), vec3(0.88, 0.83, 0.87), bag * (0.25 + 0.4 * max(ageF, hB * 0.5)));
         // jowls: the jaw line softens and the skin under it shades
         c *= 1.0 - smoothstep(0.04, -0.06, hp.y) * smoothstep(0.03, 0.06, ax) * ageF * 0.06;
-        c *= 1.0 - smoothstep(0.68, 0.85, pplNoise(p * 160.0 + 9.0)) * ageF * 0.15;
+        // a few small, warm age spots (big grey blotches read as dirt)
+        c *= mix(vec3(1.0), vec3(0.9, 0.86, 0.8), smoothstep(0.8, 0.92, pplNoise(p * 280.0 + 9.0)) * ageF * 0.7);
       }
       // earrings: a stud or a small hoop on the lobe
       if (earring > 0) {
@@ -529,7 +533,7 @@ void pplSurface(inout vec3 col) {
           // the skin shows through at the edge; strays beyond it
           dens = max(dens, smoothstep(0.82, 0.92, pplNoise(hp * 900.0)) * smoothstep(0.0, 0.3, m) * 0.6);
           // lit tips catch the light: dark hair reads as dark brown-grey, never a black hole
-          vec3 tipC = hairC * 1.7 + vec3(0.035, 0.03, 0.025);
+          vec3 tipC = hairC * 1.4 + vec3(0.02, 0.017, 0.014);
           vec3 bc = mix(hairC * 0.8, tipC, clump * mix(0.5, strand, fine)) * (0.85 + 0.3 * clump);
           // greying: the chin first
           float grey = smoothstep(0.45, 0.9, age) * (0.5 + 0.5 * exp(-pow((hp.y + 0.04) / 0.03, 2.0)));
@@ -595,8 +599,12 @@ void pplSurface(inout vec3 col) {
       c = hairC * (0.55 + 0.25 * strand);
       rough = 0.6;
     }
-    float edge = smoothstep(0.0, 0.006, p.y - pplHairline(p, fem));
-    c = mix(skin, c, 0.35 + 0.65 * edge);
+    // the scalp shows between the wisps of the hair's soft edge: paint it as roots, so the hair line
+    // fades into the skin over a centimetre instead of a bare band under the hair
+    float above = p.y - pplHairline(p, fem) + (pplNoise(p * 260.0) - 0.5) * 0.004;
+    float edge = smoothstep(-0.002, 0.01, above);
+    float dots = mix(0.6, smoothstep(0.35, 0.75, pplNoise(p * 2200.0)), fine);
+    c = mix(skin, mix(skin * 0.8, c * 0.85, mix(dots, 1.0, smoothstep(0.004, 0.014, above))), 0.15 + 0.85 * edge);
   }
   // ---------------------------------------------------- eyes (lids painted on the eyeball)
   if (cls == 5) {
@@ -1212,13 +1220,18 @@ float hShift = 0.0;
 float hGlint = 1.0;
 void hairSurface(inout vec3 col) {
   vec3 crown = vec3(0.0, 1.78, -0.03);
-  vec3 d = normalize(vHP - crown + vec3(0.0, -0.06, 0.0) * smoothstep(1.7, 1.55, vHP.y));
-  vec3 q = vHP - d * dot(vHP, d);
+  // strand space: round the crown (across the strands) and away from it (along them); below the
+  // ears the hair hangs, so "along" becomes the height. q is stretched ~12x along the strand.
+  vec3 rel = vHP - crown;
+  float az = atan(rel.x, rel.z);
+  float pol = acos(clamp(rel.y / max(length(rel), 1e-4), -1.0, 1.0));
+  float along = mix(pol * 0.1, (1.78 - vHP.y) * 0.9 + 0.1, smoothstep(1.68, 1.56, vHP.y));
+  vec3 q = vec3(sin(az) * 0.085, cos(az) * 0.085, along / 12.0);
   float px = max(length(fwidth(vHP)), 1e-5);
   float fine = 1.0 - smoothstep(0.0006, 0.002, px);
   // a soft hair line: strands thin out towards the edge (only up close; far away the edge is sub-pixel)
   float wisp = pplNoise(vec3(vHP.x * 900.0, vHP.y * 140.0, vHP.z * 900.0)) * 0.75 + pplNoise(q * 300.0) * 0.25;
-  if (wisp > smoothstep(0.0, 0.016, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
+  if (wisp > smoothstep(0.0, 0.011, vEdge) * 1.25 + (1.0 - fine) * 0.6) discard;
   col *= mix(0.8, 1.0, smoothstep(0.0, 0.012, vEdge));
   // detail fades with the pixel's size: strands finer than a pixel turned into pixel noise
   float fine1 = 1.0 - smoothstep(0.0015, 0.005, px);

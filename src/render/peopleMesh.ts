@@ -418,7 +418,7 @@ export function bodySpec(bt: BodyType): BodySpec {
   }
   H(E(0, 1.565, 0.026, 0.036, 0.016, 0.04), P.head, 0.028); // under the jaw (the neck stays clear of it)
   // chin: a rounded boss in front of the jaw line, a groove above it under the lower lip
-  H(E(0.0006, lerp(1.56, 1.564, f), 0.084, lerp(0.024, 0.017, f), lerp(0.019, 0.017, f), 0.019), P.head, lerp(0.018, 0.026, f));
+  H(E(0.0006, lerp(1.5555, 1.5605, f), 0.084, lerp(0.024, 0.017, f), lerp(0.019, 0.017, f), 0.019), P.head, lerp(0.018, 0.026, f));
   H(capsule(S(-0.012), Y(1.5715), Z(0.1015), S(0.012), Y(1.5715), Z(0.1015), S(0.0042)), P.head, 0.012, true);
   const browZ = Z(lerp(0.085, 0.082, f));
   // brow ridge: heavier on men, highest over the inner half of each eye, with the glabella between
@@ -440,7 +440,7 @@ export function bodySpec(bt: BodyType): BodySpec {
     // same opening on the eyeball: lash line, lid margin)
     const c = ec[s > 0 ? 0 : 1];
     const l = lid(c);
-    T(bound((x, y, z) => Math.max(l(x, y, z), c[2] - 0.003 - z), c[0], c[1], c[2], EYE_R + 0.004), B.head, P.head, 0.0035, R.head, { lod: 0 });
+    T(bound((x, y, z) => smax(l(x, y, z), c[2] - 0.004 - z, 0.003), c[0], c[1], c[2], EYE_R + 0.004), B.head, P.head, 0.0035, R.head, { lod: 0 });
     T(bound((x, y, z) => {
       const u = ((x - c[0]) * s) / EYE_R, v = (y - c[1]) / EYE_R;
       return Math.max(lidOpening(u, v, bt.sex) * EYE_R, c[2] - z + 0.002, z - c[2] - 0.03);
@@ -451,9 +451,9 @@ export function bodySpec(bt: BodyType): BodySpec {
   H(cone(0, Y(1.686), Z(0.087), S(lerp(0.0085, 0.0078, f)), 0, Y(1.637 + NOSE_UP), Z(0.113), S(lerp(0.0098, 0.009, f))), P.head, 0.014);
   for (const s of [1, -1]) H(E(s * 0.0042, 1.622 + NOSE_UP, 0.1155, lerp(0.0088, 0.0082, f), 0.0098, 0.0095), P.head, 0.007);
   for (const s of [1, -1]) {
-    H(E(s * 0.0118, 1.616 + NOSE_UP, 0.1015, 0.0074, 0.0084, 0.0105), P.head, 0.006);
-    H(capsule(S(s * 0.0185), Y(1.627 + NOSE_UP), Z(0.0985), S(s * 0.0172), Y(1.609 + NOSE_UP), Z(0.0985), S(0.0022)), P.head, 0.005, true, true, N);
-    H(E(s * 0.0058, 1.6068 + NOSE_UP, 0.1045, 0.003, 0.0026, 0.0045), P.head, 0.004, true, true, N);
+    H(E(s * 0.0104, 1.6165 + NOSE_UP, 0.1012, 0.0062, 0.0074, 0.0092), P.head, 0.009);
+    H(capsule(S(s * 0.0178), Y(1.626 + NOSE_UP), Z(0.0985), S(s * 0.0168), Y(1.61 + NOSE_UP), Z(0.0985), S(0.0016)), P.head, 0.004, true, true, N);
+    H(E(s * 0.0056, 1.6048 + NOSE_UP, 0.1018, 0.0026, 0.002, 0.0042), P.head, 0.003, true, true, N);
   }
   // muzzle (the curve of the teeth under the lips), lips, mouth line
   H(E(0, 1.597, 0.075, 0.033, 0.035, 0.03), P.head, 0.022);
@@ -1200,7 +1200,8 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
     const hl = hairline(x, z, fem) + (vnoise(x * 70, z * 70, 3.1) - 0.5) * 0.007 + (1 - fem) * 0.006 * Math.exp(-((Math.abs(x) - 0.045) ** 2) / 0.0002) * smooth01(z / 0.04);
     // taper to nothing at the hair line
     const above = y - hl;
-    let t = thick * smooth01((above + 0.004) / 0.03);
+    // (a long taper: a short one left a ledge over the forehead, the bowl-cut look)
+    let t = thick * smooth01((above + 0.004) / 0.055);
     // short back and sides: a crop (and the top-heavy cuts) fade to a few millimetres over the ears and
     // the nape, so the head isn't a helmet of even thickness
     if (style === 'crop' || style === 'side' || style === 'slick' || style === 'curly') {
@@ -1264,7 +1265,7 @@ export function buildHair(spec: BodySpec, style: HairStyle, detail = 0.004): THR
       cut = Math.min(cut, cone(0, 1.73, -0.11, 0.03, 0, 1.53, -0.13, 0.02)(x, y, z));
     }
     lastCut = cut;
-    return smax(d, cut, 0.006);
+    return smax(d, cut, 0.0025);
   };
   const raw = surfaceNets(f, [-0.18, 1.38, -0.2], [0.18, 1.9, 0.16], detail);
   const g = new THREE.BufferGeometry();
