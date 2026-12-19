@@ -92,8 +92,12 @@ export interface PersonDraw {
    */
   dance?: number;
   danceT?: number;
-  /** Clubwear (the club's dancers): a sleeveless top and shorts or a short skirt, heeled boots (Ultra / High). */
-  wear?: 'club';
+  /**
+   * Clubwear (the club's dancers): a sleeveless top and shorts or a short skirt, heeled boots (Ultra /
+   * High); 'bikini' for the private dance: a plain two-piece swimsuit (Ultra / High: peopleShader; the
+   * plain rig: bare skin with two bands in her colour).
+   */
+  wear?: 'club' | 'bikini';
   slideX?: number;
   slideZ?: number;
 }
@@ -276,9 +280,19 @@ export class PeopleRenderer {
     const legBend = p.pose === 'cower' ? -1.2 : -1.3 * kneel;
     const hip = 0.92 + crouch;
     const seatLeg = seated ? -1.45 : 0;
-    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing * hurtR + legBend - vault * 1.3 + seatLeg + (dancing ? dz.legR : 0), 0, 0, hip, p.pants);
-    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing * hurtL + legBend * 0.75 - vault * 1.1 + seatLeg + (dancing ? dz.legL : 0), 0, 0, hip, p.pants);
-    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, (p.pose === 'cower' ? 0.3 : vault * 0.35) + hun, 0, 0, hip, p.shirt);
+    // the private dance's swimsuit: skin with two bands in her colour (the hat's and the gun's boxes: no
+    // hat or gun on her, so no new draws)
+    const swim = p.wear === 'bikini' && p.hat === null && !p.gun;
+    const limbCol = swim ? p.skin : p.pants;
+    const trunkCol = swim ? p.skin : p.shirt;
+    const trunkRx = (p.pose === 'cower' ? 0.3 : vault * 0.35) + hun;
+    this.put('legL', i, -0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, swing * hurtR + legBend - vault * 1.3 + seatLeg + (dancing ? dz.legR : 0), 0, 0, hip, limbCol);
+    this.put('legR', i, 0.12, hip - 0.45, 0, 0.18, 0.9, 0.2, -swing * hurtL + legBend * 0.75 - vault * 1.1 + seatLeg + (dancing ? dz.legL : 0), 0, 0, hip, limbCol);
+    this.put('torso', i, 0, hip + 0.34, 0, 0.5, 0.68, 0.28, trunkRx, 0, 0, hip, trunkCol);
+    if (swim) {
+      this.put('hat', i, 0, hip + 0.53, 0, 0.51, 0.1, 0.29, trunkRx, 0, 0, hip, p.shirt);
+      this.put('gun', i, 0, hip + 0.03, 0, 0.51, 0.12, 0.29, trunkRx, 0, 0, hip, p.shirt);
+    }
     const sh = hip + 0.62 * Math.cos(hun);
     // (aL is the -x arm, their right: hurtPose hand index 1; aR the +x arm, their left: index 0)
     let aL = -swing * 0.8 * (hurt ? ho.swing[1] : 1);
@@ -409,19 +423,19 @@ export class PeopleRenderer {
     }
     this.hz = hz;
     this.headTilt = (p.pose === 'cower' ? 0.3 : 0) + (hurt ? ho.headDrop + headW * 0.25 - hun * 0.4 : 0);
-    this.put('armL', i, -0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aL, 0, zL, sh, p.shirt);
-    this.put('armR', i, 0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aR, 0, zR, sh, p.shirt);
+    this.put('armL', i, -0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aL, 0, zL, sh, trunkCol);
+    this.put('armR', i, 0.33, sh - 0.3, hz, 0.14, 0.62, 0.16, aR, 0, zR, sh, trunkCol);
     // Hands (skin) are approximated by the head colour on the arm tips: keep it simple.
     this.put('head', i, 0, sh + 0.24, hz, 0.3, 0.32, 0.3, this.headTilt, 0, 0, sh, p.skin);
     if (p.hat !== null) this.put('hat', i, 0, sh + 0.45, 0.04 + hz, 0.34, 0.1, 0.38, 0, 0, 0, sh, p.hat);
-    else this.meshes.hat.setMatrixAt(i, this.hidden);
+    else if (!swim) this.meshes.hat.setMatrixAt(i, this.hidden);
     this.face(i, p, sh);
     const gx = mir ? -0.33 : 0.33, ga = mir ? aL : aR, gz = mir ? zL : zR;
     if (p.gun) {
       // Gun sits at the end of the gun arm (+x; -x when that arm is hurt).
       const len = 0.25 + p.gunSize * 0.22;
       this.put('gun', i, gx, sh - 0.62 - len / 2 + 0.1, hz, 0.08, len, 0.14, ga, 0, gz, sh, 0x1b1b1f);
-    } else this.meshes.gun.setMatrixAt(i, this.hidden);
+    } else if (!swim) this.meshes.gun.setMatrixAt(i, this.hidden);
     if (p.pose === 'phone') this.put('phone', i, 0.33, sh - 0.66, hz, 0.1, 0.16, 0.04, aR, 0, zR, sh, 0x9fe8ff);
     // (the phone's box doubles as the fresh magazine / shell / speed loader in the off hand)
     else if (magIn) this.put('phone', i, -gx, sh - 0.68, 0.02 + hz, 0.06, p.reloadKind === 'mag' ? 0.16 : 0.06, 0.05, mir ? aR : aL, 0, mir ? zR : zL, sh, 0x15151a);

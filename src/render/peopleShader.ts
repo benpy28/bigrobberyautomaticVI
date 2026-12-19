@@ -320,6 +320,8 @@ void pplSurface(inout vec3 col) {
   if (top == 5 || top == 8 || top == 9 || top == 13) hemY = 0.885;
   if (top == 14) hemY = 0.86; // suit jacket
   if (top == 10) hemY = 0.97;
+  bool swim = top == 18; // a two-piece swimsuit (the club's private dance)
+  if (swim) hemY = 0.955;
   // the neckline: a smooth signed distance (peopleCloth.NECK_GLSL), so its edge is clean at any angle
   float nsd = pplNeckSD(p, top);
   bool neckOpen = nsd < 0.0;
@@ -359,6 +361,19 @@ void pplSurface(inout vec3 col) {
     // the thigh's triangles reach up over the hips: above the hem they're the top, like the torso
     // round them (a per-triangle part switch there is what made hems look torn)
     if (part == 7 && p.y >= hemY) cls = 1;
+  }
+  // the swimsuit, painted on (it fits like skin, peopleCloth stands nothing off): cups and a band round
+  // the ribs, halter straps tied behind the neck, plain briefs, high at the sides and full over the seat;
+  // the rest is bare (beachwear, nothing more)
+  if (swim && (part == 1 || part == 2 || part == 3 || part == 7)) {
+    float ax = abs(p.x);
+    float fr = smoothstep(-0.03, 0.01, p.z);
+    bool cup = p.z > 0.0 && p.y > 1.262 && p.y < 1.405 - 0.55 * abs(ax - 0.066) && ax < 0.155;
+    bool band = abs(p.y - 1.276) < 0.017;
+    bool strap = p.z > -0.01 && p.y > 1.385 && p.y < 1.49 && abs(ax - mix(0.07, 0.042, clamp((p.y - 1.39) / 0.09, 0.0, 1.0))) < 0.0065;
+    bool tie = part == 1 && p.z < 0.0 && abs(p.y - 1.478) < 0.0065;
+    bool brief = p.y < 0.958 - 0.012 * fr && p.y > 0.74 + 1.1 * max(0.0, ax - 0.02) + 0.02 * fr;
+    cls = (cup || band || strap || tie) ? 1 : brief ? 2 : 0;
   }
   // a belt on tucked shirts and on most trousers
   bool belt = (uni == 1 || uni == 2 || uni == 3 || ((bot == 0 || bot == 1 || bot == 5) && (hemY > 0.99 || seed < 0.4)));
@@ -668,7 +683,7 @@ void pplSurface(inout vec3 col) {
     float cs = 0.0;
     if (armP && sleeve > -0.05) cs = 1.0 - smoothstep(0.0, 0.035, vLimb - sleeve);
     if (legP && !skirtWearer && legLen < 0.9) cs = max(cs, 1.0 - smoothstep(0.0, 0.035, vLimb - legLen));
-    if (part == 1 || part == 2) cs = max(cs, smoothstep(-0.018, 0.0, nsd) * 0.7);
+    if ((part == 1 || part == 2) && !swim) cs = max(cs, smoothstep(-0.018, 0.0, nsd) * 0.7);
     // right under a sleeve's hem: the inside of the sleeve (its opening stands off the arm, peopleCloth)
     float cs2 = armP && sleeve > 0.1 && sleeve < 0.9 ? 1.0 - smoothstep(0.0, 0.022, vLimb - sleeve) : 0.0;
     c *= 1.0 - cs * 0.3 - cs2 * 0.3;
@@ -928,13 +943,17 @@ void pplSurface(inout vec3 col) {
     // Real folds, big enough to read from the street (centimetres, not the weave): where cloth hangs,
     // is pulled or bunches. A fold is a rounded ridge with a narrow valley; the valleys also darken the
     // dye a little (light never quite reaches into them), so the cloth keeps its shape in flat shade.
-    {
+    if (!swim) {
       vec2 fd = pplFolds(p, n, part, isTop, armP, legP, cls == 9 ? 0 : (isTop ? top : bot), hemY, sleeve, legLen, side, seed, px);
       h += fd.x;
       c *= 1.0 - fd.y * 0.24;
     }
 
-    if (isTop) {
+    if (swim) {
+      // swimwear: smooth stretch fabric with a soft sheen, no seams or hems to speak of
+      rough = 0.5;
+      sheen = c * 0.35 + 0.03;
+    } else if (isTop) {
       // folds inside the elbow and under the arms; set-in sleeve and side seams; hems
       if (armP) {
         float elb = exp(-pow((vLimb - 0.53) / 0.07, 2.0));

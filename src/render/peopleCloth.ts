@@ -96,6 +96,8 @@ float pplHemY(int top) {
  * a hoodie's hood lies bunched at the back of the neck. 'fit' 0 slim .. 3 oversized.
  */
 float pplGarment(vec3 p, vec3 n, vec2 ax, bool haveAx, int part, float limb, float bend, int top, int bot, int uni, float fem, float sleeve, float legLen, float seed, float fit, bool hoodUp) {
+  // (a swimsuit fits like skin: painted on, nothing stands off)
+  if (top == 18) return 0.0;
   bool skirtW = bot == 3 || bot == 7;
   float hemY = pplHemY(top);
   float fitK = 0.5 + 0.33 * fit;

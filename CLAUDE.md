@@ -960,7 +960,11 @@ Sticky Bomb $450, Firebomb $90, Smoke Grenade $120, Spike Strip $300 (3.5 kg), F
   heist target (saved: `club`). Lines: `bouncerTalk/Block/Eject`, `dancerTalk/Tip/Private`, `bartenderTalk/Drink`,
   `djTalk`, `clubPatronTalk`. Renderer: `PersonDraw.dance` (2 pole: `poleOrbit`, 3 sway, 4 private, 5 DJ) posed by
   `peopleHD.poseDance` / the plain rig's `lowDance`, `seat` for customers and you, `wear: 'club'` (tank / dress, shorts /
-  skirt, heeled boots): no new programs or draws. Guide `club`, place hint `club`.
+  skirt, heeled boots), the private dance `wear: 'bikini'` (a plain two-piece swimsuit in her colour, sandals: outfit codes
+  top 18 / bot 11 painted in peopleShader, nothing stood off in peopleCloth; the plain rig: skin with two bands on the hat
+  and gun boxes): no new programs or draws. Arms never go through the body: `clearArms` (pure FK of the rig against
+  ellipsoids of the sculpt riding their bones) opens an arm out from the shoulder just enough, `clearLowArms` against the
+  plain rig's boxes (`tests/clubDance.test.ts` samples every dance, seed and build). Guide `club`, place hint `club`.
 
 ## Machines and customers
 

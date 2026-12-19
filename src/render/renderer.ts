@@ -16,7 +16,7 @@ import { sinkPose } from './boatSink';
 import type { SinkPose } from './boatSink';
 import { PANTS, SHIRTS, SKINS } from '../ai/peds';
 import type { Simulation } from '../game/simulation';
-import { POSE_POLE, POSE_SEAT } from '../game/clubRun';
+import { POSE_POLE, POSE_PRIVATE, POSE_SEAT } from '../game/clubRun';
 import { danceYaw, poleOrbit } from './clubDance';
 import { tipsySway } from '../systems/club';
 import { clamp, damp, rayVsBox3, right, wrapAngle } from '../core/math';
@@ -3200,7 +3200,8 @@ export class GameRenderer {
       d.wear = undefined;
       const ca = q.alive && !down ? sim.club.actor(q.id) : undefined;
       if (ca) {
-        if (ca.role === 'dancer') d.wear = 'club';
+        // (the private dance in a plain two-piece swimsuit, PersonDraw.wear)
+        if (ca.role === 'dancer') d.wear = ca.pose === POSE_PRIVATE ? 'bikini' : 'club';
         if (ca.calm && ca.arrived && pose === 'walk') {
           if (ca.pose === POSE_SEAT) {
             d.seat = 1;
