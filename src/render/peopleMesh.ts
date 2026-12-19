@@ -20,6 +20,8 @@
 import * as THREE from 'three';
 import { growLocks, newStrandMesh, shellFlow, LOCKS } from './peopleHair';
 import type { HairVolume } from './peopleHair';
+import { growBeard, growBrows, growLashes, newFacialHair } from './peopleFacialHair';
+import type { FaceFrame } from './peopleFacialHair';
 
 // ---------------------------------------------------------------- skeleton
 
@@ -1015,6 +1017,79 @@ function appendEyes(bt: BodyType, segs: number, out: Baked): void {
   }
 }
 
+/** Locks of facial hair grown on the head just built (peopleFacialHair.ts): lashes and brows, and the beard on men. */
+export const FACIAL_HAIR = { beard: 0, lash: 0, brow: 0, tris: 0 };
+function appendFacialHair(spec: BodySpec, out: Baked, i0: number, i1: number, sdf: SDF): void {
+  const bt = spec.bt;
+  const fem = bt.sex;
+  const hs = lerp(1, 0.955, fem);
+  const pivot = 1.585 + (EYE_Y - 1.585) * hs;
+  const face: FaceFrame = {
+    fem,
+    sculpt: (x, y, z, o) => {
+      o[0] = x / hs;
+      o[1] = (faceUnwarp(y, pivot) - 1.585) / hs;
+      o[2] = (z + 0.01) / hs;
+    },
+    sdf,
+    eyes: eyeCentres(bt),
+    eyeR: EYE_R,
+    lidUp: (u) => lidUp(u, fem),
+    lidLo,
+    lidHalf: LID.half,
+    lidR: [EYE_R * EYE_SX + 0.0024, EYE_R + 0.0024, EYE_R + 0.0022],
+    lidDz: 0.0005,
+  };
+  // the head's surface (triangles of the head and neck parts just appended), as plain arrays
+  const map = new Map<number, number>();
+  const pos: number[] = [], nrm: number[] = [], idx: number[] = [];
+  for (let t = i0; t < i1; t += 3) {
+    const tri = [out.idx[t], out.idx[t + 1], out.idx[t + 2]];
+    if (tri.some((v) => out.part[v] !== P.head && out.part[v] !== P.neck)) continue;
+    for (const v of tri) {
+      let m = map.get(v);
+      if (m === undefined) {
+        m = pos.length / 3;
+        map.set(v, m);
+        pos.push(out.pos[v * 3], out.pos[v * 3 + 1], out.pos[v * 3 + 2]);
+        nrm.push(out.nrm[v * 3], out.nrm[v * 3 + 1], out.nrm[v * 3 + 2]);
+      }
+      idx.push(m);
+    }
+  }
+  const fhm = newFacialHair();
+  FACIAL_HAIR.lash = growLashes(face, fhm);
+  FACIAL_HAIR.brow = growBrows(face, pos, nrm, idx, fhm);
+  FACIAL_HAIR.beard = fem ? 0 : growBeard(face, pos, nrm, idx, fhm);
+  FACIAL_HAIR.tris = fhm.idx.length / 3;
+  // skinned like the skin at the root (a beard under the jaw follows the neck a little)
+  const tmp = newBaked();
+  const base = out.pos.length / 3;
+  let lastRoot = '';
+  let sk: number[] = [], sw: number[] = [];
+  const nv = fhm.pos.length / 3;
+  for (let v = 0; v < nv; v++) {
+    const rx = fhm.root[v * 3], ry = fhm.root[v * 3 + 1], rz = fhm.root[v * 3 + 2];
+    const key = rx + ',' + ry + ',' + rz;
+    if (key !== lastRoot) {
+      lastRoot = key;
+      tmp.skinI.length = tmp.skinW.length = tmp.part.length = tmp.limb.length = tmp.aux.length = 0;
+      bakeVertex(spec, rx, ry, rz, { regions: 1 << R.head, stubs: true }, tmp);
+      sk = tmp.skinI.slice(0, 4);
+      sw = tmp.skinW.slice(0, 4);
+    }
+    out.pos.push(fhm.pos[v * 3], fhm.pos[v * 3 + 1], fhm.pos[v * 3 + 2]);
+    out.nrm.push(fhm.nrm[v * 3], fhm.nrm[v * 3 + 1], fhm.nrm[v * 3 + 2]);
+    out.skinI.push(...sk);
+    out.skinW.push(...sw);
+    out.part.push(fhm.part[v]);
+    out.limb.push(fhm.t[v]);
+    out.ao.push(fhm.w[v]);
+    out.aux.push(rx, ry, rz);
+  }
+  for (const i of fhm.idx) out.idx.push(base + i);
+}
+
 function toGeometry(b: Baked): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
@@ -1053,11 +1128,13 @@ export function buildBody(spec: BodySpec, lod: Lod): THREE.BufferGeometry {
     // ear's rim are a few millimetres across): two open meshes cut by triangle, overlapping by a few
     // millimetres where they meet (both lie on the same surface, painted the same: no seam, no cap).
     const inFine = (x: number, y: number, z: number, m: number) => HEAD_FINE.some((b) => x > b[0] - m && x < b[3] + m && y > b[1] - m && y < b[4] + m && z > b[2] - m && z < b[5] + m);
+    const headI0 = out.idx.length;
     appendRaw(spec, cropRaw(surfaceNets(fClip, [-0.11, 1.46, -0.13], [0.11, 1.82, 0.15], HEAD_GRID, fHead), (x, y, z) => !inFine(x, y, z, -0.003)), fh, out);
     for (const b of HEAD_FINE) {
       const m = 0.004;
       appendRaw(spec, cropRaw(surfaceNets(fClip, [b[0] - m, b[1] - m, b[2] - m], [b[3] + m, b[4] + m, b[5] + m], HEAD_FINE_GRID, fHead), (x, y, z) => inFine(x, y, z, 0.003)), fh, out);
     }
+    appendFacialHair(spec, out, headI0, out.idx.length, fHead);
     const fd: Filter = { regions: 1 << R.hand, stubs: true };
     for (const c of spec.chains.slice(0, 2)) {
       // clip the hand mesh a little above the wrist, across the forearm

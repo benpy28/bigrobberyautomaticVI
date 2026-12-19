@@ -36,6 +36,18 @@ const float PPL_EYE_R = ${EYE_R};
 float pplEyeTilt(float seed) {
   return 0.03 + (fract(sin(seed * 21.13 + 2.75) * 43758.5453) - 0.5) * 0.16;
 }
+// The upper lid's fold, per person (eyeball radii above the lid's edge): x = the crease's height,
+// y = how deep it is (0: none, a smooth monolid), z = hooding (the skin under the brow folds down over
+// the crease: some young people, most older ones)
+vec3 pplLidFold(float seed, float fem, float age) {
+  float a = fract(sin(seed * 33.17 + 1.3) * 43758.5453), b = fract(sin(seed * 51.71 + 0.7) * 24634.63), c = fract(sin(seed * 17.93 + 2.1) * 31415.92);
+  float ageF = smoothstep(0.35, 0.95, age);
+  float mono = smoothstep(0.83, 0.9, a);
+  float hgt = mix(0.4, 0.7, b) + 0.06 * fem;
+  float depth = (1.0 - mono) * mix(0.55, 1.0, c);
+  float hood = clamp(mono * 0.45 + smoothstep(0.6, 1.0, c) * 0.45 + ageF * mix(0.35, 0.85, b), 0.0, 1.0);
+  return vec3(hgt, depth, hood);
+}
 // Beard style from the beard amount and the face seed: 0 none, 1 stubble, 2 full, 3 short boxed,
 // 4 goatee with a moustache, 5 moustache
 int pplBeardStyle(float beard, float seed) {
@@ -63,7 +75,7 @@ float pplBeardMask(vec3 hp, float ax, int st) {
     // the neck line under the jaw (a full beard comes lower)
     float neck = smoothstep(st == 2 ? -0.084 : -0.076, st == 2 ? -0.06 : -0.054, hp.y - hp.z * 0.25);
     // the sideburns run up in front of the ears, thinning out towards the hair above
-    float side = smoothstep(0.05, 0.062, ax) * (1.0 - smoothstep(0.07, 0.08, ax)) * smoothstep(-0.02, -0.006, hp.z) * (1.0 - smoothstep(0.05, 0.098, hp.y));
+    float side = smoothstep(0.05, 0.062, ax) * (1.0 - smoothstep(0.07, 0.08, ax)) * smoothstep(-0.02, -0.006, hp.z) * (1.0 - smoothstep(0.05, 0.098, hp.y)) * smoothstep(-0.005, 0.02, hp.y);
     float behind = 1.0 - smoothstep(-0.016, -0.002, -hp.z - (ax - 0.06) * 0.6) * smoothstep(0.05, 0.066, ax);
     m = max(cheek * neck * behind, side);
     m = max(m, tache);
@@ -75,6 +87,20 @@ float pplBeardMask(vec3 hp, float ax, int st) {
     m = tache;
   }
   return m * (1.0 - lips);
+}
+// The brow at hp (coverage 0..1), per person: its height, arch, thickness and tail from the face seed
+// (men lower, flatter and heavier; women finer and more arched; some thin, some bushy). q (out) = the
+// point relative to the brow's middle, for the paint's hair direction.
+float pplBrow(vec3 hp, float ax, float side, float seed, float fem, out vec2 q) {
+  float bs = fract(seed * 7.31), ba = fract(seed * 3.17), bt = fract(seed * 5.71 + 0.3);
+  q = vec2(ax - 0.033, hp.y - 0.1065 - (ba - 0.5) * 0.003 - side * (bs - 0.5) * 0.0012 + (1.0 - fem) * 0.0008);
+  float kx = q.x / 0.026;
+  // the arch: its peak two thirds of the way out (sharper on women), the tail falling away
+  float peak = exp(-pow((q.x - 0.009) / mix(0.022, 0.014, fem), 2.0));
+  float yc = (0.0016 + 0.0022 * ba + 0.0012 * fem) * mix(1.0 - kx * kx, peak, 0.5 + 0.3 * fem) - 0.0015 * max(0.0, kx);
+  float th = mix(0.0047, 0.003, fem) * (0.65 + 0.7 * bt) * (1.0 - mix(0.45, 0.6, fem) * smoothstep(-0.01, 0.024, q.x));
+  // the head of the brow (by the nose) rounder and lower, the tail thin
+  return (1.0 - smoothstep(th * 0.25, th * 1.1, abs(q.y - yc))) * smoothstep(-0.026 - 0.002 * bs, -0.015, q.x) * (1.0 - smoothstep(0.017 + 0.004 * bt, 0.029 + 0.002 * bt, q.x)) * step(0.05, hp.z);
 }
 // How far a style stands off the skin (m) at full growth.
 float pplBeardThick(int st, float beard) {
