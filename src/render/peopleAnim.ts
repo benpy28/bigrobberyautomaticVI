@@ -165,6 +165,9 @@ export function strideOf(sp: number, look: Look | undefined, height: number): nu
 export class PeopleAnim {
   private st = new Map<number, AnimState>();
   cur!: AnimState;
+  /** The last gazeAt's eye-in-head turn (peopleEyes.ts); the caller zeroes it before posing. */
+  eyeYaw = 0;
+  eyePitch = 0;
   time = 0;
   private calls = 0;
   private q0 = new THREE.Quaternion();
@@ -441,6 +444,9 @@ export class PeopleAnim {
     rot[B.neck * 3] += pitch * 0.3;
     // a little head tilt follows a turned head
     rot[B.head * 3 + 2] += -yaw * 0.06;
+    // the eyes: what's left of the turn to the target (the head lags it in a saccade, or can't reach it)
+    this.eyeYaw = g.ty + extraYaw - yaw * 1.08;
+    this.eyePitch = g.tp - pitch;
   }
 
   /** Flinch from a hit (by part), a startle at gunfire nearby. Additive, in the person's frame. */

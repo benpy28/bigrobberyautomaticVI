@@ -17,7 +17,8 @@
  */
 import * as THREE from 'three';
 import { addRoomLight } from './roomLight';
-import { EYE_Y, FACE_K, LID, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
+import { B, EYE_SX, EYE_Y, FACE_K, LID, NBONES, SKIRT_LEN, SKIRT_TOP, STRIDE, UNWARP_GLSL } from './peopleMesh';
+import { EYE_PITCH_MAX, EYE_YAW_MAX } from './peopleEyes';
 import { FACE_GLSL } from './anthropometry';
 import { CLOTH_VERT_FUNCS, CLOTH_VERT_MAIN, NECK_GLSL } from './peopleCloth';
 import { HEAD_GLSL } from './peopleHead';
@@ -31,8 +32,11 @@ export function patchInstancedSkinning(): void {
   patched = true;
   const chunk = THREE.ShaderChunk.skinning_pars_vertex;
   const from = 'int j = int( i ) * 4;';
-  if (!chunk.includes(from)) throw new Error('peopleHD: unexpected skinning chunk');
-  THREE.ShaderChunk.skinning_pars_vertex = chunk.replace(
+  const ret = 'return mat4( v1, v2, v3, v4 );';
+  if (!chunk.includes(from) || !chunk.includes(ret)) throw new Error('peopleHD: unexpected skinning chunk');
+  // (a bone matrix is affine: its bottom row is always 0 0 0 1, so the people's head bone carries the
+  // eyes' turn and blink there, peopleEyes.packEyes; zeroed here so skinning never sees it)
+  THREE.ShaderChunk.skinning_pars_vertex = chunk.replace(ret, 'return mat4( vec4( v1.xyz, 0.0 ), vec4( v2.xyz, 0.0 ), vec4( v3.xyz, 0.0 ), v4 );').replace(
     from,
     `#ifdef USE_INSTANCING
 			int j = ( int( i ) + gl_InstanceID * ${STRIDE} ) * 4;
@@ -71,6 +75,8 @@ float pplHairline(vec3 p, float fem) {
 `;
 
 const BODY_VERT_PARS = /* glsl */ `
+float lockW = 0.0; // a facial hair lock's half-width this frame (peopleFacialHair; 0 = not one, or hidden)
+vec3 lockT = vec3(0.0, 1.0, 0.0);
 attribute float aPart;
 attribute float aLimb;
 attribute float aAO;
@@ -96,6 +102,35 @@ vPartI = int(aPart + 0.5);
 vInst = gl_InstanceID;
 #else
 vInst = 0;
+#endif
+`;
+
+/**
+ * After project_vertex: a facial hair lock (its two vertices baked at one point) opens across to face the
+ * camera, by its half-width (sign: the side), never much under a pixel; faded out by 5.8 m (the near
+ * body's range is 6). The shadow pass doesn't run this: the locks are flat lines there (no shadow).
+ */
+const LOCK_PROJECT = /* glsl */ `
+#ifdef USE_SKINNING
+if (lockW > 0.0) {
+  float lockFade = 1.0 - smoothstep(4.2, 5.8, -mvPosition.z);
+  vec3 Tv = normalize(normalMatrix * (mat3(skinMatrix) * lockT));
+  vec3 b = cross(Tv, normalize(mvPosition.xyz));
+  float bl = length(b);
+  b = bl > 0.04 ? b / bl : normalize(cross(Tv, vec3(0.0, 0.0, 1.0)) + vec3(1e-4, 0.0, 0.0));
+  // (never thinner than ~0.4 px at 1080p (beard ~0.6), whatever the lens: they'd break up into dots)
+  float w = max(lockW, -mvPosition.z * (aPart < 12.5 ? 0.0012 : 0.0008) / projectionMatrix[1][1]) * lockFade;
+  // (b = Tv x view: the ribbon (l0, r0, l1) winds counter-clockwise on screen with -b on the +w side)
+  mvPosition.xyz -= b * sign(aAO) * w;
+  gl_Position = projectionMatrix * mvPosition;
+  #ifndef FLAT_SHADED
+  // shaded as a thin cylinder seen side on: its normal across the hair towards the eye, a little of the
+  // skin's under it (the baked frame is edge on to the view: grazing reflections lit lashes silver)
+  vec3 toEye = normalize(-mvPosition.xyz);
+  vec3 nCyl = toEye - Tv * dot(toEye, Tv);
+  vNormal = normalize(mix(vNormal, nCyl * inversesqrt(max(dot(nCyl, nCyl), 1e-6)), 0.8));
+  #endif
+}
 #endif
 `;
 
@@ -128,6 +163,15 @@ vec4 pplOutfit(int k) {
   int size = textureSize(boneTexture, 0).x;
   int j = (vInst * ${STRIDE} + ${NBONES}) * 4 + k;
   return texelFetch(boneTexture, ivec2(j % size, j / size), 0);
+}
+/** The eyes' turn (eye radii on the globe) and blink, from the head bone's bottom row (peopleEyes.packEyes). */
+vec3 pplEyeLook() {
+  int size = textureSize(boneTexture, 0).x;
+  int j = (vInst * ${STRIDE} + ${B.head}) * 4;
+  float y = texelFetch(boneTexture, ivec2(j % size, j / size), 0).w;
+  float p = texelFetch(boneTexture, ivec2((j + 1) % size, (j + 1) / size), 0).w;
+  float b = texelFetch(boneTexture, ivec2((j + 2) % size, (j + 2) / size), 0).w;
+  return vec3(sin(y * ${EYE_YAW_MAX.toFixed(3)}), sin(p * ${EYE_PITCH_MAX.toFixed(3)}), b);
 }
 ${NOISE}
 ${HAIRLINE}
@@ -286,6 +330,7 @@ void pplSurface(inout vec3 col) {
 
   float hlY = 9.0;
   if (part == 10) cls = 5;
+  else if (part >= 12) cls = 12;
   else if (part == 11) cls = 2;
   else if (part == 0) {
     cls = 0;
@@ -401,9 +446,17 @@ void pplSurface(inout vec3 col) {
       // (only over the eye: past the corners the opening's distance turns a corner and the crease drew
       // an L down beside the nose)
       float overEye = 1.0 - smoothstep(0.75, 1.0, abs(eu / ${LID.half.toFixed(3)}));
-      float crease = exp(-pow((lidD - mix(0.5, 0.62, fem) - ageF * 0.1) / 0.09, 2.0)) * upSide * lidF * overEye;
+      // (the person's fold, pplLidFold: as high and as deep as the sculpt's groove; hooded lids shade it)
+      vec3 fold = pplLidFold(seed, fem, age);
+      float crease = exp(-pow((lidD - fold.x) / 0.09, 2.0)) * upSide * lidF * overEye * fold.y * (1.0 - 0.5 * fold.z);
+      float hoodSh = exp(-pow((lidD - fold.x + 0.02) / 0.14, 2.0)) * upSide * lidF * overEye * fold.z;
       c *= mix(vec3(1.0), vec3(0.93, 0.86, 0.86), lidSkin * 0.6);
-      c *= 1.0 - crease * 0.18;
+      c *= 1.0 - crease * 0.2 - hoodSh * 0.12;
+      pCav *= 1.0 - hoodSh * 0.3;
+      // the lid margins: a thin rim of lighter, moister skin just outside the lash line catches the light
+      float lidRim = pplBand(lidD, 0.012, 0.05, 0.01) * lidF * overEye;
+      c = mix(c, c * vec3(1.1, 1.0, 0.98) + 0.015, lidRim * 0.5 * (1.0 - upSide * 0.4));
+      rough = mix(rough, 0.32, lidRim);
       c = mix(c, c * vec3(1.05, 0.72, 0.7), lowM * 0.55);
       c = mix(c, vec3(0.025, 0.018, 0.015), lashUp * mix(0.85, 0.95, fem));
       c = mix(c, c * 0.6, (1.0 - smoothstep(0.03, 0.1, lidD)) * (1.0 - upSide) * lidF * 0.35);
@@ -525,11 +578,8 @@ void pplSurface(inout vec3 col) {
         }
       }
       // ---- eyebrows: hairs drawn along the brow's direction (inner ones up, outer ones out and down)
-      float bs = fract(seed * 7.31), ba = fract(seed * 3.17);
-      vec2 q = vec2(ax - 0.033, hp.y - 0.1065 - (ba - 0.5) * 0.003 - side * (bs - 0.5) * 0.0012);
-      float yc = (0.0022 + 0.0022 * ba) * (1.0 - (q.x / 0.026) * (q.x / 0.026)) - 0.0015 * max(0.0, q.x / 0.026);
-      float th = mix(0.0044, 0.003, fem) * (0.8 + 0.4 * bs) * (1.0 - 0.5 * smoothstep(-0.01, 0.024, q.x));
-      float brow = (1.0 - smoothstep(th * 0.25, th * 1.1, abs(q.y - yc))) * smoothstep(-0.026, -0.015, q.x) * (1.0 - smoothstep(0.017, 0.029, q.x)) * step(0.05, hp.z);
+      vec2 q;
+      float brow = pplBrow(hp, ax, side, seed, fem, q);
       float bang = mix(1.2, -0.35, smoothstep(-0.02, 0.012, q.x)); // hair direction (radians from horizontal)
       vec2 bd = vec2(cos(bang), sin(bang));
       float hairs = pplNoise(vec3(dot(q, vec2(-bd.y, bd.x)) * 1400.0, dot(q, bd) * 220.0, seed * 7.0));
@@ -655,11 +705,33 @@ void pplSurface(inout vec3 col) {
     float uk = u / (1.0 + FM_fissW);
     float vu = min(m0 + (pplLidUp(uk, fem) - m0) * open, pplLidUp(u, fem) - 0.012);
     float vl = max(m0 + (pplLidLo(uk) - m0) * open, pplLidLo(u) + 0.012);
+    // the eyes' turn (both together) and blinks: the upper lid comes down over the eyeball
+    vec3 el = pplEyeLook();
+    vu = mix(vu, vl + 0.015, el.z * 0.97);
+    vec2 eyeTurn = vec2(el.x * side * ${EYE_SX.toFixed(3)}, -el.y);
     float ins = step(0.0, vAux.z) * pplBand(v, vl, vu, 0.01);
+    // the iris lies ~2.5 mm behind the cornea: seen at an angle it shifts against the eye's rim
+    // (parallax through the clear dome, from the eye's own surface frame in view space)
+    u0 -= eyeTurn.x;
+    v0 -= eyeTurn.y;
+    vec2 ip = vec2(u0, v0);
+    {
+      vec3 dp1 = dFdx(vViewPosition), dp2 = dFdy(vViewPosition);
+      vec2 du1 = dFdx(vAux.xy), du2 = dFdy(vAux.xy);
+      vec3 N = normalize(cross(dp1, dp2));
+      vec3 V = normalize(vViewPosition);
+      if (dot(N, V) < 0.0) N = -N;
+      vec3 p2 = cross(dp2, N), p1 = cross(N, dp1);
+      vec3 T = p2 * du1.x + p1 * du2.x, Bt = p2 * du1.y + p1 * du2.y;
+      float im = inversesqrt(max(1e-12, max(dot(T, T), dot(Bt, Bt))));
+      vec2 vt = vec2(dot(V, T * im), dot(V, Bt * im));
+      ip -= vt / max(dot(V, N), 0.35) * vec2(${(0.2 * 1.2).toFixed(3)}, 0.2) * (1.0 - smoothstep(0.35, 0.6, length(vec2(u0, v0))));
+    }
     // the iris sits a little low and in (the eyes converge slightly); radius ~5.8 mm
-    float r = length(vec2(u0 + 0.02, v0 + 0.015));
+    float r = length(ip + vec2(0.02, 0.015));
+    float rc = length(vec2(u0 + 0.02, v0 + 0.015)); // (on the cornea: the dome and the limbus)
     vec3 irisC = eyeI == 0 ? vec3(0.13, 0.06, 0.025) : eyeI == 1 ? vec3(0.12, 0.22, 0.36) : eyeI == 2 ? vec3(0.13, 0.19, 0.08) : eyeI == 3 ? vec3(0.04, 0.022, 0.012) : vec3(0.2, 0.12, 0.05);
-    float ang = atan(v0 + 0.015, u0 + 0.02);
+    float ang = atan(ip.y + 0.015, ip.x + 0.02);
     // radial fibres (crypts and furrows) with a lighter ring round the pupil (the collarette), darker
     // towards the rim: depth, not a flat disc of colour
     float fib = pplNoise(vec3(ang * 16.0, r * 26.0, seed * 9.0)) * 0.7 + pplNoise(vec3(ang * 40.0, r * 60.0, seed * 3.0)) * 0.3;
@@ -669,16 +741,27 @@ void pplSurface(inout vec3 col) {
     iris = mix(iris, irisC * 0.2, smoothstep(0.38, 0.46, r) * (0.6 + 0.35 * (1.0 - age)));
     // the white: never paper white; warmer and a little bloodshot towards the corners, pinker inside
     float au = abs(u);
-    vec3 sclera = vec3(0.74, 0.7, 0.65) * mix(1.0, 0.9, smoothstep(0.5, 1.1, au));
-    sclera = mix(sclera, vec3(0.78, 0.52, 0.47), smoothstep(0.55, 1.15, au) * (0.25 + 0.2 * pplNoise(vec3(u * 40.0, v * 40.0, seed))) * (u < 0.0 ? 1.3 : 0.8));
-    sclera *= mix(1.0, 0.94, smoothstep(0.3, 0.8, age));
+    // (the white curves away from the light round to the corners: duller there; a fine web of vessels)
+    vec3 sclera = vec3(0.66, 0.62, 0.58) * mix(1.0, 0.82, smoothstep(0.45, 1.1, au));
+    float ves = smoothstep(0.62, 0.8, pplNoise(vec3(atan(v, u) * 9.0, au * 14.0, seed * 2.0))) * smoothstep(0.5, 1.0, au) * fine;
+    sclera = mix(sclera, vec3(0.7, 0.42, 0.38), ves * 0.35);
+    sclera = mix(sclera, vec3(0.74, 0.5, 0.46), smoothstep(0.5, 1.15, au) * (0.3 + 0.2 * pplNoise(vec3(u * 40.0, v * 40.0, seed))) * (u < 0.0 ? 1.4 : 0.7));
+    sclera *= mix(1.0, 0.9, smoothstep(0.3, 0.85, age));
+    sclera = mix(sclera, sclera * vec3(1.0, 0.95, 0.82), smoothstep(0.5, 1.0, age) * 0.5); // (yellowing)
     vec3 eye = mix(sclera, iris, 1.0 - smoothstep(0.455, 0.475, r));
+    // the limbus: the iris's edge seen through the cornea's rim, a soft grey-blue ring blending into the white
+    eye = mix(eye, eye * vec3(0.62, 0.64, 0.7), exp(-pow((rc - 0.48) / 0.03, 2.0)) * 0.5);
     // the caruncle: the small pink mound in the inner corner
     eye = mix(eye, skin * vec3(1.1, 0.66, 0.64) + vec3(0.06, 0.01, 0.01), (1.0 - smoothstep(-0.88, -0.7, k)));
-    eye = mix(eye, vec3(0.006), 1.0 - smoothstep(0.145, 0.165, r));
-    // the upper lid and lashes shade the top of the eyeball; the lower part a touch too
-    eye *= mix(1.0, 0.5, smoothstep(vu - 0.26, vu - 0.02, v));
-    eye *= mix(0.92, 1.0, smoothstep(vl, vl + 0.15, v));
+    // the pupil: wide in the dark, small in daylight (and smaller with age)
+    float pr = mix(0.13, 0.22, uRoomNight) * mix(1.0, 0.82, smoothstep(0.4, 1.0, age));
+    eye = mix(eye, vec3(0.006), 1.0 - smoothstep(pr - 0.012, pr + 0.008, r));
+    // the upper lid's margin and lashes throw a soft band of shadow over the top of the eyeball (a wide
+    // one: with it the white never rings the iris, the eye doesn't stare), the lower lid a little
+    eye *= mix(1.0, 0.32, smoothstep(vu - 0.34, vu - 0.02, v));
+    eye *= mix(0.82, 1.0, smoothstep(vl, vl + 0.18, v));
+    // and the white is wetter, darker and pinker right in the corners
+    eye *= 1.0 - 0.25 * smoothstep(0.75, 1.0, abs(k));
     float liner = makeup >= 2 ? 0.05 : 0.0;
     float lash = smoothstep(vu - 0.07 - fem * 0.03 - liner, vu - 0.01, v) + (1.0 - smoothstep(vl + 0.0, vl + 0.03 + liner * 0.5, v)) * 0.45;
     eye = mix(eye, vec3(0.02, 0.012, 0.01), clamp(lash, 0.0, 1.0));
@@ -694,10 +777,40 @@ void pplSurface(inout vec3 col) {
     c = mix(lid, eye, ins);
     rough = mix(0.48, 0.06, ins);
     pWet = ins;
+    // the cornea bulges ~0.8 mm out of the globe over the iris: its highlight sits on a dome (and moves
+    // over it as you move), not a flat reflection of the eyeball
+    h += 0.0008 * pow(max(0.0, 1.0 - (rc / 0.53) * (rc / 0.53)), 1.5) * ins;
     // the cornea: a clear wet dome, so the sky and the sun leave a bright catchlight over the iris
     pSpec = mix(0.7, mix(1.4, 2.4, 1.0 - smoothstep(0.4, 0.5, r)), ins);
     sss = 1.0 - ins;
     sheen = skin * 0.1 * (1.0 - ins);
+  }
+  // ---------------------------------------------------- facial hair locks (peopleFacialHair.ts)
+  if (cls == 12) {
+    // vAux: across the lock (-1..1), along it (0 root .. 1 tip), the lock's hash
+    float lu = vAux.x, lt = vAux.y, lh = vAux.z;
+    bool lashP = part == 13, browP = part == 14;
+    float tone = 0.8 + 0.4 * fract(lh * 7.31);
+    float edge = 1.0 - lu * lu;
+    float str = pplNoise(vec3(lu * 2.5 + lh * 91.0, lt * 3.0, lh * 13.0));
+    // darker at the root and between the hairs of a clump, the tips lighter and catching the light
+    vec3 tipC = hairC * 1.45 + vec3(0.02, 0.017, 0.014);
+    c = mix(hairC * 0.7, tipC, smoothstep(0.15, 1.0, lt) * 0.35) * tone * (0.8 + 0.35 * str) * mix(0.78, 1.0, edge);
+    // greying, salt and pepper: whole hairs go white, the beard (the chin) before the brows
+    float greyP = browP ? smoothstep(0.62, 1.0, age) * 0.45 : smoothstep(0.42, 0.9, age) * (0.7 + 0.3 * smoothstep(0.02, -0.04, vRest.y - 1.585));
+    if (!lashP && fract(lh * 3.17) < greyP) c = vec3(0.6, 0.59, 0.56) * (0.75 + 0.3 * str);
+    // brows a little darker than the hair; lashes nearly black whatever the hair (mascara blacker)
+    if (browP) c *= 0.85;
+    if (lashP) c = makeup >= 2 ? vec3(0.006) : mix(vec3(0.016, 0.012, 0.01), hairC * 0.45, 0.3);
+    rough = 0.46 + 0.12 * str;
+    pSpec = lashP ? 0.25 : 0.5;
+    if (lashP) rough = 0.7;
+    sss = 0.0;
+    pThin = 0.0;
+    sheen = c * 0.5;
+    // (the sky's reflection off a thin hair is mostly blocked by the hairs round it, the lashes by the lid and
+    // the brow: with the full sky they read silver-grey)
+    pCav *= lashP ? 0.25 : mix(0.45, 0.8, smoothstep(0.0, 0.6, lt));
   }
   // ---------------------------------------------------- shoes
   if (cls == 3) {
@@ -1234,7 +1347,8 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\n${far ? '#define PPL_FAR\n' : ''}${BODY_VERT_PARS}`)
       .replace('#include <skinning_pars_vertex>', `#include <skinning_pars_vertex>\n${CLOTH_VERT_FUNCS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BODY_VERT_MAIN}\n${CLOTH_VERT_MAIN}`);
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BODY_VERT_MAIN}\n${CLOTH_VERT_MAIN}`)
+      .replace('#include <project_vertex>', `#include <project_vertex>\n${LOCK_PROJECT}`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\n${far ? '#define PPL_FAR\n' : ''}${BODY_FRAG_PARS}`)
       .replace('#include <lights_physical_pars_fragment>', skinLighting(THREE.ShaderChunk.lights_physical_pars_fragment))
@@ -1242,7 +1356,10 @@ export function makeBodyMaterial(double = false, far = false): THREE.MeshPhysica
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = pRough;')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = pMetal;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pplBump(-vViewPosition, normal, pH, faceDirection);\npCurv = clamp(length(fwidth(normal)) / max(length(fwidth(vViewPosition)), 1e-5), 0.0, 400.0);')
-      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.sheenColor = pSheen;\nmaterial.specularColor *= mix(pSpec, 1.0, pMetal);\nmaterial.specularF90 = mix(mix(1.0, min(pSpec, 1.0), 0.6), 1.0, pMetal);')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.sheenColor = pSheen;\nmaterial.specularColor *= mix(pSpec, 1.0, pMetal);\nmaterial.specularF90 = mix(mix(1.0, min(pSpec, 1.0), 0.6), 1.0, pMetal);\n' +
+        // (three's GGX reads specularColorBlended, set before this: pSpec never reached the direct highlight.
+        // Facial hair needs it (silver lashes); the rest of the body was tuned without it, so left as it is)
+        'if (vPartI >= 12) material.specularColorBlended = material.specularColor;')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n' +
         // occlusion on skin is warmer than grey: light that scattered through the tissue fills the creases with red
         'reflectedLight.indirectDiffuse *= mix(vec3(vAO), pow(vec3(vAO), vec3(0.72, 1.04, 1.18)) * vec3(1.03, 0.99, 0.97), pSkin);\n' +

@@ -25,6 +25,7 @@ import { GEAR, refineLook } from './peopleLook';
 import { hairCover } from './peopleHair';
 import { packFace } from './anthropometry';
 import { OUTFITS } from '../systems/outfits';
+import { eyeLook, packEyes, type EyeLook } from './peopleEyes';
 import { ageCodeOfFace, sexOfFace } from '../core/personTraits';
 import type { FaceShape, Person } from './anthropometry';
 import type { Look } from './peopleLook';
@@ -852,6 +853,7 @@ export class PeopleRendererHD {
     lv.spin = (lv.spin + lv.spinV * this.dt) % TAU;
     this.lv = lv;
 
+    this.anim.eyeYaw = this.anim.eyePitch = 0;
     if (p.dance) this.poseDance(p, tr);
     else if (p.seat) this.poseSeat(p, tr);
     else this.poseLod(p, tr, dist, face);
@@ -865,6 +867,8 @@ export class PeopleRendererHD {
     }
     // outfit after the bones
     this.block.set(tr.gpu ?? tr.outfit, NBONES * 16);
+    // the eyes' turn and blinks in the head bone's spare row (near bodies: the eyeball's paint reads it)
+    if (lod === 0) packEyes(eyeLook(this.anim.eyeYaw, this.anim.eyePitch, this.time, tr.seed, p.pose === 'dead', this.eyes), this.block, B.head);
     crowd[lod].push(this.block);
     if (tr.sex === 1 && tr.skirt) this.skirts[0][lod].push(this.block);
     this.attachments(p, tr, lod, dist);
@@ -1978,6 +1982,7 @@ export class PeopleRendererHD {
 
   private reactOut = { drop: 0, sx: 0, sz: 0 };
   private hitRot = new Float32Array(NBONES * 3);
+  private eyes: EyeLook = { yaw: 0, pitch: 0, blink: 0 };
   private qh = new THREE.Quaternion();
   private eh = new THREE.Euler();
   private camDist(p: PersonDraw): number {

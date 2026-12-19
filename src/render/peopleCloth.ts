@@ -11,7 +11,7 @@
  * - Joint bend (elbows, knees) is measured from the bone matrices and passed on, so the fabric folds
  *   there deepen as the joint bends.
  */
-import { EYE_Y, NBONES, STRIDE } from './peopleMesh';
+import { EYE_Y, LID, NBONES, STRIDE } from './peopleMesh';
 import { FACE_GLSL } from './anthropometry';
 import { UNWARP_GLSL } from './peopleMesh';
 import { HEAD_GLSL } from './peopleHead';
@@ -220,6 +220,46 @@ float pplGarment(vec3 p, vec3 n, vec2 ax, bool haveAx, int part, float limb, flo
 }
 
 /**
+ * A facial hair lock (peopleFacialHair.ts) for this person: x = how much of its length (0 = left out),
+ * y = width scale. Decided at the root (on the skin, bind space), so a lock comes and goes whole:
+ * the beard by style (stubble stays paint) against a per-lock threshold (the edges thin out), shorter
+ * at the edges and for a boxed beard; the brows by the person's brow shape; lashes always (longer and
+ * thicker with mascara).
+ */
+vec2 pplLockVis(int part, vec3 root) {
+  vec4 o2 = pplOutfitV(2), o3 = pplOutfitV(3), o6 = pplOutfitV(6), o7 = pplOutfitV(7);
+  float fem = o2.a, beard = o6.z, age = o7.y, seed = o7.z;
+  int makeup = (int(o7.w + 0.5) / 32) % 4;
+  float h = fract(sin(dot(root, vec3(127.1, 311.7, 74.7)) * 1731.0) * 43758.5453);
+  float ageF = smoothstep(0.35, 0.95, age);
+  if (part == 13) {
+    // lashes thin out and shorten with age (a third of them gone by 75); mascara lengthens and thickens
+    if (h < 0.35 * ageF) return vec2(0.0);
+    vec2 l = makeup >= 2 ? vec2(1.12, 1.25) : vec2(1.0, 1.0 - 0.15 * fem);
+    return l * (1.0 - 0.25 * ageF);
+  }
+  float hs = mix(1.0, 0.955, fem);
+  vec3 hp = (vec3(root.x, pplUnwarp(root.y, 1.585 + (${EYE_Y} - 1.585) * hs), root.z) - vec3(0.0, 1.585, -0.01)) / hs;
+  float ax = abs(hp.x);
+  if (part == 12) {
+    int bst = fem > 0.5 ? 0 : pplBeardStyle(beard, seed);
+    if (bst < 2) return vec2(0.0);
+    // a hood up frames the face: no sideburns through it
+    if ((int(o3.a + 0.5) / 32) % 2 == 1 && ax > 0.052) return vec2(0.0);
+    float m = pplBeardMask(hp, ax, bst);
+    if (m < 0.05 + 0.85 * h) return vec2(0.0);
+    float len = bst == 2 ? 0.45 + 0.55 * beard : bst == 3 ? 0.36 + 0.2 * beard : bst == 4 ? 0.5 + 0.4 * beard : 0.8;
+    len *= mix(0.5, 1.0, smoothstep(0.15, 0.75, m)) * (0.85 + 0.3 * fract(seed * 5.37));
+    return vec2(len, 1.0);
+  }
+  vec2 q;
+  float br = pplBrow(hp, ax, root.x >= 0.0 ? 1.0 : -1.0, seed, fem, q);
+  if (br < 0.1 + 0.8 * h * mix(1.0, 1.3, ageF * fem)) return vec2(0.0);
+  // older men's brows grow long and wiry
+  return vec2(mix(0.7, 1.0, br) * (1.0 + (1.0 - fem) * ageF * 0.6), mix(1.0, 0.8, fem));
+}
+
+/**
  * Bind-space displacement of a body vertex: garment layers, face and body shape.
  * Also returns the joint bend at the vertex (0 straight .. ~1.5 fully bent) in 'bend'.
  */
@@ -245,7 +285,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 til
 
   // ---- head: per-person face shape
   // ---- head: the person's measured face (anthropometry.ts), applied to the base sculpt
-  if (part == 0 || part == 10) {
+  if (part == 0 || part == 10 || part >= 12) {
     pplFace(o0, o1, o3, o4, o5, o6, o7);
     float hs = mix(1.0, 0.955, fem);
     float pivot = 1.585 + (${EYE_Y} - 1.585) * hs;
@@ -306,7 +346,7 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 til
     }
     // ---- the person's own face: shapes the measurements don't cover, from the face seed (hashes;
     // each only a few millimetres, so no one of them breaks the others)
-    if (part == 0) {
+    if (part == 0 || part >= 12) {
       float hBr = pplH1(seed, 11.31), hTip = pplH1(seed, 12.77), hBulb = pplH1(seed, 13.91), hLip = pplH1(seed, 14.53);
       float hCkY = pplH1(seed, 15.17), hCkP = pplH1(seed, 16.43), hChin = pplH1(seed, 17.89), hJaw = pplH1(seed, 18.61);
       float hBrow = pplH1(seed, 19.37);
@@ -340,10 +380,34 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 til
       dh.x += sx * (er.x - el.x);
       dh.y += er.y - el.y;
     }
+    // the lids round the eye (part 0 only: lashes are grown on the margin): the crease (supratarsal
+    // fold) a groove at the person's height and depth, hooding folding the skin under the brow down
+    // over it, and with age a bag under the lower lid with the tear trough below it
+    if (part == 0) {
+      vec3 ecl = pplEyeC(hs);
+      float eu = (abs(p.x) - ecl.x) / PPL_EYE_R, ev = (p.y - ecl.y) / PPL_EYE_R;
+      float lidD = pplLidOpen(eu, ev, fem) / 0.7;
+      float acr = 1.0 - smoothstep(0.7, 1.05, abs(eu / ${LID.half.toFixed(3)}));
+      float upS = smoothstep(-0.15, 0.15, ev - pplLidUp(eu, fem) + 0.2);
+      float front = smoothstep(ecl.z - 0.008, ecl.z, p.z) * (1.0 - smoothstep(2.2, 2.8, length(vec2(eu, ev))));
+      vec3 fold = pplLidFold(seed, fem, age);
+      float wU = acr * upS * front;
+      dh -= n * wU * fold.y * exp(-pow((lidD - fold.x) / 0.1, 2.0)) * 0.0007;
+      float hoodB = smoothstep(fold.x - 0.12, fold.x + 0.12, lidD) * (1.0 - smoothstep(fold.x + 0.45, fold.x + 1.0, lidD));
+      dh += n * wU * fold.z * hoodB * 0.001;
+      dh.y -= wU * fold.z * hoodB * 0.0011;
+      float ageL = smoothstep(0.3, 0.9, age);
+      float wL = (1.0 - upS) * front * (1.0 - smoothstep(0.8, 1.15, abs(eu / ${LID.half.toFixed(3)})));
+      dh += n * wL * exp(-pow((lidD - 0.32) / 0.16, 2.0)) * (0.00025 + 0.0008 * ageL);
+      dh -= n * wL * exp(-pow((lidD - 0.66) / 0.11, 2.0)) * (1.0 - smoothstep(-0.6, 0.6, eu)) * 0.0008 * ageL;
+    }
     // facial hair stands off the skin (peopleHead: the same mask the fragment shader paints)
-    if (fem < 0.5) {
+    // (a lock takes the push at its root on the skin)
+    if (fem < 0.5 && part != 13 && part != 14) {
       int bst = pplBeardStyle(o6.z, seed);
-      if (bst >= 2) dh += n * pow(pplBeardMask(hp, ax, bst), 1.6) * pplBeardThick(bst, o6.z) * (0.85 + 0.3 * pplH1(seed, 3.7)); // (thinning out at the edges)
+      vec3 hpB = hp;
+      if (part == 12) hpB = (vec3(aAux.x, pplUnwarp(aAux.y, pivot), aAux.z) - c) / hs;
+      if (bst >= 2) dh += n * pow(pplBeardMask(hpB, abs(hpB.x), bst), 1.6) * pplBeardThick(bst, o6.z) * (0.85 + 0.3 * pplH1(seed, 3.7)); // (thinning out at the edges)
     }
     d += dh;
     return d;
@@ -409,9 +473,21 @@ export const CLOTH_VERT_MAIN = /* glsl */ `
 vBend = 0.0;
 #ifdef USE_SKINNING
 {
-  float bendV;
-  vec3 tiltB;
-  transformed += pplShape(position, normal, int(aPart + 0.5), aLimb, bendV, tiltB);
+  float bendV = 0.0;
+  vec3 tiltB = vec3(0.0);
+  int partI = int(aPart + 0.5);
+  vec3 sp = position;
+  bool keep = true;
+  if (partI >= 12) {
+    // a facial hair lock: this person's or not, how long (scaled from its root), facing the camera later
+    vec2 lv = pplLockVis(partI, aAux);
+    lockT = normalize(position - aAux + normal * 1e-5);
+    vAux = vec3(sign(aAO), aLimb, fract(sin(dot(aAux, vec3(127.1, 311.7, 74.7)) * 1731.0) * 43758.5453));
+    vAO = 1.0;
+    if (lv.x <= 0.0) { keep = false; transformed = aAux - normal * 0.003; }
+    else { sp = aAux + (position - aAux) * lv.x; transformed = sp; lockW = abs(aAO) * lv.y; }
+  }
+  if (keep) transformed += pplShape(sp, normal, partI, aLimb, bendV, tiltB);
   vBend = bendV;
   #ifndef FLAT_SHADED
   // the steps the clothes make (hems, an open jacket's edge, the hood) tilt the normal

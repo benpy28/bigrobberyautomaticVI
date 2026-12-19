@@ -120,7 +120,17 @@ ears are polygonised on a 2.3 mm grid (`HEAD_FINE` boxes, the rest of the head 4
 there), sculpted lids cut along `lidOpening` (an almond `LID` shape, upper / lower lid curves `lidUp` / `lidLo`, shared with the eye paint via `peopleHead.ts` `pplLidOpen`; a ~29 mm fissure on a globe drawn `EYE_SX` wider, sitting `EYE_FWD` forward so the cornea is ~1-2 cm behind the nasion, not sunk), a nasion dip under the glabella, nostrils
 underneath, a helix polyline on the ear; `peopleHead.ts`: beard styles by seed (stubble, full, boxed, goatee,
 moustache: `pplBeardStyle`, pushed out in the vertex shader, painted in strands), a cavity term `pCav` on the
-indirect light; hair (`peopleHair.ts`, pure, `tests/peopleHair.test.ts`) is a thin shell (`buildHair`: the volume, painted as the
+indirect light; facial hair (`peopleFacialHair.ts`, pure, `tests/peopleFacialHair.test.ts`) is grown INTO the LOD0
+body mesh as parts 12 beard (locks scattered over the union of the beard styles, flowing down the jaw / out and down
+the cheeks / down and out from the philtrum), 13 lashes (upper fringe fanning out, sparse lower) and 14 brows (hairs
+lying along the brow): skinned and morphed with the face, no new draw or program; the vertex shader
+(`pplLockVis` in peopleCloth.ts: this person's style, length, mask / hood cover, brows by `pplBrow`) keeps or
+collapses each lock and `LOCK_PROJECT` opens it to face the camera (>= ~0.4 px, fades out by 5.8 m; flat, so no
+shadow); stubble stays paint; +24k tris on the male LOD0 mesh (124k), +4.6k female (96k); lids: per-person crease / monolid /
+hood (`pplLidFold`), lower-lid bag and tear trough with age; eyes (`peopleEyes.ts`, tested): the iris parallaxes
+under the cornea, the pupil opens at night (`uRoomNight`), the eyes lead the head's gaze saccades plus
+micro-saccades, and blink (dead: half-lidded), carried in the head bone matrix's spare bottom row (`packEyes`;
+the skinning chunk zeroes it); hair (`peopleHair.ts`, pure, `tests/peopleHair.test.ts`) is a thin shell (`buildHair`: the volume, painted as the
 dark depth of the hair) with locks grown over it in the worker: tapered ribbons seeded on the shell and traced along a
 flow per style (`LOCKS`: from the crown whorl, off a parting, combed back, to a bun / ponytail, hanging under gravity
 below `hang` with tips past the shell, coils for curls, short coils standing out of an afro, twists along cornrows),
