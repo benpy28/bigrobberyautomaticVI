@@ -297,6 +297,12 @@ interface Chain {
   ca: number;
   sa: number;
   b: number[];
+  /**
+   * Limb chains: the bone line in I-pose coordinates, as [y, x, z] joint points from the root down
+   * (shoulder, elbow, wrist / hip, knee, ankle). Each vertex stores its offset from this line (aAux),
+   * so clothes can hang from it (a sleeve or trouser leg as a tube, not paint on the muscle).
+   */
+  axis?: number[][];
 }
 
 export interface BodySpec {
@@ -532,7 +538,7 @@ export function bodySpec(bt: BodyType): BodySpec {
     // thumb
     Hd(cone(wx - s * 0.004, wy - 0.022, wz + 0.03 * hsz, 0.0125 * hsz, wx - s * 0.008, wy - 0.06, wz + 0.05 * hsz, 0.0105 * hsz), B.wrL + o, 0.01);
     Hd(cone(wx - s * 0.008, wy - 0.06, wz + 0.05 * hsz, 0.0105 * hsz, wx - s * 0.011, wy - 0.093, wz + 0.058 * hsz, 0.0088 * hsz), B.wrL + o, 0.005);
-    chains.push({ rx: sx, ry: sy, angle: s * bt.armA, k: 0.036, prims, y0: sy, y1: wy, limb: true, ca: 1, sa: 0, b: [] });
+    chains.push({ rx: sx, ry: sy, angle: s * bt.armA, k: 0.036, prims, y0: sy, y1: wy, limb: true, ca: 1, sa: 0, b: [], axis: [[sy, sx, sz], [ey, ex, ez], [wy, wx, wz]] });
   }
 
   // --- legs
@@ -559,7 +565,7 @@ export function bodySpec(bt: BodyType): BodySpec {
     L(ellipsoid(ax, 0.037, tz - 0.014, 0.041 * fs, 0.027, 0.06 * fs), B.toeL + o, P.foot, 0.035);
     L(rbox(ax, 0.011, az + 0.03 * fs, 0.039 * fs, 0.007, 0.078 * fs, 0.007), B.ankL + o, P.foot, 0.012);
     L(rbox(ax, 0.011, tz - 0.016, 0.041 * fs, 0.007, 0.06 * fs, 0.007), B.toeL + o, P.foot, 0.012);
-    chains.push({ rx: hx, ry: hyy, angle: s * bt.legA, k: 0.05, prims, y0: hyy, y1: ay, limb: true, ca: 1, sa: 0, b: [] });
+    chains.push({ rx: hx, ry: hyy, angle: s * bt.legA, k: 0.05, prims, y0: hyy, y1: ay, limb: true, ca: 1, sa: 0, b: [], axis: [[hyy, hx, hzz], [ky, kx, kz], [ay, ax, az]] });
   }
   return finishSpec({ bt, torso: { rx: 0, ry: 0, angle: 0, k: 0, prims: torso, y0: 0, y1: 1, limb: false, ca: 1, sa: 0, b: [] }, chains });
 }
@@ -866,7 +872,17 @@ function bakeVertex(spec: BodySpec, x: number, y: number, z: number, flt: Filter
   if (bestC.limb) {
     chainLocal(bestC, x, y, z, tmp3);
     limb = (bestC.y0 - tmp3[1]) / (bestC.y0 - bestC.y1);
-  }
+    // offset from the bone line (I-pose x, z), for clothes hung as tubes round the limb (peopleCloth)
+    const ax = bestC.axis;
+    if (ax) {
+      const ly = tmp3[1];
+      let i = 0;
+      while (i < ax.length - 2 && ly < ax[i + 1][0]) i++;
+      const a = ax[i], b = ax[i + 1];
+      const u = clamp01((a[0] - ly) / (a[0] - b[0]));
+      out.aux.push(tmp3[0] - lerp(a[1], b[1], u), tmp3[2] - lerp(a[2], b[2], u), 1);
+    } else out.aux.push(0, 0, 0);
+  } else out.aux.push(0, 0, 0);
   out.limb.push(limb);
 }
 
@@ -894,7 +910,6 @@ function appendRaw(spec: BodySpec, raw: RawMesh, flt: Filter, out: Baked): void 
     out.nrm.push(nx, ny, nz);
     bakeVertex(spec, x, y, z, flt, out);
     out.ao.push(bakeAO(spec, x, y, z, nx, ny, nz));
-    out.aux.push(0, 0, 0);
   }
   for (const i of raw.idx) out.idx.push(base + i);
 }

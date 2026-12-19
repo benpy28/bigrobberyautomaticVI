@@ -329,6 +329,12 @@ export function resetGait(g: GaitState, bd: GaitBody, x: number, y: number, z: n
   g.amt = 0;
   g.run = 0;
   g.flight = false;
+  // standing people already lean on one leg (nobody stands square, weight on both, like a mannequin)
+  if (Math.abs(g.wsT) < 0.3) {
+    g.wsT = (rand(g) < 0.5 ? 1 : -1) * (0.6 + 0.4 * rand(g));
+    g.ws = g.wsT;
+    g.wsv = 0;
+  }
   for (let k = 0; k < 2; k++) {
     const f = g.feet[k];
     const s = k === 0 ? 1 : -1;
@@ -354,11 +360,13 @@ function restOf(g: GaitState, bd: GaitBody, s: number, x: number, z: number, h: 
   const fx = Math.sin(h), fz = Math.cos(h);
   // left = (cos h, -sin h)
   const lx = fz, lz = -fx;
-  const w = bd.stanceW + g.ws * s * -0.015; // the unweighted foot drifts out a little
-  const st = bd.stagger * s * 0.5;
+  // the unweighted foot drifts out a little, a little forward, toes turned out
+  const free = Math.max(0, -g.ws * s);
+  const w = bd.stanceW + g.ws * s * -0.015 + free * 0.012;
+  const st = bd.stagger * s * 0.5 + free * 0.06;
   out[0] = x + lx * s * w + fx * st;
   out[1] = z + lz * s * w + fz * st;
-  out[2] = h + s * bd.toeOut;
+  out[2] = h + s * (bd.toeOut + free * 0.14);
 }
 
 /**
@@ -455,7 +463,7 @@ export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Gro
     g.wsTimer -= dt;
     if (g.wsTimer <= 0) {
       const r = rand(g);
-      g.wsT = g.wsT > 0.3 ? -1 : g.wsT < -0.3 ? (r < 0.3 ? 0 : 1) : r < 0.5 ? 1 : -1;
+      g.wsT = g.wsT > 0.3 ? (r < 0.12 ? 0 : -1) : g.wsT < -0.3 ? (r < 0.12 ? 0 : 1) : r < 0.5 ? 1 : -1;
       g.wsT *= 0.75 + 0.25 * rand(g);
       g.wsTimer = 3 + rand(g) * 6;
     }
@@ -471,8 +479,9 @@ export function stepGait(g: GaitState, bd: GaitBody, inp: GaitInput, ground: Gro
   const A = g.amt * (1 - crouch);
   const sw = bd.sway;
   const yaw = -0.075 * Math.cos(2 * Math.PI * g.ph) * A * clamp(sp / 1.4, 0.5, 1.3) * (1 - R * 0.35) * fwdK;
-  let roll = 0.065 * sw * Math.cos(2 * Math.PI * (g.ph - D * 0.3)) * A * (1 - R * 0.4) + g.ws * 0.045 * (1 - A);
-  let sway = 0.024 * sw * Math.cos(2 * Math.PI * (g.ph - D * 0.5)) * A * lerp(1.2, 0.4, R) * clamp(1.6 - sp * 0.4, 0.5, 1.2) + g.ws * 0.032 * (1 - A);
+  // (standing: the hip over the weighted leg rises and the pelvis slides over it, so the free knee bends)
+  let roll = 0.065 * sw * Math.cos(2 * Math.PI * (g.ph - D * 0.3)) * A * (1 - R * 0.4) + g.ws * 0.07 * (1 - A);
+  let sway = 0.024 * sw * Math.cos(2 * Math.PI * (g.ph - D * 0.5)) * A * lerp(1.2, 0.4, R) * clamp(1.6 - sp * 0.4, 0.5, 1.2) + g.ws * 0.042 * (1 - A);
   if (inp.limp > 0 && g.cyc) {
     // the trunk and pelvis lurch over the hurt leg while it's loaded
     const k = inp.limpSide > 0 ? 0 : 1;

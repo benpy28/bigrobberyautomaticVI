@@ -364,7 +364,7 @@ export class PeopleAnim {
       // running arms cross a little in front of the body
       set(rot, sh, fwdSwing - 0.03 * amt, s * run * 0.1 * Math.max(0, -a), abduct);
       // elbows: ~20-30 degrees walking, bending more as the arm swings forward; ~90 running
-      const elb = lerp(0.2 + 0.25 * Math.max(0, -a) * amt, 1.45 + 0.28 * a * -1 + 0.15 * clamp((sp - 5) / 3, 0, 1), run) * Math.max(amt, 0) + (1 - amt) * 0.14 + (w?.elbow ?? 0) * amt + old * 0.15;
+      const elb = lerp(0.2 + 0.25 * Math.max(0, -a) * amt, 1.45 + 0.28 * a * -1 + 0.15 * clamp((sp - 5) / 3, 0, 1), run) * Math.max(amt, 0) + (1 - amt) * 0.22 + (w?.elbow ?? 0) * amt + old * 0.15;
       set(rot, el, -elb, 0, 0);
       set(rot, wr, run * 0.1, -s * lerp(0.45, 0.9, run), 0);
       const curl = lerp(look?.curl ?? 0.22, 1.2, run);

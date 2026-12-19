@@ -78,12 +78,154 @@ float pplBotT(int bot) {
   return 0.0065;
 }
 
+float pplHemY(int top) {
+  if (top == 2 || top == 7 || top == 3 || top == 11) return 0.995;
+  if (top == 4 || top == 12 || top == 16) return 0.9;
+  if (top == 5 || top == 8 || top == 9 || top == 13) return 0.885;
+  if (top == 14) return 0.86;
+  if (top == 10) return 0.97;
+  return 0.935;
+}
+
+/**
+ * How far the clothes stand off the skin here (m). Garments are cut, not painted on: a loose top falls
+ * from the chest, the shoulder blades and under the arms instead of following the waist (and bridges the
+ * muscles under it), sleeves and trouser legs hang as tubes round the limb (aux: the vertex's offset from
+ * the bone line), short sleeves and shorts stand off at the opening, trousers fall straight from the knee
+ * by their cut and break over the shoe, an open jacket stands off the shirt under it with a rolled lapel,
+ * a hoodie's hood lies bunched at the back of the neck. 'fit' 0 slim .. 3 oversized.
+ */
+float pplGarment(vec3 p, vec3 n, vec2 ax, bool haveAx, int part, float limb, float bend, int top, int bot, int uni, float fem, float sleeve, float legLen, float seed, float fit, bool hoodUp) {
+  bool skirtW = bot == 3 || bot == 7;
+  float hemY = pplHemY(top);
+  float fitK = 0.5 + 0.33 * fit;
+  float side = p.x >= 0.0 ? 1.0 : -1.0;
+  float t = 0.0;
+  float nsd = pplNeckSD(p, top);
+  // the tops of the thighs (over the hips) dress like the torso round them, so the hem is one clean line
+  if (part == 1 || part == 2 || part == 3 || (part == 7 && p.y > hemY - 0.03)) {
+    // The top and the trousers are separate layers of different thickness, blended across a narrow band at
+    // the hem (a hard switch per vertex follows the sculpt grid and leaves a sawtooth).
+    float tTop = 0.0, tBot = 0.0;
+    {
+      float tt = pplTopT(top);
+      bool loose = !(top == 6 || top == 10 || top == 8 || top == 9);
+      float front = smoothstep(0.1, 0.6, n.z), back = smoothstep(0.1, 0.6, -n.z);
+      if (loose) {
+        float below = smoothstep(1.31, 1.16, p.y);
+        // falls straight from the chest (or the bust) to the hem
+        float eF = clamp(mix(0.106, 0.114, fem) - p.z, 0.0, 0.032) * front * below;
+        // the back hangs from the shoulder blades over the small of the back
+        float eB = clamp(p.z + 0.117, 0.0, 0.03) * back * smoothstep(1.27, 1.13, p.y) * 0.6;
+        // the sides fall from under the arms (no V taper down to the waist)
+        float eS = clamp(mix(0.16, 0.136, fem) - abs(p.x), 0.0, 0.02) * smoothstep(0.45, 0.85, abs(n.x)) * smoothstep(1.24, 1.12, p.y) * 0.55;
+        // cloth bridges the breastbone and the hollow under the chest muscles
+        float bridge = (1.0 - fem) * pplG(vec3(p.x * 0.55, p.y - 1.23, 0.0), 0.06) * front * 0.004;
+        tt += (eF + eB + eS) * fitK + bridge + 0.0025 * fitK * below;
+      }
+      // the hem: a rolled lip, flaring a touch
+      tt += (1.0 - smoothstep(0.0, 0.02, p.y - hemY)) * (hemY > 0.99 ? 0.0025 : 0.004);
+      if (top == 13) tt += (0.5 + 0.5 * cos(p.y * 6.2832 / 0.085)) * 0.007; // quilting channels
+      if ((top == 8 || top == 9) && p.y > 1.0 && p.y < 1.43 && abs(n.x) < 0.75) tt += 0.018; // plate carrier
+      if (top == 15 && p.y > 0.95 && p.y < 1.45) tt += 0.004; // vest over the tee
+      // an open jacket: the shirt shows between its fronts, which stand well off it, with a rolled lapel
+      if ((top == 5 || top == 14) && p.z > -0.02) {
+        float edge = top == 14 ? max((p.y - 1.075) * 0.25, 0.0) : 0.062 + (1.42 - p.y) * 0.03;
+        float lo = top == 14 ? 1.075 : hemY;
+        float open = (1.0 - smoothstep(edge - 0.004, edge + 0.004, abs(p.x))) * step(lo, p.y) * smoothstep(-0.02, 0.02, p.z);
+        float inner = 0.004 + clamp(mix(0.104, 0.112, fem) - p.z, 0.0, 0.02) * 0.4 * smoothstep(1.31, 1.16, p.y);
+        tt = mix(tt + 0.004, inner, open);
+        float lw = top == 14 ? 0.032 + (p.y - 1.1) * 0.06 : 0.03;
+        float lapel = smoothstep(edge - 0.002, edge + 0.004, abs(p.x)) * (1.0 - smoothstep(edge + lw, edge + lw + 0.01, abs(p.x))) * smoothstep(top == 14 ? 1.08 : 1.22, top == 14 ? 1.12 : 1.28, p.y) * front;
+        tt += lapel * 0.004;
+      }
+      // thinner up the neck; nothing inside the neckline, rising over a centimetre at its edge
+      tt *= mix(1.0, 0.6, smoothstep(1.41, 1.45, p.y));
+      tTop = tt * smoothstep(-0.003, 0.009, nsd);
+      // shirt collars stand up round the neck, the points lie on the chest
+      if (top == 2 || top == 3 || top == 7 || top == 14) {
+        tTop += 0.007 * smoothstep(1.4, 1.43, p.y) * smoothstep(-0.003, 0.006, nsd);
+        tTop += 0.003 * front * step(1.37, p.y) * smoothstep(-0.003, 0.004, nsd);
+      }
+      // a hoodie's hood, down: bunched at the back of the neck and round the sides of it
+      if (top == 4 && !hoodUp) {
+        float hb = pplG(vec3(p.x * 0.8, (p.y - 1.425) * 1.25, 0.0), 0.075) * smoothstep(0.25, -0.35, n.z) * step(p.y, 1.5);
+        float hs = pplG(vec3(abs(p.x) - 0.085, p.y - 1.45, (p.z + 0.01) * 0.6), 0.035);
+        tTop += hb * 0.032 + hs * 0.012;
+      }
+    }
+    if (!skirtW && part != 1) {
+      tBot = pplBotT(bot) + (1.0 - smoothstep(0.0, 0.03, abs(p.y - 0.975))) * 0.002; // waistband
+      bool belt = uni > 0 || ((bot == 0 || bot == 1 || bot == 5) && (hemY > 0.99 || seed < 0.4));
+      if (belt && hemY > 0.96) tBot += 0.003 * smoothstep(0.958, 0.966, p.y) * (1.0 - smoothstep(0.993, 1.0, p.y)); // belt
+      // trousers ease over the seat and the front of the hips
+      if (bot != 8) tBot += 0.002 * fitK * (1.0 - smoothstep(0.9, 0.96, p.y));
+    }
+    float bw = hemY > 0.99 ? 0.014 : 0.005;
+    t = mix(tBot, tTop, smoothstep(hemY - bw, hemY + bw, p.y));
+  } else if (part == 4 || part == 5) {
+    if (limb < sleeve + 0.06) {
+      float base = pplTopT(top) * (top == 13 ? 0.9 : 0.75);
+      // the sleeve as a tube from the shoulder: it hangs off the biceps and forearm, more on the outside
+      float r = length(ax);
+      float lat = haveAx && r > 1e-4 ? smoothstep(-0.7, 0.5, ax.x * side / r) : 1.0;
+      float R = sleeve < 0.5 ? mix(0.056, 0.049, fem) + 0.007 * fitK : mix(mix(0.053, 0.047, fem), mix(0.045, 0.04, fem), smoothstep(0.35, 0.8, limb)) + 0.005 * fitK;
+      if (top == 5 || top == 14) R += 0.008;
+      if (top == 13) R += 0.02;
+      if (top == 4 || top == 12) R += 0.004;
+      if (top == 6 || top == 10 || top == 8 || top == 9) R -= 0.01;
+      float hang = haveAx ? max(0.0, R - r) * mix(0.45, 1.0, lat) * smoothstep(0.04, 0.16, limb) : 0.0;
+      float tt = max(base, hang);
+      if (top == 13) tt += (0.5 + 0.5 * cos(limb * 6.2832 / 0.12)) * 0.006;
+      // long sleeves gather into the cuff at the wrist
+      if (sleeve > 0.8) tt = mix(tt, base + 0.003 + (haveAx ? max(0.0, 0.034 - r) : 0.0), smoothstep(sleeve - 0.12, sleeve - 0.04, limb));
+      else if (sleeve > 0.5) tt += smoothstep(sleeve - 0.12, sleeve - 0.03, limb) * 0.006; // rolled up: a thick turn-up
+      tt += (1.0 - smoothstep(0.0, 0.02, sleeve - limb)) * 0.0015; // hem lip
+      // the opening ends in a step a centimetre or two deep (its inside shades the arm)
+      tt *= 1.0 - smoothstep(sleeve - 0.004, sleeve + 0.03, limb);
+      t = tt;
+    }
+  } else if (part == 7 || part == 8 || part == 9) {
+    if (limb < legLen + 0.06 && !skirtW) {
+      float base = pplBotT(bot);
+      float tt = base;
+      float r = length(ax);
+      // trouser legs fall from the knee as a tube by their cut (centred a little behind the bone: the calf)
+      float R = 0.0;
+      if (bot == 1 || bot == 5 || bot == 9 || bot == 10) R = 0.061;
+      else if (bot == 0) R = 0.055;
+      else if (bot == 6) R = 0.066;
+      else if (bot == 4) R = 0.063;
+      else if (bot == 2) R = 0.075; // shorts: wide at the opening
+      if (R > 0.0) R += (fit - 1.0) * 0.005;
+      float rq = length(vec2(ax.x, ax.y + 0.012));
+      float from = bot == 2 ? smoothstep(0.08, 0.25, limb) : smoothstep(0.32, 0.52, limb);
+      float hang = haveAx && R > 0.0 ? max(0.0, R - rq) * from : 0.0;
+      // the thigh: ease at the front (cloth bridges the quads down to the knee)
+      float thighE = bot == 8 ? 0.0 : (0.002 + 0.003 * fitK) * (1.0 - smoothstep(0.35, 0.5, limb)) * mix(0.6, 1.0, smoothstep(-0.2, 0.5, n.z));
+      tt += max(hang, thighE);
+      // joggers gather into a cuff at the ankle
+      if (bot == 4) tt = mix(tt, base + 0.002, smoothstep(legLen - 0.08, legLen - 0.02, limb));
+      // the break: long trousers rest on the shoe and fold forward over it
+      if (legLen > 0.85 && bot != 4 && bot != 8) tt += 0.007 * smoothstep(legLen - 0.1, legLen - 0.02, limb) * (haveAx ? smoothstep(-0.01, 0.03, ax.y) : 0.5);
+      if (bot == 6) tt += smoothstep(0.5, 0.7, n.x * side) * (1.0 - smoothstep(0.0, 0.08, abs(p.y - 0.68))) * 0.012; // cargo pockets
+      tt += (1.0 - smoothstep(0.0, 0.025, legLen - limb)) * 0.0015;
+      // knees push out the fabric as they bend
+      tt += bend * 0.004 * exp(-pow((limb - 0.5) / 0.08, 2.0)) * step(0.0, n.z);
+      tt *= 1.0 - smoothstep(legLen - 0.004, legLen + 0.03, limb);
+      t = tt;
+    }
+  }
+  return t;
+}
+
 /**
  * Bind-space displacement of a body vertex: garment layers, face and body shape.
  * Also returns the joint bend at the vertex (0 straight .. ~1.5 fully bent) in 'bend'.
  */
-vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
+vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend, out vec3 tilt) {
   bend = 0.0;
+  tilt = vec3(0.0);
   vec4 o0 = pplOutfitV(0), o1 = pplOutfitV(1), o2 = pplOutfitV(2), o3 = pplOutfitV(3), o4 = pplOutfitV(4), o5 = pplOutfitV(5), o6 = pplOutfitV(6), o7 = pplOutfitV(7);
   int top = int(o0.a + 0.5), bot = int(o1.a + 0.5), uni = int(o5.a + 0.5);
   float fem = o2.a, sleeve = o6.x, legLen = o6.y, age = o7.y, seed = o7.z;
@@ -171,72 +313,39 @@ vec3 pplShape(vec3 p, vec3 n, int part, float limb, out float bend) {
     }
   }
 
-  // ---- garments
-  bool skirtW = bot == 3 || bot == 7;
-  float hemY = 0.935;
-  if (top == 2 || top == 7 || top == 3 || top == 11) hemY = 0.995;
-  if (top == 4 || top == 12 || top == 16) hemY = 0.9;
-  if (top == 5 || top == 8 || top == 9 || top == 13) hemY = 0.885;
-  if (top == 14) hemY = 0.86;
-  if (top == 10) hemY = 0.97;
-  // the neckline as a signed distance (smooth, so the cloth's edge is a clean rolled lip, never the
-  // sculpt grid's sawtooth)
-  float nsd = pplNeckSD(p, top);
-  bool vOpen = pplVSD(p, top) < 0.0;
-  float t = 0.0;
-  // the tops of the thighs (over the hips) dress like the torso round them, so the hem is one clean line
-  if (part == 1 || part == 2 || part == 3 || (part == 7 && p.y > hemY - 0.03)) {
-    // The top and the trousers are separate layers of different thickness. Blending the two across a
-    // band at the hem (rather than switching per vertex) keeps the hem a clean rolled edge: a hard switch
-    // follows the sculpt grid and leaves a sawtooth.
-    float tTop = 0.0, tBot = 0.0;
-    {
-      float t = pplTopT(top);
-      bool loose = !(top == 6 || top == 10 || top == 8 || top == 9);
-      // loose tops hang from the chest over the waist; a lip at the hem
-      // (ease: the cloth bridges from the chest and shoulder blades instead of shrink-wrapping the
-      // muscles under it, more in front where it falls from the chest, a little at the back and sides)
-      if (loose) t += smoothstep(1.3, 1.08, p.y) * mix(0.4, 1.0, smoothstep(-0.08, 0.05, p.z)) * mix(0.006, 0.01, fem);
-      t += (1.0 - smoothstep(0.0, 0.025, p.y - hemY)) * 0.0025;
-      if (top == 13) t += (0.5 + 0.5 * cos(p.y * 6.2832 / 0.085)) * 0.007; // quilting channels
-      if ((top == 8 || top == 9) && p.y > 1.0 && p.y < 1.43 && abs(n.x) < 0.75) t += 0.018; // plate carrier
-      if (top == 15 && p.y > 0.95 && p.y < 1.45) t += 0.004; // vest over the tee
-      if (top == 5 || top == 14 || top == 13) t += smoothstep(0.03, 0.0, abs(abs(p.x) - 0.062 - (1.42 - p.y) * 0.03)) * step(0.0, p.z) * 0.004; // the open edge
-      // thinner up the neck; nothing inside the neckline, rising over a centimetre at its edge
-      t *= mix(1.0, 0.6, smoothstep(1.41, 1.45, p.y));
-      tTop = t * smoothstep(-0.003, 0.009, nsd);
-      // shirt collars stand up a little round the neck
-      if (top == 2 || top == 3 || top == 7 || top == 14) tTop += 0.004 * smoothstep(1.4, 1.43, p.y) * smoothstep(-0.003, 0.006, nsd);
-    }
-    if (!skirtW && part != 1) {
-      tBot = pplBotT(bot) + (1.0 - smoothstep(0.0, 0.03, abs(p.y - 0.975))) * 0.002; // waistband
-      if (uni > 0 || top == 2 || top == 14 || top == 7) tBot += 0.0015 * smoothstep(0.95, 0.97, p.y); // belt
-    }
-    t = mix(tBot, tTop, smoothstep(hemY - 0.014, hemY + 0.022, p.y));
-  } else if (part == 4 || part == 5) {
-    if (limb < sleeve + 0.08) {
-      t = pplTopT(top) * (top == 13 ? 0.9 : 0.75);
-      if (top == 13) t += (0.5 + 0.5 * cos(limb * 6.2832 / 0.12)) * 0.006;
-      if (sleeve < 0.5) t += smoothstep(sleeve - 0.18, sleeve, limb) * 0.009; // short sleeves flare
-      else t += smoothstep(sleeve - 0.12, sleeve - 0.03, limb) * 0.004 * (1.0 - smoothstep(sleeve - 0.03, sleeve, limb)); // bunched above the cuff
-      t += (1.0 - smoothstep(0.0, 0.02, sleeve - limb)) * 0.0015;
-      t *= smoothstep(sleeve + 0.08, sleeve - 0.02, limb);
-    }
-  } else if (part == 7 || part == 8 || part == 9) {
-    if (limb < legLen + 0.06 && !skirtW) {
-      t = pplBotT(bot);
-      if (bot == 2) t += smoothstep(legLen - 0.3, legLen, limb) * 0.012; // shorts flare
-      bool straight = bot == 1 || bot == 5 || bot == 9 || bot == 10 || bot == 6;
-      if (straight) t += smoothstep(0.55, 0.92, limb) * 0.011 + smoothstep(0.05, 0.4, limb) * 0.003;
-      if (bot == 0) t += smoothstep(0.55, 0.92, limb) * 0.008 + smoothstep(0.05, 0.35, limb) * 0.002; // straight-cut jeans, not tights
-      if (bot == 4) t -= smoothstep(legLen - 0.06, legLen - 0.01, limb) * 0.007; // cuffed joggers
-      if (bot == 6) t += smoothstep(0.5, 0.7, n.x * side) * (1.0 - smoothstep(0.0, 0.08, abs(p.y - 0.68))) * 0.012; // cargo pockets
-      t += (1.0 - smoothstep(0.0, 0.025, legLen - limb)) * 0.0015;
-      // knees push out the fabric as they bend
-      t += bend * 0.004 * exp(-pow((limb - 0.5) / 0.08, 2.0)) * step(0.0, n.z);
-      t *= smoothstep(legLen + 0.06, legLen - 0.015, limb);
-    }
+  // ---- garments (and how they tilt the normal: a hem's underside faces down, an open jacket's edge
+  // faces sideways; the displaced surface otherwise keeps the body's normal and the step can't be seen)
+  int shoeW = int(o3.a + 0.5);
+  float fit = float((shoeW / 8) % 4);
+  bool hoodUp = (shoeW / 32) % 2 == 1;
+  tilt = vec3(0.0);
+  bool limbP = part == 4 || part == 5 || part == 7 || part == 8 || part == 9;
+  bool armV = part == 4 || part == 5;
+  vec3 e = armV ? vec3(side * 0.352, -0.936, 0.0) : vec3(side * 0.075, -0.997, 0.0);
+  float L = armV ? 0.56 : 0.85;
+  vec3 eX = vec3(-e.y, e.x, 0.0);
+  vec3 T1 = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+  vec3 T2 = cross(n, T1);
+  float t = 0.0, tA = 0.0, tB = 0.0;
+  #ifdef PPL_FAR
+  const int NT = 1;
+  #else
+  const int NT = 3;
+  #endif
+  for (int k = 0; k < NT; k++) {
+    if (k > 0 && (part == 6 || part == 11)) break;
+    vec3 dir = k == 1 ? T1 : T2;
+    float hh = k == 0 ? 0.0 : 0.004;
+    vec3 q = p + dir * hh;
+    float lq = limbP ? limb + dot(dir, e) * hh / L : limb;
+    vec2 aq = aAux.xy + vec2(dot(dir, eX), dir.z) * hh * aAux.z;
+    float tk = pplGarment(q, n, aq, aAux.z > 0.5, part, lq, bend, top, bot, uni, fem, sleeve, legLen, seed, fit, hoodUp);
+    if (k == 0) t = tk; else if (k == 1) tA = tk; else tB = tk;
   }
+  #ifndef PPL_FAR
+  vec2 g = clamp(vec2(tA - t, tB - t) / 0.004, -2.5, 2.5);
+  tilt = -(g.x * T1 + g.y * T2);
+  #endif
   d += n * t;
   return d;
 }
@@ -249,8 +358,13 @@ vBend = 0.0;
 #ifdef USE_SKINNING
 {
   float bendV;
-  transformed += pplShape(position, normal, int(aPart + 0.5), aLimb, bendV);
+  vec3 tiltB;
+  transformed += pplShape(position, normal, int(aPart + 0.5), aLimb, bendV, tiltB);
   vBend = bendV;
+  #ifndef FLAT_SHADED
+  // the steps the clothes make (hems, an open jacket's edge, the hood) tilt the normal
+  if (dot(tiltB, tiltB) > 1e-8) vNormal = normalize(vNormal + normalMatrix * (mat3(skinMatrix) * tiltB));
+  #endif
 }
 #endif
 `;
